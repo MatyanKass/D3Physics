@@ -1,0 +1,8 @@
+build/
+out/
+.vs/
+.vscode/
+*.user
+*.zip
+*.7z
+.env
