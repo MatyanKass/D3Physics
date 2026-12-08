@@ -64,6 +64,24 @@ int main() {
     CHECK(worstR <= 1.01, "cbrt: worst error %g ulp", worstR);
     CHECK(det::cbrt(27.0f) == 3.0f && det::cbrt(-8.0f) == -2.0f && det::cbrt(0.0f) == 0.0f, "cbrt exact cases");
 
+    // 3b. exp, log, pow.
+    {
+        double worstE = 0, worstL = 0;
+        for (int i = 0; i < 200000; ++i) {
+            float x = r.range(-80.0f, 80.0f);
+            double e = ulps(det::exp(x), std::exp(double(x)));
+            if (e > worstE) worstE = e;
+            float y = std::ldexp(r.range(0.5f, 1.0f), int(r.range(-60.0f, 60.0f)));
+            double l = ulps(det::log(y), std::log(double(y)));
+            if (l > worstL) worstL = l;
+        }
+        CHECK(worstE <= 1.01, "exp: worst error %g ulp", worstE);
+        CHECK(worstL <= 1.01, "log: worst error %g ulp", worstL);
+        CHECK(det::exp(0.0f) == 1.0f && det::log(1.0f) == 0.0f, "exp(0), log(1) not exact");
+        CHECK(std::fabs(det::expd(1.0) - 2.718281828459045) < 1e-15, "e = %.17g", det::expd(1.0));
+        CHECK(std::fabs(det::powd(2.0, 10.0) - 1024.0) < 1e-10, "2^10 = %.17g", det::powd(2.0, 10.0));
+    }
+
     // 4. Build flags: a * b + c must be rounded twice, not fused. With these values the
     //    fused result is 2^-60, the correctly non-fused one is exactly 0.
     {
@@ -86,8 +104,9 @@ int main() {
         float s, c;
         det::sincos(x, s, c);
         h.f32(s); h.f32(c); h.f32(det::atan2(y, x)); h.f32(det::cbrt(x * y)); h.f32(det::sqrt(std::fabs(x)));
+        h.f32(det::exp(y * 10.0f)); h.f32(det::log(std::fabs(x) + 1e-3f));
     }
-    const uint64_t golden = 0x0490696b47eaf676ULL;
+    const uint64_t golden = 0x0c288e479c3c7e70ULL;
     std::printf("math table hash: 0x%016" PRIx64 "\n", h.value());
     CHECK(h.value() == golden, "math table hash 0x%016" PRIx64 " differs from golden 0x%016" PRIx64, h.value(), golden);
     return finish("detmath");

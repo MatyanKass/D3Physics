@@ -8,7 +8,7 @@
 // CMakeLists.txt; tests/test_detmath.cpp checks both the flags and a golden table).
 //
 // Accuracy (checked in tests): sin/cos within 1 ulp of float over |x| <= 1e4 rad,
-// atan2 within 2 ulp, cbrt within 1 ulp. Beyond |x| ~ 1e6 rad sin/cos lose accuracy
+// atan2 within 2 ulp, cbrt within 1 ulp, exp/log within 1 ulp of float. Beyond |x| ~ 1e6 rad sin/cos lose accuracy
 // gradually (the reduction uses a two-part pi/2), but stay deterministic.
 //
 // Rule for solver code: use d3::det::, never std::sin/cos/tan/atan2/exp/pow/cbrt.
@@ -104,5 +104,36 @@ inline float cbrt(float x) {
 }
 
 inline float sqrt(float x) { return std::sqrt(x); }  // exact by IEEE 754 on every target
+
+// e^x in double precision arithmetic: x = k ln2 + r, Taylor on |r| <= 0.35, exact scaling by 2^k.
+inline double expd(double x) {
+    if (x != x) return x;
+    if (x > 709.0) return 1.7976931348623157e308;
+    if (x < -745.0) return 0.0;
+    double kf = std::floor(x * 1.44269504088896340736 + 0.5);
+    double r = (x - kf * 6.93147180369123816490e-01) - kf * 1.90821492927058770002e-10;
+    double s = 1.0 / 6227020800.0;  // 1 / 13!
+    for (int n = 12; n >= 1; --n) {
+        static const double inv[13] = {1.0, 1.0, 1.0 / 2, 1.0 / 6, 1.0 / 24, 1.0 / 120, 1.0 / 720, 1.0 / 5040, 1.0 / 40320,
+                                       1.0 / 362880, 1.0 / 3628800, 1.0 / 39916800, 1.0 / 479001600};
+        s = inv[n] + r * s;
+    }
+    return std::ldexp(1.0 + r * s, int(kf));
+}
+// Natural logarithm, x > 0: x = m 2^e with m near 1, series in (m - 1) / (m + 1).
+inline double logd(double x) {
+    if (!(x > 0)) return x == 0 ? -1.7976931348623157e308 : x - x + (x != x ? x : -1.7976931348623157e308);
+    int e;
+    double m = std::frexp(x, &e);  // m in [0.5, 1), exact
+    if (m < 0.70710678118654752440) { m *= 2.0; --e; }
+    double s = (m - 1.0) / (m + 1.0), s2 = s * s;
+    double sum = 1.0 / 23;
+    for (int n = 21; n >= 1; n -= 2) sum = 1.0 / n + s2 * sum;
+    return 2.0 * s * sum + double(e) * 0.693147180559945309417;
+}
+inline double powd(double x, double y) { return x == 0 ? (y == 0 ? 1.0 : 0.0) : expd(y * logd(x)); }
+inline float exp(float x) { return float(expd(double(x))); }
+inline float log(float x) { return float(logd(double(x))); }
+inline float pow(float x, float y) { return float(powd(double(x), double(y))); }
 
 }  // namespace d3::det

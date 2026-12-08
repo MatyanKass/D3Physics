@@ -125,6 +125,8 @@ public:
     // ---- queries (used by gameplay, by the light tracer and by sound occlusion)
     RayHit raycast(Vec2 origin, Vec2 translation, uint32_t mask = 0xFFFFFFFFu) const;
     int overlapPoint(Vec2 p, uint32_t mask = 0xFFFFFFFFu) const;  // first shape containing p, or -1
+    // Where a ray that starts inside the shape leaves it; normal points outwards.
+    RayHit raycastExit(int shape, Vec2 origin, Vec2 direction) const;
 
     // ---- read-outs
     const std::vector<ContactEvent>& contactEvents() const { return events_; }

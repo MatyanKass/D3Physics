@@ -710,6 +710,36 @@ int World::overlapPoint(Vec2 p, uint32_t mask) const {
     return -1;
 }
 
+RayHit World::raycastExit(int shape, Vec2 o, Vec2 d) const {
+    RayHit h;
+    if (!shapeAlive(shape)) return h;
+    const Shape& s = shapes_[size_t(shape)];
+    float t = 1e30f;
+    if (s.type == ShapeType::Circle) {
+        Vec2 m = o - s.center;
+        float a = dot(d, d), b = dot(m, d), c = dot(m, m) - s.radius * s.radius;
+        float disc = b * b - a * c;
+        if (a == 0 || disc < 0) return h;
+        t = (-b + std::sqrt(disc)) / a;
+        h.point = o + d * t;
+        h.normal = normalize(h.point - s.center);
+    } else {
+        int edge = -1;
+        for (int k = 0; k < s.count; ++k) {
+            float den = dot(s.normals[k], d);
+            if (den <= 0) continue;
+            float tk = dot(s.normals[k], s.verts[k] - o) / den;
+            if (tk < t) { t = tk; edge = k; }
+        }
+        if (edge < 0) return h;
+        h.point = o + d * t;
+        h.normal = s.normals[edge];
+    }
+    if (t < 0) return h;
+    h.hit = true; h.shape = shape; h.body = s.body; h.fraction = t;
+    return h;
+}
+
 // ---------------------------------------------------------------- hash, registry
 
 uint64_t World::stateHash() const {
