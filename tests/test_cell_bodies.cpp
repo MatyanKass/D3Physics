@@ -71,5 +71,28 @@ int main() {
         CHECK(std::fabs(link.submerged(wood) - 0.6f) < 0.1f && link.submerged(iron) == 1.0f, "submerged shares: wood %g, iron %g", link.submerged(wood), link.submerged(iron));
         CHECK(length(w.linearVelocity(wood)) < 0.02f, "the floating block still bobs at %g m/s", length(w.linearVelocity(wood)));
     }
+    // 4. Blast: compressed gas on the left of a block pushes it to the right; with equal
+    //    pressure all around nothing moves.
+    {
+        CellWorld cw(120, 20); cw.addStandardMaterials(); cw.params.cellSize = 0.05f;
+        int wall = cw.findMaterial("wall");
+        cw.fill(0, 0, 119, 1, wall); cw.fill(0, 18, 119, 19, wall); cw.fill(0, 0, 1, 19, wall); cw.fill(118, 0, 119, 19, wall);
+        cw.params.heatSpeed = 0;
+        d2::World w; w.params.gravity = {0, 0};
+        CellBodies link(w, cw);
+        d2::BodyDef bd; bd.position = {2.0f, 0.5f};
+        int block = w.createBody(bd);
+        w.addBox(block, 0.25f, 0.25f, d2::ShapeDef{.friction = 0});
+        for (int i = 0; i < 60; ++i) { cw.tick(); link.update(); w.step(kDt); }
+        CHECK(std::fabs(w.linearVelocity(block).x) < 1e-3f, "block moves in still air: %g m/s", w.linearVelocity(block).x);
+        for (int y = 2; y < 18; ++y)
+            for (int x = 2; x < 30; ++x) cw.setTemperature(x, y, 1465.75f);  // five times the ambient: 5 atm on the left
+        float peak = 0;
+        for (int i = 0; i < 120; ++i) { cw.tick(); link.update(); w.step(kDt); peak = std::fmax(peak, w.linearVelocity(block).x); }
+        // upper bound: the full 4 atm on a 0.5 m face for the whole 2 s; lower bound: a clear push
+        float bound = 4.0f * 101325.0f * 0.5f * 2.0f / w.mass(block);
+        CHECK(peak > 1.0f && peak < bound, "blast pushed the block to %g m/s (must be between 1 and %g)", peak, bound);
+        CHECK(w.position(block).x > 2.2f, "block did not move away from the blast: x = %g", w.position(block).x);
+    }
     return finish("cell_bodies");
 }

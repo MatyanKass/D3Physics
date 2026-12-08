@@ -1,0 +1,52 @@
+/* D3 Physics: a plain C interface for other languages and engines (Kinex scripting,
+ * D3 Sound's JavaScript, tools). It covers the 2D rigid world and the cell world; the
+ * C++ headers remain the full interface. All functions are safe to call with a null
+ * handle (they do nothing and return zeros). Units are SI. */
+#ifndef D3_PHYSICS_C_API_H
+#define D3_PHYSICS_C_API_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct d3p_world d3p_world;
+typedef struct d3p_cells d3p_cells;
+
+/* ---- 2D rigid bodies ---- */
+d3p_world* d3p_world_create(float gravity_x, float gravity_y);
+void d3p_world_destroy(d3p_world* w);
+/* type: 0 static, 1 kinematic, 2 dynamic. Returns the body id. */
+int d3p_body_create(d3p_world* w, int type, float x, float y, float angle);
+void d3p_body_destroy(d3p_world* w, int body);
+int d3p_body_add_box(d3p_world* w, int body, float half_width, float half_height, float density, float friction, float restitution);
+int d3p_body_add_circle(d3p_world* w, int body, float radius, float density, float friction, float restitution);
+void d3p_world_step(d3p_world* w, float dt);
+void d3p_body_get(const d3p_world* w, int body, float* x, float* y, float* angle);
+void d3p_body_get_velocity(const d3p_world* w, int body, float* vx, float* vy, float* angular);
+void d3p_body_set_velocity(d3p_world* w, int body, float vx, float vy, float angular);
+void d3p_body_apply_impulse(d3p_world* w, int body, float ix, float iy, float px, float py);
+/* Returns 1 on a hit and fills the outputs (any of them may be null). */
+int d3p_world_raycast(const d3p_world* w, float ox, float oy, float dx, float dy, float* hit_x, float* hit_y, float* normal_x, float* normal_y, int* body);
+int d3p_world_contact_count(const d3p_world* w);
+uint64_t d3p_world_hash(const d3p_world* w);
+
+/* ---- cell world ---- */
+d3p_cells* d3p_cells_create(int width, int height, float cell_size);  /* with the standard materials */
+void d3p_cells_destroy(d3p_cells* c);
+int d3p_cells_material(const d3p_cells* c, const char* name);          /* id or -1 */
+void d3p_cells_set(d3p_cells* c, int x, int y, int material);
+void d3p_cells_fill(d3p_cells* c, int x0, int y0, int x1, int y1, int material);
+int d3p_cells_get(const d3p_cells* c, int x, int y);
+float d3p_cells_temperature(const d3p_cells* c, int x, int y);
+void d3p_cells_set_temperature(d3p_cells* c, int x, int y, float kelvin);
+void d3p_cells_tick(d3p_cells* c);
+/* Writes width * height * 4 bytes of RGBA (top row first) into `out`. mode: 0 material, 1 heat, 2 pressure, 3 current. */
+void d3p_cells_render(const d3p_cells* c, int mode, uint8_t* out);
+uint64_t d3p_cells_hash(const d3p_cells* c);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

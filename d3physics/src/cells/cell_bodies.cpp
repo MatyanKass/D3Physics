@@ -78,6 +78,14 @@ void CellBodies::applyLiquids() {
                 if (!w_.shapeContains(s, p)) continue;
                 covered[size_t(body)] += 1;
                 const CellMaterial& m = c_.material(c_.get(x, y));
+                if (m.state == State::Gas && gasPush > 0) {
+                    // force on this patch of the body = -grad(p) * area; neighbours that are not gas count as this cell's pressure
+                    float p0 = c_.pressure(x, y);
+                    auto pr = [&](int xx, int yy) { return (c_.inside(xx, yy) && c_.material(c_.get(xx, yy)).state == State::Gas) ? c_.pressure(xx, yy) : p0; };
+                    Vec2 grad = {(pr(x + 1, y) - pr(x - 1, y)) / (2.0f * dx), (pr(x, y + 1) - pr(x, y - 1)) / (2.0f * dx)};
+                    if (grad.x != 0 || grad.y != 0) w_.applyForce(body, grad * (-101325.0f * area * gasPush), p);
+                    continue;
+                }
                 if (m.state != State::Liquid) continue;
                 sub_[size_t(body)] += 1;
                 // Archimedes: the weight of the displaced cell of liquid, upwards; plus drag

@@ -5,10 +5,13 @@
 //              whenever those cells change;
 //   liquids  - every liquid cell covered by a dynamic body pushes it up with the weight
 //              of that cell of liquid (Archimedes) and slows it down (drag).
+//   blast    - where gas pressure differs across a body, the body is pushed from the high
+//              side to the low side (force = pressure difference x area).
 //
 // Honest limits: bodies do not push cells aside - a body sinking into water does not
 // raise the water level, and a body cannot dig into sand; powders hold bodies like solid
-// ground; gases do not act on bodies; heat does not pass between cells and bodies.
+// ground; gas flows through a body's outline, so a body feels a blast passing by but
+// cannot hold a pressure difference like a piston; heat does not pass between cells and bodies.
 #pragma once
 
 #include <vector>
@@ -25,6 +28,7 @@ public:
 
     float fluidDrag = 3.0f;      // 1/s: how fast a liquid takes away the speed of what moves through it (tuned)
     float terrainFriction = 0.6f;
+    float gasPush = 1.0f;        // multiplier of the force of gas pressure differences (1 = physical, 1 atm = 101325 Pa)
 
     // Call once per frame before world.step(): rebuilds the terrain if cells changed and
     // applies the forces of liquids.

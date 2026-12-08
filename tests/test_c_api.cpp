@@ -1,0 +1,61 @@
+// The C interface gives the same results as the C++ classes, and survives null handles.
+#include <cmath>
+#include <vector>
+
+#include "check.h"
+#include "d3/physics/c_api.h"
+#include "d3/physics/cells/cell_world.h"
+#include "d3/physics/d2/world.h"
+
+int main() {
+    using namespace d3::phys;
+    d3p_world* w = d3p_world_create(0, -9.81f);
+    int ground = d3p_body_create(w, 0, 0, -0.5f, 0);
+    d3p_body_add_box(w, ground, 50, 0.5f, 1000, 0.6f, 0);
+    int ball = d3p_body_create(w, 2, 0, 3, 0);
+    d3p_body_add_circle(w, ball, 0.25f, 1000, 0.6f, 0);
+    d2::World ref;
+    d2::BodyDef gd; gd.type = d2::BodyType::Static; gd.position = {0, -0.5f};
+    ref.addBox(ref.createBody(gd), 50, 0.5f);
+    d2::BodyDef bd; bd.position = {0, 3};
+    int rb = ref.createBody(bd);
+    ref.addCircle(rb, {}, 0.25f);
+    for (int i = 0; i < 180; ++i) { d3p_world_step(w, 1 / 60.0f); ref.step(1 / 60.0f); }
+    float x, y, a;
+    d3p_body_get(w, ball, &x, &y, &a);
+    CHECK(std::fabs(y - 0.25f) < 0.01f && d3p_world_contact_count(w) == 1, "ball through the C interface rests at y = %g", y);
+    CHECK(d3p_world_hash(w) == ref.stateHash(), "C interface and C++ class disagree");
+    float hx, hy, nx, ny;
+    int body = -1;
+    CHECK(d3p_world_raycast(w, 5, 5, 0, -10, &hx, &hy, &nx, &ny, &body) == 1 && body == ground && std::fabs(hy) < 1e-5f && ny > 0.99f, "ray through the C interface");
+    d3p_body_apply_impulse(w, ball, 100, 0, x, y);
+    float vx, vy, av;
+    d3p_body_get_velocity(w, ball, &vx, &vy, &av);
+    CHECK(vx > 0.5f, "impulse through the C interface: vx = %g", vx);
+    d3p_world_destroy(w);
+
+    d3p_cells* c = d3p_cells_create(40, 30, 0.01f);
+    int sand = d3p_cells_material(c, "sand"), wall = d3p_cells_material(c, "wall");
+    CHECK(sand > 0 && wall > 0 && d3p_cells_material(c, "unobtainium") == -1, "material lookup");
+    d3p_cells_fill(c, 0, 0, 39, 0, wall);
+    d3p_cells_set(c, 20, 25, sand);
+    cells::CellWorld cr(40, 30); cr.addStandardMaterials();
+    cr.fill(0, 0, 39, 0, wall); cr.set(20, 25, sand);
+    for (int i = 0; i < 60; ++i) { d3p_cells_tick(c); cr.tick(); }
+    CHECK(d3p_cells_get(c, 20, 1) == sand && d3p_cells_hash(c) == cr.stateHash(), "cells through the C interface");
+    d3p_cells_set_temperature(c, 5, 5, 900.0f);
+    CHECK(d3p_cells_temperature(c, 5, 5) == 900.0f, "temperature through the C interface");
+    std::vector<uint8_t> rgba(40 * 30 * 4);
+    d3p_cells_render(c, 0, rgba.data());
+    const uint8_t* px = &rgba[(size_t(30 - 1 - 1) * 40 + 20) * 4];  // the sand grain at (20, 1); top row first
+    CHECK(px[0] == 0xD8 && px[1] == 0xC0 && px[2] == 0x80 && px[3] == 0xFF, "rendered sand pixel (%d, %d, %d)", px[0], px[1], px[2]);
+    d3p_cells_set(c, -5, 1000, sand); d3p_cells_set(c, 1, 1, 9999);  // out of range: ignored
+    d3p_cells_destroy(c);
+
+    // null handles: nothing happens, zeros come back
+    d3p_world_step(nullptr, 1.0f);
+    d3p_body_get(nullptr, 0, &x, &y, &a);
+    CHECK(x == 0 && y == 0 && d3p_body_create(nullptr, 2, 0, 0, 0) == -1 && d3p_cells_get(nullptr, 0, 0) == -1 && d3p_world_hash(nullptr) == 0, "null handles");
+    d3p_cells_tick(nullptr); d3p_world_destroy(nullptr); d3p_cells_destroy(nullptr);
+    return finish("c_api");
+}

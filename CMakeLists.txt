@@ -63,7 +63,9 @@ if(NOT TARGET d3physics)
     d3physics/src/elec.cpp
     d3physics/src/cells/cell_world.cpp
     d3physics/src/cells/cell_bodies.cpp
-    d3physics/src/view.cpp)
+    d3physics/src/cells/cell_io.cpp
+    d3physics/src/view.cpp
+    d3physics/src/c_api.cpp)
   target_include_directories(d3physics PUBLIC d3physics/include)
   target_link_libraries(d3physics PUBLIC d3core)
   d3_determinism(d3physics)
@@ -73,7 +75,7 @@ endif()
 # ---- Tests ------------------------------------------------------------------------
 if(D3PHYSICS_BUILD_TESTS)
   enable_testing()
-  foreach(T detmath registry water determinism world2d world2d_more particles world3d light sound chem elec cells cell_bodies view integration)
+  foreach(T detmath registry water determinism world2d world2d_more particles world3d light sound chem elec cells cell_bodies cell_io view c_api integration)
     add_executable(d3p_test_${T} tests/test_${T}.cpp)
     target_link_libraries(d3p_test_${T} PRIVATE d3physics)
     d3_warnings(d3p_test_${T})
