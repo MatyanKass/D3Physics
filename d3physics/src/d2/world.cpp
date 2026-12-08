@@ -930,6 +930,56 @@ RayHit World::raycastExit(int shape, Vec2 o, Vec2 d) const {
     return h;
 }
 
+bool World::pushOut(Vec2 p, float radius, Vec2& normal, float& depth, int& body, uint32_t mask) const {
+    bool any = false;
+    depth = 0;
+    for (size_t i = 0; i < shapes_.size(); ++i) {
+        const Shape& s = shapes_[i];
+        if (!s.alive || s.def.sensor || !(s.def.category & mask)) continue;
+        if (p.x < s.lo.x - radius || p.x > s.hi.x + radius || p.y < s.lo.y - radius || p.y > s.hi.y + radius) continue;
+        Vec2 n;
+        float sep;
+        if (s.type == ShapeType::Circle) {
+            Vec2 d = p - s.center;
+            float l = length(d);
+            n = l > 1e-9f ? d * (1.0f / l) : Vec2{0, 1};
+            sep = l - s.radius - radius;
+        } else {
+            float best = -1e30f;
+            int edge = 0;
+            for (int k = 0; k < s.count; ++k) {
+                float e = dot(s.normals[k], p - s.verts[k]);
+                if (e > best) { best = e; edge = k; }
+            }
+            Vec2 v1 = s.verts[edge], v2 = s.verts[(edge + 1) % s.count];
+            n = s.normals[edge];
+            sep = best - radius;
+            if (best > 0) {  // outside: the nearest feature may be a corner
+                float u1 = dot(p - v1, v2 - v1), u2 = dot(p - v2, v1 - v2);
+                if (u1 <= 0 || u2 <= 0) {
+                    Vec2 d = p - (u1 <= 0 ? v1 : v2);
+                    float l = length(d);
+                    if (l > 1e-9f) { n = d * (1.0f / l); sep = l - radius; }
+                }
+            }
+        }
+        if (sep < -depth) { depth = -sep; normal = n; body = s.body; any = true; }
+    }
+    return any;
+}
+
+float World::pointInverseMass(int body, Vec2 p, Vec2 dir) const {
+    const Body& b = bodies_[size_t(body)];
+    if (b.type != BodyType::Dynamic) return 0.0f;
+    float m = b.awake ? b.invMass : b.savedInvMass, i = b.awake ? b.invI : b.savedInvI;
+    float rn = cross(p - b.c, dir);
+    return m + i * rn * rn;
+}
+Vec2 World::pointVelocity(int body, Vec2 p) const {
+    const Body& b = bodies_[size_t(body)];
+    return b.v + cross(b.w, p - b.c);
+}
+
 // ---------------------------------------------------------------- explanations
 
 std::string World::explainContact(int a, int b) const {

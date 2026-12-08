@@ -116,6 +116,18 @@ Image renderWorld(const d2::World& w, const Camera2D& cam) {
     return img;
 }
 
+void drawParticles(Image& img, const d2::Particles& p, const Camera2D& cam) {
+    Mapper m{cam};
+    for (int k = 0; k < p.distanceCount(); ++k) {
+        int a, b;
+        p.distanceEnds(k, a, b);
+        d2::Vec2 pa = p.position(a), pb = p.position(b);
+        float stretch = d2::length(pb - pa) / p.distanceRest(k) - 1.0f;
+        Color c = stretch > 0.05f ? Color{255, 80, 60, 255} : Color{230, 230, 210, 255};  // red where stretched over 5 %
+        img.line(int(m.x(pa.x)), int(m.y(pa.y)), int(m.x(pb.x)), int(m.y(pb.y)), c);
+    }
+}
+
 Image renderLight(const d2::LayerScene& scene, int layer, const Camera2D& cam) {
     Image img(cam.width, cam.height);
     std::vector<float> lum(size_t(cam.width) * size_t(cam.height));

@@ -5,6 +5,7 @@
 #include "d3/core/image.h"
 #include "d3/physics/cells/cell_world.h"
 #include "d3/physics/d2/light.h"
+#include "d3/physics/d2/particles.h"
 #include "d3/physics/d2/world.h"
 
 namespace d3::phys::view {
@@ -29,6 +30,8 @@ struct Camera2D {
 };
 // Bodies: static grey, dynamic coloured by index; contact points as red dots.
 Image renderWorld(const d2::World& w, const Camera2D& cam);
+// Draws ropes, sheets and soft balls (their links) over a picture made with the same camera.
+void drawParticles(Image& img, const d2::Particles& p, const Camera2D& cam);
 // Illuminance on one layer of a 2D+ scene (white = brightest in the picture), with the
 // outlines of every layer's objects drawn on top.
 Image renderLight(const d2::LayerScene& scene, int layer, const Camera2D& cam);

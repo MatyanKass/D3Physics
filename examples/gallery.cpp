@@ -72,6 +72,35 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 132; ++i) w.step(1 / 60.0f);
         save(view::renderWorld(w, cam), "bodies_3s.png");
     }
+    // 2b. Soft things: a rope draped over a box, a block of jelly, a soft ball, a crate on a rope.
+    {
+        World w;
+        BodyDef gd; gd.type = BodyType::Static; gd.position = {0, -0.5f};
+        w.addBox(w.createBody(gd), 30, 0.5f);
+        BodyDef bd; bd.type = BodyType::Static; bd.position = {-3, 0.5f};
+        w.addBox(w.createBody(bd), 0.5f, 0.5f);
+        BodyDef beam; beam.type = BodyType::Static; beam.position = {4, 4};
+        int ceiling = w.createBody(beam);
+        w.addBox(ceiling, 1.5f, 0.1f);
+        BodyDef cd; cd.position = {4, 1.75f}; cd.linearVelocity = {2.5f, 0};
+        int crate = w.createBody(cd);
+        w.addBox(crate, 0.35f, 0.35f);
+        Particles s;
+        s.params.substeps = 20; s.params.damping = 0.5f;
+        s.makeRope({-4.2f, 1.6f}, {-1.8f, 1.6f}, 48, 0.3f, 0.0f, false);
+        s.makeSheet({-0.9f, 2.2f}, 0.9f, 0.9f, 10, 10, 5.0f, 1e-5f);
+        s.makeBall({1.6f, 1.2f}, 0.5f, 28, 3.0f);
+        s.tether(w, ceiling, {4, 3.9f}, crate, {4, 2.1f}, 18, 0.2f);
+        view::Camera2D cam; cam.center = {0, 2.0f}; cam.pixelsPerMeter = 80; cam.width = 960; cam.height = 400;
+        for (int i = 0; i < 70; ++i) { w.step(1 / 60.0f); s.step(1 / 60.0f, &w); }
+        Image img = view::renderWorld(w, cam);
+        view::drawParticles(img, s, cam);
+        save(img, "soft_1.2s.png");
+        for (int i = 0; i < 230; ++i) { w.step(1 / 60.0f); s.step(1 / 60.0f, &w); }
+        img = view::renderWorld(w, cam);
+        view::drawParticles(img, s, cam);
+        save(img, "soft_5s.png");
+    }
     // 3. 2D+: objects on one layer, their shadows on a backdrop from a sun and from a lamp.
     {
         World objects, backdrop;
