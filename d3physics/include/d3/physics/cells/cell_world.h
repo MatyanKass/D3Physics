@@ -1,0 +1,161 @@
+// D3 Physics: the cell world - the "falling sand" layer for rea-box.
+//
+// A 2D grid; every cell holds exactly one material, a temperature and (for gases) an
+// amount of gas. One tick does, in this fixed order:
+//   1. movement  - powders fall and pile up, liquids fall and spread, heavier sinks
+//                  through lighter, gases rise when lighter and wander;
+//   2. levels    - liquid bodies even out their surfaces (communicating vessels);
+//      pressure  - gas flows from high pressure (amount x temperature) to low;
+//   3. heat      - conduction between neighbours, energy conserved exactly;
+//   4. electricity - potentials in conductors between battery terminals, Joule heat;
+//   5. matter    - melting, boiling, freezing, burning (a burning cell turns a neighbouring
+//                  air cell into flame; without air next to it nothing burns),
+//                  contact reactions from a rule table, decay of short-lived cells.
+// Everything is deterministic: random choices come from a hash of (x, y, tick, seed),
+// never from the order of threads or addresses.
+//
+// Honest limits: one material per cell (no mixtures inside a cell); burning sets the
+// flame temperature by rule instead of from an energy balance (contact rules built from
+// d3::chem reactions do conserve energy); conduction uses real conductivities, which at
+// centimetre scale is slow - `heatSpeed` speeds it up for play; electricity is direct
+// current through resistive cells.
+#pragma once
+
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "d3/core/registry.h"
+
+namespace d3::phys::cells {
+
+enum class State : uint8_t { Gas, Liquid, Powder, Solid };
+
+struct CellMaterial {
+    std::string name;
+    State state = State::Gas;
+    float density = 1.2f;          // kg/m^3
+    float heatCapacity = 1000.0f;  // J/(kg*K)
+    float conductivity = 0.026f;   // W/(m*K)
+    uint32_t color = 0xFF000000u;  // 0xAARRGGBB
+    int flow = 4;                  // liquids: how many cells sideways per tick
+    // phase changes
+    float hotAt = std::numeric_limits<float>::infinity();   // above: becomes hotTo
+    int hotTo = -1;
+    float coldAt = -std::numeric_limits<float>::infinity(); // below: becomes coldTo
+    int coldTo = -1;
+    float latent = 0;              // J/kg that must be absorbed before the hot change happens
+    float coldLatent = 0;          // J/kg that must be given up before the cold change happens
+    float bornAmount = 1.0f;       // gas amount of a cell that has just become this gas (steam: > 1)
+    // burning
+    float igniteAt = std::numeric_limits<float>::infinity();
+    int burnTo = -1;               // flame material: appears in the air next to a burning cell
+    int burnTicks = 1;             // how many flames a cell feeds before it is used up
+    int flammability = 0;          // chance per tick (of 255) to catch fire from a touching flame
+    bool igniter = false;          // a flame: sets fire to flammable neighbours
+    bool oxidizer = false;         // air, oxygen: burning turns such a neighbour into flame
+    float bornTemperature = 0;     // a cell that becomes this material is at least this hot (fire)
+    // short-lived cells (fire, sparks)
+    int life = 0;                  // ticks, 0 = forever
+    int decayTo = -1;
+    // electricity
+    float resistivity = 0;         // ohm*m, 0 = insulator
+    float terminal = std::numeric_limits<float>::quiet_NaN();  // battery pole: fixed potential, V
+};
+
+struct ContactRule {
+    int a = -1, b = -1;        // materials that touch
+    int outA = -1, outB = -1;  // what they become (-1: unchanged)
+    float minTemperature = 0;  // K, of the hotter of the two
+    int chance = 255;          // per tick per touching pair, out of 255
+    float heat = 0;            // J per m^3 of cell released into the two cells
+};
+
+struct CellParams {
+    float cellSize = 0.01f;      // m
+    float dt = 1 / 60.0f;        // s per tick
+    float ambient = 293.15f;     // K
+    float heatSpeed = 1.0f;      // multiplies conduction (1 = physical)
+    float pressureFlow = 0.2f;   // share of a pressure difference evened out per pass (<= 0.25)
+    int pressurePasses = 8;      // passes per tick: pressure travels this many cells per tick
+    int levelMoves = 64;         // liquid cells per connected body moved per tick to even out levels
+    int electricEvery = 4;       // ticks between circuit solves
+    uint32_t seed = 1;
+};
+
+class CellWorld {
+public:
+    CellWorld(int width, int height);
+
+    CellParams params;
+
+    // ---- materials and rules
+    int addMaterial(const CellMaterial& m);
+    int findMaterial(const std::string& name) const;
+    CellMaterial& material(int id) { return mats_[size_t(id)]; }
+    const CellMaterial& material(int id) const { return mats_[size_t(id)]; }
+    int materialCount() const { return int(mats_.size()); }
+    void addRule(const ContactRule& r);
+    // The starter set: air, wall, sand, water, ice, steam, oil, wood, fire, smoke, iron,
+    // molten iron, copper wire, battery poles, hydrogen, oxygen. Material 0 is always air.
+    void addStandardMaterials();
+
+    // ---- cells
+    int width() const { return w_; }
+    int height() const { return h_; }
+    bool inside(int x, int y) const { return x >= 0 && y >= 0 && x < w_ && y < h_; }
+    int get(int x, int y) const { return mat_[idx(x, y)]; }
+    void set(int x, int y, int material);               // at ambient temperature
+    void set(int x, int y, int material, float temperature);
+    void fill(int x0, int y0, int x1, int y1, int material);  // inclusive rectangle
+    float temperature(int x, int y) const { return temp_[idx(x, y)]; }
+    void setTemperature(int x, int y, float t) { temp_[idx(x, y)] = t; }
+    float pressure(int x, int y) const;   // gas cells: amount * T / ambient, in "atmospheres"; others 0
+    float potential(int x, int y) const { return float(volt_[idx(x, y)]); }  // V
+    float current(int x, int y) const { return cur_[idx(x, y)]; }            // A through the cell
+
+    void tick();
+    void run(int ticks) { for (int i = 0; i < ticks; ++i) tick(); }
+    long ticks() const { return tick_; }
+
+    // ---- read-outs
+    int count(int material) const;
+    double mass() const;          // kg per metre of depth
+    double heatEnergy() const;    // J per metre of depth: sum of C * T
+    uint64_t stateHash() const;
+    void registerProperties(PropertyRegistry& reg, const std::string& prefix);
+
+private:
+    size_t idx(int x, int y) const { return size_t(y) * size_t(w_) + size_t(x); }
+    uint32_t rnd(int x, int y, uint32_t salt) const;
+    float cellHeat(int m) const { return mats_[size_t(m)].density * mats_[size_t(m)].heatCapacity; }  // J/(m^3*K)
+    void become(size_t i, int material);
+    void swapCells(size_t a, size_t b);
+    void move();
+    void levelLiquids();
+    void flowPressure();
+    void conduct();
+    void electric();
+    void matter();
+
+    int w_, h_;
+    std::vector<CellMaterial> mats_;
+    std::vector<ContactRule> rules_;
+    std::vector<int> ruleOf_;  // materialCount x materialCount -> rule index, -1 = none
+    std::vector<uint8_t> mat_;
+    std::vector<float> temp_, amount_, cur_, scratch_, acc_;
+    std::vector<double> volt_;
+    std::vector<uint16_t> life_;
+    std::vector<uint32_t> stamp_;
+    std::vector<int> nodes_, queue_;
+    std::vector<uint32_t> label_;
+    std::vector<std::pair<int, int>> tops_;
+    uint32_t labelNow_ = 0;
+    std::vector<double> cgX_, cgR_, cgP_, cgAp_, cgB_, cgDiag_;
+    bool circuitDirty_ = true;
+    long tick_ = 0;
+};
+
+}  // namespace d3::phys::cells

@@ -1,0 +1,557 @@
+#include "d3/physics/cells/cell_world.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+#include "d3/core/hash.h"
+
+namespace d3::phys::cells {
+
+namespace {
+inline bool isConductor(const CellMaterial& m) { return m.resistivity > 0 || m.terminal == m.terminal; }
+inline bool isTerminal(const CellMaterial& m) { return m.terminal == m.terminal; }
+}  // namespace
+
+CellWorld::CellWorld(int width, int height) : w_(width), h_(height) {
+    size_t n = size_t(width) * size_t(height);
+    mat_.assign(n, 0);
+    temp_.assign(n, params.ambient);
+    amount_.assign(n, 1.0f);
+    cur_.assign(n, 0.0f);
+    scratch_.assign(n, 0.0f);
+    acc_.assign(n, 0.0f);
+    volt_.assign(n, 0.0);
+    life_.assign(n, 0);
+    stamp_.assign(n, 0);
+    label_.assign(n, 0);
+}
+
+int CellWorld::addMaterial(const CellMaterial& m) {
+    if (mats_.size() >= 255) return -1;
+    mats_.push_back(m);
+    size_t n = mats_.size();
+    ruleOf_.assign(n * n, -1);
+    for (size_t r = 0; r < rules_.size(); ++r) {
+        ruleOf_[size_t(rules_[r].a) * n + size_t(rules_[r].b)] = int(r);
+    }
+    return int(n) - 1;
+}
+
+int CellWorld::findMaterial(const std::string& name) const {
+    for (size_t i = 0; i < mats_.size(); ++i)
+        if (mats_[i].name == name) return int(i);
+    return -1;
+}
+
+void CellWorld::addRule(const ContactRule& r) {
+    rules_.push_back(r);
+    ruleOf_[size_t(r.a) * mats_.size() + size_t(r.b)] = int(rules_.size()) - 1;
+}
+
+void CellWorld::addStandardMaterials() {
+    auto M = [&](const char* name, State s, float rho, float cp, float k, uint32_t color) {
+        CellMaterial m;
+        m.name = name; m.state = s; m.density = rho; m.heatCapacity = cp; m.conductivity = k; m.color = color;
+        return m;
+    };
+    // Densities, heat capacities, conductivities, melting and boiling points and latent
+    // heats are handbook values (rounded). Ignition temperatures, fire and smoke are tuned.
+    CellMaterial air = M("air", State::Gas, 1.2f, 1005, 0.026f, 0xFF101418u); air.oxidizer = true;
+    CellMaterial wall = M("wall", State::Solid, 2400, 880, 1.4f, 0xFF707070u);
+    CellMaterial sand = M("sand", State::Powder, 1600, 830, 0.3f, 0xFFD8C080u);
+    CellMaterial water = M("water", State::Liquid, 1000, 4186, 0.6f, 0xFF3060D0u);
+    CellMaterial ice = M("ice", State::Solid, 917, 2100, 2.2f, 0xFFB0E0FFu);
+    CellMaterial steam = M("steam", State::Gas, 0.6f, 2010, 0.025f, 0xFFC8D0E0u);
+    CellMaterial oil = M("oil", State::Liquid, 900, 2000, 0.15f, 0xFF504020u);
+    CellMaterial wood = M("wood", State::Solid, 600, 1700, 0.15f, 0xFF805020u);
+    CellMaterial fire = M("fire", State::Gas, 0.3f, 1100, 50.0f, 0xFFFF8020u);
+    CellMaterial smoke = M("smoke", State::Gas, 1.0f, 1000, 0.03f, 0xFF404040u);
+    CellMaterial iron = M("iron", State::Solid, 7870, 450, 80.0f, 0xFFA0A0A8u);
+    CellMaterial molten = M("molten iron", State::Liquid, 7000, 820, 40.0f, 0xFFFFB040u);
+    CellMaterial copper = M("copper", State::Solid, 8960, 385, 400.0f, 0xFFD08040u);
+    CellMaterial nichrome = M("nichrome", State::Solid, 8400, 450, 11.0f, 0xFF909090u);
+    CellMaterial plus = M("battery+", State::Solid, 8000, 500, 50.0f, 0xFFE03030u);
+    CellMaterial ground = M("battery-", State::Solid, 8000, 500, 50.0f, 0xFF3030E0u);
+    CellMaterial hydrogen = M("hydrogen", State::Gas, 0.09f, 14300, 0.18f, 0xFF80FFFFu);
+    CellMaterial oxygen = M("oxygen", State::Gas, 1.43f, 918, 0.026f, 0xFF80A0FFu); oxygen.oxidizer = true;
+    int iAir = addMaterial(air), iWall = addMaterial(wall), iSand = addMaterial(sand), iWater = addMaterial(water), iIce = addMaterial(ice),
+        iSteam = addMaterial(steam), iOil = addMaterial(oil), iWood = addMaterial(wood), iFire = addMaterial(fire), iSmoke = addMaterial(smoke),
+        iIron = addMaterial(iron), iMolten = addMaterial(molten), iCopper = addMaterial(copper), iNichrome = addMaterial(nichrome),
+        iPlus = addMaterial(plus), iGround = addMaterial(ground), iHydrogen = addMaterial(hydrogen), iOxygen = addMaterial(oxygen);
+    (void)iWall; (void)iSand; (void)iCopper; (void)iGround; (void)iPlus; (void)iAir; (void)iOxygen;
+    CellMaterial& w = mats_[size_t(iWater)];
+    w.hotAt = 373.15f; w.hotTo = iSteam; w.latent = 2.26e6f; w.coldAt = 273.15f; w.coldTo = iIce; w.coldLatent = 3.34e5f;
+    CellMaterial& ic = mats_[size_t(iIce)];
+    ic.hotAt = 273.15f; ic.hotTo = iWater; ic.latent = 3.34e5f;
+    CellMaterial& st = mats_[size_t(iSteam)];
+    st.coldAt = 373.15f; st.coldTo = iWater; st.coldLatent = 2.26e6f; st.bornAmount = 4.0f;
+    mats_[size_t(iOil)].igniteAt = 520.0f; mats_[size_t(iOil)].burnTo = iFire; mats_[size_t(iOil)].flammability = 160; mats_[size_t(iOil)].burnTicks = 3;
+    mats_[size_t(iWood)].igniteAt = 573.0f; mats_[size_t(iWood)].burnTo = iFire; mats_[size_t(iWood)].flammability = 80; mats_[size_t(iWood)].burnTicks = 8;
+    mats_[size_t(iHydrogen)].igniteAt = 858.0f; mats_[size_t(iHydrogen)].burnTo = iFire; mats_[size_t(iHydrogen)].flammability = 255;
+    CellMaterial& f = mats_[size_t(iFire)];
+    f.life = 120; f.decayTo = iSmoke; f.bornTemperature = 1300.0f; f.igniter = true;
+    CellMaterial& fe = mats_[size_t(iIron)];
+    fe.hotAt = 1811.0f; fe.hotTo = iMolten; fe.latent = 2.47e5f; fe.resistivity = 1.0e-7f;
+    CellMaterial& mf = mats_[size_t(iMolten)];
+    mf.coldAt = 1811.0f; mf.coldTo = iIron; mf.coldLatent = 2.47e5f; mf.resistivity = 1.4e-6f; mf.flow = 1;
+    mats_[size_t(iCopper)].resistivity = 1.7e-8f;
+    CellMaterial& ni = mats_[size_t(iNichrome)];
+    ni.resistivity = 1.1e-6f; ni.hotAt = 1673.0f; ni.hotTo = iSmoke; ni.latent = 3.0e5f;  // burns out
+    mats_[size_t(iPlus)].terminal = 12.0f; mats_[size_t(iPlus)].resistivity = 1e-8f;
+    mats_[size_t(iGround)].terminal = 0.0f; mats_[size_t(iGround)].resistivity = 1e-8f;
+    mats_[size_t(iOil)].flow = 2;
+}
+
+uint32_t CellWorld::rnd(int x, int y, uint32_t salt) const {
+    uint32_t h = uint32_t(x) * 0x9E3779B1u ^ uint32_t(y) * 0x85EBCA77u ^ uint32_t(tick_) * 0xC2B2AE3Du ^ (params.seed + salt) * 0x27D4EB2Fu;
+    h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12; h *= 0x297A2D39u; h ^= h >> 15;
+    return h;
+}
+
+void CellWorld::become(size_t i, int material) {
+    const CellMaterial& oldM = mats_[mat_[i]];
+    const CellMaterial& newM = mats_[size_t(material)];
+    if (isConductor(oldM) || isConductor(newM)) circuitDirty_ = true;
+    if (newM.state == State::Gas && oldM.state != State::Gas) amount_[i] = newM.bornAmount;
+    mat_[i] = uint8_t(material);
+    life_[i] = uint16_t(newM.life);
+    acc_[i] = 0;
+    if (temp_[i] < newM.bornTemperature) temp_[i] = newM.bornTemperature;
+}
+
+void CellWorld::set(int x, int y, int material) { set(x, y, material, params.ambient); }
+void CellWorld::set(int x, int y, int material, float t) {
+    if (!inside(x, y)) return;
+    size_t i = idx(x, y);
+    if (isConductor(mats_[mat_[i]]) || isConductor(mats_[size_t(material)])) circuitDirty_ = true;
+    mat_[i] = uint8_t(material);
+    temp_[i] = std::max(t, mats_[size_t(material)].bornTemperature);
+    amount_[i] = 1.0f;
+    life_[i] = uint16_t(mats_[size_t(material)].life);
+    acc_[i] = 0;
+}
+void CellWorld::fill(int x0, int y0, int x1, int y1, int material) {
+    for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x) set(x, y, material);
+}
+
+float CellWorld::pressure(int x, int y) const {
+    size_t i = idx(x, y);
+    return mats_[mat_[i]].state == State::Gas ? amount_[i] * temp_[i] / params.ambient : 0.0f;
+}
+
+void CellWorld::swapCells(size_t a, size_t b) {
+    if (isConductor(mats_[mat_[a]]) || isConductor(mats_[mat_[b]])) circuitDirty_ = true;
+    std::swap(mat_[a], mat_[b]);
+    std::swap(temp_[a], temp_[b]);
+    std::swap(amount_[a], amount_[b]);
+    std::swap(life_[a], life_[b]);
+    std::swap(acc_[a], acc_[b]);
+    stamp_[a] = stamp_[b] = uint32_t(tick_ + 1);
+}
+
+// ---------------------------------------------------------------- movement
+
+void CellWorld::move() {
+    const uint32_t now = uint32_t(tick_ + 1);
+    const bool flip = (tick_ & 1) != 0;
+    // can the cell at i (powder or liquid) take the place of the cell at j?
+    auto yields = [&](size_t i, size_t j) {
+        if (stamp_[j] == now) return false;
+        const CellMaterial& a = mats_[mat_[i]];
+        const CellMaterial& b = mats_[mat_[j]];
+        if (b.state == State::Gas) return true;
+        return b.state == State::Liquid && b.density < a.density;
+    };
+    for (int y = 0; y < h_; ++y)
+        for (int xi = 0; xi < w_; ++xi) {
+            int x = flip ? w_ - 1 - xi : xi;
+            size_t i = idx(x, y);
+            if (stamp_[i] == now) continue;
+            const CellMaterial& m = mats_[mat_[i]];
+            if (m.state != State::Powder && m.state != State::Liquid) continue;
+            if (y > 0 && yields(i, idx(x, y - 1))) { swapCells(i, idx(x, y - 1)); continue; }
+            int dir = (rnd(x, y, 1) & 1) ? 1 : -1;
+            bool moved = false;
+            if (y > 0)
+                for (int k = 0; k < 2 && !moved; ++k, dir = -dir) {
+                    int nx = x + dir;
+                    // slide diagonally only past a free corner, so piles keep their slope
+                    if (nx < 0 || nx >= w_ || !yields(i, idx(nx, y - 1)) || !yields(i, idx(nx, y))) continue;
+                    swapCells(i, idx(nx, y - 1));
+                    moved = true;
+                }
+            if (moved || m.state != State::Liquid) continue;
+            for (int k = 0; k < 2 && !moved; ++k, dir = -dir) {
+                int best = x;
+                for (int s = 1; s <= m.flow; ++s) {
+                    int nx = x + dir * s;
+                    if (nx < 0 || nx >= w_ || !yields(i, idx(nx, y))) break;
+                    best = nx;
+                    if (y > 0 && yields(i, idx(nx, y - 1))) break;  // an edge: stop above the drop
+                }
+                if (best != x) { swapCells(i, idx(best, y)); moved = true; }
+            }
+        }
+    // gases: lighter rises through heavier; different gases mix sideways now and then
+    const float amb = params.ambient;
+    for (int y = h_ - 2; y >= 0; --y)
+        for (int xi = 0; xi < w_; ++xi) {
+            int x = flip ? w_ - 1 - xi : xi;
+            size_t i = idx(x, y);
+            const CellMaterial& m = mats_[mat_[i]];
+            if (m.state != State::Gas) continue;
+            size_t up = idx(x, y + 1);
+            const CellMaterial& u = mats_[mat_[up]];
+            // a bubble rises through liquid, even one that was just pushed aside by the
+            // liquid (liquid falling into gas is not enough: a tall thin film of air gets
+            // refilled from the sides before the liquid above can drop into it)
+            if (u.state == State::Liquid && stamp_[up] != now) { swapCells(i, up); continue; }
+            if (stamp_[i] == now) continue;
+            if (u.state == State::Gas && stamp_[up] != now) {
+                float mine = m.density * amount_[i] * amb / temp_[i], theirs = u.density * amount_[up] * amb / temp_[up];
+                if (mine * 1.02f < theirs) { swapCells(i, up); continue; }
+            }
+            uint32_t r = rnd(x, y, 2);
+            // a bubble under a ceiling slides sideways through the liquid until it finds a way up;
+            // without this an air pocket under a divider cuts a U-tube in two for ever
+            if (u.state != State::Gas && u.state != State::Liquid) {
+                int bx = x + ((r & 16) ? 1 : -1);
+                if (bx >= 0 && bx < w_) {
+                    size_t side = idx(bx, y);
+                    if (stamp_[side] != now && mats_[mat_[side]].state == State::Liquid) { swapCells(i, side); continue; }
+                }
+            }
+            if ((r & 7) != 0) continue;
+            int nx = x + ((r & 8) ? 1 : -1);
+            if (nx < 0 || nx >= w_) continue;
+            size_t side = idx(nx, y);
+            if (stamp_[side] != now && mats_[mat_[side]].state == State::Gas && mat_[side] != mat_[i]) swapCells(i, side);
+        }
+}
+
+// Communicating vessels. A cell automaton has no pressure inside a liquid, so water would
+// never rise in the second arm of a U-tube. For every connected body of one liquid the
+// highest surface cells are moved onto the lowest surface cells until the surfaces are
+// within one cell of each other (at most levelMoves cells per body per tick).
+void CellWorld::levelLiquids() {
+    if (params.levelMoves <= 0) return;
+    ++labelNow_;
+    for (int y0 = 0; y0 < h_; ++y0)
+        for (int x0 = 0; x0 < w_; ++x0) {
+            size_t s = idx(x0, y0);
+            if (label_[s] == labelNow_ || mats_[mat_[s]].state != State::Liquid) continue;
+            uint8_t liquid = mat_[s];
+            const float rho = mats_[liquid].density;
+            // free surface: gas above, or a lighter liquid floating on top (oil on water)
+            auto lighter = [&](size_t j) {
+                const CellMaterial& o = mats_[mat_[j]];
+                return o.state == State::Gas || (o.state == State::Liquid && o.density < rho);
+            };
+            queue_.clear(); tops_.clear();
+            queue_.push_back(int(s));
+            label_[s] = labelNow_;
+            for (size_t q = 0; q < queue_.size(); ++q) {
+                int i = queue_[q], x = i % w_, y = i / w_;
+                if (y + 1 < h_ && lighter(size_t(i + w_))) tops_.emplace_back(y, x);
+                const int nb[4] = {x > 0 ? i - 1 : -1, x + 1 < w_ ? i + 1 : -1, y > 0 ? i - w_ : -1, y + 1 < h_ ? i + w_ : -1};
+                for (int j : nb)
+                    if (j >= 0 && label_[size_t(j)] != labelNow_ && mat_[size_t(j)] == liquid) { label_[size_t(j)] = labelNow_; queue_.push_back(j); }
+            }
+            if (tops_.size() < 2) continue;
+            std::sort(tops_.begin(), tops_.end());
+            size_t lo = 0, hi = tops_.size() - 1;
+            for (int moved = 0; moved < params.levelMoves && lo < hi; ++moved, ++lo, --hi) {
+                if (tops_[hi].first <= tops_[lo].first + 1) break;
+                size_t from = idx(tops_[hi].second, tops_[hi].first), to = idx(tops_[lo].second, tops_[lo].first + 1);
+                if (!lighter(to) || mat_[from] != liquid) continue;
+                swapCells(from, to);
+            }
+        }
+}
+
+// ---------------------------------------------------------------- pressure, heat
+
+void CellWorld::flowPressure() {
+    const float k = std::min(params.pressureFlow, 0.25f);
+    for (int pass = 0; pass < params.pressurePasses; ++pass) {
+        std::fill(scratch_.begin(), scratch_.end(), 0.0f);
+        bool any = false;
+        auto link = [&](size_t a, size_t b) {
+            if (mats_[mat_[a]].state != State::Gas || mats_[mat_[b]].state != State::Gas) return;
+            float pa = amount_[a] * temp_[a], pb = amount_[b] * temp_[b];
+            if (pa == pb) return;
+            float d = k * (pa - pb) / (temp_[a] + temp_[b]);  // moving d equalises this pair
+            scratch_[a] -= d; scratch_[b] += d;
+            any = true;
+        };
+        for (int y = 0; y < h_; ++y)
+            for (int x = 0; x < w_; ++x) {
+                size_t i = idx(x, y);
+                if (x + 1 < w_) link(i, i + 1);
+                if (y + 1 < h_) link(i, i + size_t(w_));
+            }
+        if (!any) return;
+        for (size_t i = 0; i < amount_.size(); ++i) amount_[i] += scratch_[i];
+    }
+}
+
+void CellWorld::conduct() {
+    std::fill(scratch_.begin(), scratch_.end(), 0.0f);
+    const float base = params.dt * params.heatSpeed / (params.cellSize * params.cellSize);
+    auto link = [&](size_t a, size_t b) {
+        float dT = temp_[b] - temp_[a];
+        if (dT == 0) return;
+        const CellMaterial& ma = mats_[mat_[a]];
+        const CellMaterial& mb = mats_[mat_[b]];
+        float ks = ma.conductivity + mb.conductivity;
+        if (ks <= 0) return;
+        float f = base * 2.0f * ma.conductivity * mb.conductivity / ks;  // harmonic mean: the worse conductor decides
+        float cap = 0.2f * std::min(ma.density * ma.heatCapacity, mb.density * mb.heatCapacity);  // stability of the explicit step
+        if (f > cap) f = cap;
+        float e = f * dT;  // J/m^3 moved from b to a
+        scratch_[a] += e; scratch_[b] -= e;
+    };
+    for (int y = 0; y < h_; ++y)
+        for (int x = 0; x < w_; ++x) {
+            size_t i = idx(x, y);
+            if (x + 1 < w_) link(i, i + 1);
+            if (y + 1 < h_) link(i, i + size_t(w_));
+        }
+    for (size_t i = 0; i < temp_.size(); ++i)
+        if (scratch_[i] != 0) temp_[i] += scratch_[i] / cellHeat(mat_[i]);
+}
+
+// ---------------------------------------------------------------- electricity
+
+void CellWorld::electric() {
+    if (!circuitDirty_ && (tick_ % std::max(params.electricEvery, 1)) != 0) return;
+    const int period = std::max(params.electricEvery, 1);
+    // unknowns: conductor cells that are not battery poles
+    nodes_.clear();
+    bool anyTerminal = false;
+    for (size_t i = 0; i < mat_.size(); ++i) {
+        const CellMaterial& m = mats_[mat_[i]];
+        if (!isConductor(m)) { volt_[i] = 0; cur_[i] = 0; continue; }
+        if (isTerminal(m)) { volt_[i] = double(m.terminal); anyTerminal = true; }
+        else nodes_.push_back(int(i));
+    }
+    circuitDirty_ = false;
+    if (!anyTerminal || nodes_.empty()) {
+        for (int i : nodes_) { volt_[size_t(i)] = 0; cur_[size_t(i)] = 0; }
+        return;
+    }
+    const double dx = double(params.cellSize);
+    auto res = [&](size_t i) { const CellMaterial& m = mats_[mat_[i]]; return double(m.resistivity > 0 ? m.resistivity : 1e-8f) / dx; };
+    auto cond = [&](size_t a, size_t b) { return 2.0 / (res(a) + res(b)); };
+    auto forNeighbours = [&](size_t i, auto&& fn) {
+        int x = int(i % size_t(w_)), y = int(i / size_t(w_));
+        if (x > 0 && isConductor(mats_[mat_[i - 1]])) fn(i - 1);
+        if (x + 1 < w_ && isConductor(mats_[mat_[i + 1]])) fn(i + 1);
+        if (y > 0 && isConductor(mats_[mat_[i - size_t(w_)]])) fn(i - size_t(w_));
+        if (y + 1 < h_ && isConductor(mats_[mat_[i + size_t(w_)]])) fn(i + size_t(w_));
+    };
+    // Kirchhoff at every unknown cell: sum g (V_i - V_n) = 0. Conjugate gradients with a
+    // diagonal preconditioner, fixed order of sums, at most `cap` iterations.
+    size_t n = nodes_.size();
+    cgX_.assign(mat_.size(), 0.0); cgR_.assign(mat_.size(), 0.0); cgP_.assign(mat_.size(), 0.0);
+    cgAp_.assign(mat_.size(), 0.0); cgDiag_.assign(mat_.size(), 0.0);
+    double bb = 0;
+    for (int ni : nodes_) {
+        size_t i = size_t(ni);
+        double diag = 0, b = 0;
+        forNeighbours(i, [&](size_t j) {
+            double g = cond(i, j);
+            diag += g;
+            if (isTerminal(mats_[mat_[j]])) b += g * volt_[j];
+        });
+        cgDiag_[i] = diag > 0 ? diag : 1.0;
+        cgR_[i] = b;  // x = 0, so r = b
+        bb += b * b;
+    }
+    if (bb > 0) {
+        double rz = 0;
+        for (int ni : nodes_) { size_t i = size_t(ni); cgP_[i] = cgR_[i] / cgDiag_[i]; rz += cgR_[i] * cgP_[i]; }
+        size_t cap = std::min<size_t>(n + 8, 4000);
+        for (size_t it = 0; it < cap; ++it) {
+            double pAp = 0;
+            for (int ni : nodes_) {
+                size_t i = size_t(ni);
+                double s = 0;
+                forNeighbours(i, [&](size_t j) {
+                    double g = cond(i, j);
+                    s += g * cgP_[i];
+                    if (!isTerminal(mats_[mat_[j]])) s -= g * cgP_[j];
+                });
+                cgAp_[i] = s;
+                pAp += cgP_[i] * s;
+            }
+            if (!(pAp > 0)) break;
+            double alpha = rz / pAp, rr = 0, rzNew = 0;
+            for (int ni : nodes_) {
+                size_t i = size_t(ni);
+                cgX_[i] += alpha * cgP_[i];
+                cgR_[i] -= alpha * cgAp_[i];
+                rr += cgR_[i] * cgR_[i];
+                rzNew += cgR_[i] * cgR_[i] / cgDiag_[i];
+            }
+            if (rr <= 1e-24 * bb) break;
+            double beta = rzNew / rz;
+            rz = rzNew;
+            for (int ni : nodes_) { size_t i = size_t(ni); cgP_[i] = cgR_[i] / cgDiag_[i] + beta * cgP_[i]; }
+        }
+    }
+    for (int ni : nodes_) volt_[size_t(ni)] = cgX_[size_t(ni)];
+    // current through each cell and Joule heat for the ticks until the next solve
+    const double vol = dx * dx * dx, heatTime = double(params.dt) * period;
+    for (size_t i = 0; i < mat_.size(); ++i) {
+        if (!isConductor(mats_[mat_[i]])) continue;
+        double flow = 0, power = 0;
+        forNeighbours(i, [&](size_t j) {
+            double g = cond(i, j), dv = volt_[i] - volt_[j];
+            flow += std::fabs(g * dv);
+            power += 0.5 * g * dv * dv;  // each link's heat is shared by its two cells
+        });
+        cur_[i] = float(0.5 * flow);
+        if (!isTerminal(mats_[mat_[i]]) && power > 0) temp_[i] += float(power * heatTime / (vol * double(cellHeat(mat_[i]))));
+    }
+}
+
+// ---------------------------------------------------------------- matter
+
+void CellWorld::matter() {
+    const size_t nm = mats_.size();
+    for (int y = 0; y < h_; ++y)
+        for (int x = 0; x < w_; ++x) {
+            size_t i = idx(x, y);
+            {
+                const CellMaterial& m = mats_[mat_[i]];
+                if (m.life > 0) {
+                    if (life_[i] == 0) { become(i, m.decayTo >= 0 ? m.decayTo : 0); continue; }
+                    --life_[i];
+                }
+            }
+            // phase changes with a latent-heat plateau: the cell waits at the transition
+            // temperature until it has taken in (or given up) the latent heat
+            {
+                const CellMaterial& m = mats_[mat_[i]];
+                if (m.hotTo >= 0 && temp_[i] > m.hotAt) {
+                    if (acc_[i] < 0) acc_[i] = 0;
+                    acc_[i] += (temp_[i] - m.hotAt) * m.heatCapacity;
+                    temp_[i] = m.hotAt;
+                    if (acc_[i] >= m.latent) { become(i, m.hotTo); continue; }
+                } else if (m.coldTo >= 0 && temp_[i] < m.coldAt) {
+                    if (acc_[i] > 0) acc_[i] = 0;
+                    acc_[i] += (temp_[i] - m.coldAt) * m.heatCapacity;
+                    temp_[i] = m.coldAt;
+                    if (-acc_[i] >= m.coldLatent) { become(i, m.coldTo); continue; }
+                }
+            }
+            // burning needs an oxidizer next to the cell and uses it up
+            {
+                const CellMaterial& m = mats_[mat_[i]];
+                bool lit = m.burnTo >= 0 && temp_[i] >= m.igniteAt;
+                const int nx[4] = {x, x + 1, x, x - 1}, ny[4] = {y + 1, y, y - 1, y};
+                if (!lit && m.burnTo >= 0 && m.flammability > 0)
+                    for (int k = 0; k < 4 && !lit; ++k)
+                        if (inside(nx[k], ny[k]) && mats_[mat_[idx(nx[k], ny[k])]].igniter) lit = int(rnd(x, y, 7) & 255) < m.flammability;
+                if (lit) {
+                    bool burnt = false;
+                    // air is looked for in all 8 neighbours: the flame that lit the cell usually sits on a side
+                    const int ox[8] = {x, x + 1, x, x - 1, x + 1, x + 1, x - 1, x - 1}, oy[8] = {y + 1, y, y - 1, y, y + 1, y - 1, y - 1, y + 1};
+                    for (int k = 0; k < 8; ++k) {
+                        if (!inside(ox[k], oy[k])) continue;
+                        size_t j = idx(ox[k], oy[k]);
+                        if (!mats_[mat_[j]].oxidizer) continue;
+                        int flame = m.burnTo, uses = m.burnTicks;
+                        float hot = m.igniteAt + 100.0f;  // margin so that conduction does not put it out at once
+                        become(j, flame);                       // the air next to the fuel becomes flame
+                        if (temp_[i] < hot) temp_[i] = hot;     // a burning cell stays lit while it has air
+                        if (int(++life_[i]) >= uses) become(i, flame);  // fuel used up
+                        burnt = true;
+                        break;
+                    }
+                    if (burnt) continue;
+                }
+            }
+            // contact rules with the right and the upper neighbour (each pair once)
+            for (int k = 0; k < 2; ++k) {
+                int nx = k == 0 ? x + 1 : x, ny = k == 0 ? y : y + 1;
+                if (!inside(nx, ny)) continue;
+                size_t j = idx(nx, ny);
+                size_t a = i, b = j;
+                int r = ruleOf_[size_t(mat_[a]) * nm + mat_[b]];
+                if (r < 0) { std::swap(a, b); r = ruleOf_[size_t(mat_[a]) * nm + mat_[b]]; }
+                if (r < 0) continue;
+                const ContactRule& rule = rules_[size_t(r)];
+                if (std::max(temp_[a], temp_[b]) < rule.minTemperature) continue;
+                if (rule.chance < 255 && int(rnd(x, y, 3 + uint32_t(k)) & 255) >= rule.chance) continue;
+                if (rule.outA >= 0) become(a, rule.outA);
+                if (rule.outB >= 0) become(b, rule.outB);
+                if (rule.heat != 0) {  // shared so that both cells warm by the same amount
+                    float ca = cellHeat(mat_[a]), cb = cellHeat(mat_[b]);
+                    float dT = rule.heat / (ca + cb);
+                    temp_[a] += dT; temp_[b] += dT;
+                }
+            }
+        }
+}
+
+void CellWorld::tick() {
+    move();
+    levelLiquids();
+    flowPressure();
+    conduct();
+    electric();
+    matter();
+    ++tick_;
+}
+
+// ---------------------------------------------------------------- read-outs
+
+int CellWorld::count(int material) const {
+    int n = 0;
+    for (uint8_t m : mat_) n += m == material;
+    return n;
+}
+double CellWorld::mass() const {
+    double s = 0, a = double(params.cellSize) * double(params.cellSize);
+    for (size_t i = 0; i < mat_.size(); ++i) {
+        const CellMaterial& m = mats_[mat_[i]];
+        s += double(m.density) * (m.state == State::Gas ? double(amount_[i]) : 1.0) * a;
+    }
+    return s;
+}
+double CellWorld::heatEnergy() const {
+    double s = 0, a = double(params.cellSize) * double(params.cellSize);
+    for (size_t i = 0; i < mat_.size(); ++i) s += double(cellHeat(mat_[i])) * double(temp_[i]) * a;
+    return s;
+}
+uint64_t CellWorld::stateHash() const {
+    StateHash h;
+    for (size_t i = 0; i < mat_.size(); ++i) { h.u8(mat_[i]); h.f32(temp_[i]); h.f32(amount_[i]); h.f32(acc_[i]); h.u32(life_[i]); }
+    h.u64(uint64_t(tick_));
+    return h.value();
+}
+
+void CellWorld::registerProperties(PropertyRegistry& reg, const std::string& prefix) {
+    using O = PropOrigin;
+    reg.addFloat(prefix + "cellSize", &params.cellSize, "m", 1e-4, 10, "Side of one cell", O::Exact, PropAccess::BeforeStart);
+    reg.addFloat(prefix + "dt", &params.dt, "s", 1e-4, 1, "Time per tick", O::Exact);
+    reg.addFloat(prefix + "ambient", &params.ambient, "K", 1, 5000, "Temperature of new cells; reference for pressure", O::Measured);
+    reg.addFloat(prefix + "heatSpeed", &params.heatSpeed, "1", 0, 1000, "Multiplier of heat conduction; 1 = physical, larger = faster play", O::Tuned);
+    reg.addFloat(prefix + "pressureFlow", &params.pressureFlow, "1", 0, 0.25, "Share of a pressure difference evened out per tick", O::Tuned);
+    reg.addReadOnly(prefix + "stats/ticks", PropType::Int, "1", "Ticks simulated", [this] { return double(tick_); });
+    reg.addReadOnly(prefix + "stats/mass", PropType::Float, "kg/m", "Mass of all cells per metre of depth", [this] { return mass(); });
+    reg.addReadOnly(prefix + "stats/heatEnergy", PropType::Float, "J/m", "Heat content of all cells per metre of depth", [this] { return heatEnergy(); });
+    for (size_t i = 0; i < mats_.size(); ++i) {
+        std::string base = prefix + "material/" + mats_[i].name + "/";
+        reg.addFloat(base + "density", &mats_[i].density, "kg/m^3", 1e-3, 1e5, "Density", O::Measured);
+        reg.addFloat(base + "heatCapacity", &mats_[i].heatCapacity, "J/(kg*K)", 1, 1e5, "Specific heat capacity", O::Measured);
+        reg.addFloat(base + "conductivity", &mats_[i].conductivity, "W/(m*K)", 0, 1e4, "Heat conductivity", O::Measured);
+        if (mats_[i].burnTo >= 0) reg.addFloat(base + "igniteAt", &mats_[i].igniteAt, "K", 0, 1e5, "Ignition temperature", O::Tuned);
+    }
+}
+
+}  // namespace d3::phys::cells

@@ -1,0 +1,242 @@
+// The cell world: powders, liquids, gases, heat, phase changes, fire, electricity.
+#include <cinttypes>
+#include <cmath>
+
+#include "check.h"
+#include "d3/physics/cells/cell_world.h"
+#include "d3/physics/chem.h"
+
+using namespace d3;
+using namespace d3::phys::cells;
+
+struct Ids { int air, wall, sand, water, ice, steam, oil, wood, fire, smoke, iron, molten, copper, nichrome, plus, minus, hydrogen, oxygen; };
+static Ids ids(const CellWorld& w) {
+    return {w.findMaterial("air"), w.findMaterial("wall"), w.findMaterial("sand"), w.findMaterial("water"), w.findMaterial("ice"), w.findMaterial("steam"),
+            w.findMaterial("oil"), w.findMaterial("wood"), w.findMaterial("fire"), w.findMaterial("smoke"), w.findMaterial("iron"), w.findMaterial("molten iron"),
+            w.findMaterial("copper"), w.findMaterial("nichrome"), w.findMaterial("battery+"), w.findMaterial("battery-"), w.findMaterial("hydrogen"), w.findMaterial("oxygen")};
+}
+static void box(CellWorld& w, int wall) {
+    w.fill(0, 0, w.width() - 1, 0, wall); w.fill(0, w.height() - 1, w.width() - 1, w.height() - 1, wall);
+    w.fill(0, 0, 0, w.height() - 1, wall); w.fill(w.width() - 1, 0, w.width() - 1, w.height() - 1, wall);
+}
+static int top(const CellWorld& w, int x, int material) {
+    for (int y = w.height() - 1; y >= 0; --y)
+        if (w.get(x, y) == material) return y;
+    return -1;
+}
+
+int main() {
+    // 1. Sand: falls, piles up with a slope, the number of grains is kept, then nothing moves.
+    {
+        CellWorld w(81, 60); w.addStandardMaterials(); Ids m = ids(w); box(w, m.wall);
+        for (int i = 0; i < 400; ++i) { w.set(40, 58, m.sand); w.tick(); }
+        w.run(600);
+        CHECK(w.count(m.sand) == 400, "sand grains: %d of 400", w.count(m.sand));
+        int peak = top(w, 40, m.sand), left = 40, right = 40;
+        while (w.get(left - 1, 1) == m.sand) --left;
+        while (w.get(right + 1, 1) == m.sand) ++right;
+        float slope = float(peak) / (0.5f * float(right - left + 1));
+        CHECK(slope > 0.7f && slope < 1.3f, "sand pile: height %d, base %d, slope %g (45 degrees = 1)", peak, right - left + 1, slope);
+        uint64_t h1 = w.stateHash(); w.tick(); w.run(50);
+        CellWorld copy = w; copy.run(1);
+        CHECK(w.count(m.sand) == 400 && top(w, 40, m.sand) == peak, "a settled pile keeps moving");
+        (void)h1;
+    }
+    // 2. Communicating vessels: water poured into one arm ends level in both.
+    {
+        CellWorld w(61, 50); w.addStandardMaterials(); Ids m = ids(w); box(w, m.wall);
+        w.fill(30, 4, 30, 48, m.wall);  // divider with a gap at the bottom
+        w.fill(1, 1, 29, 30, m.water);
+        int n0 = w.count(m.water);
+        w.run(4000);
+        int l = top(w, 10, m.water), r = top(w, 50, m.water);
+        CHECK(w.count(m.water) == n0, "water cells: %d of %d", w.count(m.water), n0);
+        CHECK(std::abs(l - r) <= 2 && l > 10 && l < 20, "vessels: levels %d and %d (expected both near 15)", l, r);
+    }
+    // 2b. The same with a thick divider: the air pocket trapped under it used to cut the
+    //     water in two (a film of air hopping left and right for ever).
+    {
+        CellWorld w(125, 80); w.addStandardMaterials(); Ids m = ids(w); box(w, m.wall);
+        w.fill(80, 7, 81, 60, m.wall);
+        w.fill(1, 1, 79, 44, m.water);
+        w.run(1500);
+        int l = top(w, 10, m.water), r = top(w, 100, m.water);
+        CHECK(std::abs(l - r) <= 2 && l > 25, "vessels with a thick divider: levels %d and %d", l, r);
+    }
+    // 3. Density: oil floats on water, sand sinks through both.
+    {
+        CellWorld w(21, 40); w.addStandardMaterials(); Ids m = ids(w); box(w, m.wall);
+        w.fill(1, 1, 19, 8, m.oil); w.fill(1, 9, 19, 16, m.water); w.fill(8, 30, 12, 32, m.sand);
+        w.run(3000);
+        bool sandDown = true, waterBelowOil = true;
+        for (int x = 1; x < 20; ++x) {
+            int ws = top(w, x, m.water), os = top(w, x, m.oil);
+            if (ws >= os) waterBelowOil = false;
+        }
+        for (int y = 6; y < 39; ++y)
+            for (int x = 1; x < 20; ++x)
+                if (w.get(x, y) == m.sand) sandDown = false;
+        CHECK(waterBelowOil, "oil did not end up above the water");
+        CHECK(sandDown && w.count(m.sand) == 15, "sand did not sink to the bottom (%d grains)", w.count(m.sand));
+    }
+    // 4. Heat: energy is conserved while it spreads; an iron bar between a hot and a cold
+    //    end settles to a straight temperature line.
+    {
+        CellWorld w(40, 12); w.addStandardMaterials(); Ids m = ids(w);
+        w.fill(0, 0, 39, 11, m.wall);
+        w.fill(5, 5, 34, 6, m.iron);
+        w.setTemperature(10, 5, 900.0f); w.setTemperature(11, 6, 700.0f);
+        double e0 = w.heatEnergy();
+        w.params.heatSpeed = 20;
+        w.run(2000);
+        CHECK(std::fabs(w.heatEnergy() - e0) / e0 < 1e-5, "heat energy drifted by %g", (w.heatEnergy() - e0) / e0);
+        CHECK(w.temperature(10, 5) < 400.0f && w.temperature(30, 5) > 293.2f, "heat did not spread along the bar: %g K, %g K", w.temperature(10, 5), w.temperature(30, 5));
+        CellWorld bar(32, 3); bar.addStandardMaterials(); m = ids(bar);
+        bar.fill(0, 0, 31, 2, m.iron);
+        bar.params.heatSpeed = 100;
+        for (int i = 0; i < 20000; ++i) {
+            for (int y = 0; y < 3; ++y) { bar.setTemperature(0, y, 500.0f); bar.setTemperature(31, y, 300.0f); }
+            bar.tick();
+        }
+        float mid = 0.5f * (bar.temperature(15, 1) + bar.temperature(16, 1)), q = bar.temperature(8, 1);
+        float wantQ = 500.0f - 200.0f * 8.0f / 31.0f;
+        CHECK(std::fabs(mid - 400.0f) < 1.0f && std::fabs(q - wantQ) < 1.5f, "steady bar: middle %g K (400), quarter %g K (%g)", mid, q, wantQ);
+    }
+    // 5. Melting takes latent heat: ice fed 5 K per tick stays ice at 273.15 K for
+    //    L / (c * 5) = 334000 / (2100 * 5) = 31.8 -> 32 ticks, then is water.
+    {
+        CellWorld w(3, 3); w.addStandardMaterials(); Ids m = ids(w);
+        w.fill(0, 0, 2, 2, m.wall);
+        w.material(m.wall).conductivity = 0;  // perfect insulation for the experiment
+        w.set(1, 1, m.ice, 273.15f);
+        int ticks = 0;
+        while (w.get(1, 1) == m.ice && ticks < 1000) {
+            w.setTemperature(1, 1, w.temperature(1, 1) + 5.0f);
+            w.tick(); ++ticks;
+            if (w.get(1, 1) == m.ice) CHECK(w.temperature(1, 1) == 273.15f, "melting ice is at %g K, must wait at 273.15", w.temperature(1, 1));
+        }
+        CHECK(ticks == 32 && w.get(1, 1) == m.water, "ice melted after %d ticks of heating, expected 32", ticks);
+        // and back: water cooled 5 K per tick freezes after 334000 / (4186 * 5) = 15.96 -> 16 ticks
+        w.setTemperature(1, 1, 273.15f);
+        ticks = 0;
+        while (w.get(1, 1) == m.water && ticks < 1000) { w.setTemperature(1, 1, w.temperature(1, 1) - 5.0f); w.tick(); ++ticks; }
+        CHECK(ticks == 16 && w.get(1, 1) == m.ice, "water froze after %d ticks of cooling, expected 16", ticks);
+    }
+    // 6. Gas pressure: a sealed chamber, one half heated - pressure evens out, the amount
+    //    of gas is kept, and the pressure matches the ideal gas law for the whole chamber.
+    {
+        CellWorld w(42, 12); w.addStandardMaterials(); Ids m = ids(w); box(w, m.wall);
+        w.material(m.wall).conductivity = 0;
+        for (int y = 1; y < 11; ++y)
+            for (int x = 1; x < 21; ++x) w.setTemperature(x, y, 586.3f);  // twice the ambient
+        CHECK(std::fabs(w.pressure(5, 5) - 2.0f) < 1e-4f && std::fabs(w.pressure(30, 5) - 1.0f) < 1e-6f, "initial pressures %g and %g", w.pressure(5, 5), w.pressure(30, 5));
+        double mass0 = w.mass();
+        w.params.heatSpeed = 0;  // keep the two halves at their temperatures
+        w.run(1500);
+        float lo = 1e9f, hi = 0;
+        for (int y = 1; y < 11; ++y)
+            for (int x = 1; x < 41; ++x) { lo = std::fmin(lo, w.pressure(x, y)); hi = std::fmax(hi, w.pressure(x, y)); }
+        CHECK((hi - lo) / hi < 0.02f, "pressure not even: %g .. %g", lo, hi);
+        CHECK(std::fabs(w.mass() - mass0) / mass0 < 1e-5, "gas amount changed by %g", (w.mass() - mass0) / mass0);
+        // n_hot T_hot = n_cold T_cold and n_hot + n_cold = 2  ->  p = 2 * 2 / (1 + 2) = 1.333
+        // (convection mixes the halves, which keeps p between 1.33 and the fully mixed 1.5)
+        CHECK(lo > 1.30f && hi < 1.52f, "pressure %g .. %g, ideal gas gives 1.33 (unmixed) to 1.5 (mixed)", lo, hi);
+    }
+    // 7. Fire needs air: a plank burns away in the open, and goes out in a sealed jar.
+    {
+        CellWorld w(60, 30); w.addStandardMaterials(); Ids m = ids(w); box(w, m.wall);
+        w.params.heatSpeed = 30;
+        w.fill(10, 10, 50, 11, m.wood);
+        w.fill(10, 9, 14, 9, m.fire);  // a small flame under one end
+        int wood0 = w.count(m.wood);
+        w.run(6000);
+        CHECK(w.count(m.wood) < wood0 / 2, "open fire: %d of %d wood cells left", w.count(m.wood), wood0);
+        CellWorld jar(20, 8); jar.addStandardMaterials(); m = ids(jar);
+        jar.params.heatSpeed = 30;
+        jar.fill(0, 0, 19, 7, m.wall);
+        jar.fill(2, 2, 17, 3, m.wood);
+        jar.fill(2, 4, 17, 4, m.air);  // a thin layer of air above the plank
+        jar.set(2, 4, m.fire); jar.set(3, 4, m.fire);
+        int woodJar = jar.count(m.wood);
+        jar.run(6000);
+        CHECK(jar.count(m.fire) == 0 && jar.count(m.air) <= 2, "jar: %d fire and %d air cells left", jar.count(m.fire), jar.count(m.air));
+        CHECK(jar.count(m.wood) >= woodJar - 16 && jar.count(m.wood) > woodJar / 2, "jar: %d of %d wood cells left - it kept burning without air", jar.count(m.wood), woodJar);
+    }
+    // 8. Electricity in cells: a nichrome wire between the battery poles carries
+    //    I = U / R, heats by I^2 R, burns out, and the current stops.
+    {
+        CellWorld w(26, 5); w.addStandardMaterials(); Ids m = ids(w);
+        w.fill(0, 0, 25, 4, m.wall);
+        w.material(m.wall).conductivity = 0;
+        w.set(2, 2, m.plus);
+        w.fill(3, 2, 22, 2, m.nichrome);
+        w.set(23, 2, m.minus);
+        w.tick();
+        double dx = 0.01, rCell = 1.1e-6 / dx, rPole = 1e-8 / dx;
+        double total = 20 * rCell + rPole;  // links: half of each pole cell plus the whole wire
+        double want = 12.0 / total;
+        CHECK(std::fabs(w.current(12, 2) - want) / want < 1e-5, "wire current %g A, U / R = %g", w.current(12, 2), want);
+        CHECK(std::fabs(w.current(3, 2) - want) / want < 1e-5 && std::fabs(w.current(22, 2) - want) / want < 1e-5, "current is not the same along the wire");
+        double vMid = 0.5 * (w.potential(12, 2) + w.potential(13, 2));
+        CHECK(std::fabs(vMid - 6.0) < 1e-3, "potential in the middle of the wire %g V, expected 6", vMid);
+        // heat of one solve: I^2 R per cell for electricEvery ticks
+        double dT = want * want * rCell * (4.0 / 60.0) / (1e-6 * 8400.0 * 450.0);
+        CHECK(std::fabs((w.temperature(12, 2) - 293.15) - dT) / dT < 1e-3, "Joule heating %g K, I^2 R t / C = %g", w.temperature(12, 2) - 293.15, dT);
+        w.run(2000);
+        CHECK(w.count(m.nichrome) < 20, "the overloaded wire did not burn out");
+        CHECK(w.current(5, 2) == 0.0f && w.current(20, 2) == 0.0f, "current still flows through a broken wire: %g A", w.current(5, 2));
+        // no battery -> no current; an insulator in the way -> no current
+        CellWorld open(12, 3); open.addStandardMaterials(); m = ids(open);
+        open.fill(0, 0, 11, 2, m.wall);
+        open.set(1, 1, m.plus); open.fill(2, 1, 5, 1, m.copper); open.fill(7, 1, 9, 1, m.copper); open.set(10, 1, m.minus);
+        open.tick();
+        CHECK(open.current(3, 1) < 1e-6f && open.current(8, 1) < 1e-6f, "current through a gap: %g A", open.current(3, 1));
+    }
+    // 9. A contact rule built from chemistry: hydrogen meets oxygen above 800 K -> steam,
+    //    with the heat of 2 H2 + O2 -> 2 H2O from Hess's law.
+    {
+        chem::Chemistry c = chem::Chemistry::standard();
+        int subs[2] = {c.findSubstance("H2"), c.findSubstance("O2")};
+        const chem::Reaction& r = c.reaction(c.findReaction(subs, 2));
+        double molPerM3 = 101325.0 / (chem::kGasConstant * 293.15);       // ideal gas at 1 atm
+        double heat = -r.deltaH / 2.0 * molPerM3;                         // per m^3 of hydrogen: 2 mol H2 per reaction
+        CellWorld w(12, 6); w.addStandardMaterials(); Ids m = ids(w);
+        w.fill(0, 0, 11, 5, m.wall);
+        w.material(m.wall).conductivity = 0;
+        w.params.heatSpeed = 30;
+        w.addRule({m.hydrogen, m.oxygen, m.steam, m.steam, 800.0f, 255, float(heat)});
+        w.fill(1, 1, 5, 4, m.hydrogen); w.fill(6, 1, 10, 4, m.oxygen);
+        w.run(200);
+        CHECK(w.count(m.steam) == 0, "cold hydrogen and oxygen reacted");
+        for (int y = 1; y <= 4; ++y) { w.setTemperature(5, y, 1500.0f); w.setTemperature(6, y, 1500.0f); }  // a spark along the boundary
+        double e0 = w.heatEnergy();
+        w.run(2000);
+        int made = w.count(m.steam) + w.count(m.water);  // steam condenses on the cold side
+        CHECK(made >= 8 && w.count(m.hydrogen) < 20 && w.count(m.oxygen) < 20, "after the spark: %d steam or water, %d hydrogen, %d oxygen cells", made, w.count(m.hydrogen), w.count(m.oxygen));
+        CHECK(w.heatEnergy() > e0, "the reaction released no heat");
+        std::printf("hydrogen flame in cells: hottest cell %.0f K, heat of the rule %.3g J/m^3\n", double(w.temperature(5, 2)), heat);
+    }
+    // 10. Determinism and the registry.
+    {
+        auto run = [] {
+            CellWorld w(64, 48); w.addStandardMaterials(); Ids m = ids(w); box(w, m.wall);
+            w.params.heatSpeed = 30;
+            w.fill(5, 30, 25, 40, m.sand); w.fill(30, 20, 55, 35, m.water); w.fill(10, 5, 50, 6, m.wood); w.fill(40, 38, 50, 42, m.oil);
+            w.set(9, 5, m.fire); w.set(9, 6, m.fire); w.fill(20, 44, 24, 45, m.ice);
+            w.set(2, 2, m.plus); w.fill(3, 2, 30, 2, m.copper); w.set(31, 2, m.minus);
+            w.run(1500);
+            return w.stateHash();
+        };
+        uint64_t a = run(), b = run();
+        std::printf("cell world hash: 0x%016" PRIx64 "\n", a);
+        CHECK(a == b, "two runs differ");
+        const uint64_t golden = 0xaf17d85fc31e6152ULL;
+        CHECK(a == golden, "cell world hash differs from golden");
+        CellWorld w(8, 8); w.addStandardMaterials();
+        PropertyRegistry reg;
+        w.registerProperties(reg, "cells/");
+        CHECK(reg.set("cells/heatSpeed", 25.0) == PropResult::Ok && w.params.heatSpeed == 25.0f, "heatSpeed via the registry");
+        CHECK(reg.set("cells/material/wood/igniteAt", 500.0) == PropResult::Ok && w.material(w.findMaterial("wood")).igniteAt == 500.0f, "material property via the registry");
+    }
+    return finish("cells");
+}

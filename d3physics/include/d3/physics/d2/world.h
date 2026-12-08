@@ -121,6 +121,12 @@ public:
     int shapeMaterial(int shape) const { return shapes_[size_t(shape)].def.material; }
     ShapeType shapeType(int shape) const { return shapes_[size_t(shape)].type; }
     float shapeArea(int shape) const { return shapes_[size_t(shape)].area; }
+    // world-space geometry, for drawing and for other engines
+    Vec2 shapeCenter(int shape) const { return shapes_[size_t(shape)].center; }
+    float shapeRadius(int shape) const { return shapes_[size_t(shape)].radius; }
+    int shapeVertexCount(int shape) const { return shapes_[size_t(shape)].count; }
+    Vec2 shapeVertex(int shape, int i) const { return shapes_[size_t(shape)].verts[i]; }
+    BodyType bodyType(int body) const { return bodies_[size_t(body)].type; }
 
     // ---- queries (used by gameplay, by the light tracer and by sound occlusion)
     RayHit raycast(Vec2 origin, Vec2 translation, uint32_t mask = 0xFFFFFFFFu) const;

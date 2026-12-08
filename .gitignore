@@ -6,3 +6,6 @@ out/
 *.zip
 *.7z
 .env
+
+# pictures rendered by examples/gallery
+gallery/
