@@ -152,6 +152,10 @@ public:
     int shapeVertexCount(int shape) const { return shapes_[size_t(shape)].count; }
     Vec2 shapeVertex(int shape, int i) const { return shapes_[size_t(shape)].verts[i]; }
     BodyType bodyType(int body) const { return bodies_[size_t(body)].type; }
+    bool shapeContains(int shape, Vec2 p) const;
+    Vec2 shapeLow(int shape) const { return shapes_[size_t(shape)].lo; }   // bounding box
+    Vec2 shapeHigh(int shape) const { return shapes_[size_t(shape)].hi; }
+    Vec2 gravity() const { return params.gravity; }
 
     // ---- queries (used by gameplay, by the light tracer and by sound occlusion)
     RayHit raycast(Vec2 origin, Vec2 translation, uint32_t mask = 0xFFFFFFFFu) const;

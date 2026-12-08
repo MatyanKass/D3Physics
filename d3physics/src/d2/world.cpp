@@ -900,6 +900,15 @@ int World::overlapPoint(Vec2 p, uint32_t mask) const {
     return -1;
 }
 
+bool World::shapeContains(int shape, Vec2 p) const {
+    const Shape& s = shapes_[size_t(shape)];
+    if (!s.alive) return false;
+    if (s.type == ShapeType::Circle) return lengthSq(p - s.center) <= s.radius * s.radius;
+    for (int k = 0; k < s.count; ++k)
+        if (dot(s.normals[k], p - s.verts[k]) > 0) return false;
+    return true;
+}
+
 RayHit World::raycastExit(int shape, Vec2 o, Vec2 d) const {
     RayHit h;
     if (!shapeAlive(shape)) return h;

@@ -30,6 +30,10 @@ struct Camera2D {
 };
 // Bodies: static grey, dynamic coloured by index; contact points as red dots.
 Image renderWorld(const d2::World& w, const Camera2D& cam);
+// Draws the bodies of a World over an existing picture (for example over renderCells()).
+void drawBodies(Image& img, const d2::World& w, const Camera2D& cam, bool skipStatic = true);
+// The camera under which a World drawn over renderCells(cellWorld, scale) lines up with the cells.
+Camera2D cellCamera(const cells::CellWorld& w, int scale, d2::Vec2 origin = {});
 // Draws ropes, sheets and soft balls (their links) over a picture made with the same camera.
 void drawParticles(Image& img, const d2::Particles& p, const Camera2D& cam);
 // Illuminance on one layer of a 2D+ scene (white = brightest in the picture), with the

@@ -4,6 +4,7 @@
 #include <string>
 
 #include "d3/core/math.h"
+#include "d3/physics/cells/cell_bodies.h"
 #include "d3/physics/view.h"
 
 using namespace d3;
@@ -100,6 +101,38 @@ int main(int argc, char** argv) {
         img = view::renderWorld(w, cam);
         view::drawParticles(img, s, cam);
         save(img, "soft_5s.png");
+    }
+    // 2c. Rea-box in miniature: bodies in the cell world. A crate floats, an iron block has
+    //     sunk, a crate sits on sand, and a barrel stands on a wooden shelf that is on fire.
+    {
+        cells::CellWorld cw(200, 110); cw.addStandardMaterials(); cw.params.cellSize = 0.05f; cw.params.heatSpeed = 30;
+        int wall = cw.findMaterial("wall"), sand = cw.findMaterial("sand"), water = cw.findMaterial("water"), wood = cw.findMaterial("wood"), fire = cw.findMaterial("fire");
+        cw.fill(0, 0, 199, 1, wall); cw.fill(0, 0, 1, 109, wall); cw.fill(198, 0, 199, 109, wall);
+        cw.fill(90, 2, 91, 45, wall);
+        cw.fill(2, 2, 89, 35, water);
+        cw.fill(92, 2, 140, 12, sand);
+        cw.fill(150, 40, 197, 41, wood); cw.fill(150, 39, 156, 39, fire);
+        World w;
+        cells::CellBodies link(w, cw);
+        auto block = [&](float x, float y, float h, float density) {
+            BodyDef bd; bd.position = {x, y};
+            ShapeDef sd; sd.density = density;
+            int b = w.createBody(bd);
+            w.addBox(b, h, h, sd);
+            return b;
+        };
+        block(1.2f, 2.6f, 0.3f, 500); block(3.0f, 2.6f, 0.25f, 7870); block(5.6f, 1.8f, 0.3f, 800);
+        BodyDef barrel; barrel.position = {8.8f, 2.6f};
+        w.addCircle(w.createBody(barrel), {}, 0.3f);
+        view::Camera2D cam = view::cellCamera(cw, 5);
+        for (int frame = 0; frame <= 900; ++frame) {
+            if (frame == 150 || frame == 500 || frame == 900) {
+                Image img = view::renderCells(cw, 5);
+                view::drawBodies(img, w, cam);
+                save(img, frame == 150 ? "reabox_2.5s.png" : (frame == 500 ? "reabox_8s.png" : "reabox_15s.png"));
+            }
+            cw.tick(); link.update(); w.step(1 / 60.0f);
+        }
     }
     // 3. 2D+: objects on one layer, their shadows on a backdrop from a sun and from a lamp.
     {

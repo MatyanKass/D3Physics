@@ -80,12 +80,13 @@ struct Mapper {
     float x(float wx) const { return (wx - cam.center.x) * cam.pixelsPerMeter + 0.5f * float(cam.width); }
     float y(float wy) const { return 0.5f * float(cam.height) - (wy - cam.center.y) * cam.pixelsPerMeter; }
 };
-void drawShapes(Image& img, const d2::World& w, const Camera2D& cam, bool outlineOnly, Color outline) {
+void drawShapes(Image& img, const d2::World& w, const Camera2D& cam, bool outlineOnly, Color outline, bool skipStatic = false) {
     Mapper m{cam};
     static const Color palette[6] = {{90, 170, 255, 255}, {255, 170, 70, 255}, {120, 220, 120, 255}, {240, 110, 150, 255}, {200, 160, 255, 255}, {240, 220, 100, 255}};
     for (int s = 0; s < w.shapeCount(); ++s) {
         if (!w.shapeAlive(s)) continue;
         int body = w.shapeBody(s);
+        if (skipStatic && w.bodyType(body) == d2::BodyType::Static) continue;
         Color fill = w.bodyType(body) == d2::BodyType::Dynamic ? palette[body % 6] : Color{110, 110, 110, 255};
         if (w.shapeType(s) == d2::ShapeType::Circle) {
             d2::Vec2 c = w.shapeCenter(s);
@@ -98,8 +99,9 @@ void drawShapes(Image& img, const d2::World& w, const Camera2D& cam, bool outlin
                 img.line(int(m.x(c.x) + c0 * float(r)), int(m.y(c.y) + s0 * float(r)), int(m.x(c.x) + c1 * float(r)), int(m.y(c.y) + s1 * float(r)), outline);
             }
         } else {
-            float xs[d2::kMaxPolygonVertices], ys[d2::kMaxPolygonVertices];
+            float xs[d2::kMaxPolygonVertices] = {}, ys[d2::kMaxPolygonVertices] = {};
             int n = w.shapeVertexCount(s);
+            if (n < 3) continue;
             for (int i = 0; i < n; ++i) { d2::Vec2 v = w.shapeVertex(s, i); xs[i] = m.x(v.x); ys[i] = m.y(v.y); }
             if (!outlineOnly) img.fillConvex(xs, ys, n, fill);
             for (int i = 0; i < n; ++i) img.line(int(xs[i]), int(ys[i]), int(xs[(i + 1) % n]), int(ys[(i + 1) % n]), outline);
@@ -114,6 +116,16 @@ Image renderWorld(const d2::World& w, const Camera2D& cam) {
     Mapper m{cam};
     for (const d2::ContactEvent& e : w.contactEvents()) img.fillCircle(int(m.x(e.point.x)), int(m.y(e.point.y)), 2, {255, 40, 40, 255});
     return img;
+}
+
+void drawBodies(Image& img, const d2::World& w, const Camera2D& cam, bool skipStatic) { drawShapes(img, w, cam, false, {20, 20, 20, 255}, skipStatic); }
+
+Camera2D cellCamera(const cells::CellWorld& w, int scale, d2::Vec2 origin) {
+    Camera2D cam;
+    cam.width = w.width() * scale; cam.height = w.height() * scale;
+    cam.pixelsPerMeter = float(scale) / w.params.cellSize;
+    cam.center = origin + d2::Vec2{0.5f * float(w.width()) * w.params.cellSize, 0.5f * float(w.height()) * w.params.cellSize};
+    return cam;
 }
 
 void drawParticles(Image& img, const d2::Particles& p, const Camera2D& cam) {
