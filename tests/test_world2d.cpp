@@ -257,7 +257,7 @@ int main() {
         uint64_t a = run(), b = run();
         std::printf("2D pile hash: 0x%016" PRIx64 "\n", a);
         CHECK(a == b, "two runs of the same pile differ");
-        const uint64_t golden = 0x4461c68df533d80aULL;
+        const uint64_t golden = 0x585e95dc2670a28dULL;
         CHECK(a == golden, "pile hash 0x%016" PRIx64 " differs from golden 0x%016" PRIx64, a, golden);
     }
     return finish("world2d");

@@ -5,9 +5,13 @@
 // published description, no code copied. Units are SI: metres, kilograms, seconds,
 // radians. In 2D a density is kg/m^2 (mass of a 1 m deep slab divided by 1 m).
 //
-// Honest limits of this version: no sleeping, no continuous collision (a fast thin body
-// can tunnel), broad phase is sort-and-sweep (fine for a few thousand shapes), polygons
-// have at most 8 vertices and no rounding. See README, section "2D rigid bodies".
+// Bodies that have been still for a while fall asleep in groups (islands) and cost almost
+// nothing until something touches them. Fast bodies get contacts created ahead along
+// their path, so a bullet does not pass through a thin wall.
+//
+// Honest limits of this version: broad phase is sort-and-sweep (fine for a few thousand
+// shapes), polygons have at most 8 vertices and no rounding, joints are revolute (with
+// limits and a motor), weld and distance/rope only. See README, section "2D rigid bodies".
 #pragma once
 
 #include <cstdint>
@@ -34,6 +38,8 @@ struct BodyDef {
     float angularDamping = 0;  // 1/s
     float gravityScale = 1;
     bool fixedRotation = false;
+    bool allowSleep = true;
+    bool bullet = false;       // always look ahead along the path (fast bodies do it automatically)
 };
 
 struct ShapeDef {
@@ -56,6 +62,12 @@ struct WorldParams {
     float linearSlop = 0.005f;         // m: overlap left in place to keep contacts alive
     float speculativeDistance = 0.02f; // m: contacts are created this far ahead of touching
     float restitutionThreshold = 1.0f; // m/s: slower impacts do not bounce
+    bool enableSleep = true;
+    float sleepLinear = 0.05f;         // m/s: slower than this counts as still
+    float sleepAngular = 0.05f;        // rad/s
+    float timeToSleep = 0.5f;          // s of stillness before an island falls asleep
+    bool continuous = true;            // look ahead for fast bodies (no tunnelling)
+    float fastFraction = 0.5f;         // a body is "fast" when it moves more than this share of its size per step
 };
 
 struct RayHit {
@@ -90,7 +102,13 @@ public:
     int createRevoluteJoint(int bodyA, int bodyB, Vec2 worldAnchor);
     // Keep two world points at a distance (length < 0: the current one). rope = only a maximum.
     int createDistanceJoint(int bodyA, int bodyB, Vec2 worldAnchorA, Vec2 worldAnchorB, float length = -1.0f, bool rope = false);
+    // Rigid connection: the two bodies keep their relative position and angle.
+    int createWeldJoint(int bodyA, int bodyB, Vec2 worldAnchor);
     void destroyJoint(int joint);
+    // Revolute joints only. Angles are of B relative to A, 0 = as created.
+    void setJointLimits(int joint, bool enabled, float lower = 0, float upper = 0);
+    void setJointMotor(int joint, bool enabled, float speed = 0, float maxTorque = 0);  // rad/s, N*m
+    float jointAngle(int joint) const;
 
     // ---- stepping
     void step(float dt);
@@ -113,6 +131,13 @@ public:
     void applyTorque(int body, float torque);
     void applyImpulse(int body, Vec2 impulse, Vec2 worldPoint);
     Vec2 worldPoint(int body, Vec2 localPoint) const;
+    bool isAwake(int body) const { return bodies_[size_t(body)].awake; }
+    void wake(int body);
+    int awakeCount() const;
+
+    // ---- "on-board computer": plain-language answers about one pair of bodies
+    std::string explainContact(int bodyA, int bodyB) const;
+    std::string whyNotColliding(int bodyA, int bodyB) const;
 
     // ---- shapes
     int shapeCount() const { return int(shapes_.size()); }
@@ -157,7 +182,8 @@ private:
         Vec2 force;
         float torque = 0;
         float linearDamping = 0, angularDamping = 0, gravityScale = 1;
-        bool fixedRotation = false;
+        bool fixedRotation = false, allowSleep = true, bullet = false, awake = true;
+        float sleepTime = 0, extent = 0, lookAhead = 0, savedInvMass = 0, savedInvI = 0;  // extent: smallest half-size of its shapes
         std::vector<int> shapes;
     };
     struct Shape {
@@ -196,13 +222,21 @@ private:
         Vec2 impulse;  // revolute: (x, y); distance: (axial, unused)
         float length = 0;
         bool rope = false;
+        // revolute extras
+        Rot ref;                 // rotation of B relative to A at creation
+        bool limited = false, motor = false;
+        float lower = 0, upper = 0, motorSpeed = 0, maxTorque = 0;
+        float lowerImpulse = 0, upperImpulse = 0, motorImpulse = 0;
     };
     struct Soft { float biasRate, massScale, impulseScale; };
 
     void updateBodyMass(int body);
     void updateShape(Shape& s) const;
     void findContacts();
-    bool collide(const Shape& a, const Shape& b, Contact& c) const;
+    bool collide(const Shape& a, const Shape& b, Contact& c, float margin) const;
+    void updateSleep(float dt);
+    void putToSleep(Body& b);
+    float relativeAngle(const Joint& j) const;
     void prepareContacts();
     void warmStart();
     void solveJoints(float h, bool useBias, Soft soft);
@@ -215,8 +249,9 @@ private:
     std::vector<Shape> shapes_;
     std::vector<Joint> joints_;
     std::vector<Contact> contacts_, scratch_;
-    std::vector<int> order_, freeBodies_, freeShapes_, freeJoints_;
+    std::vector<int> order_, freeBodies_, freeShapes_, freeJoints_, island_;
     std::vector<ContactEvent> events_;
+    std::vector<float> sleepScratch_;
     int liveBodies_ = 0, touching_ = 0;
     float time_ = 0;
 };

@@ -114,7 +114,7 @@ int main() {
     h.u64(world.stateHash()); h.u64(gas.stateHash()); h.u64(logic.stateHash()); h.u64(circuit.stateHash());
     for (float s : ear.buffer()) h.f32(s);
     std::printf("scene hash: 0x%016" PRIx64 "\n", h.value());
-    const uint64_t golden = 0x8649fff31cdefbd5ULL;
+    const uint64_t golden = 0x1b3a4a18f38f64deULL;
     CHECK(h.value() == golden, "scene hash 0x%016" PRIx64 " differs from golden 0x%016" PRIx64, h.value(), golden);
     return finish("integration");
 }
