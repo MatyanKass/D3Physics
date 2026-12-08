@@ -1,0 +1,62 @@
+name: build
+
+on:
+  push:
+    branches: [main, "claude/**", "ccr-*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+# Every job runs the same tests with the same golden hashes inside them, so all jobs
+# green = bit-identical results on all of these platforms.
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          cmake --build build -j4
+      - name: Tests
+        run: ctest --test-dir build --output-on-failure
+      - name: Benchmark
+        run: ./build/d3p_bench_water
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          cmake -S . -B build
+          cmake --build build --config Release -j4
+      - name: Tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+  # arm64 (the CPU family of the Android targets) under emulation: slow, but the
+  # arithmetic is exact, so the golden hashes are checked for real.
+  arm64:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq g++-aarch64-linux-gnu qemu-user
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+            -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ \
+            -DCMAKE_CROSSCOMPILING_EMULATOR="qemu-aarch64;-L;/usr/aarch64-linux-gnu"
+          cmake --build build -j4
+      - name: Tests
+        run: ctest --test-dir build --output-on-failure --timeout 1800
