@@ -69,6 +69,7 @@ public:
     void setPosition(int i, Vec2 p) { p_[size_t(i)] = p; }
     void setVelocity(int i, Vec2 v) { v_[size_t(i)] = v; }
     float mass(int i) const { return w_[size_t(i)] > 0 ? 1.0f / w_[size_t(i)] : 0.0f; }
+    float radius(int i) const { return r_[size_t(i)]; }
     int distanceCount() const { return int(dist_.size()); }
     void distanceEnds(int k, int& a, int& b) const { a = dist_[size_t(k)].a; b = dist_[size_t(k)].b; }
     float distanceRest(int k) const { return dist_[size_t(k)].rest; }
