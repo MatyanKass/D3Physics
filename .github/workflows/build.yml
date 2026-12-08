@@ -59,4 +59,4 @@ jobs:
             -DCMAKE_CROSSCOMPILING_EMULATOR="qemu-aarch64;-L;/usr/aarch64-linux-gnu"
           cmake --build build -j4
       - name: Tests
-        run: ctest --test-dir build --output-on-failure --timeout 1800
+        run: ctest --test-dir build --output-on-failure --timeout 2400 -j4
