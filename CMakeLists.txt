@@ -57,7 +57,8 @@ if(NOT TARGET d3physics)
     d3physics/src/d2/world.cpp
     d3physics/src/d2/light.cpp
     d3physics/src/sound.cpp
-    d3physics/src/chem.cpp)
+    d3physics/src/chem.cpp
+    d3physics/src/elec.cpp)
   target_include_directories(d3physics PUBLIC d3physics/include)
   target_link_libraries(d3physics PUBLIC d3core)
   d3_determinism(d3physics)
@@ -67,7 +68,7 @@ endif()
 # ---- Tests ------------------------------------------------------------------------
 if(D3PHYSICS_BUILD_TESTS)
   enable_testing()
-  foreach(T detmath registry water determinism world2d light sound chem)
+  foreach(T detmath registry water determinism world2d light sound chem elec integration)
     add_executable(d3p_test_${T} tests/test_${T}.cpp)
     target_link_libraries(d3p_test_${T} PRIVATE d3physics)
     d3_warnings(d3p_test_${T})
