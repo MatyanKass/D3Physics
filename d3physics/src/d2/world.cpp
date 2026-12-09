@@ -739,6 +739,7 @@ void World::collectEvents() {
         e.approachSpeed = approach;
         e.normalImpulse = total;
         e.began = !c.wasTouching;
+        e.sensor = c.sensor;
         events_.push_back(e);
     }
 }
@@ -852,7 +853,7 @@ RayHit World::raycast(Vec2 o, Vec2 d, uint32_t mask) const {
     RayHit best;
     for (size_t i = 0; i < shapes_.size(); ++i) {
         const Shape& s = shapes_[i];
-        if (!s.alive || !(s.def.category & mask)) continue;
+        if (!s.alive || s.def.sensor || !(s.def.category & mask)) continue;  // sensors do not stop rays
         if (s.type == ShapeType::Circle) {
             Vec2 m = o - s.center;
             float a = dot(d, d), b = dot(m, d), c = dot(m, m) - s.radius * s.radius;
@@ -882,6 +883,13 @@ RayHit World::raycast(Vec2 o, Vec2 d, uint32_t mask) const {
         }
     }
     return best;
+}
+
+std::vector<TouchingPair> World::touchingPairs() const {
+    std::vector<TouchingPair> out;
+    for (const Contact& c : contacts_)
+        if (c.touching) out.push_back({c.shapeA, c.shapeB, c.sensor});
+    return out;  // contacts are kept sorted by shape pair: a fixed order
 }
 
 int World::overlapPoint(Vec2 p, uint32_t mask) const {

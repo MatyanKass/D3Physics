@@ -85,6 +85,12 @@ struct ContactEvent {
     float tangentSpeed = 0;   // m/s of sliding at the contact after the step
     float normalImpulse = 0;  // N*s applied along the normal during the whole step
     bool began = false;       // first step of touching
+    bool sensor = false;      // one of the shapes is a sensor: an overlap, no forces
+};
+// A pair of shapes that touch right now (sleeping pairs included).
+struct TouchingPair {
+    int shapeA = -1, shapeB = -1;
+    bool sensor = false;
 };
 
 class World {
@@ -172,6 +178,8 @@ public:
     // ---- read-outs
     const std::vector<ContactEvent>& contactEvents() const { return events_; }
     int contactCount() const { return touching_; }
+    std::vector<TouchingPair> touchingPairs() const;
+    bool shapeIsSensor(int shape) const { return shapes_[size_t(shape)].def.sensor; }
     float kineticEnergy() const;                 // J
     float potentialEnergy() const;               // J, relative to y = 0
     Vec2 linearMomentum() const;                 // kg*m/s

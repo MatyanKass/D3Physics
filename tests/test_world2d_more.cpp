@@ -228,5 +228,34 @@ int main() {
         const uint64_t golden = 0x9596876e3aa1bcdfULL;
         CHECK(at300 == golden, "hash differs from golden");
     }
+    // 11. Sensors: rays pass through them, overlaps are reported as sensor pairs; touchingPairs lists what rests.
+    {
+        World w; ground(w);
+        BodyDef zd; zd.type = BodyType::Static; zd.position = {0, 1.0f};
+        int zone = w.createBody(zd);
+        ShapeDef sd; sd.sensor = true;
+        int zs = w.addBox(zone, 1.0f, 1.0f, sd);
+        RayHit h = w.raycast({0, 5}, {0, -10});
+        CHECK(h.hit && h.shape != zs && h.point.y < 0.05f, "ray stopped at a sensor (y %.3f)", double(h.point.y));
+        BodyDef bd; bd.type = BodyType::Dynamic; bd.position = {0, 0.5f};
+        int box = w.createBody(bd);
+        int bs = w.addBox(box, 0.25f, 0.25f);
+        bool sensorBegan = false, solidBegan = false;
+        for (int i = 0; i < 120; ++i) {
+            w.step(kDt);
+            for (const ContactEvent& e : w.contactEvents()) {
+                if (!e.began) continue;
+                if (e.sensor) sensorBegan = true; else solidBegan = true;
+            }
+        }
+        CHECK(sensorBegan && solidBegan, "begin events: sensor %d, solid %d", int(sensorBegan), int(solidBegan));
+        bool inZone = false, onGround = false;
+        for (const TouchingPair& t : w.touchingPairs()) {
+            const bool mine = t.shapeA == bs || t.shapeB == bs;
+            if (mine && t.sensor && (t.shapeA == zs || t.shapeB == zs)) inZone = true;
+            if (mine && !t.sensor) onGround = true;
+        }
+        CHECK(inZone && onGround && w.shapeIsSensor(zs) && !w.shapeIsSensor(bs), "touching pairs: zone %d, ground %d", int(inZone), int(onGround));
+    }
     return finish("world2d_more");
 }
