@@ -3,9 +3,12 @@
 // The same solver as in 2D (sub-stepped soft contacts with relaxation), with spheres,
 // boxes and one infinite ground plane per world.
 //
-// Honest limits of this first version: one shape per body, no joints, no sleeping, no
-// look-ahead for fast bodies, no gyroscopic term (a spinning long body does not wobble
-// the way a real one does), sort-and-sweep broad phase.
+// Joints (ball, hinge, weld, distance/rope), sleeping by islands, a look-ahead margin so
+// fast bodies do not fly through thin ones, and the gyroscopic term (a spinning box
+// wobbles the way a real one does).
+//
+// Honest limits: one shape per body, no joint limits or motors, bodies cannot be removed,
+// sort-and-sweep broad phase.
 #pragma once
 
 #include <cstdint>
@@ -43,6 +46,15 @@ struct WorldParams {
     bool groundPlane = false;   // the plane y = groundHeight, solid below
     float groundHeight = 0.0f;
     float groundFriction = 0.6f, groundRestitution = 0.0f;
+    float jointHertz = 60.0f;
+    float jointDampingRatio = 2.0f;
+    bool enableSleep = true;
+    float sleepLinear = 0.05f;    // m/s: slower than this counts as still
+    float sleepAngular = 0.05f;   // rad/s
+    float timeToSleep = 0.5f;     // s of stillness before an island falls asleep
+    bool continuous = true;       // look-ahead for fast bodies
+    float fastFraction = 0.5f;    // "fast": moves more than this share of its smallest size per step
+    bool gyroscopic = true;
 };
 
 struct RayHit {
@@ -67,8 +79,26 @@ public:
     Vec3 linearVelocity(int b) const { return bodies_[size_t(b)].v; }
     Vec3 angularVelocity(int b) const { return bodies_[size_t(b)].w; }
     float mass(int b) const { return bodies_[size_t(b)].mass; }
-    void setLinearVelocity(int b, Vec3 v) { bodies_[size_t(b)].v = v; }
-    void setAngularVelocity(int b, Vec3 w) { bodies_[size_t(b)].w = w; }
+    void setLinearVelocity(int b, Vec3 v) { wake(b); bodies_[size_t(b)].v = v; }
+    void setAngularVelocity(int b, Vec3 w) { wake(b); bodies_[size_t(b)].w = w; }
+    BodyType bodyType(int b) const { return bodies_[size_t(b)].type; }
+    ShapeType shapeType(int b) const { return bodies_[size_t(b)].shape; }
+    Vec3 halfExtents(int b) const { return bodies_[size_t(b)].half; }
+    float radius(int b) const { return bodies_[size_t(b)].radius; }
+    bool isAwake(int b) const { return bodies_[size_t(b)].awake; }
+    void wake(int b);
+    int awakeCount() const;
+
+    // Joints. bodyB = -1 fixes the joint to the world. Anchors and axes are given in world space.
+    int createBallJoint(int a, int b, Vec3 anchor);
+    int createHingeJoint(int a, int b, Vec3 anchor, Vec3 axis);
+    int createWeldJoint(int a, int b, Vec3 anchor);
+    // length < 0: the current distance. rope = true: only pulls (a slack rope does nothing).
+    int createDistanceJoint(int a, int b, Vec3 anchorA, Vec3 anchorB, float length = -1.0f, bool rope = false);
+    void destroyJoint(int joint);
+    int jointCount() const { return int(joints_.size()); }
+    Vec3 jointAnchorA(int joint) const;
+    Vec3 jointAnchorB(int joint) const;
     void applyImpulse(int b, Vec3 impulse, Vec3 worldPoint);
 
     RayHit raycast(Vec3 origin, Vec3 translation) const;
@@ -91,6 +121,10 @@ private:
         float radius = 0, mass = 0, invMass = 0, friction = 0.6f, restitution = 0, gravityScale = 1;
         Vec3 invI;               // inverse inertia about the principal (local) axes
         Vec3 lo, hi;             // world bounds
+        bool awake = true;
+        float sleepTime = 0, lookAhead = 0;
+        float savedInvMass = 0;  // a sleeping body has zero inverse mass; the real values wait here
+        Vec3 savedInvI;
     };
     struct Point {
         Vec3 point, localA, localB, rA, rB;
@@ -103,19 +137,35 @@ private:
         int count = 0;
         Point p[4];
         float friction = 0, restitution = 0;
+        bool touching = false, active = true;
+    };
+    struct Joint {
+        int type = 0;            // 0 ball, 1 hinge, 2 weld, 3 distance
+        int a = -1, b = -1;
+        bool alive = false, rope = false;
+        Vec3 localA, localB, axisA, axisB;
+        Quat rel0;               // conj(qA) * qB when the joint was made
+        float length = 0;
+        float lin[3] = {0, 0, 0}, ang[3] = {0, 0, 0};  // accumulated impulses
     };
     struct Soft { float biasRate, massScale, impulseScale; };
 
     Vec3 applyInvI(const Body& b, Vec3 v) const;
     void bounds(Body& b) const;
-    bool collide(const Body& a, const Body& b, Contact& c) const;
-    bool collideGround(const Body& a, Contact& c) const;
-    void findContacts();
+    bool collide(const Body& a, const Body& b, Contact& c, float margin) const;
+    bool collideGround(const Body& a, Contact& c, float margin) const;
+    void findContacts(float dt);
     void solve(float invH, bool useBias, Soft soft, Soft staticSoft);
+    void solveJoints(float invH, bool useBias, Soft soft, bool warm);
+    void updateSleep(float dt);
+    void sleepBody(Body& b);
+    int addJoint(const Joint& j);
 
     std::vector<Body> bodies_;
     std::vector<Contact> contacts_, scratch_;
-    std::vector<int> order_;
+    std::vector<Joint> joints_;
+    std::vector<int> order_, parent_;
+    std::vector<float> sleepScratch_;
     int touching_ = 0;
     float time_ = 0;
 };

@@ -92,7 +92,28 @@ int World::addBox(const BodyDef& def, Vec3 h) {
     return int(bodies_.size()) - 1;
 }
 
+void World::wake(int body) {
+    Body& b = bodies_[size_t(body)];
+    b.sleepTime = 0;
+    if (b.awake) return;
+    b.awake = true;
+    b.invMass = b.savedInvMass; b.invI = b.savedInvI;
+}
+void World::sleepBody(Body& b) {
+    if (!b.awake) return;
+    b.awake = false;
+    b.savedInvMass = b.invMass; b.savedInvI = b.invI;
+    b.invMass = 0; b.invI = {0, 0, 0};
+    b.v = {0, 0, 0}; b.w = {0, 0, 0};
+}
+int World::awakeCount() const {
+    int n = 0;
+    for (const Body& b : bodies_) n += (b.type == BodyType::Dynamic && b.awake);
+    return n;
+}
+
 void World::applyImpulse(int body, Vec3 imp, Vec3 point) {
+    wake(body);
     Body& b = bodies_[size_t(body)];
     b.v += imp * b.invMass;
     b.w += applyInvI(b, cross(point - b.p, imp));
@@ -100,8 +121,8 @@ void World::applyImpulse(int body, Vec3 imp, Vec3 point) {
 
 // ---------------------------------------------------------------- collision
 
-bool World::collideGround(const Body& a, Contact& c) const {
-    const float margin = params.speculativeDistance, h = params.groundHeight;
+bool World::collideGround(const Body& a, Contact& c, float margin) const {
+    const float h = params.groundHeight;
     c.normal = {0, -1, 0};  // from the body towards the ground
     c.count = 0;
     if (a.shape == ShapeType::Sphere) {
@@ -127,8 +148,7 @@ bool World::collideGround(const Body& a, Contact& c) const {
 }
 
 // Normal points from a to b.
-bool World::collide(const Body& a, const Body& b, Contact& c) const {
-    const float margin = params.speculativeDistance;
+bool World::collide(const Body& a, const Body& b, Contact& c, float margin) const {
     c.count = 0;
     if (a.shape == ShapeType::Sphere && b.shape == ShapeType::Sphere) {
         Vec3 d = b.p - a.p;
@@ -244,10 +264,21 @@ bool World::collide(const Body& a, const Body& b, Contact& c) const {
     return m > 0;
 }
 
-void World::findContacts() {
+void World::findContacts(float dt) {
     const float margin = params.speculativeDistance;
     order_.resize(bodies_.size());
-    for (size_t i = 0; i < bodies_.size(); ++i) { bounds(bodies_[i]); order_[i] = int(i); }
+    for (size_t i = 0; i < bodies_.size(); ++i) {
+        Body& b = bodies_[i];
+        bounds(b);
+        order_[i] = int(i);
+        // look-ahead: a body that crosses a large share of its own size in one step sees further
+        b.lookAhead = 0;
+        if (params.continuous && b.type == BodyType::Dynamic && b.awake) {
+            float travel = length(b.v) * dt;
+            float size = b.shape == ShapeType::Sphere ? 2.0f * b.radius : 2.0f * minf(b.half.x, minf(b.half.y, b.half.z));
+            if (travel > params.fastFraction * size) b.lookAhead = travel;
+        }
+    }
     std::sort(order_.begin(), order_.end(), [&](int x, int y) {
         float ax = bodies_[size_t(x)].lo.x, bx = bodies_[size_t(y)].lo.x;
         return ax < bx || (ax == bx && x < y);
@@ -257,8 +288,10 @@ void World::findContacts() {
         const Body& a = bodies_[size_t(order_[i])];
         for (size_t j = i + 1; j < order_.size(); ++j) {
             const Body& b = bodies_[size_t(order_[j])];
-            if (b.lo.x > a.hi.x + margin) break;
-            if (b.lo.y > a.hi.y + margin || a.lo.y > b.hi.y + margin || b.lo.z > a.hi.z + margin || a.lo.z > b.hi.z + margin) continue;
+            if (b.lo.x - b.lookAhead > a.hi.x + margin + a.lookAhead) break;
+            const float m = margin + a.lookAhead + b.lookAhead;
+            if (b.lo.x > a.hi.x + m) continue;
+            if (b.lo.y > a.hi.y + m || a.lo.y > b.hi.y + m || b.lo.z > a.hi.z + m || a.lo.z > b.hi.z + m) continue;
             if (a.type != BodyType::Dynamic && b.type != BodyType::Dynamic) continue;
             int ia = order_[i], ib = order_[j];
             if (ia > ib) std::swap(ia, ib);
@@ -270,7 +303,7 @@ void World::findContacts() {
     }
     if (params.groundPlane)
         for (size_t i = 0; i < bodies_.size(); ++i) {
-            if (bodies_[i].type != BodyType::Dynamic || bodies_[i].lo.y > params.groundHeight + margin) continue;
+            if (bodies_[i].type != BodyType::Dynamic || bodies_[i].lo.y > params.groundHeight + margin + bodies_[i].lookAhead) continue;
             Contact c;
             c.key = uint64_t(uint32_t(i + 1));  // high half 0: sorts before every body pair
             c.a = int(i); c.b = -1;
@@ -281,12 +314,19 @@ void World::findContacts() {
     for (size_t i = 0; i < scratch_.size(); ++i) {
         Contact c = scratch_[i];
         const Body& a = bodies_[size_t(c.a)];
-        bool hit = c.b < 0 ? collideGround(a, c) : collide(a, bodies_[size_t(c.b)], c);
+        while (old < contacts_.size() && contacts_[old].key < c.key) ++old;
+        const bool had = old < contacts_.size() && contacts_[old].key == c.key;
+        const bool stillA = a.type != BodyType::Dynamic || !a.awake;
+        const bool stillB = c.b < 0 || bodies_[size_t(c.b)].type != BodyType::Dynamic || !bodies_[size_t(c.b)].awake;
+        // nothing moved: keep the contact exactly as it was when the bodies fell asleep
+        if (had && stillA && stillB) { scratch_[out] = contacts_[old]; scratch_[out++].active = false; continue; }
+        const float m = margin + a.lookAhead + (c.b < 0 ? 0.0f : bodies_[size_t(c.b)].lookAhead);
+        bool hit = c.b < 0 ? collideGround(a, c, m) : collide(a, bodies_[size_t(c.b)], c, m);
         if (!hit) continue;
         c.friction = std::sqrt(a.friction * (c.b < 0 ? params.groundFriction : bodies_[size_t(c.b)].friction));
         c.restitution = maxf(a.restitution, c.b < 0 ? params.groundRestitution : bodies_[size_t(c.b)].restitution);
-        while (old < contacts_.size() && contacts_[old].key < c.key) ++old;
-        if (old < contacts_.size() && contacts_[old].key == c.key) {
+        if (had) {
+            c.touching = contacts_[old].touching;
             // carry impulses to the nearest old point (within 3 cm, measured on body a)
             const Contact& prev = contacts_[old];
             for (int k = 0; k < c.count; ++k) {
@@ -303,6 +343,32 @@ void World::findContacts() {
     }
     scratch_.resize(out);
     contacts_.swap(scratch_);
+    // A sleeping body touched by an awake one wakes up; repeated so a whole resting pile reacts in this step.
+    if (params.enableSleep) {
+        bool again = true;
+        while (again) {
+            again = false;
+            for (Contact& c : contacts_) {
+                if (c.b < 0) continue;
+                Body& A = bodies_[size_t(c.a)];
+                Body& B = bodies_[size_t(c.b)];
+                if (A.type != BodyType::Dynamic || B.type != BodyType::Dynamic || A.awake == B.awake) continue;
+                bool near = c.touching;
+                for (int k = 0; k < c.count && !near; ++k) near = c.p[k].separation <= 2.0f * params.linearSlop;
+                if (!near) continue;
+                wake(A.awake ? c.b : c.a);
+                again = true;
+            }
+            if (again)
+                for (const Joint& j : joints_)
+                    if (j.alive && j.b >= 0 && bodies_[size_t(j.a)].awake != bodies_[size_t(j.b)].awake) { wake(j.a); wake(j.b); }
+        }
+        for (Contact& c : contacts_) {
+            const bool stillA = bodies_[size_t(c.a)].invMass == 0;
+            const bool stillB = c.b < 0 || bodies_[size_t(c.b)].invMass == 0;
+            c.active = !(stillA && stillB);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- solver
@@ -310,6 +376,7 @@ void World::findContacts() {
 void World::solve(float invH, bool useBias, Soft soft, Soft staticSoft) {
     static Body ground;  // immovable stand-in for the plane: zero inverse mass, identity transform
     for (Contact& c : contacts_) {
+        if (!c.active) continue;
         Body& A = bodies_[size_t(c.a)];
         Body& B = c.b < 0 ? ground : bodies_[size_t(c.b)];
         Soft s = (A.invMass == 0 || B.invMass == 0) ? staticSoft : soft;
@@ -352,8 +419,9 @@ void World::solve(float invH, bool useBias, Soft soft, Soft staticSoft) {
 void World::step(float dt) {
     if (!(dt > 0)) return;
     static Body ground;
-    findContacts();
+    findContacts(dt);
     for (Contact& c : contacts_) {
+        if (!c.active) continue;
         const Body& A = bodies_[size_t(c.a)];
         const Body& B = c.b < 0 ? ground : bodies_[size_t(c.b)];
         Vec3 n = c.normal;
@@ -381,10 +449,38 @@ void World::step(float dt) {
         return Soft{omega / a1, a2 * a3, a3};
     };
     Soft soft = makeSoft(hertz), staticSoft = makeSoft(2.0f * hertz);
+    Soft jointSoft;
+    {
+        float hz = minf(params.jointHertz, 0.25f * invH);
+        float omega = kTwoPi * hz, a1 = 2.0f * params.jointDampingRatio + h * omega, a2 = h * omega * a1, a3 = 1.0f / (1.0f + a2);
+        jointSoft = Soft{omega / a1, a2 * a3, a3};
+    }
     for (int sub = 0; sub < n; ++sub) {
-        for (Body& b : bodies_)
-            if (b.type == BodyType::Dynamic) b.v += params.gravity * (h * b.gravityScale);
+        for (Body& b : bodies_) {
+            if (b.type != BodyType::Dynamic || !b.awake) continue;
+            b.v += params.gravity * (h * b.gravityScale);
+            if (params.gyroscopic && !(b.invI.x == b.invI.y && b.invI.y == b.invI.z)) {
+                // implicit gyroscopic step in the body frame (one Newton iteration): stable for any spin
+                Vec3 wb = invRotate(b.q, b.w);
+                Vec3 I{1.0f / b.invI.x, 1.0f / b.invI.y, 1.0f / b.invI.z};
+                Vec3 Iw{I.x * wb.x, I.y * wb.y, I.z * wb.z};
+                Vec3 f = cross(wb, Iw) * h;
+                // J = I + h * (skew(wb) * I - skew(Iw))
+                float m[3][3] = {{I.x, h * (-wb.z * I.y + Iw.z), h * (wb.y * I.z - Iw.y)},
+                                 {h * (wb.z * I.x - Iw.z), I.y, h * (-wb.x * I.z + Iw.x)},
+                                 {h * (-wb.y * I.x + Iw.y), h * (wb.x * I.y - Iw.x), I.z}};
+                Vec3 c0{m[0][0], m[1][0], m[2][0]}, c1{m[0][1], m[1][1], m[2][1]}, c2{m[0][2], m[1][2], m[2][2]};
+                float det3 = dot(c0, cross(c1, c2));
+                if (det3 != 0) {
+                    float inv = 1.0f / det3;
+                    Vec3 d{dot(f, cross(c1, c2)) * inv, dot(c0, cross(f, c2)) * inv, dot(c0, cross(c1, f)) * inv};
+                    b.w = rotate(b.q, wb - d);
+                }
+            }
+        }
+        solveJoints(invH, true, jointSoft, true);
         for (Contact& c : contacts_) {  // warm start
+            if (!c.active) continue;
             Body& A = bodies_[size_t(c.a)];
             Body& B = c.b < 0 ? ground : bodies_[size_t(c.b)];
             for (int k = 0; k < c.count; ++k) {
@@ -396,14 +492,16 @@ void World::step(float dt) {
         }
         solve(invH, true, soft, staticSoft);
         for (Body& b : bodies_) {
-            if (b.type != BodyType::Dynamic) continue;
+            if (b.type != BodyType::Dynamic || !b.awake) continue;
             b.p += b.v * h;
             b.q = integrate(b.q, b.w * h);
         }
+        solveJoints(invH, false, jointSoft, false);
         solve(invH, false, soft, staticSoft);
     }
     touching_ = 0;
     for (Contact& c : contacts_) {  // restitution
+        if (!c.active) { touching_ += c.touching; continue; }
         Body& A = bodies_[size_t(c.a)];
         Body& B = c.b < 0 ? ground : bodies_[size_t(c.b)];
         bool touch = false;
@@ -420,9 +518,203 @@ void World::step(float dt) {
             A.v -= P * A.invMass; A.w -= applyInvI(A, cross(p.rA, P));
             if (B.invMass > 0) { B.v += P * B.invMass; B.w += applyInvI(B, cross(p.rB, P)); }
         }
+        c.touching = touch;
         touching_ += touch;
     }
+    if (params.enableSleep) updateSleep(dt);
     time_ += dt;
+}
+
+// ---------------------------------------------------------------- sleeping
+
+void World::updateSleep(float dt) {
+    parent_.resize(bodies_.size());
+    for (size_t i = 0; i < bodies_.size(); ++i) parent_[i] = int(i);
+    auto find = [&](int x) { while (parent_[size_t(x)] != x) { parent_[size_t(x)] = parent_[size_t(parent_[size_t(x)])]; x = parent_[size_t(x)]; } return x; };
+    auto unite = [&](int x, int y) { x = find(x); y = find(y); if (x != y) parent_[size_t(x > y ? x : y)] = x < y ? x : y; };
+    auto dynamic = [&](int i) { return i >= 0 && bodies_[size_t(i)].type == BodyType::Dynamic; };
+    for (const Contact& c : contacts_)
+        if (c.touching && dynamic(c.a) && dynamic(c.b)) unite(c.a, c.b);
+    for (const Joint& j : joints_)
+        if (j.alive && dynamic(j.a) && dynamic(j.b)) unite(j.a, j.b);
+    const float lin2 = params.sleepLinear * params.sleepLinear, ang2 = params.sleepAngular * params.sleepAngular;
+    for (Body& b : bodies_) {
+        if (b.type != BodyType::Dynamic || !b.awake) continue;
+        if (dot(b.v, b.v) < lin2 && dot(b.w, b.w) < ang2) b.sleepTime += dt; else b.sleepTime = 0;
+    }
+    // the island's clock is the smallest clock in it (kept in the root's lo.x slot would be hacky: use a pass)
+    std::vector<float>& least = sleepScratch_;
+    least.assign(bodies_.size(), 1e30f);
+    for (size_t i = 0; i < bodies_.size(); ++i) {
+        const Body& b = bodies_[i];
+        if (b.type != BodyType::Dynamic) continue;
+        int r = find(int(i));
+        float t = b.awake ? b.sleepTime : 1e30f;
+        if (t < least[size_t(r)]) least[size_t(r)] = t;
+    }
+    for (size_t i = 0; i < bodies_.size(); ++i) {
+        Body& b = bodies_[i];
+        if (b.type != BodyType::Dynamic || !b.awake) continue;
+        if (least[size_t(find(int(i)))] >= params.timeToSleep) sleepBody(b);
+    }
+}
+
+// ---------------------------------------------------------------- joints
+
+int World::addJoint(const Joint& j) {
+    for (size_t i = 0; i < joints_.size(); ++i)
+        if (!joints_[i].alive) { joints_[i] = j; return int(i); }
+    joints_.push_back(j);
+    return int(joints_.size()) - 1;
+}
+int World::createBallJoint(int a, int b, Vec3 anchor) {
+    if (a < 0 || a >= bodyCount() || b >= bodyCount() || a == b) return -1;
+    wake(a); if (b >= 0) wake(b);
+    Joint j; j.alive = true; j.type = 0; j.a = a; j.b = b;
+    const Body& A = bodies_[size_t(a)];
+    j.localA = invRotate(A.q, anchor - A.p);
+    j.localB = b < 0 ? anchor : invRotate(bodies_[size_t(b)].q, anchor - bodies_[size_t(b)].p);
+    Quat qb = b < 0 ? Quat{} : bodies_[size_t(b)].q;
+    j.rel0 = Quat{-A.q.x, -A.q.y, -A.q.z, A.q.w} * qb;
+    return addJoint(j);
+}
+int World::createHingeJoint(int a, int b, Vec3 anchor, Vec3 axis) {
+    int id = createBallJoint(a, b, anchor);
+    if (id < 0) return id;
+    Joint& j = joints_[size_t(id)];
+    j.type = 1;
+    Vec3 n = normalize(axis);
+    j.axisA = invRotate(bodies_[size_t(a)].q, n);
+    j.axisB = b < 0 ? n : invRotate(bodies_[size_t(b)].q, n);
+    return id;
+}
+int World::createWeldJoint(int a, int b, Vec3 anchor) {
+    int id = createBallJoint(a, b, anchor);
+    if (id >= 0) joints_[size_t(id)].type = 2;
+    return id;
+}
+int World::createDistanceJoint(int a, int b, Vec3 pa, Vec3 pb, float len, bool rope) {
+    if (a < 0 || a >= bodyCount() || b >= bodyCount() || a == b) return -1;
+    wake(a); if (b >= 0) wake(b);
+    Joint j; j.alive = true; j.type = 3; j.a = a; j.b = b; j.rope = rope;
+    const Body& A = bodies_[size_t(a)];
+    j.localA = invRotate(A.q, pa - A.p);
+    j.localB = b < 0 ? pb : invRotate(bodies_[size_t(b)].q, pb - bodies_[size_t(b)].p);
+    j.length = len < 0 ? length(pb - pa) : len;
+    return addJoint(j);
+}
+void World::destroyJoint(int joint) {
+    if (joint < 0 || joint >= jointCount() || !joints_[size_t(joint)].alive) return;
+    wake(joints_[size_t(joint)].a);
+    if (joints_[size_t(joint)].b >= 0) wake(joints_[size_t(joint)].b);
+    joints_[size_t(joint)] = Joint{};
+}
+Vec3 World::jointAnchorA(int joint) const {
+    const Joint& j = joints_[size_t(joint)];
+    const Body& A = bodies_[size_t(j.a)];
+    return A.p + rotate(A.q, j.localA);
+}
+Vec3 World::jointAnchorB(int joint) const {
+    const Joint& j = joints_[size_t(joint)];
+    if (j.b < 0) return j.localB;
+    const Body& B = bodies_[size_t(j.b)];
+    return B.p + rotate(B.q, j.localB);
+}
+
+void World::solveJoints(float invH, bool useBias, Soft soft, bool warm) {
+    static Body ground;
+    static const Vec3 kAxes[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    for (Joint& j : joints_) {
+        if (!j.alive) continue;
+        Body& A = bodies_[size_t(j.a)];
+        Body& B = j.b < 0 ? ground : bodies_[size_t(j.b)];
+        if (A.invMass == 0 && B.invMass == 0) continue;
+        Vec3 rA = rotate(A.q, j.localA), rB = rotate(B.q, j.localB);
+        auto linear = [&](Vec3 P) {
+            A.v -= P * A.invMass; A.w -= applyInvI(A, cross(rA, P));
+            if (B.invMass > 0) { B.v += P * B.invMass; B.w += applyInvI(B, cross(rB, P)); }
+        };
+        auto angular = [&](Vec3 L) {
+            A.w -= applyInvI(A, L);
+            if (B.invMass > 0) B.w += applyInvI(B, L);
+        };
+        auto linMass = [&](Vec3 d) {  // effective mass along one direction (distance joint)
+            float k = A.invMass + B.invMass + dot(d, cross(applyInvI(A, cross(rA, d)), rA));
+            if (B.invMass > 0) k += dot(d, cross(applyInvI(B, cross(rB, d)), rB));
+            return k > 0 ? 1.0f / k : 0.0f;
+        };
+        auto angMass = [&](Vec3 d) {
+            float k = dot(d, applyInvI(A, d));
+            if (B.invMass > 0) k += dot(d, applyInvI(B, d));
+            return k > 0 ? 1.0f / k : 0.0f;
+        };
+        const float ms = useBias ? soft.massScale : 1.0f, is = useBias ? soft.impulseScale : 0.0f;
+        Vec3 sepv = (B.p + rB) - (A.p + rA);
+        if (j.type == 3) {
+            float len = length(sepv);
+            Vec3 n = len > 1e-9f ? sepv * (1.0f / len) : Vec3{0, 1, 0};
+            if (warm) linear(n * j.lin[0]);
+            float C = len - j.length;
+            float bias = 0, m = 1, i2 = 0;
+            if (j.rope && C < 0) bias = C * invH;  // slack: may close the gap within this sub-step, no more
+            else if (useBias) { bias = soft.biasRate * C; m = ms; i2 = is; }
+            Vec3 dv = (B.v + cross(B.w, rB)) - (A.v + cross(A.w, rA));
+            float imp = -linMass(n) * m * (dot(dv, n) + bias) - i2 * j.lin[0];
+            float acc = j.lin[0] + imp;
+            if (j.rope && acc > 0) acc = 0;  // a rope only pulls
+            imp = acc - j.lin[0];
+            j.lin[0] = acc;
+            linear(n * imp);
+            continue;
+        }
+        // angular rows first, the point last: the point is what must not drift
+        Vec3 ax[3]; float err[3] = {0, 0, 0}; int rows = 0;
+        if (j.type == 1) {
+            Vec3 a = rotate(A.q, j.axisA), b = rotate(B.q, j.axisB);
+            Vec3 u1 = normalize(std::fabs(a.x) < 0.9f ? cross(a, Vec3{1, 0, 0}) : cross(a, Vec3{0, 1, 0}));
+            Vec3 u2 = cross(a, u1);
+            Vec3 e = cross(a, b);
+            ax[0] = u1; ax[1] = u2; err[0] = dot(e, u1); err[1] = dot(e, u2); rows = 2;
+        } else if (j.type == 2) {
+            Quat qe = (B.q * Quat{-j.rel0.x, -j.rel0.y, -j.rel0.z, j.rel0.w}) * Quat{-A.q.x, -A.q.y, -A.q.z, A.q.w};
+            float s = qe.w < 0 ? -2.0f : 2.0f;
+            for (int i = 0; i < 3; ++i) ax[i] = kAxes[i];
+            err[0] = s * qe.x; err[1] = s * qe.y; err[2] = s * qe.z; rows = 3;
+        }
+        if (warm) {
+            Vec3 L;
+            for (int i = 0; i < rows; ++i) L += ax[i] * j.ang[i];
+            if (rows) angular(L);
+            linear(Vec3{j.lin[0], j.lin[1], j.lin[2]});
+        }
+        for (int i = 0; i < rows; ++i) {
+            float cdot = dot(B.w - A.w, ax[i]);
+            float imp = -angMass(ax[i]) * ms * (cdot + (useBias ? soft.biasRate * err[i] : 0.0f)) - is * j.ang[i];
+            j.ang[i] += imp;
+            angular(ax[i] * imp);
+        }
+        {
+            // the point as one 3x3 block: rotation couples the axes strongly when the anchor is far
+            // from the centre (a bob hanging 2 m from its joint), and three separate rows converge slowly
+            Vec3 col[3];
+            for (int i = 0; i < 3; ++i) {
+                Vec3 e = kAxes[i];
+                col[i] = e * (A.invMass + B.invMass) + cross(applyInvI(A, cross(rA, e)), rA);
+                if (B.invMass > 0) col[i] += cross(applyInvI(B, cross(rB, e)), rB);
+            }
+            Vec3 dv = (B.v + cross(B.w, rB)) - (A.v + cross(A.w, rA));
+            Vec3 acc{j.lin[0], j.lin[1], j.lin[2]};
+            Vec3 rhs = (dv + (useBias ? sepv * soft.biasRate : Vec3{})) * ms;
+            float det3 = dot(col[0], cross(col[1], col[2]));
+            if (det3 != 0) {
+                float inv = 1.0f / det3;
+                Vec3 x{dot(rhs, cross(col[1], col[2])) * inv, dot(col[0], cross(rhs, col[2])) * inv, dot(col[0], cross(col[1], rhs)) * inv};
+                Vec3 imp = -x - acc * is;
+                j.lin[0] += imp.x; j.lin[1] += imp.y; j.lin[2] += imp.z;
+                linear(imp);
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- queries, read-outs
@@ -477,7 +769,7 @@ int World::contactPoints(int a, int b) const {
 float World::kineticEnergy() const {
     double e = 0;
     for (const Body& b : bodies_) {
-        if (b.type != BodyType::Dynamic) continue;
+        if (b.type != BodyType::Dynamic || !b.awake) continue;
         Vec3 wl = invRotate(b.q, b.w);
         e += 0.5 * double(b.mass) * double(dot(b.v, b.v)) + 0.5 * (double(wl.x * wl.x / b.invI.x) + double(wl.y * wl.y / b.invI.y) + double(wl.z * wl.z / b.invI.z));
     }
@@ -498,7 +790,7 @@ Vec3 World::linearMomentum() const {
 Vec3 World::angularMomentum() const {
     Vec3 l;
     for (const Body& b : bodies_) {
-        if (b.type != BodyType::Dynamic) continue;
+        if (b.type != BodyType::Dynamic || !b.awake) continue;
         Vec3 wl = invRotate(b.q, b.w);
         l += rotate(b.q, Vec3{wl.x / b.invI.x, wl.y / b.invI.y, wl.z / b.invI.z}) + cross(b.p, b.v) * b.mass;
     }
@@ -509,7 +801,9 @@ uint64_t World::stateHash() const {
     for (const Body& b : bodies_) {
         h.f32(b.p.x); h.f32(b.p.y); h.f32(b.p.z); h.f32(b.q.x); h.f32(b.q.y); h.f32(b.q.z); h.f32(b.q.w);
         h.f32(b.v.x); h.f32(b.v.y); h.f32(b.v.z); h.f32(b.w.x); h.f32(b.w.y); h.f32(b.w.z);
+        h.u8(b.awake ? 1 : 0);
     }
+    for (const Joint& j : joints_) { h.u8(j.alive ? 1 : 0); for (int i = 0; i < 3; ++i) { h.f32(j.lin[i]); h.f32(j.ang[i]); } }
     for (const Contact& c : contacts_) { h.u64(c.key); for (int k = 0; k < c.count; ++k) h.f32(c.p[k].jn); }
     h.f32(time_);
     return h.value();
@@ -523,6 +817,9 @@ void World::registerProperties(PropertyRegistry& reg, const std::string& prefix)
     reg.addFloat(prefix + "contactDampingRatio", &params.contactDampingRatio, "1", 0.1, 100, "Damping of the contact spring", O::Tuned);
     reg.addFloat(prefix + "linearSlop", &params.linearSlop, "m", 0, 0.1, "Overlap left in place so resting contacts stay alive", O::Tuned);
     reg.addFloat(prefix + "groundHeight", &params.groundHeight, "m", -1e6, 1e6, "Height of the ground plane");
+    reg.addFloat(prefix + "timeToSleep", &params.timeToSleep, "s", 0, 60, "Stillness before an island falls asleep", O::Tuned);
+    reg.addFloat(prefix + "jointHertz", &params.jointHertz, "Hz", 1, 240, "Stiffness of joints", O::Tuned);
+    reg.addReadOnly(prefix + "stats/awake", PropType::Int, "1", "Awake dynamic bodies", [this] { return double(awakeCount()); });
     reg.addReadOnly(prefix + "stats/bodies", PropType::Int, "1", "Bodies", [this] { return double(bodies_.size()); });
     reg.addReadOnly(prefix + "stats/contacts", PropType::Int, "1", "Touching pairs after the last step", [this] { return double(touching_); });
     reg.addReadOnly(prefix + "stats/kineticEnergy", PropType::Float, "J", "Kinetic energy", [this] { return double(kineticEnergy()); });

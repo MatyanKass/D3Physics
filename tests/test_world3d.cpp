@@ -151,6 +151,132 @@ int main() {
         h = w.raycast({20, 5, 3}, {0, -10, 0});
         CHECK(h.hit && h.body == -1 && std::fabs(h.point.y) < 1e-5f, "ray onto the ground");
     }
+    // 11. Pendulum on a ball joint: period 2*pi*sqrt(L/g) for a small swing; energy holds; the rod keeps its length.
+    {
+        World w; w.params.enableSleep = false;
+        const float L = 2.0f, a0 = 0.1f;
+        BodyDef bd; bd.position = {L * std::sin(a0), 10 - L * std::cos(a0), 0};
+        int bob = w.addSphere(bd, 0.05f);
+        int j = w.createBallJoint(bob, -1, {0, 10, 0});
+        float e0 = w.kineticEnergy() + w.potentialEnergy();
+        float prevX = w.position(bob).x, firstCross = -1, thirdCross = -1, maxStretch = 0;
+        int crossings = 0;
+        for (int i = 1; i <= 600; ++i) {
+            w.step(kDt);
+            float x = w.position(bob).x;
+            if ((prevX > 0) != (x > 0)) {
+                float t = (float(i) - x / (x - prevX)) * kDt;
+                ++crossings;
+                if (crossings == 1) firstCross = t;
+                if (crossings == 3) thirdCross = t;
+            }
+            prevX = x;
+            maxStretch = std::fmax(maxStretch, std::fabs(length(w.jointAnchorA(j) - w.jointAnchorB(j))));
+        }
+        float period = thirdCross - firstCross, want = 6.2831853f * std::sqrt(L / 9.81f);
+        float e1 = w.kineticEnergy() + w.potentialEnergy();
+        CHECK(std::fabs(period - want) < 0.02f * want, "ball-joint pendulum: period %g s, expected %g", period, want);
+        CHECK(std::fabs(e1 - e0) < 0.05f * std::fabs(w.mass(bob) * 9.81f * L * (1 - std::cos(a0))) + 1e-4f, "pendulum energy %g -> %g J", e0, e1);
+        CHECK(maxStretch < 0.005f, "ball joint opened by %g m", maxStretch);
+    }
+    // 12. A door on a hinge: swings about its axis only; a weld holds a cantilever level.
+    {
+        World w; w.params.enableSleep = false;
+        BodyDef bd; bd.position = {0.5f, 1, 0};
+        int door = w.addBox(bd, {0.5f, 1.0f, 0.05f});
+        w.createHingeJoint(door, -1, {0, 1, 0}, {0, 1, 0});
+        w.applyImpulse(door, {0, 0, 5}, {1, 1, 0});
+        float maxTilt = 0;
+        for (int i = 0; i < 240; ++i) {
+            w.step(kDt);
+            Vec3 axis = rotate(w.rotation(door), {0, 1, 0});
+            maxTilt = std::fmax(maxTilt, 1 - axis.y);
+        }
+        Vec3 face = rotate(w.rotation(door), {1, 0, 0});
+        // 200 kg door, 5 N*s at 1 m from the axis: omega = 5 / (m * 1^2 / 3) = 0.075 rad/s, 4 s -> 0.3 rad
+        CHECK(maxTilt < 1e-3f && std::fabs(std::fabs(face.z) - std::sin(0.3f)) < 0.02f && std::fabs(w.position(door).y - 1) < 0.01f, "hinge: tilt %g, sin(turn) %g expected %g, y %g", maxTilt, face.z, std::sin(0.3f), w.position(door).y);
+
+        World v; v.params.enableSleep = false;
+        BodyDef sd; sd.type = BodyType::Static; sd.position = {0, 2, 0};
+        int wall = v.addBox(sd, {0.1f, 0.5f, 0.5f});
+        BodyDef bd2; bd2.position = {0.6f, 2, 0}; bd2.density = 200;
+        int beam = v.addBox(bd2, {0.5f, 0.05f, 0.05f});
+        v.createWeldJoint(beam, wall, {0.1f, 2, 0});
+        for (int i = 0; i < 300; ++i) v.step(kDt);
+        Vec3 along = rotate(v.rotation(beam), {1, 0, 0});
+        CHECK(std::fabs(along.y) < 0.02f && std::fabs(v.position(beam).y - 2) < 0.02f, "weld: beam droops %g, y %g", along.y, v.position(beam).y);
+    }
+    // 13. Rope: holds a weight at its length, goes slack when pushed up.
+    {
+        World w; w.params.enableSleep = false;
+        BodyDef bd; bd.position = {0, 7, 0};
+        int wt = w.addBox(bd, {0.2f, 0.2f, 0.2f});
+        int j = w.createDistanceJoint(wt, -1, {0, 7.2f, 0}, {0, 10, 0}, 3.0f, true);
+        for (int i = 0; i < 120; ++i) w.step(kDt);
+        float len = length(w.jointAnchorA(j) - w.jointAnchorB(j));
+        CHECK(std::fabs(len - 3.0f) < 0.01f, "rope holds at %g m, expected 3", len);
+        w.setLinearVelocity(wt, {0, 3, 0});
+        w.step(kDt); w.step(kDt);
+        CHECK(w.linearVelocity(wt).y > 2.0f, "slack rope pulled the weight back (vy %g)", w.linearVelocity(wt).y);
+    }
+    // 14. Sleep: a pile falls asleep, costs nothing, and wakes when hit.
+    {
+        World w; w.params.groundPlane = true;
+        for (int i = 0; i < 9; ++i) { BodyDef bd; bd.position = {float(i % 3) * 1.1f, 0.5f + float(i / 3), 0}; w.addBox(bd, {0.5f, 0.5f, 0.5f}); }
+        int steps = 0;
+        while (w.awakeCount() > 0 && steps < 1200) { w.step(kDt); ++steps; }
+        CHECK(w.awakeCount() == 0, "pile still awake after %d steps (%d awake)", steps, w.awakeCount());
+        uint64_t h = w.stateHash();
+        for (int i = 0; i < 60; ++i) w.step(kDt);
+        // the clock is in the hash; compare poses instead
+        CHECK(w.kineticEnergy() == 0 && std::fabs(w.position(8).y - 2.5f) < 0.05f, "sleeping pile moved (top y %g)", w.position(8).y);
+        (void)h;
+        BodyDef bd; bd.position = {-3, 0.5f, 0}; bd.linearVelocity = {10, 0, 0};
+        w.addSphere(bd, 0.3f);
+        int woke = 0;
+        for (int i = 0; i < 60; ++i) { w.step(kDt); woke = std::max(woke, w.awakeCount()); }
+        CHECK(woke >= 4, "a ball hit the sleeping pile and only %d bodies woke", woke);
+        CHECK(steps < 600, "the pile took %d steps to fall asleep", steps);
+    }
+    // 15. Look-ahead: a ball at 300 m/s does not pass a 2 cm static plate.
+    {
+        for (int pass = 0; pass < 2; ++pass) {
+            World w; w.params.gravity = {0, 0, 0}; w.params.continuous = pass == 0;
+            BodyDef pd; pd.type = BodyType::Static; pd.position = {0, 0, 0};
+            w.addBox(pd, {0.01f, 1, 1});
+            BodyDef bd; bd.position = {-3, 0, 0}; bd.linearVelocity = {300, 0, 0};
+            int b = w.addSphere(bd, 0.05f);
+            for (int i = 0; i < 30; ++i) w.step(kDt);
+            if (pass == 0) CHECK(w.position(b).x < 0, "fast ball went through the plate (x %g)", w.position(b).x);
+            else CHECK(w.position(b).x > 0, "without look-ahead the ball should tunnel (x %g): the test is not testing anything", w.position(b).x);
+        }
+    }
+    // 16. Gyroscopic term: a box spun about its middle axis tumbles (the tennis-racket effect) and keeps
+    //     its angular momentum and energy; spun about its longest-inertia axis it stays put.
+    {
+        auto spin = [](Vec3 w0, float& flipped, float& dL, float& dE) {
+            World w; w.params.gravity = {0, 0, 0};
+            BodyDef bd; bd.angularVelocity = w0;
+            int b = w.addBox(bd, {0.5f, 0.3f, 0.1f});
+            Vec3 L0 = w.angularMomentum(); float E0 = w.kineticEnergy();
+            flipped = 0;
+            for (int i = 0; i < 600; ++i) {
+                w.step(kDt);
+                flipped = std::fmax(flipped, 1 - dot(rotate(w.rotation(b), {0, 1, 0}), Vec3{0, 1, 0}));
+            }
+            dL = length(w.angularMomentum() - L0) / length(L0);
+            dE = std::fabs(w.kineticEnergy() - E0) / E0;
+        };
+        float flip, dL, dE;
+        spin({0.01f, 5, 0.01f}, flip, dL, dE);
+        CHECK(flip > 1.5f, "middle axis spin did not tumble (max 1-cos %g)", flip);
+        CHECK(dL < 0.05f && dE < 0.1f, "tumbling box: momentum drift %g, energy drift %g", dL, dE);
+        spin({0.01f, 0.01f, 5}, flip, dL, dE);
+        float flipZ = 0;
+        { World w; w.params.gravity = {0, 0, 0}; BodyDef bd; bd.angularVelocity = {0.01f, 0.01f, 5}; int b = w.addBox(bd, {0.5f, 0.3f, 0.1f});
+          for (int i = 0; i < 600; ++i) { w.step(kDt); flipZ = std::fmax(flipZ, 1 - dot(rotate(w.rotation(b), {0, 0, 1}), Vec3{0, 0, 1})); } }
+        CHECK(flipZ < 0.01f, "stable axis spin wandered (1-cos %g)", flipZ);
+    }
     // 10. Determinism: a pile of 60 boxes and balls, twice, plus a golden hash.
     {
         auto run = [] {
@@ -167,7 +293,7 @@ int main() {
         uint64_t a = run(), b = run();
         std::printf("3D pile hash: 0x%016" PRIx64 "\n", a);
         CHECK(a == b, "two runs of the same pile differ");
-        const uint64_t golden = 0xc85cd4af923679e8ULL;
+        const uint64_t golden = 0xfc91ca6b8ebcb90eULL;
         CHECK(a == golden, "hash differs from golden");
     }
     return finish("world3d");
