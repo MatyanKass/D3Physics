@@ -27,6 +27,8 @@ function(d3_determinism target)
   if(MSVC)
     # /fp:precise does not contract a*b+c into FMA in Visual Studio 2022 and later.
     target_compile_options(${target} PUBLIC /fp:precise)
+    # sources and tests contain Russian, Ukrainian and Chinese words (controller.cpp)
+    target_compile_options(${target} PUBLIC /utf-8)
   else()
     target_compile_options(${target} PUBLIC -ffp-contract=off -fno-fast-math)
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(i.86|x86)$")
@@ -62,6 +64,7 @@ if(NOT TARGET d3physics)
     d3physics/src/sound.cpp
     d3physics/src/chem.cpp
     d3physics/src/elec.cpp
+    d3physics/src/controller.cpp
     d3physics/src/cells/cell_world.cpp
     d3physics/src/cells/cell_bodies.cpp
     d3physics/src/cells/cell_io.cpp
@@ -76,7 +79,7 @@ endif()
 # ---- Tests ------------------------------------------------------------------------
 if(D3PHYSICS_BUILD_TESTS)
   enable_testing()
-  foreach(T detmath registry water determinism world2d world2d_more particles wind world3d light sound chem elec cells cell_bodies cell_io view c_api integration)
+  foreach(T detmath registry water determinism world2d world2d_more particles wind world3d light sound chem elec controller cells cell_bodies cell_io view c_api integration)
     add_executable(d3p_test_${T} tests/test_${T}.cpp)
     target_link_libraries(d3p_test_${T} PRIVATE d3physics)
     d3_warnings(d3p_test_${T})
