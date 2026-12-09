@@ -54,6 +54,141 @@ Image renderCells(const CellWorld& w, int scale, CellMode mode) {
     return img;
 }
 
+namespace {
+inline uint32_t mixHash(uint32_t x, uint32_t y, uint32_t salt) {
+    uint32_t h = x * 0x8da6b343u ^ y * 0xd8163841u ^ salt * 0xcb1ab31fu;
+    h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12; h *= 0x297a2d39u; h ^= h >> 15;
+    return h;
+}
+inline float unit(uint32_t h) { return float(h & 0xffffu) / 65535.0f; }  // 0..1
+
+enum class Look : uint8_t { Plain, Grainy, Stripes, Liquid, Flame, Smoke, Metal };
+
+struct PixelPainter {
+    const CellWorld& w;
+    const PixelStyle& st;
+    long frame;
+    std::vector<Look> looks;
+    Color sky;
+
+    PixelPainter(const CellWorld& world, const PixelStyle& style, long f) : w(world), st(style), frame(f < 0 ? world.ticks() : f) {
+        for (int m = 0; m < w.materialCount(); ++m) {
+            const auto& mat = w.material(m);
+            const std::string& n = mat.name;
+            Look l = Look::Plain;
+            if (mat.igniter || n == "fire") l = Look::Flame;
+            else if (n == "smoke" || n == "steam") l = Look::Smoke;
+            else if (mat.state == State::Liquid) l = Look::Liquid;
+            else if (n == "wood") l = Look::Stripes;
+            else if (mat.state == State::Powder) l = Look::Grainy;
+            else if (mat.resistivity > 0 || n == "iron") l = Look::Metal;
+            else if (mat.state == State::Solid) l = Look::Grainy;
+            looks.push_back(l);
+        }
+        sky = st.sky ? fromArgb(st.sky) : fromArgb(w.material(0).color);
+    }
+    bool isGas(int x, int y) const { return !w.inside(x, y) ? false : w.material(w.get(x, y)).state == State::Gas; }
+    bool isLiquid(int x, int y) const { return w.inside(x, y) && w.material(w.get(x, y)).state == State::Liquid; }
+    float hotness(int x, int y) const {  // 0..1: how much a cell glows
+        if (!w.inside(x, y)) return 0;
+        int m = w.get(x, y);
+        if (looks[size_t(m)] == Look::Flame) return 1.0f;
+        if (w.material(m).state == State::Gas) return 0;
+        return std::clamp((w.temperature(x, y) - 800.0f) / 1000.0f, 0.0f, 0.8f);
+    }
+
+    Color at(int x, int y) const {
+        const int m = w.get(x, y);
+        const auto& mat = w.material(m);
+        const Look look = looks[size_t(m)];
+        Color base = m == 0 ? sky : fromArgb(mat.color);
+        const uint32_t hx = uint32_t(x), hy = uint32_t(y);
+        Color c = base;
+        switch (look) {
+            case Look::Plain: break;
+            case Look::Grainy: c = shade(base, 1.0f + st.grain * (2.0f * unit(mixHash(hx, hy, 1)) - 1.0f)); break;
+            case Look::Stripes: {
+                float s = 0.5f + 0.5f * float((hy + (mixHash(hx / 6, 0, 2) & 3)) % 4 == 0);
+                c = shade(base, 1.0f - st.grain * (1.0f - s) - 0.5f * st.grain * unit(mixHash(hx, hy, 3)));
+                break;
+            }
+            case Look::Metal: {
+                float sheen = ((hx + hy) % 7 == 0) ? 1.0f + 1.5f * st.grain : 1.0f - 0.3f * st.grain * unit(mixHash(hx, hy, 4));
+                c = shade(base, sheen);
+                break;
+            }
+            case Look::Liquid: {
+                float wave = unit(mixHash(hx / 2, hy, uint32_t(frame / 6) + 5));
+                c = shade(base, 1.0f + 0.5f * st.grain * (2.0f * wave - 1.0f));
+                if (st.liquidRim && isGas(x, y + 1)) c = mix(c, Color{255, 255, 255, 255}, 0.35f + 0.15f * wave);
+                else if (st.liquidRim && isGas(x, y + 2) && unit(mixHash(hx, hy, uint32_t(frame / 4) + 6)) > 0.7f) c = mix(c, Color{255, 255, 255, 255}, 0.18f);
+                break;
+            }
+            case Look::Flame: {
+                float f = unit(mixHash(hx, hy, uint32_t(frame) + 7));
+                static const Color ramp[4] = {{255, 250, 190, 255}, {255, 200, 60, 255}, {255, 120, 20, 255}, {200, 40, 10, 255}};
+                int k = std::min(3, int(f * 4.0f));
+                c = ramp[k];
+                break;
+            }
+            case Look::Smoke: {
+                float f = unit(mixHash(hx / 2, hy / 2, uint32_t(frame / 8) + 8));
+                c = mix(sky, base, 0.45f + 0.4f * f);
+                break;
+            }
+        }
+        if (look != Look::Flame && mat.state != State::Gas) {
+            float t = w.temperature(x, y);
+            if (t > 800.0f) c = mix(c, Color{255, 120, 20, 255}, std::min((t - 800.0f) / 1000.0f, 0.8f));  // red-hot
+        }
+        if (st.shading && mat.state != State::Gas) {
+            int depth = 0;  // solid cells above this one, up to 6: light comes from the top
+            for (int k = 1; k <= 6 && w.inside(x, y + k) && !isGas(x, y + k); ++k) ++depth;
+            c = shade(c, 1.0f - 0.03f * float(depth));
+        }
+        if (st.outlines && (mat.state == State::Solid || mat.state == State::Powder)) {
+            bool edge = isGas(x - 1, y) || isGas(x + 1, y) || isGas(x, y + 1) || isGas(x, y - 1);
+            if (edge) c = shade(c, isGas(x, y + 1) ? 1.18f : 0.72f);  // lit top edge, dark sides
+        }
+        if (st.glow && mat.state == State::Gas && look != Look::Flame) {
+            float g = 0;
+            for (int dy = -2; dy <= 2; ++dy)
+                for (int dx = -2; dx <= 2; ++dx) {
+                    if (!dx && !dy) continue;
+                    float hot = hotness(x + dx, y + dy);
+                    if (hot > 0) g = std::max(g, hot * (std::abs(dx) + std::abs(dy) <= 1 ? 0.55f : 0.25f));
+                }
+            if (g > 0) c = mix(c, Color{255, 150, 50, 255}, g);
+        }
+        c.a = 255;
+        return c;
+    }
+};
+}  // namespace
+
+Image renderCellsPixel(const CellWorld& w, const PixelStyle& style, long frame) {
+    const int s = std::max(1, style.scale);
+    Image img(w.width() * s, w.height() * s);
+    PixelPainter p(w, style, frame);
+    for (int y = 0; y < w.height(); ++y)
+        for (int x = 0; x < w.width(); ++x) {
+            Color c = p.at(x, y);
+            int py = (w.height() - 1 - y) * s;
+            img.fillRect(x * s, py, x * s + s - 1, py + s - 1, c);
+        }
+    return img;
+}
+
+void writeCellsRGBA(const CellWorld& w, uint8_t* out, const PixelStyle& style, long frame) {
+    PixelPainter p(w, style, frame);
+    for (int y = 0; y < w.height(); ++y)
+        for (int x = 0; x < w.width(); ++x) {
+            Color c = p.at(x, y);
+            uint8_t* o = out + (size_t(w.height() - 1 - y) * size_t(w.width()) + size_t(x)) * 4;
+            o[0] = c.r; o[1] = c.g; o[2] = c.b; o[3] = c.a;
+        }
+}
+
 Image renderCellsOblique(const CellWorld& w, int scale, int depth) {
     Image img(w.width() * scale + depth, w.height() * scale + depth, fromArgb(w.material(0).color));
     auto solidAt = [&](int x, int y) { return w.inside(x, y) && w.material(w.get(x, y)).state != State::Gas; };

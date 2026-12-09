@@ -35,6 +35,33 @@ int main() {
     Image obl = view::renderCellsOblique(w, 4, 6);
     CHECK(obl.width() == 86 && obl.height() == 46, "oblique picture size %d x %d", obl.width(), obl.height());
 
+    // Pixel look: same frame -> same picture; RGBA texture = the picture at scale 1; liquids move with time.
+    {
+        cells::CellWorld p(40, 20); p.addStandardMaterials();
+        p.fill(0, 0, 39, 0, p.findMaterial("wall")); p.fill(1, 1, 20, 6, p.findMaterial("water")); p.fill(25, 1, 30, 4, p.findMaterial("sand"));
+        p.set(35, 2, p.findMaterial("fire"));
+        view::PixelStyle st; st.scale = 1;
+        Image a = view::renderCellsPixel(p, st, 10), b = view::renderCellsPixel(p, st, 10), later = view::renderCellsPixel(p, st, 40);
+        std::vector<uint8_t> rgba(size_t(40 * 20 * 4));
+        view::writeCellsRGBA(p, rgba.data(), st, 10);
+        bool same = true, texSame = true, moved = false;
+        for (int y = 0; y < 20; ++y)
+            for (int x = 0; x < 40; ++x) {
+                Color ca = a.get(x, y), cb = b.get(x, y);
+                same = same && ca.r == cb.r && ca.g == cb.g && ca.b == cb.b;
+                const uint8_t* o = &rgba[size_t(y * 40 + x) * 4];
+                texSame = texSame && o[0] == ca.r && o[1] == ca.g && o[2] == ca.b && o[3] == 255;
+                Color cl = later.get(x, y);
+                if (x < 20 && y > 13) moved = moved || cl.r != ca.r || cl.g != ca.g || cl.b != ca.b;
+            }
+        CHECK(same && texSame, "pixel look: repeatable %d, texture matches %d", int(same), int(texSame));
+        CHECK(moved, "water surface did not change between frames 10 and 40");
+        Color air = a.get(37, 19 - 2), glowCell = a.get(36, 19 - 2);
+        CHECK(glowCell.r > air.r, "no glow next to the fire (%d vs %d)", glowCell.r, air.r);
+        Image big = view::renderCellsPixel(p);
+        CHECK(big.width() == 160 && big.height() == 80, "pixel picture size %d x %d", big.width(), big.height());
+    }
+
     d2::World world;
     d2::BodyDef bd; bd.type = d2::BodyType::Static;
     world.addBox(world.createBody(bd), 1, 1);

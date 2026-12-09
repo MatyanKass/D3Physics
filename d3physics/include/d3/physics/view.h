@@ -23,6 +23,24 @@ Image renderCells(const cells::CellWorld& w, int scale = 2, CellMode mode = Cell
 // deep, with lit top and shaded side faces. Only a view: the simulation stays 2D.
 Image renderCellsOblique(const cells::CellWorld& w, int scale = 3, int depth = 6);
 
+// Pixel-art look for rea-box: every cell is one "pixel" of the art, with a stable grain per cell
+// (sand is speckled, wood has stripes), outlines where a solid or powder meets gas, a lighter rim
+// on liquid surfaces that ripples with time, flickering flames and a glow around fire and
+// red-hot cells. `frame` drives the animation; the same world and frame give the same picture.
+struct PixelStyle {
+    int scale = 4;              // screen pixels per cell
+    float grain = 0.12f;        // brightness spread of the per-cell grain, 0..1
+    bool outlines = true;       // dark edge where a solid/powder meets gas
+    bool liquidRim = true;      // light rim on liquid surfaces
+    bool glow = true;           // fire and red-hot cells light up neighbouring gas
+    bool shading = true;        // a little top light: lower cells of a column are darker
+    uint32_t sky = 0;           // 0: the colour of material 0 (air); otherwise 0xAARRGGBB
+};
+Image renderCellsPixel(const cells::CellWorld& w, const PixelStyle& style = {}, long frame = -1);
+// The same, one cell = one RGBA pixel (bytes R, G, B, A; rows top to bottom), for uploading as
+// a texture: out must hold width * height * 4 bytes. Draw it scaled with nearest filtering.
+void writeCellsRGBA(const cells::CellWorld& w, uint8_t* out, const PixelStyle& style = {}, long frame = -1);
+
 struct Camera2D {
     d2::Vec2 center{0, 0};
     float pixelsPerMeter = 40.0f;

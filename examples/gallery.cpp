@@ -36,10 +36,12 @@ int main(int argc, char** argv) {
         w.set(130, 20, plus); w.fill(131, 20, 140, 20, copper); w.fill(141, 20, 200, 20, nichrome); w.fill(201, 20, 210, 20, copper); w.set(211, 20, minus);
         w.run(150);
         save(view::renderCells(w, 4), "cells_150_ticks.png");
+        save(view::renderCellsPixel(w), "cells_150_ticks_pixel.png");
         save(view::renderCells(w, 4, view::CellMode::Temperature), "cells_150_ticks_heat.png");
         save(view::renderCells(w, 4, view::CellMode::Current), "cells_150_ticks_current.png");
         w.run(1350);
         save(view::renderCells(w, 4), "cells_1500_ticks.png");
+        save(view::renderCellsPixel(w), "cells_1500_ticks_pixel.png");
         save(view::renderCellsOblique(w, 4, 8), "cells_1500_ticks_oblique.png");
         save(view::renderCells(w, 4, view::CellMode::Temperature), "cells_1500_ticks_heat.png");
     }
