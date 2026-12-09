@@ -1,4 +1,4 @@
-// D3 Physics: programmable controllers with a visual program, and cables that carry many
+// D3 Physics: programmable controllers with a visual program, and buses that carry many
 // labelled wires - the electronics of rea-box.
 //
 // The idea follows the processors of Mindustry (three sizes that differ in speed; a
@@ -11,11 +11,11 @@
 //     Russian, Ukrainian, Chinese), so a program reads as a sentence in each of them.
 //
 // Sizes: a small controller has a few physical pins and is meant for one simple job; a
-// medium and a large one are faster, hold longer programs and have cable ports.
+// medium and a large one are faster, hold longer programs and have bus ports.
 //
-// A Cable is a bundle of named wires. An encoder packs wires into a cable, a decoder
-// takes one out; splitting a cable three ways is just using the same cable in three
-// places. A cable has no limit on the number of wires.
+// A Bus is a bundle of named wires. An encoder packs wires into a bus, a decoder
+// takes one out; splitting a bus three ways is just using the same bus in three
+// places. A bus has no limit on the number of wires.
 #pragma once
 
 #include <cstdint>
@@ -29,22 +29,22 @@ namespace d3::elec {
 
 enum class Lang { En, Ru, Uk, Zh };
 
-// ---------------------------------------------------------------- cables
+// ---------------------------------------------------------------- buses
 
-struct Cable {
+struct Bus {
     std::vector<int> wires;           // Logic signal ids
     std::vector<std::string> labels;  // one per wire
     int size() const { return int(wires.size()); }
 };
-// Encoder: wires -> cable.
-Cable encode(const std::vector<std::pair<std::string, int>>& labelledWires);
-// Decoder: one wire out of a cable, by position or by label (-1 if there is none).
-int decode(const Cable& c, int index);
-int decode(const Cable& c, const std::string& label);
-// Two cables side by side in one.
-Cable join(const Cable& a, const Cable& b);
+// Encoder: wires -> bus.
+Bus encode(const std::vector<std::pair<std::string, int>>& labelledWires);
+// Decoder: one wire out of a bus, by position or by label (-1 if there is none).
+int decode(const Bus& c, int index);
+int decode(const Bus& c, const std::string& label);
+// Two buses side by side in one.
+Bus join(const Bus& a, const Bus& b);
 // The inspection tool: one line per wire - number, label, what is on it now.
-std::string describeCable(const Logic& logic, const Cable& c, Lang lang);
+std::string describeBus(const Logic& logic, const Bus& c, Lang lang);
 
 // ---------------------------------------------------------------- visual program
 
@@ -86,14 +86,14 @@ std::string describeProgram(const std::vector<Block>& program, Lang lang);
 enum class ControllerSize { Small, Medium, Large };
 struct ControllerSpec {
     int pins;          // physical pins
-    int cablePorts;    // cable connectors
+    int busPorts;    // bus connectors
     int maxBlocks;     // program length, counted in visual blocks
     int stepsPerTick;  // speed
     int variables;
 };
-// Small: 4 pins, no cable, 24 blocks, 2 steps per tick, 8 variables.
-// Medium: 8 pins, 1 cable, 96 blocks, 8 steps per tick, 32 variables.
-// Large: 16 pins, 4 cables, 512 blocks, 25 steps per tick, 128 variables.
+// Small: 4 pins, no bus, 24 blocks, 2 steps per tick, 8 variables.
+// Medium: 8 pins, 1 bus, 96 blocks, 8 steps per tick, 32 variables.
+// Large: 16 pins, 4 buses, 512 blocks, 25 steps per tick, 128 variables.
 // (The speeds are those of Mindustry's micro, logic and hyper processors.)
 ControllerSpec specOf(ControllerSize size);
 
@@ -106,9 +106,9 @@ public:
     bool addInput(const std::string& label, int signal);  // reads an existing Logic signal
     // Creates the Logic signal this pin drives and returns its id (-1 on failure).
     int addOutput(const std::string& label);
-    // A cable port: every wire becomes a pin named "<port>.<wire label>". output = the
+    // A bus port: every wire becomes a pin named "<port>.<wire label>". output = the
     // controller drives the wires, otherwise it reads them.
-    bool addCable(const std::string& port, const Cable& cable, bool output);
+    bool addBus(const std::string& port, const Bus& bus, bool output);
 
     // Checks the program against this controller (size, pins, variables) and loads it.
     bool load(const std::vector<Block>& program);
@@ -130,7 +130,7 @@ public:
     uint64_t stateHash() const;
 
 private:
-    struct PinInfo { std::string label; int signal; bool output; bool cable; };
+    struct PinInfo { std::string label; int signal; bool output; bool bus; };
     struct Operand { int kind; int value; };  // 0 number, 1 variable index, 2 pin index
     struct Step { int op; int dst; Operand a, b; int extra; };  // extra: MathOp, Compare or jump target
     bool fail(const std::string& message) { error_ = message; return false; }
@@ -143,7 +143,7 @@ private:
     ControllerSize size_;
     ControllerSpec spec_;
     std::vector<PinInfo> pins_;
-    int physicalPins_ = 0, cables_ = 0;
+    int physicalPins_ = 0, buses_ = 0;
     std::vector<Step> code_;
     std::vector<std::string> varNames_;
     std::vector<int> vars_;

@@ -1,4 +1,4 @@
-// Controllers with a visual program, cables with labelled wires, inspection in four languages.
+// Controllers with a visual program, buses with labelled wires, inspection in four languages.
 #include <cstdio>
 
 #include "check.h"
@@ -37,7 +37,7 @@ int main() {
         // the inspector: every pin with direction, label and value
         std::string info = c.describe(Lang::Ru);
         CHECK(has(info, "контроллер (малый)") && has(info, "контакты 2/4") && has(info, "вход  temperature = 20") && has(info, "выход  heater = 1"), "inspector:\n%s", info.c_str());
-        CHECK(has(c.describe(Lang::Zh), "控制器 (小型)") && has(c.describe(Lang::En), "controller (small): pins 2/4, cables 0/0, blocks 4/24"), "inspector in other languages:\n%s", c.describe(Lang::En).c_str());
+        CHECK(has(c.describe(Lang::Zh), "控制器 (小型)") && has(c.describe(Lang::En), "controller (small): pins 2/4, buses 0/0, blocks 4/24"), "inspector in other languages:\n%s", c.describe(Lang::En).c_str());
         std::printf("%s", info.c_str());
     }
     // 2. Loops and arithmetic: repeat, while, variables.
@@ -70,7 +70,7 @@ int main() {
         CHECK(medium.load(longProgram), "medium refused 30 blocks: %s", medium.error().c_str());
         for (int i = 0; i < 4; ++i) small.addOutput("p" + std::to_string(i));
         CHECK(small.addOutput("fifth") == -1 && has(small.error(), "no free pin"), "small took a fifth pin");
-        CHECK(!small.addCable("bus", Cable{}, false) && has(small.error(), "no cable port"), "small took a cable");
+        CHECK(!small.addBus("bus", Bus{}, false) && has(small.error(), "no bus port"), "small took a bus");
         CHECK(!small.load({write("nowhere", Value::num(1))}) && has(small.error(), "no pin named"), "unknown pin accepted");
         int in = logic.input(0);
         Controller c(logic, ControllerSize::Small);
@@ -103,36 +103,36 @@ int main() {
         for (int i = 0; i < 12; ++i) { c.tick(); logic.tick(); seen += logic.get(lamp) ? '1' : '0'; }
         CHECK(seen == "111000111000", "blinker: %s", seen.c_str());
     }
-    // 6. Cables: an encoder packs three wires into one cable, the cable is split three
-    //    ways (the same cable used three times), a decoder takes the wires out again.
+    // 6. Buss: an encoder packs three wires into one bus, the bus is split three
+    //    ways (the same bus used three times), a decoder takes the wires out again.
     {
         Logic logic;
         int a = logic.input(1), b = logic.input(0), c = logic.input(1);
-        Cable cable = encode({{"pump", a}, {"valve", b}, {"alarm", c}});
-        Cable left = cable, right = cable, up = cable;  // the split
+        Bus bus = encode({{"pump", a}, {"valve", b}, {"alarm", c}});
+        Bus left = bus, right = bus, up = bus;  // the split
         CHECK(logic.get(decode(left, 0)) == 1 && logic.get(decode(right, "valve")) == 0 && logic.get(decode(up, "alarm")) == 1, "decoder gives wrong wires");
         logic.set(b, 1);
-        CHECK(logic.get(decode(right, "valve")) == 1 && decode(up, "missing") == -1 && decode(up, 7) == -1, "cable does not follow its wires");
-        std::string info = describeCable(logic, cable, Lang::Ru);
-        CHECK(has(info, "кабель: 3") && has(info, "провод 1  pump = 1") && has(info, "провод 2  valve = 1  (есть сигнал)"), "cable inspector:\n%s", info.c_str());
-        CHECK(has(describeCable(logic, cable, Lang::Uk), "провід 3  alarm") && has(describeCable(logic, cable, Lang::Zh), "导线 1"), "cable inspector in other languages");
+        CHECK(logic.get(decode(right, "valve")) == 1 && decode(up, "missing") == -1 && decode(up, 7) == -1, "bus does not follow its wires");
+        std::string info = describeBus(logic, bus, Lang::Ru);
+        CHECK(has(info, "шина: 3") && has(info, "провод 1  pump = 1") && has(info, "провод 2  valve = 1  (есть сигнал)"), "bus inspector:\n%s", info.c_str());
+        CHECK(has(describeBus(logic, bus, Lang::Uk), "провід 3  alarm") && has(describeBus(logic, bus, Lang::Zh), "导线 1"), "bus inspector in other languages");
         std::printf("%s", info.c_str());
         // no limit on the number of wires
-        Cable big;
+        Bus big;
         for (int i = 0; i < 100; ++i) big = join(big, encode({{"w" + std::to_string(i), logic.input(uint16_t(i))}}));
-        CHECK(big.size() == 100 && logic.get(decode(big, "w73")) == 73, "a cable of 100 wires");
+        CHECK(big.size() == 100 && logic.get(decode(big, "w73")) == 73, "a bus of 100 wires");
     }
-    // 7. A medium controller on a cable: reads "tank.level", drives "tank.pump" and
-    //    "tank.alarm" through its cable port, without using physical pins.
+    // 7. A medium controller on a bus: reads "tank.level", drives "tank.pump" and
+    //    "tank.alarm" through its bus port, without using physical pins.
     {
         Logic logic;
         int level = logic.input(0), pump = logic.input(0), alarm = logic.input(0);
-        Cable in = encode({{"level", level}}), out = encode({{"pump", pump}, {"alarm", alarm}});
+        Bus in = encode({{"level", level}}), out = encode({{"pump", pump}, {"alarm", alarm}});
         Controller c(logic, ControllerSize::Medium);
-        CHECK(c.addCable("tank", in, false), "cable port: %s", c.error().c_str());
-        CHECK(!c.addCable("ctl", out, true) && has(c.error(), "no free cable port"), "medium took a second cable");
+        CHECK(c.addBus("tank", in, false), "bus port: %s", c.error().c_str());
+        CHECK(!c.addBus("ctl", out, true) && has(c.error(), "no free bus port"), "medium took a second bus");
         Controller big(logic, ControllerSize::Large);
-        big.addCable("tank", in, false); big.addCable("ctl", out, true);
+        big.addBus("tank", in, false); big.addBus("ctl", out, true);
         CHECK(big.load({
                   ifThen(Value::pin("tank.level"), Compare::Less, Value::num(30), {write("ctl.pump", Value::num(1))}, {write("ctl.pump", Value::num(0))}),
                   ifThen(Value::pin("tank.level"), Compare::Greater, Value::num(90), {write("ctl.alarm", Value::num(1))}, {write("ctl.alarm", Value::num(0))}),
@@ -145,7 +145,7 @@ int main() {
             CHECK(logic.get(pump) == wantPump[i] && logic.get(alarm) == wantAlarm[i], "level %d: pump %d, alarm %d", levels[i], logic.get(pump), logic.get(alarm));
         }
         std::string info = big.describe(Lang::Ru);
-        CHECK(has(info, "контакты 0/16") && has(info, "кабели 2/4") && has(info, "вход (кабель)  tank.level = 95") && has(info, "выход (кабель)  ctl.alarm = 1"), "inspector with cables:\n%s", info.c_str());
+        CHECK(has(info, "контакты 0/16") && has(info, "шины 2/4") && has(info, "вход (шина)  tank.level = 95") && has(info, "выход (шина)  ctl.alarm = 1"), "inspector with buses:\n%s", info.c_str());
     }
     return finish("controller");
 }

@@ -32,13 +32,13 @@ const Word kWords[] = {
     {"medium", {"medium", "средний", "середній", "中型"}},
     {"large", {"large", "большой", "великий", "大型"}},
     {"pins", {"pins", "контакты", "контакти", "引脚"}},
-    {"cables", {"cables", "кабели", "кабелі", "电缆"}},
+    {"buses", {"buses", "шины", "шини", "总线"}},
     {"blocks", {"blocks", "блоки", "блоки", "积木"}},
     {"speed", {"steps per tick", "шагов за такт", "кроків за такт", "每刻步数"}},
     {"input", {"input", "вход", "вхід", "输入"}},
     {"output", {"output", "выход", "вихід", "输出"}},
     {"wire", {"wire", "провод", "провід", "导线"}},
-    {"cable", {"cable", "кабель", "кабель", "电缆"}},
+    {"bus", {"bus", "шина", "шина", "总线"}},
     {"variables", {"variables", "переменные", "змінні", "变量"}},
     {"running", {"running, block", "работает, шаг", "працює, крок", "运行中，步"}},
     {"stopped", {"stopped", "остановлен", "зупинено", "已停止"}},
@@ -108,27 +108,27 @@ void describeBlocks(const std::vector<Block>& blocks, Lang lang, int depth, std:
 enum { kSet, kMath, kJumpIfNot, kJump, kWait, kWrite, kStop };
 }  // namespace
 
-// ---------------------------------------------------------------- cables
+// ---------------------------------------------------------------- buses
 
-Cable encode(const std::vector<std::pair<std::string, int>>& wires) {
-    Cable c;
+Bus encode(const std::vector<std::pair<std::string, int>>& wires) {
+    Bus c;
     for (const auto& w : wires) { c.labels.push_back(w.first); c.wires.push_back(w.second); }
     return c;
 }
-int decode(const Cable& c, int index) { return index >= 0 && index < c.size() ? c.wires[size_t(index)] : -1; }
-int decode(const Cable& c, const std::string& label) {
+int decode(const Bus& c, int index) { return index >= 0 && index < c.size() ? c.wires[size_t(index)] : -1; }
+int decode(const Bus& c, const std::string& label) {
     for (int i = 0; i < c.size(); ++i)
         if (c.labels[size_t(i)] == label) return c.wires[size_t(i)];
     return -1;
 }
-Cable join(const Cable& a, const Cable& b) {
-    Cable c = a;
+Bus join(const Bus& a, const Bus& b) {
+    Bus c = a;
     c.wires.insert(c.wires.end(), b.wires.begin(), b.wires.end());
     c.labels.insert(c.labels.end(), b.labels.begin(), b.labels.end());
     return c;
 }
-std::string describeCable(const Logic& logic, const Cable& c, Lang lang) {
-    std::string out = std::string(tr("cable", lang)) + ": " + std::to_string(c.size()) + "\n";
+std::string describeBus(const Logic& logic, const Bus& c, Lang lang) {
+    std::string out = std::string(tr("bus", lang)) + ": " + std::to_string(c.size()) + "\n";
     for (int i = 0; i < c.size(); ++i) {
         int v = logic.get(c.wires[size_t(i)]);
         out += "  " + std::string(tr("wire", lang)) + " " + std::to_string(i + 1) + "  " + c.labels[size_t(i)] + " = " + std::to_string(v) + "  (" + tr(v ? "on" : "off", lang) + ")\n";
@@ -186,12 +186,12 @@ int Controller::addOutput(const std::string& label) {
     ++physicalPins_;
     return signal;
 }
-bool Controller::addCable(const std::string& port, const Cable& cable, bool output) {
-    if (cables_ >= spec_.cablePorts) return fail(spec_.cablePorts == 0 ? "this controller has no cable port" : "no free cable port: this controller has " + std::to_string(spec_.cablePorts));
-    for (int i = 0; i < cable.size(); ++i)
-        if (findPin(port + "." + cable.labels[size_t(i)]) >= 0) return fail("pin label already used: " + port + "." + cable.labels[size_t(i)]);
-    for (int i = 0; i < cable.size(); ++i) pins_.push_back({port + "." + cable.labels[size_t(i)], cable.wires[size_t(i)], output, true});
-    ++cables_;
+bool Controller::addBus(const std::string& port, const Bus& bus, bool output) {
+    if (buses_ >= spec_.busPorts) return fail(spec_.busPorts == 0 ? "this controller has no bus port" : "no free bus port: this controller has " + std::to_string(spec_.busPorts));
+    for (int i = 0; i < bus.size(); ++i)
+        if (findPin(port + "." + bus.labels[size_t(i)]) >= 0) return fail("pin label already used: " + port + "." + bus.labels[size_t(i)]);
+    for (int i = 0; i < bus.size(); ++i) pins_.push_back({port + "." + bus.labels[size_t(i)], bus.wires[size_t(i)], output, true});
+    ++buses_;
     return true;
 }
 
@@ -364,12 +364,12 @@ int Controller::variable(const std::string& name) const {
 std::string Controller::describe(Lang lang) const {
     const char* sizeKey = size_ == ControllerSize::Small ? "small" : (size_ == ControllerSize::Medium ? "medium" : "large");
     std::string out = std::string(tr("controller", lang)) + " (" + tr(sizeKey, lang) + "): " + tr("pins", lang) + " " + std::to_string(physicalPins_) + "/" + std::to_string(spec_.pins) + ", " +
-                      tr("cables", lang) + " " + std::to_string(cables_) + "/" + std::to_string(spec_.cablePorts) + ", " + tr("blocks", lang) + " " + std::to_string(blocks_) + "/" +
+                      tr("buses", lang) + " " + std::to_string(buses_) + "/" + std::to_string(spec_.busPorts) + ", " + tr("blocks", lang) + " " + std::to_string(blocks_) + "/" +
                       std::to_string(spec_.maxBlocks) + ", " + tr("speed", lang) + " " + std::to_string(spec_.stepsPerTick) + "\n";
     int number = 0;
     for (const PinInfo& p : pins_) {
         int v = l_.get(p.signal);
-        out += "  " + std::to_string(++number) + "  " + tr(p.output ? "output" : "input", lang) + (p.cable ? std::string(" (") + tr("cable", lang) + ")" : std::string()) + "  " + p.label + " = " +
+        out += "  " + std::to_string(++number) + "  " + tr(p.output ? "output" : "input", lang) + (p.bus ? std::string(" (") + tr("bus", lang) + ")" : std::string()) + "  " + p.label + " = " +
                std::to_string(v) + "\n";
     }
     bool any = false;
