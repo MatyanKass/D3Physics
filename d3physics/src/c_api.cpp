@@ -106,4 +106,42 @@ void d3p_cells_render(const d3p_cells* c, int mode, uint8_t* out) {
 }
 uint64_t d3p_cells_hash(const d3p_cells* c) { return c ? c->c.stateHash() : 0; }
 
+static bool okMat(const d3p_cells* c, int m) { return c && m >= 0 && m < c->c.materialCount(); }
+int d3p_cells_paint(d3p_cells* c, int m, int x, int y, int radius) { return okMat(c, m) ? c->c.paint(x, y, radius, m) : 0; }
+d3p_cell_probe d3p_cells_probe(const d3p_cells* c, int x, int y) {
+    d3p_cell_probe p{-1, 0.0f, 0.0f};
+    if (!okCell(c, x, y)) return p;
+    p.material = c->c.get(x, y); p.temperature_k = c->c.temperature(x, y); p.pressure_atm = c->c.pressure(x, y);
+    return p;
+}
+d3p_cell_stats d3p_cells_stats(const d3p_cells* c) {
+    d3p_cell_stats s{};
+    if (!c) return s;
+    s.ticks = c->c.ticks();
+    const uint8_t* m = c->c.materials();
+    const size_t n = size_t(c->c.width()) * size_t(c->c.height());
+    for (size_t i = 0; i < n; ++i) ++s.cells_by_state[int(c->c.material(m[i]).state)];
+    s.mass_kg_per_m = c->c.mass(); s.heat_j_per_m = c->c.heatEnergy();
+    return s;
+}
+void d3p_cells_step(d3p_cells* c, int ticks) { if (c) for (int i = 0; i < ticks; ++i) c->c.tick(); }
+void d3p_cells_set_phases(d3p_cells* c, unsigned flags) { if (c) c->c.phases = flags & cells::CellWorld::AllPhases; }
+int d3p_cells_width(const d3p_cells* c) { return c ? c->c.width() : 0; }
+int d3p_cells_height(const d3p_cells* c) { return c ? c->c.height() : 0; }
+const uint8_t* d3p_cells_materials(const d3p_cells* c) { return c ? c->c.materials() : nullptr; }
+const float* d3p_cells_temperatures(const d3p_cells* c) { return c ? c->c.temperatures() : nullptr; }
+int d3p_cells_take_dirty(d3p_cells* c, int* x0, int* y0, int* x1, int* y1) {
+    int a, b, d, e;
+    if (!c || !c->c.takeDirty(a, b, d, e)) return 0;
+    if (x0) *x0 = a;
+    if (y0) *y0 = b;
+    if (x1) *x1 = d;
+    if (y1) *y1 = e;
+    return 1;
+}
+int d3p_cells_material_count(const d3p_cells* c) { return c ? c->c.materialCount() : 0; }
+uint32_t d3p_cells_material_color(const d3p_cells* c, int m) { return okMat(c, m) ? c->c.material(m).color : 0; }
+const char* d3p_cells_material_name(const d3p_cells* c, int m) { return okMat(c, m) ? c->c.material(m).name.c_str() : ""; }
+int d3p_cells_material_state(const d3p_cells* c, int m) { return okMat(c, m) ? int(c->c.material(m).state) : -1; }
+
 }  // extern "C"

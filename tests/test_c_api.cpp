@@ -2,6 +2,8 @@
 #include <cmath>
 #include <vector>
 
+#include <cstring>
+
 #include "check.h"
 #include "d3/physics/c_api.h"
 #include "d3/physics/cells/cell_world.h"
@@ -50,6 +52,32 @@ int main() {
     const uint8_t* px = &rgba[(size_t(30 - 1 - 1) * 40 + 20) * 4];  // the sand grain at (20, 1); top row first
     CHECK(px[0] == 0xD8 && px[1] == 0xC0 && px[2] == 0x80 && px[3] == 0xFF, "rendered sand pixel (%d, %d, %d)", px[0], px[1], px[2]);
     d3p_cells_set(c, -5, 1000, sand); d3p_cells_set(c, 1, 1, 9999);  // out of range: ignored
+    {   // the functions Kinex wraps as cells.* commands
+        d3p_cells* k = d3p_cells_create(64, 48, 0.02f);
+        int x0, y0, x1, y1;
+        d3p_cells_take_dirty(k, &x0, &y0, &x1, &y1);
+        CHECK(d3p_cells_take_dirty(k, &x0, &y0, &x1, &y1) == 0, "a fresh world reports changes twice");
+        int ksand = d3p_cells_material(k, "sand"), kwall = d3p_cells_material(k, "wall");
+        d3p_cells_fill(k, 0, 0, 63, 0, kwall);
+        d3p_cells_take_dirty(k, &x0, &y0, &x1, &y1);
+        int n = d3p_cells_paint(k, ksand, 30, 30, 3);
+        CHECK(n == 29, "disc of radius 3 has %d cells, expected 29", n);
+        CHECK(d3p_cells_take_dirty(k, &x0, &y0, &x1, &y1) == 1 && x0 == 27 && x1 == 33 && y0 == 27 && y1 == 33, "dirty rectangle after the brush: %d..%d, %d..%d", x0, x1, y0, y1);
+        d3p_cells_set_phases(k, 0);
+        uint64_t h0 = d3p_cells_hash(k);
+        d3p_cells_step(k, 5);
+        CHECK(d3p_cells_materials(k)[30 * 64 + 30] == ksand && d3p_cells_take_dirty(k, &x0, &y0, &x1, &y1) == 0 && h0 != d3p_cells_hash(k), "with every phase off the sand must hang still (the clock still runs)");
+        d3p_cells_set_phases(k, 63);
+        d3p_cells_step(k, 200);
+        d3p_cell_stats s = d3p_cells_stats(k);
+        d3p_cell_probe pr = d3p_cells_probe(k, 30, 1), out = d3p_cells_probe(k, -1, 0);
+        CHECK(s.ticks == 205 && s.cells_by_state[2] == 29 && s.cells_by_state[3] == 64 && s.cells_by_state[0] == 64 * 48 - 93, "stats: ticks %lld, powder %d, solid %d", s.ticks, s.cells_by_state[2], s.cells_by_state[3]);
+        CHECK(pr.material == ksand && pr.temperature_k > 280 && out.material == -1, "probe: material %d at the bottom of the heap", pr.material);
+        CHECK(d3p_cells_take_dirty(k, &x0, &y0, &x1, &y1) == 1 && y0 == 1 && y1 == 33, "falling sand: dirty rows %d..%d", y0, y1);
+        CHECK(d3p_cells_width(k) == 64 && d3p_cells_height(k) == 48 && d3p_cells_material_count(k) >= 18 && d3p_cells_material_state(k, ksand) == 2 &&
+              std::strcmp(d3p_cells_material_name(k, ksand), "sand") == 0 && (d3p_cells_material_color(k, ksand) >> 24) == 0xFF && d3p_cells_temperatures(k)[0] > 280, "palette and raw fields");
+        d3p_cells_destroy(k);
+    }
     d3p_cells_destroy(c);
 
     // null handles: nothing happens, zeros come back

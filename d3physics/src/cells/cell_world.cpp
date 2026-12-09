@@ -114,6 +114,7 @@ void CellWorld::become(size_t i, int material) {
     const CellMaterial& newM = mats_[size_t(material)];
     if (isConductor(oldM) || isConductor(newM)) circuitDirty_ = true;
     if (newM.state == State::Gas && oldM.state != State::Gas) amount_[i] = newM.bornAmount;
+    if (mat_[i] != uint8_t(material)) dirty(i);
     mat_[i] = uint8_t(material);
     life_[i] = uint16_t(newM.life);
     acc_[i] = 0;
@@ -125,6 +126,7 @@ void CellWorld::set(int x, int y, int material, float t) {
     if (!inside(x, y)) return;
     size_t i = idx(x, y);
     if (isConductor(mats_[mat_[i]]) || isConductor(mats_[size_t(material)])) circuitDirty_ = true;
+    if (mat_[i] != uint8_t(material)) dirty(i);
     mat_[i] = uint8_t(material);
     temp_[i] = std::max(t, mats_[size_t(material)].bornTemperature);
     amount_[i] = 1.0f;
@@ -143,6 +145,7 @@ float CellWorld::pressure(int x, int y) const {
 
 void CellWorld::swapCells(size_t a, size_t b) {
     if (isConductor(mats_[mat_[a]]) || isConductor(mats_[mat_[b]])) circuitDirty_ = true;
+    if (mat_[a] != mat_[b]) { dirty(a); dirty(b); }
     std::swap(mat_[a], mat_[b]);
     std::swap(temp_[a], temp_[b]);
     std::swap(amount_[a], amount_[b]);
@@ -525,13 +528,29 @@ void CellWorld::matter() {
 }
 
 void CellWorld::tick() {
-    move();
-    levelLiquids();
-    flowPressure();
-    conduct();
-    electric();
-    matter();
+    if (phases & Move) move();
+    if (phases & Level) levelLiquids();
+    if (phases & Pressure) flowPressure();
+    if (phases & Heat) conduct();
+    if (phases & Electric) electric();
+    if (phases & Matter) matter();
     ++tick_;
+}
+
+int CellWorld::paint(int cx, int cy, int radius, int material) {
+    if (material < 0 || material >= materialCount() || radius < 0) return 0;
+    int n = 0;
+    for (int y = std::max(cy - radius, 0); y <= std::min(cy + radius, h_ - 1); ++y)
+        for (int x = std::max(cx - radius, 0); x <= std::min(cx + radius, w_ - 1); ++x)
+            if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= radius * radius) { set(x, y, material); ++n; }
+    return n;
+}
+
+bool CellWorld::takeDirty(int& x0, int& y0, int& x1, int& y1) {
+    if (dx1_ < 0) return false;
+    x0 = dx0_; y0 = dy0_; x1 = dx1_; y1 = dy1_;
+    dx0_ = dy0_ = 1 << 30; dx1_ = dy1_ = -1;
+    return true;
 }
 
 // ---------------------------------------------------------------- read-outs

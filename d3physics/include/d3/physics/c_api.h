@@ -46,6 +46,33 @@ void d3p_cells_tick(d3p_cells* c);
 void d3p_cells_render(const d3p_cells* c, int mode, uint8_t* out);
 uint64_t d3p_cells_hash(const d3p_cells* c);
 
+/* Brush: a disc of `radius` cells. Returns the number of cells set. */
+int d3p_cells_paint(d3p_cells* c, int material, int x, int y, int radius);
+typedef struct d3p_cell_probe { int material; float temperature_k; float pressure_atm; } d3p_cell_probe;
+d3p_cell_probe d3p_cells_probe(const d3p_cells* c, int x, int y);  /* material -1 outside the world */
+typedef struct d3p_cell_stats {
+    long long ticks;
+    int cells_by_state[4];   /* gas, liquid, powder, solid */
+    double mass_kg_per_m;    /* per metre of depth */
+    double heat_j_per_m;
+} d3p_cell_stats;
+d3p_cell_stats d3p_cells_stats(const d3p_cells* c);
+void d3p_cells_step(d3p_cells* c, int ticks);
+/* Bits: 1 movement, 2 liquid levels, 4 gas pressure, 8 heat, 16 electricity, 32 phase changes/burning/rules. */
+void d3p_cells_set_phases(d3p_cells* c, unsigned flags);
+int d3p_cells_width(const d3p_cells* c);
+int d3p_cells_height(const d3p_cells* c);
+/* Raw fields, width * height values, row y = 0 (the bottom) first. Valid until the world is destroyed. */
+const uint8_t* d3p_cells_materials(const d3p_cells* c);
+const float* d3p_cells_temperatures(const d3p_cells* c);
+/* Rectangle (inclusive) of cells whose material changed since the last call. Returns 0 if none. */
+int d3p_cells_take_dirty(d3p_cells* c, int* x0, int* y0, int* x1, int* y1);
+/* Palette. */
+int d3p_cells_material_count(const d3p_cells* c);
+uint32_t d3p_cells_material_color(const d3p_cells* c, int material);  /* 0xAARRGGBB */
+const char* d3p_cells_material_name(const d3p_cells* c, int material);
+int d3p_cells_material_state(const d3p_cells* c, int material);       /* 0 gas, 1 liquid, 2 powder, 3 solid; -1 unknown */
+
 #ifdef __cplusplus
 }
 #endif

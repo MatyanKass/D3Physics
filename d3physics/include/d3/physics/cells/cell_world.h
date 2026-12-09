@@ -116,6 +116,17 @@ public:
     float potential(int x, int y) const { return float(volt_[idx(x, y)]); }  // V
     float current(int x, int y) const { return cur_[idx(x, y)]; }            // A through the cell
 
+    // Disc brush: every cell within `radius` cells of (x, y). Returns how many cells were set.
+    int paint(int x, int y, int radius, int material);
+    // Raw fields for drawing on a GPU: width * height values, row y = 0 (the bottom) first.
+    const uint8_t* materials() const { return mat_.data(); }
+    const float* temperatures() const { return temp_.data(); }
+    // The rectangle of cells whose material changed since the last call (inclusive); false: none.
+    bool takeDirty(int& x0, int& y0, int& x1, int& y1);
+    // Which parts of a tick run (all by default).
+    enum Phase : uint32_t { Move = 1, Level = 2, Pressure = 4, Heat = 8, Electric = 16, Matter = 32, AllPhases = 63 };
+    uint32_t phases = AllPhases;
+
     void tick();
     void run(int ticks) { for (int i = 0; i < ticks; ++i) tick(); }
     long ticks() const { return tick_; }
@@ -156,6 +167,14 @@ private:
     uint32_t labelNow_ = 0;
     std::vector<double> cgX_, cgR_, cgP_, cgAp_, cgB_, cgDiag_;
     bool circuitDirty_ = true;
+    int dx0_ = 1 << 30, dy0_ = 1 << 30, dx1_ = -1, dy1_ = -1;  // changed-material rectangle
+    void dirty(size_t i) {
+        int y = int(i / size_t(w_)), x = int(i - size_t(y) * size_t(w_));
+        if (x < dx0_) dx0_ = x;
+        if (x > dx1_) dx1_ = x;
+        if (y < dy0_) dy0_ = y;
+        if (y > dy1_) dy1_ = y;
+    }
     long tick_ = 0;
 };
 
