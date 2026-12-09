@@ -274,26 +274,52 @@ void CellWorld::levelLiquids() {
 // ---------------------------------------------------------------- pressure, heat
 
 void CellWorld::flowPressure() {
+    // Pressure flows between neighbouring gas cells. Only rows near a pressure difference are
+    // visited: a row whose links were all balanced, with balanced neighbours, stays balanced in
+    // the next pass. Links are visited in the same order as a full scan and balanced links add
+    // nothing, so the result is bit for bit that of the full scan, only faster.
     const float k = std::min(params.pressureFlow, 0.25f);
+    const size_t n = mat_.size();
+    gas_.resize(n);
+    for (size_t i = 0; i < n; ++i) gas_[i] = mats_[mat_[i]].state == State::Gas;
+    rowLive_.assign(size_t(h_), 1);
+    rowHit_.assign(size_t(h_), 0);
+    std::fill(scratch_.begin(), scratch_.end(), 0.0f);
     for (int pass = 0; pass < params.pressurePasses; ++pass) {
-        std::fill(scratch_.begin(), scratch_.end(), 0.0f);
         bool any = false;
-        auto link = [&](size_t a, size_t b) {
-            if (mats_[mat_[a]].state != State::Gas || mats_[mat_[b]].state != State::Gas) return;
-            float pa = amount_[a] * temp_[a], pb = amount_[b] * temp_[b];
-            if (pa == pb) return;
-            float d = k * (pa - pb) / (temp_[a] + temp_[b]);  // moving d equalises this pair
-            scratch_[a] -= d; scratch_[b] += d;
-            any = true;
-        };
-        for (int y = 0; y < h_; ++y)
+        for (int y = 0; y < h_; ++y) {
+            rowHit_[size_t(y)] = 0;
+            if (!rowLive_[size_t(y)]) continue;
+            const size_t row = size_t(y) * size_t(w_);
+            bool hit = false;
             for (int x = 0; x < w_; ++x) {
-                size_t i = idx(x, y);
-                if (x + 1 < w_) link(i, i + 1);
-                if (y + 1 < h_) link(i, i + size_t(w_));
+                const size_t a = row + size_t(x);
+                if (!gas_[a]) continue;
+                const float pa = amount_[a] * temp_[a];
+                if (x + 1 < w_ && gas_[a + 1]) {
+                    const size_t b = a + 1;
+                    const float pb = amount_[b] * temp_[b];
+                    if (pa != pb) { float d = k * (pa - pb) / (temp_[a] + temp_[b]); scratch_[a] -= d; scratch_[b] += d; hit = true; }
+                }
+                if (y + 1 < h_ && gas_[a + size_t(w_)]) {
+                    const size_t b = a + size_t(w_);
+                    const float pb = amount_[b] * temp_[b];
+                    if (pa != pb) { float d = k * (pa - pb) / (temp_[a] + temp_[b]); scratch_[a] -= d; scratch_[b] += d; hit = true; }
+                }
             }
+            rowHit_[size_t(y)] = hit;
+            any = any || hit;
+        }
         if (!any) return;
-        for (size_t i = 0; i < amount_.size(); ++i) amount_[i] += scratch_[i];
+        // apply: a row's links touch that row and the one above it
+        for (int y = 0; y < h_; ++y) {
+            const bool touched = rowHit_[size_t(y)] || (y > 0 && rowHit_[size_t(y - 1)]);
+            if (!touched) continue;
+            const size_t row = size_t(y) * size_t(w_);
+            for (int x = 0; x < w_; ++x) { amount_[row + size_t(x)] += scratch_[row + size_t(x)]; scratch_[row + size_t(x)] = 0.0f; }
+        }
+        for (int y = 0; y < h_; ++y)
+            rowLive_[size_t(y)] = rowHit_[size_t(y)] || (y > 0 && rowHit_[size_t(y - 1)]) || (y + 1 < h_ && rowHit_[size_t(y + 1)]);
     }
 }
 
