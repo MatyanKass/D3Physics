@@ -245,9 +245,9 @@ void CellWorld::addStandardMaterials() {
         CellMaterial shards = M("glass shards", State::Powder, 1500, 840, 0.5f, 0xFFA8D0DCu);
         const int iRubble = addMaterial(rubble), iShards = addMaterial(shards);
         mats_[size_t(iShards)].hotAt = 1700.0f; mats_[size_t(iShards)].hotTo = iMGlass; mats_[size_t(iShards)].latent = 1.4e5f;
-        auto strong = [&](int m, float atm, int to) { mats_[size_t(m)].strength = atm; mats_[size_t(m)].breaksTo = to; };
-        strong(iGlass, 4.0f, iShards); strong(iWall, 15.0f, iRubble); strong(iStone, 20.0f, iRubble); strong(iWood, 6.0f, iAir);
-        strong(iIron, 80.0f, iAir); strong(iCopper, 50.0f, iAir); strong(iAl, 40.0f, iAir); strong(iIce, 3.0f, iAir);
+        auto holds = [&](int m, float atm, int to) { mats_[size_t(m)].strength = atm; mats_[size_t(m)].breaksTo = to; };
+        holds(iGlass, 4.0f, iShards); holds(iWall, 15.0f, iRubble); holds(iStone, 20.0f, iRubble); holds(iWood, 6.0f, iAir);
+        holds(iIron, 80.0f, iAir); holds(iCopper, 50.0f, iAir); holds(iAl, 40.0f, iAir); holds(iIce, 3.0f, iAir);
         mats_[size_t(iGlass)].shockAt = 250.0f;
         // the battery: 12 V, 2 milliohm inside; a big heat capacity stands for the whole cell pack (tuned: a thick short
         // circuit makes it burst in a few seconds, a heater wire warms it slowly)
