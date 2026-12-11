@@ -2,6 +2,8 @@
 // drawn on the CPU. Meant for seeing and checking, not for beauty (that is D3 Graphics).
 #pragma once
 
+#include <string>
+
 #include "d3/core/image.h"
 #include "d3/physics/cells/cell_world.h"
 #include "d3/physics/d2/light.h"
@@ -35,11 +37,19 @@ struct PixelStyle {
     bool glow = true;           // fire and red-hot cells light up neighbouring gas
     bool shading = true;        // a little top light: lower cells of a column are darker
     uint32_t sky = 0;           // 0: the colour of material 0 (air); otherwise 0xAARRGGBB
+    int depth = 0;              // 2D+: screen pixels of thickness drawn up and to the right of solid cells (0 = flat)
 };
 Image renderCellsPixel(const cells::CellWorld& w, const PixelStyle& style = {}, long frame = -1);
 // The same, one cell = one RGBA pixel (bytes R, G, B, A; rows top to bottom), for uploading as
 // a texture: out must hold width * height * 4 bytes. Draw it scaled with nearest filtering.
 void writeCellsRGBA(const cells::CellWorld& w, uint8_t* out, const PixelStyle& style = {}, long frame = -1);
+// Palette icons. materialIcon: the material drawn by its own cell rules inside a dark frame, as a
+// heap (powder), a drop (liquid), puffs (gas) or a full plate (solid). elementIcon: a plate with
+// the chemical symbol in a 3x5 pixel font and the atomic number in the corner (0: none).
+Image materialIcon(const cells::CellWorld& w, int material, int size = 16);
+Image elementIcon(const std::string& symbol, int z, uint32_t plateRgb, int size = 16);
+uint32_t elementPlateColor(int z);  // by group: non-metals blue, noble gases violet, actinides green...
+void drawText3x5(Image& img, int x, int y, const std::string& text, Color c, int scale = 1);
 
 struct Camera2D {
     d2::Vec2 center{0, 0};

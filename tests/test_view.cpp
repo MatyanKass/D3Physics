@@ -62,6 +62,16 @@ int main() {
         CHECK(big.width() == 160 && big.height() == 80, "pixel picture size %d x %d", big.width(), big.height());
     }
 
+    // icons: right size, framed, not empty; element plates carry their symbol
+    {
+        cells::CellWorld iw(4, 4); iw.addStandardMaterials();
+        Image sand = view::materialIcon(iw, iw.findMaterial("sand"), 16), u = view::elementIcon("U", 92, view::elementPlateColor(92), 16);
+        int sandPixels = 0, white = 0;
+        for (int y = 1; y < 15; ++y) for (int x = 1; x < 15; ++x) { Color c = sand.get(x, y); sandPixels += c.r > 150 && c.g > 120; }
+        for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) { Color c = u.get(x, y); white += c.r == 255 && c.g == 255 && c.b == 255; }
+        CHECK(sand.width() == 16 && sand.get(0, 0).r == 26 && sandPixels > 30, "sand icon: %d sand pixels", sandPixels);
+        CHECK(u.width() == 16 && white >= 9 && view::elementPlateColor(92) == 0x3A8A2Au, "uranium plate: %d white pixels", white);
+    }
     d2::World world;
     d2::BodyDef bd; bd.type = d2::BodyType::Static;
     world.addBox(world.createBody(bd), 1, 1);

@@ -1,6 +1,10 @@
 #include "d3/physics/view.h"
 
 #include <algorithm>
+#include <cctype>
+#include <initializer_list>
+#include <cmath>
+#include <string>
 #include <cmath>
 
 namespace d3::phys::view {
@@ -62,104 +66,250 @@ inline uint32_t mixHash(uint32_t x, uint32_t y, uint32_t salt) {
 }
 inline float unit(uint32_t h) { return float(h & 0xffffu) / 65535.0f; }  // 0..1
 
-enum class Look : uint8_t { Plain, Grainy, Stripes, Liquid, Flame, Smoke, Metal };
+// Each material has its own pattern on the cell grid (rea-box look, after sand:box): solids
+// use x mod N / y mod M of the world, so strokes of the brush join seamlessly; powders and
+// liquids use a per-cell hash because they move. Palettes: A main, B dark, C light, D accent.
+enum class Pat : uint8_t {
+    Plain, Air, Brick, Sand, Earth, Water, Ice, Steam, Smoke, Oil, Wood, Fire, Steel, Molten, Copper,
+    Nichrome, BatPlus, BatMinus, Hydrogen, Oxygen, Uranium, Graphite, Rod, Sieve, PumpU, PumpR, PumpD, PumpL,
+    Turbine, Cooler, Corium, Grain
+};
+struct Pal { uint32_t a, b, c, d; };
+
+inline Color rgb(uint32_t v) { return Color{uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v), 255}; }
+inline int pmod(int a, int m) { int r = a % m; return r < 0 ? r + m : r; }
 
 struct PixelPainter {
     const CellWorld& w;
     const PixelStyle& st;
     long frame;
-    std::vector<Look> looks;
+    std::vector<Pat> pats;
+    std::vector<Pal> pals;
     Color sky;
+    float turbineSpeed;
 
     PixelPainter(const CellWorld& world, const PixelStyle& style, long f) : w(world), st(style), frame(f < 0 ? world.ticks() : f) {
         for (int m = 0; m < w.materialCount(); ++m) {
             const auto& mat = w.material(m);
             const std::string& n = mat.name;
-            Look l = Look::Plain;
-            if (mat.igniter || n == "fire") l = Look::Flame;
-            else if (n == "smoke" || n == "steam") l = Look::Smoke;
-            else if (mat.state == State::Liquid) l = Look::Liquid;
-            else if (n == "wood") l = Look::Stripes;
-            else if (mat.state == State::Powder) l = Look::Grainy;
-            else if (mat.resistivity > 0 || n == "iron") l = Look::Metal;
-            else if (mat.state == State::Solid) l = Look::Grainy;
-            looks.push_back(l);
+            Pat p = Pat::Grain;
+            Pal q{mat.color & 0xFFFFFFu, 0, 0, 0};
+            auto set = [&](Pat pp, Pal qq) { p = pp; q = qq; };
+            if (n == "air") set(Pat::Air, {0x101418, 0x101418, 0x161B20, 0});
+            else if (n == "wall") set(Pat::Brick, {0x6E6A66, 0x3E3B38, 0x8A857F, 0});
+            else if (n == "sand") set(Pat::Sand, {0xD8C080, 0xB89C5C, 0xF0DCA0, 0xA08868});
+            else if (n == "earth") set(Pat::Earth, {0x6B4A2F, 0x553A24, 0x7E5A3A, 0x9A8060});
+            else if (n == "water") set(Pat::Water, {0x3060D0, 0x2850B0, 0x78A8F0, 0xE0F0FF});
+            else if (n == "ice") set(Pat::Ice, {0xB0E0FF, 0x90C8F0, 0xF0FAFF, 0x6AA8E0});
+            else if (n == "steam") set(Pat::Steam, {0xC8D0E0, 0xC8D0E0, 0xF0F4FA, 0});
+            else if (n == "smoke") set(Pat::Smoke, {0x404040, 0x2C2C2C, 0x585858, 0});
+            else if (n == "oil") set(Pat::Oil, {0x504020, 0x3A2E16, 0x6A5830, 0x7A5AA0});
+            else if (n == "wood") set(Pat::Wood, {0x805020, 0x5C3814, 0x9C6A34, 0x2A1A10});
+            else if (mat.igniter || n == "fire") set(Pat::Fire, {0xFF7814, 0xC8280A, 0xFFFAC0, 0xFFC83C});
+            else if (n == "iron") set(Pat::Steel, {0x9CA0A8, 0x5A5E66, 0xD0D6DE, 0x7A7E86});
+            else if (n == "molten iron") set(Pat::Molten, {0xFFB040, 0xC06018, 0xFFE890, 0xFFFFFF});
+            else if (n == "copper") set(Pat::Copper, {0xC8743A, 0x8A4A20, 0xF0A060, 0x5AA08A});
+            else if (n == "nichrome") set(Pat::Nichrome, {0xA09080, 0x605850, 0xD0C0A8, 0});
+            else if (n == "battery+") set(Pat::BatPlus, {0xE03030, 0x801818, 0xFFD0D0, 0});
+            else if (n == "battery-") set(Pat::BatMinus, {0x3048E0, 0x182080, 0xD0D8FF, 0});
+            else if (n == "hydrogen") set(Pat::Hydrogen, {0x80FFFF, 0x80FFFF, 0xE0FFFF, 0});
+            else if (n == "oxygen") set(Pat::Oxygen, {0x80A0FF, 0x80A0FF, 0xC0D0FF, 0});
+            else if (n == "uranium") set(Pat::Uranium, {0x60C040, 0x2E6A20, 0xA8FF70, 0xE8FFC0});
+            else if (n == "graphite") set(Pat::Graphite, {0x303036, 0x18181C, 0x5A5C66, 0});
+            else if (n == "control rod") set(Pat::Rod, {0x9AA4B0, 0x5E6670, 0xD8E0EA, 0xE8C020});
+            else if (mat.sieve) set(Pat::Sieve, {0x8A8F96, 0x1C2024, 0xB8BEC6, 0});
+            else if (mat.pump >= 0) set(Pat(int(Pat::PumpU) + mat.pump), {0x4A90C0, 0x2A5A80, 0xC0F0FF, 0x80C8F0});
+            else if (mat.turbine > 0) set(Pat::Turbine, {0xC0A040, 0x6A5820, 0xFFE890, 0});
+            else if (mat.holdAt > 0) set(Pat::Cooler, {0x70C8E8, 0x4090B0, 0xC8F0FF, 0xFFFFFF});
+            else if (n == "corium") set(Pat::Corium, {0xFF6020, 0xA02810, 0x80FF40, 0xFFE060});
+            if (p == Pat::Grain) {  // materials added by the game: grain on their own colour
+                Color base = fromArgb(mat.color);
+                auto pack = [](Color k) { return (uint32_t(k.r) << 16) | (uint32_t(k.g) << 8) | k.b; };
+                q = {pack(base), pack(shade(base, 0.75f)), pack(shade(base, 1.2f)), pack(shade(base, 0.9f))};
+            }
+            pats.push_back(p);
+            pals.push_back(q);
         }
-        sky = st.sky ? fromArgb(st.sky) : fromArgb(w.material(0).color);
+        sky = st.sky ? fromArgb(st.sky) : rgb(pals.empty() ? 0x101418 : pals[0].a);
+        turbineSpeed = float(std::min(w.power() / 2e5, 4.0));
     }
-    bool isGas(int x, int y) const { return !w.inside(x, y) ? false : w.material(w.get(x, y)).state == State::Gas; }
-    bool isLiquid(int x, int y) const { return w.inside(x, y) && w.material(w.get(x, y)).state == State::Liquid; }
+    bool isGas(int x, int y) const { return w.inside(x, y) && w.material(w.get(x, y)).state == State::Gas; }
     float hotness(int x, int y) const {  // 0..1: how much a cell glows
         if (!w.inside(x, y)) return 0;
         int m = w.get(x, y);
-        if (looks[size_t(m)] == Look::Flame) return 1.0f;
+        if (pats[size_t(m)] == Pat::Fire) return 1.0f;
         if (w.material(m).state == State::Gas) return 0;
         return std::clamp((w.temperature(x, y) - 800.0f) / 1000.0f, 0.0f, 0.8f);
+    }
+
+    Color base(int x, int y) const {
+        const int m = w.get(x, y);
+        const Pat pat = pats[size_t(m)];
+        const Pal& q = pals[size_t(m)];
+        const uint32_t hx = uint32_t(x), hy = uint32_t(y), f = uint32_t(frame);
+        const uint32_t h = mixHash(hx, hy, 11);
+        const float u = unit(h);
+        const Color A = rgb(q.a), B = rgb(q.b), C = rgb(q.c), D = rgb(q.d);
+        switch (pat) {
+            case Pat::Air: return (h & 63) == 0 ? shade(sky, 1.06f + 0.04f * unit(mixHash(hx, hy, f / 32))) : sky;
+            case Pat::Brick: {
+                const int by = pmod(y, 2), row = y / 2;
+                if (by == 0 || pmod(x + 2 * (row & 1), 4) == 0) return B;
+                if (pmod(x + 2 * (row & 1), 4) == 1 && by == 1) return C;
+                return shade(A, 1.0f + 0.06f * (2.0f * unit(mixHash(uint32_t(x + 2 * (row & 1)) / 4, uint32_t(row), 12)) - 1.0f));
+            }
+            case Pat::Sand: {
+                if ((h % 40) == 0) return D;
+                return u < 0.15f ? C : (u > 0.85f ? B : A);
+            }
+            case Pat::Earth: {
+                if ((h % 50) == 0) return D;
+                return (mixHash(hx / 2, hy / 2, 13) & 1) ? A : B;
+            }
+            case Pat::Water: {
+                const float wave = unit(mixHash(hx / 2, hy, f / 6 + 5));
+                Color k = wave < 0.2f ? B : (wave > 0.85f ? mix(A, C, 0.5f) : A);
+                if (st.liquidRim && isGas(x, y + 1)) k = ((mixHash(hx, hy, f / 3) & 7) == 0) ? D : C;
+                else if (st.liquidRim && isGas(x, y + 2)) k = mix(k, C, 0.35f);
+                return k;
+            }
+            case Pat::Ice: {
+                if ((h % 30) == 0) return D;
+                if (pmod(x + y, 5) == 0 || pmod(x - y, 7) == 0) return C;
+                return u < 0.5f ? A : B;
+            }
+            case Pat::Steam: {
+                const float puff = unit(mixHash(hx / 2, (hy + f / 10) / 2, 14));
+                return mix(sky, puff > 0.7f ? C : A, 0.3f + 0.3f * puff);
+            }
+            case Pat::Smoke: {
+                const float puff = unit(mixHash(hx / 3, (hy + f / 16) / 3, 15));
+                return mix(sky, puff > 0.66f ? C : (puff < 0.33f ? B : A), 0.5f + 0.3f * puff);
+            }
+            case Pat::Oil: {
+                if (isGas(x, y + 1)) return C;
+                if (mixHash(hx + f / 8, hy, 16) % 12 == 0) {
+                    static const uint32_t rainbow[3] = {0x7A5AA0, 0x4A8A6A, 0xA08A40};
+                    return rgb(rainbow[mixHash(hx, hy, 17) % 3]);
+                }
+                return u < 0.5f ? A : B;
+            }
+            case Pat::Wood: {
+                const int board = x / 6;
+                Color k = pmod(y + board * 3, 4) == 0 ? B : (u > 0.85f ? C : A);
+                const float t = w.temperature(x, y);
+                if (t > 450.0f && unit(mixHash(hx, hy, 18)) < (t - 450.0f) / 150.0f) k = D;  // charred
+                return k;
+            }
+            case Pat::Fire: {
+                static const uint32_t ramp[4] = {0xFFFAC0, 0xFFC83C, 0xFF7814, 0xC8280A};
+                int k = std::min(3, int(unit(mixHash(hx, hy, f + 7)) * 4.0f));
+                if (isGas(x, y + 1) && w.get(x, y + 1) != w.get(x, y)) k = std::max(0, k - 1);  // tips are brighter
+                return rgb(ramp[k]);
+            }
+            case Pat::Steel: {
+                const int bx = pmod(x, 8), by = pmod(y, 8);
+                if (bx == 0 || by == 0) return B;
+                if ((bx == 2 && by == 2) || (bx == 6 && by == 6)) return D;
+                if (bx + by == 3) return C;
+                return A;
+            }
+            case Pat::Molten: {
+                if (isGas(x, y + 1)) return ((mixHash(hx, hy, f) & 63) == 0) ? D : B;
+                return unit(mixHash(hx / 2, hy, f / 4 + 19)) > 0.5f ? A : C;
+            }
+            case Pat::Copper: {
+                if ((h % 80) == 0) return D;
+                const int r = pmod(y, 3);
+                Color k = r == 0 ? C : (r == 2 ? B : A);
+                if (w.current(x, y) > 0.0f && pmod(x + int(f / 2), 6) == 0) k = C;
+                return k;
+            }
+            case Pat::Nichrome: return pmod(x + 2 * pmod(y, 2), 4) < 2 ? A : B;
+            case Pat::BatPlus: case Pat::BatMinus: {
+                const int bx = pmod(x, 4), by = pmod(y, 4);
+                if (bx == 0 || by == 0) return B;
+                const bool mark = pat == Pat::BatPlus ? ((bx == 2 && by >= 1) || (by == 2 && bx >= 1)) : (by == 2 && bx >= 1);
+                return mark ? C : A;
+            }
+            case Pat::Hydrogen: return mixHash(hx, hy, f / 2) % 6 == 0 ? mix(sky, C, 0.8f) : mix(sky, A, 0.15f);
+            case Pat::Oxygen: return mixHash(hx / 2, hy, f / 4) % 8 == 0 ? mix(sky, C, 0.7f) : mix(sky, A, 0.12f);
+            case Pat::Uranium: {
+                const int bx = pmod(x, 3), by = pmod(y, 3);
+                Color k = (bx == 0 || by == 0) ? B : ((mixHash(uint32_t(x / 3), uint32_t(y / 3), 20) % 6 == 0) ? C : A);
+                const float glow = 0.85f + 0.15f * std::sin(float(f) / 10.0f + 6.28f * u);
+                k = shade(k, glow);
+                if ((mixHash(hx, hy, f / 2) & 255) == 0) k = D;  // a flash of fission
+                return k;
+            }
+            case Pat::Graphite: {
+                const int bx = pmod(x, 4), by = pmod(y, 4);
+                if (bx == 0 || by == 0) return B;
+                return pmod(x - y, 4) == 0 ? C : A;
+            }
+            case Pat::Rod: {
+                const int bx = pmod(x, 3);
+                if (pmod(y, 6) == 0) return shade(D, 0.7f + 0.3f * w.control(w.material(w.get(x, y)).channel));
+                return bx == 1 ? C : (bx == 0 ? B : A);
+            }
+            case Pat::Sieve: return (pmod(x, 2) == 1 && pmod(y, 2) == 1) ? B : (pmod(x + y, 4) == 0 ? C : A);
+            case Pat::PumpU: case Pat::PumpR: case Pat::PumpD: case Pat::PumpL: {
+                const int dir = int(pat) - int(Pat::PumpU);
+                const int bx = pmod(x, 4), by = pmod(y, 4);
+                if (bx == 0 || by == 0) return B;
+                // a chevron that runs along the pump's direction
+                const int along = dir == 0 ? y : dir == 1 ? x : dir == 2 ? -y : -x;
+                const int across = (dir == 0 || dir == 2) ? bx : by;
+                const int phase = pmod(along - int(f / 4), 4);
+                return phase == ((across == 1 || across == 3) ? 1 : 0) ? C : A;
+            }
+            case Pat::Turbine: {
+                const int bx = pmod(x, 4), by = pmod(y, 4);
+                const bool cross = (int(float(f) * (0.05f + turbineSpeed) / 8.0f) & 1) != 0;
+                const bool blade = cross ? (bx == by || bx + by == 3) : (bx == 1 || by == 1);
+                return blade ? C : ((bx == 0 || by == 0) ? B : A);
+            }
+            case Pat::Cooler: {
+                if (isGas(x, y + 1) && (mixHash(hx, hy, f / 8) & 3) == 0) return D;  // frost
+                return pmod(x, 2) == 0 ? C : B;
+            }
+            case Pat::Corium: {
+                if ((mixHash(hx, hy, f / 2) % 40) == 0) return C;
+                return (mixHash(hx / 2, hy / 2, f / 3) & 1) ? A : B;
+            }
+            case Pat::Grain: case Pat::Plain: break;
+        }
+        return u < 0.15f ? C : (u > 0.85f ? B : A);
     }
 
     Color at(int x, int y) const {
         const int m = w.get(x, y);
         const auto& mat = w.material(m);
-        const Look look = looks[size_t(m)];
-        Color base = m == 0 ? sky : fromArgb(mat.color);
-        const uint32_t hx = uint32_t(x), hy = uint32_t(y);
-        Color c = base;
-        switch (look) {
-            case Look::Plain: break;
-            case Look::Grainy: c = shade(base, 1.0f + st.grain * (2.0f * unit(mixHash(hx, hy, 1)) - 1.0f)); break;
-            case Look::Stripes: {
-                float s = 0.5f + 0.5f * float((hy + (mixHash(hx / 6, 0, 2) & 3)) % 4 == 0);
-                c = shade(base, 1.0f - st.grain * (1.0f - s) - 0.5f * st.grain * unit(mixHash(hx, hy, 3)));
-                break;
-            }
-            case Look::Metal: {
-                float sheen = ((hx + hy) % 7 == 0) ? 1.0f + 1.5f * st.grain : 1.0f - 0.3f * st.grain * unit(mixHash(hx, hy, 4));
-                c = shade(base, sheen);
-                break;
-            }
-            case Look::Liquid: {
-                float wave = unit(mixHash(hx / 2, hy, uint32_t(frame / 6) + 5));
-                c = shade(base, 1.0f + 0.5f * st.grain * (2.0f * wave - 1.0f));
-                if (st.liquidRim && isGas(x, y + 1)) c = mix(c, Color{255, 255, 255, 255}, 0.35f + 0.15f * wave);
-                else if (st.liquidRim && isGas(x, y + 2) && unit(mixHash(hx, hy, uint32_t(frame / 4) + 6)) > 0.7f) c = mix(c, Color{255, 255, 255, 255}, 0.18f);
-                break;
-            }
-            case Look::Flame: {
-                float f = unit(mixHash(hx, hy, uint32_t(frame) + 7));
-                static const Color ramp[4] = {{255, 250, 190, 255}, {255, 200, 60, 255}, {255, 120, 20, 255}, {200, 40, 10, 255}};
-                int k = std::min(3, int(f * 4.0f));
-                c = ramp[k];
-                break;
-            }
-            case Look::Smoke: {
-                float f = unit(mixHash(hx / 2, hy / 2, uint32_t(frame / 8) + 8));
-                c = mix(sky, base, 0.45f + 0.4f * f);
-                break;
-            }
-        }
-        if (mat.porosity > 0) c = shade(c, 1.0f - 0.35f * w.humidity(x, y));  // wet: darker
-        if (look != Look::Flame && mat.state != State::Gas) {
-            float t = w.temperature(x, y);
-            if (t > 800.0f) c = mix(c, Color{255, 120, 20, 255}, std::min((t - 800.0f) / 1000.0f, 0.8f));  // red-hot
-        }
-        if (st.shading && mat.state != State::Gas) {
-            int depth = 0;  // solid cells above this one, up to 6: light comes from the top
-            for (int k = 1; k <= 6 && w.inside(x, y + k) && !isGas(x, y + k); ++k) ++depth;
-            c = shade(c, 1.0f - 0.03f * float(depth));
+        const Pat pat = pats[size_t(m)];
+        Color c = base(x, y);
+        if (mat.porosity > 0) c = shade(c, 1.0f - 0.3f * w.humidity(x, y));  // wet: darker
+        if (pat != Pat::Fire && mat.state != State::Gas) {
+            // red-hot in four steps: pixel-like, not a smooth blend
+            const float t = w.temperature(x, y);
+            static const uint32_t heat[4] = {0x8A2010, 0xC83A10, 0xFF7A20, 0xFFD070};
+            if (t > 800.0f) c = mix(c, rgb(heat[std::min(3, int((t - 800.0f) / 300.0f))]), 0.65f);
         }
         if (st.outlines && (mat.state == State::Solid || mat.state == State::Powder)) {
-            bool edge = isGas(x - 1, y) || isGas(x + 1, y) || isGas(x, y + 1) || isGas(x, y - 1);
-            if (edge) c = shade(c, isGas(x, y + 1) ? 1.18f : 0.72f);  // lit top edge, dark sides
+            const bool top = isGas(x, y + 1);
+            if (top || isGas(x - 1, y) || isGas(x + 1, y) || isGas(x, y - 1)) c = shade(c, top ? 1.15f : 0.78f);
         }
-        if (st.glow && mat.state == State::Gas && look != Look::Flame) {
-            float g = 0;
+        if (st.glow && mat.state == State::Gas && pat != Pat::Fire) {
+            float g = 0, gu = 0;
             for (int dy = -2; dy <= 2; ++dy)
                 for (int dx = -2; dx <= 2; ++dx) {
                     if (!dx && !dy) continue;
-                    float hot = hotness(x + dx, y + dy);
-                    if (hot > 0) g = std::max(g, hot * (std::abs(dx) + std::abs(dy) <= 1 ? 0.55f : 0.25f));
+                    const float near = std::abs(dx) + std::abs(dy) <= 1 ? 0.55f : 0.25f;
+                    const float hot = hotness(x + dx, y + dy);
+                    if (hot > 0) g = std::max(g, hot * near);
+                    if (w.inside(x + dx, y + dy) && pats[size_t(w.get(x + dx, y + dy))] == Pat::Uranium) gu = std::max(gu, 0.4f * near);
                 }
             if (g > 0) c = mix(c, Color{255, 150, 50, 255}, g);
+            if (gu > 0) c = mix(c, Color{96, 255, 64, 255}, gu);
         }
         c.a = 255;
         return c;
@@ -169,14 +319,131 @@ struct PixelPainter {
 
 Image renderCellsPixel(const CellWorld& w, const PixelStyle& style, long frame) {
     const int s = std::max(1, style.scale);
+    const int d = std::max(0, style.depth);
     Image img(w.width() * s, w.height() * s);
     PixelPainter p(w, style, frame);
+    auto solid = [&](int x, int y) { return w.inside(x, y) && w.material(w.get(x, y)).state != State::Gas; };
+    // 1: gas (the background); 2: with depth, the sides of every non-gas cell, drawn d screen
+    // pixels up and to the right and darker, so blocks look like they have thickness;
+    // 3: the faces of non-gas cells on top
     for (int y = 0; y < w.height(); ++y)
         for (int x = 0; x < w.width(); ++x) {
-            Color c = p.at(x, y);
-            int py = (w.height() - 1 - y) * s;
-            img.fillRect(x * s, py, x * s + s - 1, py + s - 1, c);
+            if (d > 0 && solid(x, y)) continue;
+            const int py = (w.height() - 1 - y) * s;
+            img.fillRect(x * s, py, x * s + s - 1, py + s - 1, p.at(x, y));
         }
+    if (d > 0) {
+        for (int y = 0; y < w.height(); ++y)
+            for (int x = 0; x < w.width(); ++x) {
+                if (!solid(x, y)) continue;
+                const Color side = shade(p.base(x, y), 0.55f);
+                const int py = (w.height() - 1 - y) * s;
+                for (int k = d; k >= 1; --k) img.fillRect(x * s + k, py - k, x * s + s - 1 + k, py + s - 1 - k, shade(side, 1.0f - 0.04f * float(k)));
+            }
+        for (int y = 0; y < w.height(); ++y)
+            for (int x = 0; x < w.width(); ++x) {
+                if (!solid(x, y)) continue;
+                const int py = (w.height() - 1 - y) * s;
+                img.fillRect(x * s, py, x * s + s - 1, py + s - 1, p.at(x, y));
+            }
+    }
+    return img;
+}
+
+namespace {
+// 3x5 pixel font: rows top to bottom, bit 2 = left column
+struct Glyph { char ch; uint8_t rows[5]; };
+const Glyph kFont[] = {
+    {'A', {2, 5, 7, 5, 5}}, {'B', {6, 5, 6, 5, 6}}, {'C', {7, 4, 4, 4, 7}}, {'D', {6, 5, 5, 5, 6}}, {'E', {7, 4, 6, 4, 7}},
+    {'F', {7, 4, 6, 4, 4}}, {'G', {7, 4, 5, 5, 7}}, {'H', {5, 5, 7, 5, 5}}, {'I', {7, 2, 2, 2, 7}}, {'J', {1, 1, 1, 5, 7}},
+    {'K', {5, 5, 6, 5, 5}}, {'L', {4, 4, 4, 4, 7}}, {'M', {5, 7, 7, 5, 5}}, {'N', {5, 7, 7, 7, 5}}, {'O', {7, 5, 5, 5, 7}},
+    {'P', {7, 5, 7, 4, 4}}, {'Q', {7, 5, 5, 7, 1}}, {'R', {7, 5, 6, 5, 5}}, {'S', {7, 4, 7, 1, 7}}, {'T', {7, 2, 2, 2, 2}},
+    {'U', {5, 5, 5, 5, 7}}, {'V', {5, 5, 5, 5, 2}}, {'W', {5, 5, 7, 7, 5}}, {'X', {5, 5, 2, 5, 5}}, {'Y', {5, 5, 2, 2, 2}},
+    {'Z', {7, 1, 2, 4, 7}},
+    {'a', {0, 7, 1, 7, 7}}, {'b', {4, 4, 7, 5, 7}}, {'c', {0, 7, 4, 4, 7}}, {'d', {1, 1, 7, 5, 7}}, {'e', {0, 7, 7, 4, 7}},
+    {'f', {3, 4, 6, 4, 4}}, {'g', {0, 7, 5, 7, 1}}, {'h', {4, 4, 7, 5, 5}}, {'i', {2, 0, 2, 2, 2}}, {'k', {4, 5, 6, 5, 5}},
+    {'l', {6, 2, 2, 2, 7}}, {'m', {0, 7, 7, 5, 5}}, {'n', {0, 6, 5, 5, 5}}, {'o', {0, 7, 5, 5, 7}}, {'r', {0, 7, 4, 4, 4}},
+    {'s', {0, 7, 6, 1, 7}}, {'t', {4, 7, 4, 4, 3}}, {'u', {0, 5, 5, 5, 7}}, {'y', {0, 5, 7, 1, 7}}, {'z', {0, 7, 2, 4, 7}},
+    {'0', {7, 5, 5, 5, 7}}, {'1', {2, 6, 2, 2, 7}}, {'2', {7, 1, 7, 4, 7}}, {'3', {7, 1, 7, 1, 7}}, {'4', {5, 5, 7, 1, 1}},
+    {'5', {7, 4, 7, 1, 7}}, {'6', {7, 4, 7, 5, 7}}, {'7', {7, 1, 1, 1, 1}}, {'8', {7, 5, 7, 5, 7}}, {'9', {7, 5, 7, 1, 7}},
+    {'+', {0, 2, 7, 2, 0}}, {'-', {0, 0, 7, 0, 0}},
+};
+const Glyph* glyph(char ch) {
+    for (const Glyph& g : kFont) if (g.ch == ch) return &g;
+    for (const Glyph& g : kFont) if (g.ch == char(std::toupper(static_cast<unsigned char>(ch)))) return &g;
+    return nullptr;
+}
+}  // namespace
+
+void drawText3x5(Image& img, int x, int y, const std::string& text, Color c, int scale) {
+    for (char ch : text) {
+        if (const Glyph* g = glyph(ch))
+            for (int r = 0; r < 5; ++r)
+                for (int k = 0; k < 3; ++k)
+                    if (g->rows[r] & (4 >> k)) img.fillRect(x + k * scale, y + r * scale, x + k * scale + scale - 1, y + r * scale + scale - 1, c);
+        x += 4 * scale;
+    }
+}
+
+Image materialIcon(const CellWorld& world, int material, int size) {
+    const int n = std::max(8, size);
+    Image img(n, n, Color{26, 26, 26, 255});
+    if (material < 0 || material >= world.materialCount()) return img;
+    // a little world of this material, so the icon is drawn by the same rules as the cells
+    CellWorld w(n - 2, n - 2);
+    w.addStandardMaterials();
+    for (int m = w.materialCount(); m < world.materialCount(); ++m) w.addMaterial(world.material(m));
+    const auto& mat = world.material(material);
+    const int air = 0, in = n - 2;
+    auto put = [&](int x, int y) { w.set(x, y, material); };
+    const float cx = float(in - 1) / 2.0f;
+    for (int y = 0; y < in; ++y)
+        for (int x = 0; x < in; ++x) {
+            const float dx = float(x) - cx, dy = float(y) - cx;
+            bool on = true;
+            switch (mat.state) {
+                case State::Powder: on = float(y) <= float(in) * 0.8f - std::fabs(dx) * 1.1f; break;           // a heap
+                case State::Liquid: on = (dx * dx + (dy + 1.5f) * (dy + 1.5f) <= 20.0f) || (std::fabs(dx) <= float(in - 1 - y) * 0.45f - 1.5f && y > in / 2); break;  // a drop
+                case State::Gas: on = material == air ? true : ((dx + 2) * (dx + 2) + (dy - 1) * (dy - 1) <= 10.0f || (dx - 2.5f) * (dx - 2.5f) + (dy + 1) * (dy + 1) <= 9.0f || dx * dx + (dy + 3.5f) * (dy + 3.5f) <= 6.0f); break;  // puffs
+                case State::Solid: on = true; break;
+            }
+            if (on) put(x, y);
+        }
+    PixelStyle st; st.scale = 1; st.glow = material != air; st.outlines = true;
+    Image inner = renderCellsPixel(w, st, 0);
+    for (int y = 0; y < in; ++y)
+        for (int x = 0; x < in; ++x) img.set(x + 1, y + 1, inner.get(x, y));
+    return img;
+}
+
+uint32_t elementPlateColor(int z) {
+    auto in = [&](std::initializer_list<int> l) { for (int v : l) if (v == z) return true; return false; };
+    if (in({2, 10, 18, 36, 54, 86})) return 0x8A5AC8;                        // noble gases
+    if (in({1, 6, 7, 8, 9, 15, 16, 17, 34, 35, 53})) return 0x3A9AD0;        // non-metals
+    if (in({3, 11, 19, 37, 55, 87})) return 0xC84A3A;                        // alkali metals
+    if (in({4, 12, 20, 38, 56, 88})) return 0xD08A30;                        // alkaline earth
+    if (in({5, 14, 32, 33, 51, 52})) return 0x3AA890;                        // metalloids
+    if (in({13, 31, 49, 50, 81, 82, 83})) return 0x6A7A9A;                   // post-transition
+    if (z >= 89 && z <= 103) return 0x3A8A2A;                                // actinides
+    if (z >= 57 && z <= 71) return 0x9A8A3A;                                 // lanthanides
+    return 0x8A8F9A;                                                         // transition metals
+}
+
+Image elementIcon(const std::string& symbol, int z, uint32_t plate, int size) {
+    const int n = std::max(16, size), s = n / 16;
+    Image img(n, n, Color{0, 0, 0, 0});
+    const Color base{uint8_t(plate >> 16), uint8_t(plate >> 8), uint8_t(plate), 255};
+    img.fillRect(s, s, n - 1 - s, n - 1 - s, base);
+    img.fillRect(s, n - 2 * s, n - 1 - s, n - 1 - s, shade(base, 0.7f));  // shadow
+    img.fillRect(s, s, n - 1 - s, 2 * s - 1, shade(base, 1.25f));         // highlight
+    img.set(s, s, Color{0, 0, 0, 0}); img.set(n - 1 - s, s, Color{0, 0, 0, 0});
+    img.set(s, n - 1 - s, Color{0, 0, 0, 0}); img.set(n - 1 - s, n - 1 - s, Color{0, 0, 0, 0});
+    const int len = int(symbol.size());
+    const int scale = s;
+    const int w = len * 4 * scale - scale, x0 = (n - w) / 2, y0 = 8 * s;
+    drawText3x5(img, x0 + scale / 2, y0 + scale / 2, symbol, shade(base, 0.45f), scale);  // shadow
+    drawText3x5(img, x0, y0, symbol, Color{255, 255, 255, 255}, scale);
+    if (z > 0) drawText3x5(img, n - 1 - 2 * s - int(std::to_string(z).size()) * 4 * s + s, 2 * s, std::to_string(z), shade(base, 1.6f), s);
     return img;
 }
 
