@@ -3,6 +3,7 @@
 
 #include "d3/physics/cells/cell_bodies.h"
 #include "d3/physics/cells/cell_world.h"
+#include "d3/physics/cells/presets.h"
 #include "d3/physics/d2/world.h"
 #include "d3/physics/view.h"
 
@@ -192,6 +193,22 @@ void d3p_cell_bodies_set_enabled(d3p_cell_bodies* cb, int on) {
 }
 float d3p_cell_bodies_submerged(const d3p_cell_bodies* cb, int body) { return cb ? cb->b.submerged(body) : 0.0f; }
 void d3p_cell_bodies_destroy(d3p_cell_bodies* cb) { if (cb) { cb->b.removeTerrain(); delete cb; } }
+void d3p_cells_set_direction(d3p_cells* c, int x, int y, int dir) { if (c) c->c.setDirection(x, y, dir); }
+int d3p_cells_direction(const d3p_cells* c, int x, int y) { return c ? c->c.direction(x, y) : 0; }
+void d3p_cells_set_slowness(d3p_cells* c, int x, int y, int slow) { if (c) c->c.setSlowness(x, y, slow); }
+int d3p_cells_carried(const d3p_cells* c, int x, int y) { return c ? c->c.carried(x, y) : -1; }
+int d3p_cells_paint_stroke(d3p_cells* c, int m, int x0, int y0, int x1, int y1, int r) { return okMat(c, m) ? c->c.paintStroke(x0, y0, x1, y1, r, m) : 0; }
+void d3p_cells_set_control(d3p_cells* c, int channel, float v) { if (c) c->c.setControl(channel, v); }
+double d3p_cells_energy(const d3p_cells* c) { return c ? c->c.energyMade() : 0.0; }
+double d3p_cells_power(const d3p_cells* c) { return c ? c->c.power() : 0.0; }
+int d3p_preset_size(const char* id, int* width, int* height) {
+    const cells::Preset* p = id ? cells::findPreset(id) : nullptr;
+    if (!p) return 0;
+    if (width) *width = p->width;
+    if (height) *height = p->height;
+    return 1;
+}
+int d3p_cells_build_preset(d3p_cells* c, const char* id) { return c && id && cells::buildPreset(id, c->c) ? 1 : 0; }
 int d3p_cells_material_count(const d3p_cells* c) { return c ? c->c.materialCount() : 0; }
 uint32_t d3p_cells_material_color(const d3p_cells* c, int m) { return okMat(c, m) ? c->c.material(m).color : 0; }
 const char* d3p_cells_material_name(const d3p_cells* c, int m) { return okMat(c, m) ? c->c.material(m).name.c_str() : ""; }

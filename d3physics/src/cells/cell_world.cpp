@@ -24,6 +24,8 @@ CellWorld::CellWorld(int width, int height) : w_(width), h_(height) {
     scratch_.assign(n, 0.0f);
     acc_.assign(n, 0.0f);
     moist_.assign(n, 0.0f);
+    aux_.assign(n, 0); carry_.assign(n, 0); carryTemp_.assign(n, 0.0f); carryAmt_.assign(n, 0.0f); carryDone_.assign(n, 0); carryVisit_.assign(n, 0);
+    machinesDirty_ = true;
     motion_.assign(n * 2, 0);
     volt_.assign(n, 0.0);
     life_.assign(n, 0);
@@ -120,16 +122,14 @@ void CellWorld::addStandardMaterials() {
     CellMaterial graphite = M("graphite", State::Solid, 2200, 710, 120.0f, 0xFF303034u); graphite.moderates = 0.25f;
     CellMaterial rod = M("control rod", State::Solid, 2500, 1000, 30.0f, 0xFF9AA4B0u); rod.absorbs = 1.0f; rod.channel = 0;
     CellMaterial sieve = M("sieve", State::Solid, 7800, 450, 40.0f, 0xFF8A8F96u); sieve.sieve = true;
-    CellMaterial pumpUp = M("pump up", State::Solid, 7800, 450, 40.0f, 0xFF4A90C0u); pumpUp.pump = 0;
-    CellMaterial pumpRight = M("pump right", State::Solid, 7800, 450, 40.0f, 0xFF4A90C0u); pumpRight.pump = 1;
-    CellMaterial pumpDown = M("pump down", State::Solid, 7800, 450, 40.0f, 0xFF4A90C0u); pumpDown.pump = 2;
-    CellMaterial pumpLeft = M("pump left", State::Solid, 7800, 450, 40.0f, 0xFF4A90C0u); pumpLeft.pump = 3;
+    CellMaterial pump = M("pump", State::Solid, 7800, 450, 40.0f, 0xFF4A90C0u); pump.carrier = 1;
+    CellMaterial conveyor = M("conveyor", State::Solid, 7800, 450, 40.0f, 0xFF8A7A50u); conveyor.carrier = 2;
     CellMaterial turbine = M("turbine", State::Solid, 7800, 450, 40.0f, 0xFFC0A040u); turbine.turbine = 0.35f;
     CellMaterial cooler = M("cooler", State::Solid, 2700, 900, 200.0f, 0xFF70C8E8u); cooler.holdAt = 290.0f;
     CellMaterial corium = M("corium", State::Liquid, 8000, 500, 5.0f, 0xFFFF6020u); corium.fission = 1.5e8f; corium.flow = 1;
     const int iU = addMaterial(uranium);
     addMaterial(graphite); addMaterial(rod); addMaterial(sieve);
-    addMaterial(pumpUp); addMaterial(pumpRight); addMaterial(pumpDown); addMaterial(pumpLeft);
+    addMaterial(pump); addMaterial(conveyor);
     addMaterial(turbine); addMaterial(cooler);
     const int iCorium = addMaterial(corium);
     mats_[size_t(iU)].hotTo = iCorium; mats_[size_t(iU)].latent = 5.0e4f;
@@ -257,6 +257,7 @@ void CellWorld::become(size_t i, int material) {
     }
     mat_[i] = uint8_t(material);
     if (newM.porosity <= 0) moist_[i] = 0;
+    if (newM.carrier == 0) carry_[i] = 0;
     life_[i] = uint16_t(newM.life);
     acc_[i] = 0;
     if (temp_[i] < newM.bornTemperature) temp_[i] = newM.bornTemperature;
@@ -274,6 +275,8 @@ void CellWorld::set(int x, int y, int material, float t) {
     temp_[i] = std::max(t, mats_[size_t(material)].bornTemperature);
     touch(i);
     moist_[i] = 0;
+    carry_[i] = 0;
+    if (mats_[size_t(material)].carrier == 0) aux_[i] = 0;
     amount_[i] = 1.0f;
     life_[i] = uint16_t(mats_[size_t(material)].life);
     acc_[i] = 0;
@@ -343,6 +346,7 @@ void CellWorld::swapCells(size_t a, size_t b) {
     std::swap(life_[a], life_[b]);
     std::swap(acc_[a], acc_[b]);
     std::swap(moist_[a], moist_[b]);
+    std::swap(aux_[a], aux_[b]); std::swap(carry_[a], carry_[b]); std::swap(carryTemp_[a], carryTemp_[b]); std::swap(carryAmt_[a], carryAmt_[b]);
     if (inMove_) { wakeAround(a); wakeAround(b); }
     touch(a); touch(b);
     {   // what is now at a came from b and vice versa; moves in one tick add up
@@ -828,6 +832,159 @@ void CellWorld::conduct() {
 
 // ---------------------------------------------------------------- machines
 
+int CellWorld::paintStroke(int x0, int y0, int x1, int y1, int radius, int material) {
+    if (material < 0 || material >= materialCount()) return 0;
+    const int dx = x1 - x0, dy = y1 - y0;
+    const int dir = (std::abs(dx) >= std::abs(dy)) ? (dx >= 0 ? 1 : 3) : (dy >= 0 ? 0 : 2);
+    const bool directional = mats_[size_t(material)].carrier > 0;
+    const int steps = std::max(std::abs(dx), std::abs(dy));
+    int n = 0;
+    for (int k = 0; k <= steps; ++k) {
+        const int cx = steps ? x0 + (dx * k + (dx >= 0 ? steps / 2 : -steps / 2)) / steps : x0;
+        const int cy = steps ? y0 + (dy * k + (dy >= 0 ? steps / 2 : -steps / 2)) / steps : y0;
+        for (int yy = cy - radius; yy <= cy + radius; ++yy)
+            for (int xx = cx - radius; xx <= cx + radius; ++xx) {
+                if (!inside(xx, yy) || (xx - cx) * (xx - cx) + (yy - cy) * (yy - cy) > radius * radius) continue;
+                if (get(xx, yy) != material) { set(xx, yy, material); ++n; }
+                if (directional && steps > 0) setDirection(xx, yy, dir);
+            }
+    }
+    return n;
+}
+
+// Pumps and conveyors. Each carrier holds one cell of what it moves and passes it on one step
+// per (slowness + 1) ticks: into the carrier it faces if that one is empty or empties this tick
+// (a carrier straight behind its target goes first, then the ones from the sides), or out into
+// the cell it faces - free air at once, or a full vessel: the load is pressed in and the vessel's
+// fluid gives way to the nearest free cell of that body. An empty carrier takes a cell from
+// behind or from its sides (pumps: liquid or any gas but air; conveyors: powder); a pump whose
+// intake is in air draws the nearest other gas of that space to it (it sucks steam from a dome).
+void CellWorld::carriers() {
+    const int dxs[4] = {0, 1, 0, -1}, dys[4] = {1, 0, -1, 0};
+    const uint32_t now = uint32_t(tick_ + 1);
+    auto ready = [&](size_t i) { const int slow = aux_[i] >> 4; return slow == 0 || (tick_ % (slow + 1)) == 0; };
+    for (int pass = 0; pass < 2; ++pass)
+        for (int ci : machineCells_) {
+            const size_t i = size_t(ci);
+            const CellMaterial& m = mats_[mat_[i]];
+            if (m.carrier == 0 || carry_[i] == 0 || carryDone_[i] == now || !ready(i)) continue;
+            const int d = aux_[i] & 3, y = int(i / size_t(w_)), x = int(i - size_t(y) * size_t(w_));
+            const int fx = x + dxs[d], fy = y + dys[d];
+            const bool straight = inside(fx, fy) && mats_[mat_[idx(fx, fy)]].carrier == m.carrier && (aux_[idx(fx, fy)] & 3) == d;
+            if ((pass == 0) != straight) continue;
+            carrierMove(i, 0);
+        }
+    for (int ci : machineCells_) {
+        const size_t i = size_t(ci);
+        const CellMaterial& m = mats_[mat_[i]];
+        if (m.carrier == 0 || carry_[i] != 0 || !ready(i)) continue;
+        const int d = aux_[i] & 3, y = int(i / size_t(w_)), x = int(i - size_t(y) * size_t(w_));
+        const int order[3] = {(d + 2) & 3, (d + 3) & 3, (d + 1) & 3};  // behind, then the sides
+        auto takes = [&](size_t j) {
+            const CellMaterial& o = mats_[mat_[j]];
+            if (o.carrier != 0) return false;
+            if (m.carrier == 2) return o.state == State::Powder;
+            return o.state == State::Liquid || (o.state == State::Gas && !o.oxidizer && mat_[j] != 0);
+        };
+        size_t src = size_t(-1);
+        for (int k = 0; k < 3 && src == size_t(-1); ++k) {
+            const int sx = x + dxs[order[k]], sy = y + dys[order[k]];
+            if (inside(sx, sy) && takes(idx(sx, sy))) src = idx(sx, sy);
+        }
+        if (src == size_t(-1) && m.carrier == 1) {
+            const int bx = x + dxs[order[0]], by = y + dys[order[0]];
+            if (inside(bx, by) && mats_[mat_[idx(bx, by)]].state == State::Gas) {
+                const size_t back = idx(bx, by);
+                pumpSeen_.resize(mat_.size(), 0);
+                pumpQueue_.clear();
+                pumpQueue_.push_back(int(back));
+                pumpSeen_[back] = 1;
+                for (size_t q = 0; q < pumpQueue_.size() && q < 4096 && src == size_t(-1); ++q) {
+                    const int c = pumpQueue_[q], cx = c % w_, cy = c / w_;
+                    for (int k = 0; k < 4; ++k) {
+                        const int nx = cx + dxs[k], ny = cy + dys[k];
+                        if (!inside(nx, ny)) continue;
+                        const size_t j = idx(nx, ny);
+                        if (pumpSeen_[j]) continue;
+                        const CellMaterial& o = mats_[mat_[j]];
+                        if (o.state != State::Gas || o.carrier != 0) continue;
+                        if (!o.oxidizer && mat_[j] != 0) { src = j; break; }
+                        pumpSeen_[j] = 1; pumpQueue_.push_back(int(j));
+                    }
+                }
+                for (int c : pumpQueue_) pumpSeen_[size_t(c)] = 0;
+            }
+        }
+        if (src == size_t(-1)) continue;
+        carry_[i] = uint8_t(mat_[src] + 1);
+        carryTemp_[i] = temp_[src];
+        carryAmt_[i] = amount_[src];
+        carryDone_[i] = now;
+        become(src, 0);
+        temp_[src] = params.ambient; amount_[src] = 1.0f;
+        touch(i);
+    }
+}
+
+bool CellWorld::carrierMove(size_t i, int depth) {
+    const uint32_t now = uint32_t(tick_ + 1);
+    if (carry_[i] == 0) return true;
+    if (carryDone_[i] == now || carryVisit_[i] || depth > 4096) return false;  // arrived this tick, or a loop
+    const int dxs[4] = {0, 1, 0, -1}, dys[4] = {1, 0, -1, 0};
+    const CellMaterial& m = mats_[mat_[i]];
+    const int d = aux_[i] & 3, y = int(i / size_t(w_)), x = int(i - size_t(y) * size_t(w_));
+    const int fx = x + dxs[d], fy = y + dys[d];
+    if (!inside(fx, fy)) return false;
+    const size_t f = idx(fx, fy);
+    const CellMaterial& fm = mats_[mat_[f]];
+    if (fm.carrier == m.carrier) {
+        if (carry_[f] != 0) {
+            carryVisit_[i] = 1;
+            carrierMove(f, depth + 1);
+            carryVisit_[i] = 0;
+        }
+        if (carry_[f] != 0) return false;
+        carry_[f] = carry_[i]; carryTemp_[f] = carryTemp_[i]; carryAmt_[f] = carryAmt_[i];
+        carry_[i] = 0;
+        carryDone_[f] = now;  // arrived this tick: it moves on next time
+        touch(i); touch(f);
+        return true;
+    }
+    if (fm.carrier != 0) return false;
+    const int load = int(carry_[i]) - 1;
+    auto free = [&](size_t j) { const CellMaterial& o = mats_[mat_[j]]; return o.carrier == 0 && o.state == State::Gas && (o.oxidizer || mat_[j] == 0); };
+    size_t target = size_t(-1);
+    if (free(f)) target = f;
+    else if (fm.state != State::Solid) {
+        pumpSeen_.resize(mat_.size(), 0);
+        pumpQueue_.clear();
+        pumpQueue_.push_back(int(f));
+        pumpSeen_[f] = 1;
+        size_t hole = size_t(-1);
+        const uint8_t body = mat_[f];
+        for (size_t q = 0; q < pumpQueue_.size() && q < 4096 && hole == size_t(-1); ++q) {
+            const int c = pumpQueue_[q], cx = c % w_, cy = c / w_;
+            for (int k = 0; k < 4; ++k) {
+                const int nx = cx + dxs[k], ny = cy + dys[k];
+                if (!inside(nx, ny)) continue;
+                const size_t j = idx(nx, ny);
+                if (pumpSeen_[j]) continue;
+                if (free(j)) { hole = j; break; }
+                if (mat_[j] == body) { pumpSeen_[j] = 1; pumpQueue_.push_back(int(j)); }
+            }
+        }
+        for (int c : pumpQueue_) pumpSeen_[size_t(c)] = 0;
+        if (hole != size_t(-1)) { swapCells(f, hole); target = f; }
+    }
+    if (target == size_t(-1)) return false;
+    become(target, load);
+    temp_[target] = carryTemp_[i];
+    amount_[target] = carryAmt_[i];
+    carry_[i] = 0;
+    touch(i); touch(target);
+    return true;
+}
+
 float CellWorld::neutronFactor(int x, int y) const {
     if (!inside(x, y)) return 0.0f;
     const CellMaterial& m = mats_[mat_[idx(x, y)]];
@@ -854,6 +1011,7 @@ void CellWorld::machines() {
         machinesDirty_ = false;
     }
     power_ = 0;
+    carriers();
     const float vol = params.cellSize * params.cellSize;  // m^3 per metre of depth
     const int dxs[4] = {0, 1, 0, -1}, dys[4] = {1, 0, -1, 0};
     const int steam = findMaterial("steam"), water = findMaterial("water");
@@ -866,66 +1024,6 @@ void CellWorld::machines() {
             if (f > 0) { temp_[i] += m.fission * f * params.dt / cellHeat(mat_[i]); touch(i); }
         }
         if (m.holdAt > 0 && temp_[i] != m.holdAt) { temp_[i] = m.holdAt; touch(i); }
-        if (m.pump >= 0) {
-            const int fx = x + dxs[m.pump], fy = y + dys[m.pump], bx = x - dxs[m.pump], by = y - dys[m.pump];
-            if (!inside(fx, fy) || !inside(bx, by)) continue;
-            const size_t front = idx(fx, fy), back = idx(bx, by);
-            const CellMaterial& b = mats_[mat_[back]];
-            const CellMaterial& f = mats_[mat_[front]];
-            // Takes liquid, or any gas but plain air (steam, hydrogen...), and puts it where there is
-            // air: right in front, or - if the front is full of the same fluid - at the nearest free
-            // place of that body of fluid, so a pump fills a vessel against its level like a real one.
-            bool takes = b.state == State::Liquid || (b.state == State::Gas && !b.oxidizer && mat_[back] != 0);
-            if (!takes && b.state == State::Gas) {
-                // suction: air at the intake; draw the nearest other gas (steam) of the connected
-                // space behind to the intake first
-                pumpSeen_.resize(mat_.size(), 0);
-                pumpQueue_.clear();
-                pumpQueue_.push_back(int(back));
-                pumpSeen_[back] = 1;
-                size_t found = size_t(-1);
-                for (size_t q = 0; q < pumpQueue_.size() && q < 4096 && found == size_t(-1); ++q) {
-                    const int c = pumpQueue_[q], cx = c % w_, cy = c / w_;
-                    for (int d = 0; d < 4; ++d) {
-                        const int nx = cx + dxs[d], ny = cy + dys[d];
-                        if (!inside(nx, ny)) continue;
-                        const size_t j = idx(nx, ny);
-                        if (pumpSeen_[j] || j == i) continue;
-                        const CellMaterial& o = mats_[mat_[j]];
-                        if (o.state != State::Gas) continue;
-                        if (!o.oxidizer && mat_[j] != 0) { found = j; break; }
-                        pumpSeen_[j] = 1; pumpQueue_.push_back(int(j));
-                    }
-                }
-                for (int c : pumpQueue_) pumpSeen_[size_t(c)] = 0;
-                if (found != size_t(-1)) { swapCells(found, back); takes = true; }
-            }
-            if (!takes) continue;
-            auto free = [&](size_t j) { const CellMaterial& o = mats_[mat_[j]]; return o.state == State::Gas && (o.oxidizer || mat_[j] == 0); };
-            (void)f;
-            if (free(front)) { swapCells(back, front); continue; }
-            if (mat_[front] != mat_[back]) continue;
-            // breadth-first through the same fluid from the front, neighbours in a fixed order
-            pumpSeen_.resize(mat_.size(), 0);
-            pumpQueue_.clear();
-            pumpQueue_.push_back(int(front));
-            pumpSeen_[front] = 1;
-            size_t target = size_t(-1);
-            const uint8_t fluid = mat_[back];
-            for (size_t q = 0; q < pumpQueue_.size() && q < 4096 && target == size_t(-1); ++q) {
-                const int c = pumpQueue_[q], cx = c % w_, cy = c / w_;
-                for (int d = 0; d < 4; ++d) {
-                    const int nx = cx + dxs[d], ny = cy + dys[d];
-                    if (!inside(nx, ny)) continue;
-                    const size_t j = idx(nx, ny);
-                    if (pumpSeen_[j] || j == back) continue;
-                    if (free(j)) { target = j; break; }
-                    if (mat_[j] == fluid) { pumpSeen_[j] = 1; pumpQueue_.push_back(int(j)); }
-                }
-            }
-            for (int c : pumpQueue_) pumpSeen_[size_t(c)] = 0;
-            if (target != size_t(-1)) swapCells(back, target);
-        }
         if (m.turbine > 0 && steam >= 0 && water >= 0) {
             for (int d = 0; d < 4; ++d) {
                 const int nx = x + dxs[d], ny = y + dys[d];
@@ -1247,6 +1345,7 @@ std::vector<uint8_t> CellWorld::save() const {
     for (float v : cur_) o.f32(v);
     for (double v : volt_) o.f64(v);
     for (float v : moist_) o.f32(v);
+    for (size_t i = 0; i < mat_.size(); ++i) { o.u8(aux_[i]); o.u8(carry_[i]); o.f32(carryTemp_[i]); o.f32(carryAmt_[i]); }
     return o.b;
 }
 
@@ -1256,8 +1355,8 @@ bool CellWorld::load(const uint8_t* data, size_t size, std::string* error) {
     In in{data, size};
     if (in.u8() != 'D' || in.u8() != '3' || in.u8() != 'P' || in.u8() != 'C' || !in.ok) return fail("not a D3 Physics cell field");
     const uint32_t version = in.u32();
-    if (version != 1 && version != kSaveVersion) return fail("unknown format version");
-    const size_t perCell = version == 1 ? 27 : 31;
+    if (version < 1 || version > kSaveVersion) return fail("unknown format version");
+    const size_t perCell = version == 1 ? 27 : (version == 2 ? 31 : 41);
     const uint32_t w = in.u32(), h = in.u32();
     if (!in.ok || w == 0 || h == 0 || w > 16384 || h > 16384) return fail("bad field size");
     const uint64_t tick = in.u64(); const uint32_t ph = in.u32(); const bool dirtyCircuit = in.u8() != 0;
@@ -1277,6 +1376,8 @@ bool CellWorld::load(const uint8_t* data, size_t size, std::string* error) {
     w_ = int(w); h_ = int(h); params = pr; tick_ = long(tick); phases = ph & AllPhases; circuitDirty_ = dirtyCircuit;
     motion_.assign(n * 2, 0); events_.clear();
     mat_.resize(n); temp_.resize(n); amount_.resize(n); acc_.resize(n); life_.resize(n); cur_.resize(n); volt_.resize(n); moist_.assign(n, 0.0f);
+    aux_.assign(n, 0); carry_.assign(n, 0); carryTemp_.assign(n, 0.0f); carryAmt_.assign(n, 0.0f); carryDone_.assign(n, 0); carryVisit_.assign(n, 0);
+    machinesDirty_ = true;
     scratch_.assign(n, 0.0f); stamp_.assign(n, 0); label_.assign(n, 0); labelNow_ = 0;
     for (size_t i = 0; i < n; ++i) mat_[i] = in.u8();
     for (size_t i = 0; i < n; ++i) temp_[i] = in.f32();
@@ -1286,6 +1387,7 @@ bool CellWorld::load(const uint8_t* data, size_t size, std::string* error) {
     for (size_t i = 0; i < n; ++i) cur_[i] = in.f32();
     for (size_t i = 0; i < n; ++i) volt_[i] = in.f64();
     if (version >= 2) for (size_t i = 0; i < n; ++i) moist_[i] = in.f32();
+    if (version >= 3) for (size_t i = 0; i < n; ++i) { aux_[i] = in.u8(); carry_[i] = in.u8(); carryTemp_[i] = in.f32(); carryAmt_[i] = in.f32(); }
     dx0_ = 0; dy0_ = 0; dx1_ = w_ - 1; dy1_ = h_ - 1;  // the whole picture changed
     snapMat_.clear(); touchedNow_.clear(); awake_.clear();  // sleep starts over: everything awake
     return true;
@@ -1324,6 +1426,9 @@ uint64_t CellWorld::stateHash() const {
     bool wet = false;
     for (float v : moist_) if (v != 0) { wet = true; break; }
     if (wet) for (float v : moist_) h.f32(v);  // a dry world hashes as it did before humidity existed
+    bool carriers = false;
+    for (size_t i = 0; i < aux_.size() && !carriers; ++i) carriers = aux_[i] != 0 || carry_[i] != 0;
+    if (carriers) for (size_t i = 0; i < aux_.size(); ++i) { h.u8(aux_[i]); h.u8(carry_[i]); if (carry_[i]) { h.f32(carryTemp_[i]); h.f32(carryAmt_[i]); } }
     h.u64(uint64_t(tick_));
     return h.value();
 }

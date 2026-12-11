@@ -73,7 +73,9 @@ struct CellMaterial {
     float absorbs = 0;             // - neutron factor per such cell within 2 cells (control rod, times its channel)
     int channel = -1;              // control channel 0..15 that scales absorbs (rods pulled out = 0)
     bool sieve = false;            // solid that lets gas rise through it and holds liquid back
-    int pump = -1;                 // 0 up, 1 right, 2 down, 3 left: moves fluid from behind to the front
+    // carriers: 1 pump (liquids and gases), 2 conveyor (powders). Each cell faces a direction of its
+    // own (setDirection, or painted along a stroke) and carries one cell of what it moves.
+    int carrier = 0;
     float turbine = 0;             // efficiency 0..1: steam touching it turns to water, the heat becomes energy
     float holdAt = 0;              // K: the cell keeps this temperature (cooler); 0 = off
 };
@@ -146,6 +148,15 @@ public:
     float amount(int x, int y) const { return amount_[idx(x, y)]; }
     void setHumidity(int x, int y, float h);
     const float* humidities() const { return moist_.data(); }
+    // Direction of a directional cell (pumps, conveyors): 0 up, 1 right, 2 down, 3 left.
+    void setDirection(int x, int y, int dir) { if (inside(x, y)) { aux_[idx(x, y)] = uint8_t((aux_[idx(x, y)] & 0xF0) | (dir & 7)); touch(idx(x, y)); } }
+    int direction(int x, int y) const { return inside(x, y) ? (aux_[idx(x, y)] & 7) : 0; }
+    // Speed of a carrier: moves every (slow + 1) ticks, slow 0..15 (0 = one cell per tick).
+    void setSlowness(int x, int y, int slow) { if (inside(x, y)) aux_[idx(x, y)] = uint8_t((aux_[idx(x, y)] & 0x0F) | ((slow & 15) << 4)); }
+    int carried(int x, int y) const { return inside(x, y) ? int(carry_[idx(x, y)]) - 1 : -1; }  // material inside a carrier, -1 none
+    // Paint a straight stroke of `radius`; directional materials face along the stroke (the
+    // dominant axis), so a drag right lays pumps facing right, then a drag up turns the corner.
+    int paintStroke(int x0, int y0, int x1, int y1, int radius, int material);
     // Machines: control channels (0..1; a control rod absorbs `absorbs * value`), energy made by
     // turbines (J per metre of depth) and the power of the last tick (W per metre).
     void setControl(int channel, float value) { if (channel >= 0 && channel < 16) control_[size_t(channel)] = value; }
@@ -175,7 +186,7 @@ public:
     // Save and load the whole field: binary, little-endian, with a format version. A loaded world
     // continues bit for bit like the saved one. Materials are not stored, only their names: load()
     // fails if this world's material table differs (size of the field may differ: it is resized).
-    static constexpr uint32_t kSaveVersion = 2;  // 2: humidity per cell (version 1 still loads, dry)
+    static constexpr uint32_t kSaveVersion = 3;  // 2: humidity per cell; 3: directions and loads of carriers (older versions still load)
     std::vector<uint8_t> save() const;
     bool load(const uint8_t* data, size_t size, std::string* error = nullptr);
 
@@ -222,7 +233,14 @@ private:
     std::vector<uint8_t> pumpSeen_;
     bool machinesDirty_ = true;
     void machines();
-    static bool isMachine(const CellMaterial& m) { return m.fission > 0 || m.pump >= 0 || m.turbine > 0 || m.holdAt > 0 || m.sieve; }
+    static bool isMachine(const CellMaterial& m) { return m.fission > 0 || m.carrier > 0 || m.turbine > 0 || m.holdAt > 0 || m.sieve; }
+    void carriers();
+    bool carrierMove(size_t i, int depth);
+    std::vector<uint8_t> aux_;        // per cell: bits 0-2 direction (0 up, 1 right, 2 down, 3 left; 8 ways for lasers), bits 4-7 speed
+    std::vector<uint8_t> carry_;      // carriers: material carried + 1, 0 = empty
+    std::vector<float> carryTemp_, carryAmt_;
+    std::vector<uint32_t> carryDone_; // tick of the last move in or out (one step per tick)
+    std::vector<uint8_t> carryVisit_;
     // tile sleep for move(): 16x16 tiles; a tile is processed if it or a neighbour changed since
     // the last tick (material, temperature, gas amount, blocked), or if it holds gas that may mix
     // at random; tiles are woken at once when an awake cell writes into them

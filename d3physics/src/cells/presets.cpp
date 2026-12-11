@@ -9,6 +9,7 @@ struct Pen {
     int mat(const char* n) const { return w.findMaterial(n); }
     void fill(int x0, int y0, int x1, int y1, const char* n) const { w.fill(x0, y0, x1, y1, mat(n)); }
     // a hollow box: walls of `n`, inside left as it is
+    void pump(int x, int y, int dir) const { w.set(x, y, mat("pump")); w.setDirection(x, y, dir); }
     void box(int x0, int y0, int x1, int y1, const char* n) const {
         fill(x0, y0, x1, y0, n); fill(x0, y1, x1, y1, n); fill(x0, y0, x0, y1, n); fill(x1, y0, x1, y1, n);
     }
@@ -33,7 +34,7 @@ void buildReactor(CellWorld& w) {
     // feed pipe from the bottom of the tank to the bottom of the reactor, pump pushing left
     p.fill(110, 2, 132, 2, "wall"); p.fill(110, 8, 132, 8, "wall");
     p.fill(111, 3, 132, 7, "water");
-    p.fill(124, 3, 124, 7, "pump left");
+    for (int y = 3; y <= 7; ++y) { w.set(124, y, w.findMaterial("pump")); w.setDirection(124, y, 3); }
 
     // reactor vessel
     p.box(56, 1, 110, 65, "wall");
@@ -54,7 +55,7 @@ void buildReactor(CellWorld& w) {
 
     // steam line with a pump and the turbine hall
     p.fill(110, 57, 150, 57, "wall"); p.fill(110, 65, 150, 65, "wall");
-    p.fill(113, 58, 113, 64, "pump right");
+    for (int y = 58; y <= 64; ++y) { w.set(113, y, w.findMaterial("pump")); w.setDirection(113, y, 1); }
     p.fill(118, 57, 146, 57, "turbine"); p.fill(118, 65, 146, 65, "turbine");
 
     // condenser above the tank: cold walls, open at the bottom into the tank
@@ -121,17 +122,17 @@ void buildSmallReactor(CellWorld& w) {
     p.fill(58, 27, 70, 27, "cooler"); p.fill(58, 33, 70, 33, "cooler"); p.fill(71, 22, 71, 36, "cooler");
     // feed line 1: tank -> vessel, left side
     pipe(w, {{16, 9}, {31, 9}}, "iron", "water", inside);
-    p.fill(23, 9, 23, 9, "pump right");
+    p.pump(23, 9, 1);
     // feed line 2: down from the tank floor, under the vessel, up into its right side
     pipe(w, {{10, 7}, {10, 3}, {42, 3}, {42, 10}, {37, 10}}, "iron", "water", inside);
-    p.fill(22, 3, 22, 3, "pump right");
-    p.fill(42, 6, 42, 6, "pump up");
+    p.pump(22, 3, 1);
+    p.pump(42, 6, 0);
     // steam line: top of the chamber -> condenser
     pipe(w, {{37, 25}, {57, 25}}, "iron", "air", inside);
-    p.fill(46, 25, 46, 25, "pump right");
+    p.pump(46, 25, 1);
     // return line: condenser floor -> up and over -> down into the tank
     pipe(w, {{57, 21}, {48, 21}, {48, 31}, {11, 31}, {11, 18}}, "iron", "air", inside);
-    p.fill(52, 21, 52, 21, "pump left");
+    p.pump(52, 21, 3);
 }
 
 const std::vector<Preset> kPresets = {

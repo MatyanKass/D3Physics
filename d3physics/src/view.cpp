@@ -118,7 +118,8 @@ struct PixelPainter {
             else if (n == "graphite") set(Pat::Graphite, {0x303036, 0x18181C, 0x5A5C66, 0});
             else if (n == "control rod") set(Pat::Rod, {0x9AA4B0, 0x5E6670, 0xD8E0EA, 0xE8C020});
             else if (mat.sieve) set(Pat::Sieve, {0x8A8F96, 0x1C2024, 0xB8BEC6, 0});
-            else if (mat.pump >= 0) set(Pat(int(Pat::PumpU) + mat.pump), {0x4A90C0, 0x2A5A80, 0xC0F0FF, 0x80C8F0});
+            else if (mat.carrier == 1) set(Pat::PumpU, {0x4A90C0, 0x2A5A80, 0xC0F0FF, 0x80C8F0});
+            else if (mat.carrier == 2) set(Pat::PumpU, {0x8A7A50, 0x4A4030, 0xD8C890, 0xB0A070});
             else if (mat.turbine > 0) set(Pat::Turbine, {0xC0A040, 0x6A5820, 0xFFE890, 0});
             else if (mat.holdAt > 0) set(Pat::Cooler, {0x70C8E8, 0x4090B0, 0xC8F0FF, 0xFFFFFF});
             else if (n == "corium") set(Pat::Corium, {0xFF6020, 0xA02810, 0x80FF40, 0xFFE060});
@@ -254,14 +255,13 @@ struct PixelPainter {
             }
             case Pat::Sieve: return (pmod(x, 2) == 1 && pmod(y, 2) == 1) ? B : (pmod(x + y, 4) == 0 ? C : A);
             case Pat::PumpU: case Pat::PumpR: case Pat::PumpD: case Pat::PumpL: {
-                const int dir = int(pat) - int(Pat::PumpU);
-                const int bx = pmod(x, 4), by = pmod(y, 4);
-                if (bx == 0 || by == 0) return B;
-                // a chevron that runs along the pump's direction
+                // stripes run along the cell's own direction; a loaded carrier shows its load
+                const int dir = w.direction(x, y) & 3;
                 const int along = dir == 0 ? y : dir == 1 ? x : dir == 2 ? -y : -x;
-                const int across = (dir == 0 || dir == 2) ? bx : by;
-                const int phase = pmod(along - int(f / 4), 4);
-                return phase == ((across == 1 || across == 3) ? 1 : 0) ? C : A;
+                Color k = pmod(along - int(f / 4), 4) == 0 ? C : A;
+                const int load = w.carried(x, y);
+                if (load >= 0) k = mix(k, pats[size_t(load)] == Pat::Grain ? fromArgb(w.material(load).color) : rgb(pals[size_t(load)].a), 0.55f);
+                return k;
             }
             case Pat::Turbine: {
                 const int bx = pmod(x, 4), by = pmod(y, 4);

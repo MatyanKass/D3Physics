@@ -109,6 +109,20 @@ void d3p_cell_bodies_set_origin(d3p_cell_bodies* cb, float ox, float oy);
 void d3p_cell_bodies_set_enabled(d3p_cell_bodies* cb, int enabled);  /* 0: also takes the ground out */
 float d3p_cell_bodies_submerged(const d3p_cell_bodies* cb, int body);  /* 0..1 */
 void d3p_cell_bodies_destroy(d3p_cell_bodies* cb);                     /* takes the ground out of the world */
+/* Directional cells (pumps, conveyors): 0 up, 1 right, 2 down, 3 left. A stroke of a directional
+   material faces along the drag (draw right, then up: the corner turns up). */
+void d3p_cells_set_direction(d3p_cells* c, int x, int y, int dir);
+int d3p_cells_direction(const d3p_cells* c, int x, int y);
+void d3p_cells_set_slowness(d3p_cells* c, int x, int y, int slow);   /* carriers move every slow+1 ticks */
+int d3p_cells_carried(const d3p_cells* c, int x, int y);              /* material inside a carrier, -1 none */
+int d3p_cells_paint_stroke(d3p_cells* c, int material, int x0, int y0, int x1, int y1, int radius);
+/* Machines: control channels 0..15 (control rods), energy made by turbines. */
+void d3p_cells_set_control(d3p_cells* c, int channel, float value);
+double d3p_cells_energy(const d3p_cells* c);
+double d3p_cells_power(const d3p_cells* c);
+/* Ready-made scenes: id "reactor", "small-reactor". Fills `out` with the size; returns 0 if unknown. */
+int d3p_preset_size(const char* id, int* width, int* height);
+int d3p_cells_build_preset(d3p_cells* c, const char* id);
 /* Palette. */
 int d3p_cells_material_count(const d3p_cells* c);
 uint32_t d3p_cells_material_color(const d3p_cells* c, int material);  /* 0xAARRGGBB */

@@ -275,7 +275,7 @@ int main() {
         CHECK(!other.load(file.data(), file.size(), &err), "a world without materials loaded a field");
         d3::StateHash fh; for (uint8_t v : file) fh.u8(v);
         std::printf("cell save hash: 0x%016" PRIx64 " (%zu bytes)\n", fh.value(), file.size());
-        CHECK(fh.value() == 0x918a6a7dc8da24f1ULL, "saved bytes differ from the recorded ones");
+        CHECK(fh.value() == 0x100611880f44a39cULL, "saved bytes differ from the recorded ones");
     }
     // Humidity: water soaks into sand and leaves the liquid (volume kept), wet sand holds a wall,
     // wet wood does not catch fire, hot wet sand dries and cools by the heat of evaporation.
@@ -434,6 +434,49 @@ int main() {
         w.run(1800);
         CHECK(w.temperature(34, 17) > 370.0f && w.temperature(34, 10) > 450.0f, "small reactor: water at %g K, rod at %g K", w.temperature(34, 17), w.temperature(34, 10));
         CHECK(std::abs(fluid() - f0) <= f0 / 20, "small reactor: water and steam %d -> %d cells", f0, fluid());
+    }
+    // Carriers: a pump line drawn with two strokes (right, then up) carries water from one tank
+    // over a wall into another, one cell per carrier; a conveyor carries sand; slow carriers wait.
+    {
+        CellWorld w(40, 30); w.addStandardMaterials();
+        const int wall = w.findMaterial("wall"), water = w.findMaterial("water"), sand = w.findMaterial("sand");
+        const int pump = w.findMaterial("pump"), conveyor = w.findMaterial("conveyor");
+        w.fill(0, 0, 39, 0, wall);
+        w.fill(1, 1, 8, 8, water); w.fill(9, 1, 9, 12, wall);          // tank A, its right wall
+        w.fill(20, 1, 20, 12, wall); w.fill(30, 1, 30, 12, wall);      // tank B between x 21..29
+        w.paintStroke(3, 2, 8, 2, 0, pump);     // right, low in tank A's water
+        w.paintStroke(8, 2, 8, 14, 0, pump);    // up: the corner turns
+        w.paintStroke(8, 14, 25, 14, 0, pump);  // right, over the wall and tank B
+        w.paintStroke(25, 14, 25, 12, 0, pump); // down into it
+        CHECK(w.direction(7, 2) == 1 && w.direction(8, 2) == 0 && w.direction(8, 14) == 1 && w.direction(25, 13) == 2, "stroke directions: %d %d %d %d", w.direction(7, 2), w.direction(8, 2), w.direction(8, 14), w.direction(25, 13));
+        auto count = [&](int x0, int x1, int m) { int n = 0; for (int y = 1; y < 30; ++y) for (int x = x0; x <= x1; ++x) n += w.get(x, y) == m; return n; };
+        const int a0 = count(0, 39, water);
+        w.run(400);
+        int inLine = 0; for (int y = 0; y < 30; ++y) for (int x = 0; x < 40; ++x) inLine += w.carried(x, y) == water;
+        const int a1 = count(1, 8, water), b1 = count(21, 29, water);
+        CHECK(b1 > 25 && a1 + b1 + inLine == a0, "pump line: water %d at first; now tank A %d, tank B %d, %d in the line", a0, a1, b1, inLine);
+
+        CellWorld s(30, 12); s.addStandardMaterials();
+        s.fill(0, 0, 29, 0, s.findMaterial("wall"));
+        s.fill(1, 1, 5, 5, sand);
+        s.paintStroke(6, 1, 20, 1, 0, conveyor);
+        s.run(200);
+        int moved = 0; for (int y = 1; y < 12; ++y) for (int x = 21; x < 30; ++x) moved += s.get(x, y) == sand;
+        CHECK(moved > 5, "conveyor moved %d sand cells past its end", moved);
+
+        // a slow pump (moves every 4th tick) carries fewer cells than a fast one
+        auto carried = [&](int slow) {
+            CellWorld p(30, 14); p.addStandardMaterials();
+            p.fill(0, 0, 29, 0, p.findMaterial("wall")); p.fill(0, 0, 0, 13, p.findMaterial("wall")); p.fill(6, 2, 6, 13, p.findMaterial("wall"));
+            p.fill(1, 1, 5, 12, p.findMaterial("water"));
+            p.paintStroke(6, 1, 25, 1, 0, p.findMaterial("pump"));
+            for (int x = 6; x <= 25; ++x) p.setSlowness(x, 1, slow);
+            p.run(70);
+            int n = 0; for (int y = 1; y < 14; ++y) for (int x = 7; x < 30; ++x) n += p.get(x, y) == p.findMaterial("water");  // out of the line (it spreads over the line too)
+            return n;
+        };
+        const int fast = carried(0), slow = carried(1);  // slow: one step every 2nd tick
+        CHECK(fast >= 40 && slow > 0 && fast > 2 * slow, "pump speed in 70 ticks: fast %d cells, slow %d", fast, slow);
     }
     return finish("cells");
 }
