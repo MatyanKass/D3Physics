@@ -181,7 +181,17 @@ const std::vector<PaletteItem>& palette() {
         cell("stone", "Камень", "Основа"); cell("diamond", "Алмаз", "Основа"); cell("paraffin", "Парафин", "Основа");
         v.push_back({"crate-iron", "Стальной куб", "Тела", "crate", "iron", {}});
         v.push_back({"crate-wood", "Деревянный ящик", "Тела", "crate", "wood", {}});
-        cell("battery", "Батарея", "Электрика"); cell("electromagnet", "Электромагнит", "Электрика");
+        cell("battery", "Батарея", "Электрика"); cell("wire", "Провод", "Электрика"); cell("switch", "Выключатель", "Электрика");
+        cell("lamp", "Лампа", "Электрика");
+        v.push_back({"gate", "Логический вентиль", "Электрика", "cell", "gate", {"И", "ИЛИ", "НЕ", "Искл. ИЛИ", "И-НЕ", "ИЛИ-НЕ"}});
+        cell("bus", "Шина (16 проводов)", "Электрика");
+        {
+            std::vector<std::string> ch;
+            for (int k = 0; k < 16; ++k) ch.push_back("Канал " + std::to_string(k));
+            v.push_back({"bus writer", "Шифратор (провод → шина)", "Электрика", "cell", "bus writer", ch});
+            v.push_back({"bus reader", "Дешифратор (шина → провод)", "Электрика", "cell", "bus reader", ch});
+        }
+        cell("laser", "Лазер", "Электрика"); cell("electromagnet", "Электромагнит", "Электрика");
         cell("nichrome", "Нихром", "Электрика"); cell("aluminium", "Алюминий", "Электрика"); cell("gallium", "Галлий", "Электрика");
         cell("pump", "Насос", "Механизмы"); cell("conveyor", "Конвейер", "Механизмы");
         v.push_back({"sieve", "Сито", "Механизмы", "cell", "sieve", {"Жидкости и сыпучие", "Только жидкости", "Только сыпучие"}});

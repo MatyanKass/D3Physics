@@ -240,6 +240,18 @@ int d3p_cells_material_variants(const d3p_cells* c, int m) { return okMat(c, m) 
 void d3p_cells_set_source(d3p_cells* c, int x, int y, int m) { if (c) c->c.setSource(x, y, m); }
 int d3p_cells_source(const d3p_cells* c, int x, int y) { return c ? c->c.sourceMaterial(x, y) : -1; }
 float d3p_cells_current(const d3p_cells* c, int x, int y) { return c && c->c.inside(x, y) ? c->c.current(x, y) : 0.0f; }
+int d3p_cells_signal(const d3p_cells* c, int x, int y) { return c ? c->c.signal(x, y) : 0; }
+int d3p_cells_lit(const d3p_cells* c, int x, int y) { return c && c->c.lit(x, y) ? 1 : 0; }
+void d3p_cells_set_switch(d3p_cells* c, int x, int y, int on) { if (c) c->c.setSwitch(x, y, on != 0); }
+int d3p_cells_switch_on(const d3p_cells* c, int x, int y) { return c && c->c.switchOn(x, y) ? 1 : 0; }
+int d3p_cells_beams(const d3p_cells* c, int* out, int capacity) {
+    if (!c) return 0;
+    const auto& b = c->c.beams();
+    for (int i = 0; out && i < capacity && i < int(b.size()); ++i) {
+        out[i * 4] = b[size_t(i)].x0; out[i * 4 + 1] = b[size_t(i)].y0; out[i * 4 + 2] = b[size_t(i)].x1; out[i * 4 + 3] = b[size_t(i)].y1;
+    }
+    return int(b.size());
+}
 int d3p_cell_bodies_add_crate(d3p_cell_bodies* cb, int x, int y, int w, int h, int m) { return cb ? cb->b.addCrate(x, y, w, h, m) : -1; }
 
 }  // extern "C"

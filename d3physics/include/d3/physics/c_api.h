@@ -147,6 +147,14 @@ void d3p_cells_set_source(d3p_cells* c, int x, int y, int material);
 int d3p_cells_source(const d3p_cells* c, int x, int y);
 /* Batteries are one cell: + on the side it faces (d3p_cells_set_direction), - on the opposite side. */
 float d3p_cells_current(const d3p_cells* c, int x, int y);             /* A */
+/* Signals (light electrics): wire value 0/1 or bus channels; lamps and lasers lit; switches.
+   Lasers face 8 ways (0 up, 1 up-right, 2 right ... 7 up-left). d3p_cells_beams writes x0,y0,x1,y1 per
+   beam fired last tick (up to capacity) and returns how many there were. */
+int d3p_cells_signal(const d3p_cells* c, int x, int y);
+int d3p_cells_lit(const d3p_cells* c, int x, int y);
+void d3p_cells_set_switch(d3p_cells* c, int x, int y, int on);
+int d3p_cells_switch_on(const d3p_cells* c, int x, int y);
+int d3p_cells_beams(const d3p_cells* c, int* out, int capacity);
 /* A physical crate of cells (iron is pulled by electromagnets); returns the body. */
 int d3p_cell_bodies_add_crate(d3p_cell_bodies* cb, int x, int y, int w, int h, int material);
 

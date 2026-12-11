@@ -28,6 +28,7 @@ CellWorld::CellWorld(int width, int height) : w_(width), h_(height) {
     machinesDirty_ = true;
     motion_.assign(n * 2, 0);
     volt_.assign(n, 0.0);
+    sig_.assign(n, 0); signalDirty_ = true;
     life_.assign(n, 0);
     stamp_.assign(n, 0);
     label_.assign(n, 0);
@@ -214,6 +215,21 @@ void CellWorld::addStandardMaterials() {
     em.hotAt = 1600.0f; em.hotTo = iSmoke; em.latent = 3.0e5f;  // the coil burns out
     addMaterial(em);
     mats_[size_t(iIron)].magnetic = true; mats_[size_t(iMolten)].magnetic = false;
+    // signals: the light electrics (see CellMaterial::logic)
+    {
+        CellMaterial wire = M("wire", State::Solid, 3000, 600, 20.0f, 0xFF5A6A3Au); wire.logic = 1;
+        CellMaterial bus = M("bus", State::Solid, 3000, 600, 20.0f, 0xFF3A4A6Au); bus.logic = 2;
+        CellMaterial lamp = M("lamp", State::Solid, 2500, 840, 1.0f, 0xFF8A8060u); lamp.logic = 3;
+        CellMaterial sw = M("switch", State::Solid, 3000, 600, 20.0f, 0xFF606870u); sw.logic = 4;
+        CellMaterial gate = M("gate", State::Solid, 3000, 600, 20.0f, 0xFF3A5A4Au); gate.logic = 5; gate.directional = true;
+        gate.variants = {"AND", "OR", "NOT", "XOR", "NAND", "NOR"};
+        std::vector<std::string> ch;
+        for (int k = 0; k < 16; ++k) ch.push_back(std::to_string(k));
+        CellMaterial wr = M("bus writer", State::Solid, 3000, 600, 20.0f, 0xFF4A6A9Au); wr.logic = 6; wr.directional = true; wr.variants = ch;
+        CellMaterial rd = M("bus reader", State::Solid, 3000, 600, 20.0f, 0xFF6A4A9Au); rd.logic = 7; rd.directional = true; rd.variants = ch;
+        CellMaterial laser = M("laser", State::Solid, 4000, 500, 30.0f, 0xFF7A2A2Au); laser.laser = 2.0e5f; laser.directional = true;
+        for (CellMaterial* m : {&wire, &bus, &lamp, &sw, &gate, &wr, &rd, &laser}) addMaterial(*m);
+    }
     // the tap
     CellMaterial tap = M("source", State::Solid, 7800, 450, 40.0f, 0xFF2A7AA0u); tap.source = true; tap.indestructible = true;
     addMaterial(tap);
@@ -351,7 +367,8 @@ void CellWorld::become(size_t i, int material) {
     mat_[i] = uint8_t(material);
     if (newM.porosity <= 0) moist_[i] = 0;
     if (newM.carrier == 0 && !newM.source) carry_[i] = 0;
-    if (newM.carrier == 0 && !newM.decay && newM.variants.empty() && newM.battery == 0) aux_[i] = 0;
+    if (newM.carrier == 0 && !newM.decay && newM.variants.empty() && newM.battery == 0 && !newM.directional && newM.logic == 0) aux_[i] = 0;
+    if (oldM.logic || newM.logic || oldM.laser > 0 || newM.laser > 0 || oldM.battery != 0 || newM.battery != 0) { signalDirty_ = true; sig_[i] = 0; }
     life_[i] = uint16_t(newM.life);
     acc_[i] = 0;
     if (temp_[i] < newM.bornTemperature) temp_[i] = newM.bornTemperature;
@@ -384,9 +401,13 @@ void CellWorld::set(int x, int y, int material, float t) {
     carry_[i] = 0;
     {
         const CellMaterial& nm = mats_[size_t(material)];
-        if (!nm.variants.empty()) aux_[i] = uint8_t(paintVariant_ % int(nm.variants.size()));
+        const int v = nm.variants.empty() ? 0 : paintVariant_ % int(nm.variants.size());
+        if (nm.directional) aux_[i] = uint8_t((v << 4) | (nm.laser > 0 ? 2 : 1));  // faces right (a laser counts 8 ways)
+        else if (!nm.variants.empty()) aux_[i] = uint8_t(v);
         else if (nm.battery != 0) aux_[i] = 1;  // + on the right
         else if (nm.carrier == 0) aux_[i] = 0;
+        if (nm.logic || nm.laser > 0 || nm.battery != 0 || mats_[mat_[i]].logic || mats_[mat_[i]].laser > 0) signalDirty_ = true;
+        sig_[i] = 0;
     }
     amount_[i] = 1.0f;
     life_[i] = uint16_t(mats_[size_t(material)].life);
@@ -1085,7 +1106,7 @@ int CellWorld::paintStroke(int x0, int y0, int x1, int y1, int radius, int mater
     if (material < 0 || material >= materialCount()) return 0;
     const int dx = x1 - x0, dy = y1 - y0;
     const int dir = (std::abs(dx) >= std::abs(dy)) ? (dx >= 0 ? 1 : 3) : (dy >= 0 ? 0 : 2);
-    const bool directional = mats_[size_t(material)].carrier > 0;
+    const bool directional = mats_[size_t(material)].carrier > 0 || mats_[size_t(material)].directional;
     const int steps = std::max(std::abs(dx), std::abs(dy));
     int n = 0;
     for (int k = 0; k <= steps; ++k) {
@@ -1095,7 +1116,7 @@ int CellWorld::paintStroke(int x0, int y0, int x1, int y1, int radius, int mater
             for (int xx = cx - radius; xx <= cx + radius; ++xx) {
                 if (!inside(xx, yy) || (xx - cx) * (xx - cx) + (yy - cy) * (yy - cy) > radius * radius) continue;
                 if (get(xx, yy) != material) { set(xx, yy, material); ++n; }
-                if (directional && steps > 0) setDirection(xx, yy, dir);
+                if (directional && steps > 0) setDirection(xx, yy, mats_[size_t(material)].laser > 0 ? dir * 2 : dir);
             }
     }
     return n;
@@ -1461,6 +1482,157 @@ void CellWorld::electric() {
     }
 }
 
+// ---------------------------------------------------------------- signals
+
+bool CellWorld::lit(int x, int y) const {
+    if (!inside(x, y)) return false;
+    const CellMaterial& m = mats_[mat_[idx(x, y)]];
+    if (m.logic != 3 && m.laser <= 0) return false;
+    return sig_[idx(x, y)] != 0;
+}
+
+void CellWorld::setSwitch(int x, int y, bool on) {
+    if (!inside(x, y) || mats_[mat_[idx(x, y)]].logic != 4) return;
+    const size_t i = idx(x, y);
+    aux_[i] = uint8_t(on ? (aux_[i] | 8) : (aux_[i] & ~8));
+    touch(i);
+}
+
+// One step of the signal layer. Every device reads what its inputs held after the last step and
+// writes its output for this one, so a chain of n gates takes n ticks and loops (latches, clocks)
+// are stable and repeat exactly. Wires and buses keep no value of their own: they carry whatever
+// drives them this step.
+void CellWorld::signals() {
+    const int dxs[4] = {0, 1, 0, -1}, dys[4] = {1, 0, -1, 0};
+    if (signalDirty_) {
+        signalDirty_ = false;
+        sigDevices_.clear(); sigWires_.clear();
+        wireNet_.assign(mat_.size(), -1);
+        int nets = 0;
+        std::vector<size_t> stack;
+        for (size_t i = 0; i < mat_.size(); ++i) {
+            const CellMaterial& m = mats_[mat_[i]];
+            if (m.logic >= 3 || m.laser > 0 || m.battery != 0) sigDevices_.push_back(int(i));
+            if ((m.logic != 1 && m.logic != 2) || wireNet_[i] >= 0) continue;
+            const int kind = m.logic;
+            wireNet_[i] = nets; stack.assign(1, i);
+            while (!stack.empty()) {  // one net: connected cells of the same kind (wire or bus)
+                const size_t c = stack.back(); stack.pop_back();
+                sigWires_.push_back(int(c));
+                const int y = int(c / size_t(w_)), x = int(c - size_t(y) * size_t(w_));
+                for (int d = 0; d < 4; ++d) {
+                    const int nx = x + dxs[d], ny = y + dys[d];
+                    if (!inside(nx, ny)) continue;
+                    const size_t j = idx(nx, ny);
+                    if (wireNet_[j] < 0 && mats_[mat_[j]].logic == kind) { wireNet_[j] = nets; stack.push_back(j); }
+                }
+            }
+            ++nets;
+        }
+        netNext_.assign(size_t(nets), 0);
+        std::sort(sigWires_.begin(), sigWires_.end());
+    }
+    beams_.clear();
+    if (sigDevices_.empty() && sigWires_.empty()) return;
+    std::fill(netNext_.begin(), netNext_.end(), uint16_t(0));
+    auto cellAt = [&](int x, int y) -> long { return inside(x, y) ? long(idx(x, y)) : -1; };
+    auto wireIn = [&](long c) -> int { return c >= 0 && mats_[mat_[size_t(c)]].logic == 1 ? int(sig_[size_t(c)] != 0) : 0; };
+    // a gate output, a switch or a battery + side facing this cell also counts as live
+    auto liveFrom = [&](long c, int toward) -> int {  // is cell c giving a signal towards direction `toward`?
+        if (c < 0) return 0;
+        const CellMaterial& m = mats_[mat_[size_t(c)]];
+        if (m.logic == 1) return sig_[size_t(c)] != 0;
+        if (m.logic == 4) return (aux_[size_t(c)] & 8) != 0;
+        if (m.logic == 5 || m.logic == 7) return (aux_[size_t(c)] & 3) == toward && sig_[size_t(c)] != 0;
+        return 0;
+    };
+    std::vector<uint16_t> out(sigDevices_.size(), 0);
+    for (size_t k = 0; k < sigDevices_.size(); ++k) {
+        const size_t i = size_t(sigDevices_[k]);
+        const CellMaterial& m = mats_[mat_[i]];
+        const int y = int(i / size_t(w_)), x = int(i - size_t(y) * size_t(w_));
+        const int d = aux_[i] & 3;
+        const long front = cellAt(x + dxs[d], y + dys[d]), back = cellAt(x - dxs[d], y - dys[d]);
+        const long left = cellAt(x + dxs[(d + 3) & 3], y + dys[(d + 3) & 3]), right = cellAt(x + dxs[(d + 1) & 3], y + dys[(d + 1) & 3]);
+        auto drive = [&](long c, uint16_t bits) {
+            if (c >= 0 && wireNet_[size_t(c)] >= 0) netNext_[size_t(wireNet_[size_t(c)])] |= bits;
+        };
+        if (m.battery != 0) { drive(front, 1); continue; }  // + side
+        switch (m.logic) {
+            case 4:  // switch: every wire around it
+                if (aux_[i] & 8) for (int e = 0; e < 4; ++e) { const long c = cellAt(x + dxs[e], y + dys[e]); if (c >= 0 && mats_[mat_[size_t(c)]].logic == 1) drive(c, 1); }
+                out[k] = (aux_[i] & 8) ? 1 : 0;
+                break;
+            case 5: {  // gate
+                const int a = liveFrom(left, (d + 1) & 3), b = liveFrom(right, (d + 3) & 3), n = liveFrom(back, d);
+                int v = 0;
+                switch (aux_[i] >> 4) {
+                    case 0: v = a & b; break;          // AND
+                    case 1: v = a | b; break;          // OR
+                    case 2: v = !n; break;             // NOT
+                    case 3: v = a ^ b; break;          // XOR
+                    case 4: v = !(a & b); break;       // NAND
+                    case 5: v = !(a | b); break;       // NOR
+                    default: v = 0;
+                }
+                out[k] = uint16_t(v);
+                if (v && front >= 0 && mats_[mat_[size_t(front)]].logic == 1) drive(front, 1);
+                break;
+            }
+            case 6: {  // bus writer: wire (or any live thing) behind -> channel of the bus in front
+                const int v = liveFrom(back, d);
+                if (v && front >= 0 && mats_[mat_[size_t(front)]].logic == 2) drive(front, uint16_t(1u << (aux_[i] >> 4)));
+                out[k] = uint16_t(v);
+                break;
+            }
+            case 7: {  // bus reader: channel of the bus behind -> wire in front
+                const int v = back >= 0 && mats_[mat_[size_t(back)]].logic == 2 ? ((sig_[size_t(back)] >> (aux_[i] >> 4)) & 1) : 0;
+                out[k] = uint16_t(v);
+                if (v && front >= 0 && mats_[mat_[size_t(front)]].logic == 1) drive(front, 1);
+                break;
+            }
+            default: {  // lamp, laser: lit by a live neighbour
+                int v = 0;
+                for (int e = 0; e < 4 && !v; ++e) v = liveFrom(cellAt(x + dxs[e], y + dys[e]), (e + 2) & 3);
+                out[k] = uint16_t(v);
+                break;
+            }
+        }
+    }
+    (void)wireIn;
+    // write the new values
+    for (int c : sigWires_) sig_[size_t(c)] = netNext_[size_t(wireNet_[size_t(c)])];
+    for (size_t k = 0; k < sigDevices_.size(); ++k) {
+        const size_t i = size_t(sigDevices_[k]);
+        if (mats_[mat_[i]].battery != 0) continue;
+        if (sig_[i] != out[k]) { sig_[i] = out[k]; touch(i); dirty(i); }
+    }
+    // lasers: 8 directions, through gas and glass, heat the first thing they hit
+    static const int lx[8] = {0, 1, 1, 1, 0, -1, -1, -1}, ly[8] = {1, 1, 0, -1, -1, -1, 0, 1};
+    const int glass = findMaterial("glass");
+    for (int di : sigDevices_) {
+        const size_t i = size_t(di);
+        const CellMaterial& m = mats_[mat_[i]];
+        if (m.laser <= 0 || !sig_[i]) continue;
+        const int y = int(i / size_t(w_)), x = int(i - size_t(y) * size_t(w_));
+        // a laser's direction uses all 3 bits: 0 up, 1 up-right, 2 right ... 7 up-left
+        const int d = aux_[i] & 7;
+        int cx = x, cy = y, hx = x, hy = y;
+        for (int step = 0; step < 512; ++step) {
+            cx += lx[d]; cy += ly[d];
+            if (!inside(cx, cy)) break;
+            hx = cx; hy = cy;
+            const size_t j = idx(cx, cy);
+            const CellMaterial& t = mats_[mat_[j]];
+            if (t.state == State::Gas || int(mat_[j]) == glass) continue;
+            temp_[j] += m.laser * params.dt / (cellHeat(mat_[j]) * params.cellSize * params.cellSize);  // W into one cell (1 m deep)
+            touch(j);
+            break;
+        }
+        beams_.push_back({x, y, hx, hy});
+    }
+}
+
 // ---------------------------------------------------------------- matter
 
 void CellWorld::matter() {
@@ -1614,7 +1786,7 @@ void CellWorld::tick() {
     if (!(phases & Matter)) std::fill(matterHit_.begin(), matterHit_.end(), uint8_t(1));
     if (phases & Machines) machines();
     if ((tick_ & 3) == 0) radiate();
-    if (phases & Electric) electric();
+    if (phases & Electric) { electric(); signals(); }
     if (phases & Matter) matter();
     ++tick_;
 }
@@ -1681,6 +1853,7 @@ std::vector<uint8_t> CellWorld::save() const {
     for (double v : volt_) o.f64(v);
     for (float v : moist_) o.f32(v);
     for (size_t i = 0; i < mat_.size(); ++i) { o.u8(aux_[i]); o.u8(carry_[i]); o.f32(carryTemp_[i]); o.f32(carryAmt_[i]); }
+    for (uint16_t v : sig_) { o.u8(uint8_t(v)); o.u8(uint8_t(v >> 8)); }
     return o.b;
 }
 
@@ -1691,30 +1864,36 @@ bool CellWorld::load(const uint8_t* data, size_t size, std::string* error) {
     if (in.u8() != 'D' || in.u8() != '3' || in.u8() != 'P' || in.u8() != 'C' || !in.ok) return fail("not a D3 Physics cell field");
     const uint32_t version = in.u32();
     if (version < 1 || version > kSaveVersion) return fail("unknown format version");
-    const size_t perCell = version == 1 ? 27 : (version == 2 ? 31 : 41);
+    const size_t perCell = version == 1 ? 27 : (version == 2 ? 31 : (version == 3 ? 41 : 43));
     const uint32_t w = in.u32(), h = in.u32();
     if (!in.ok || w == 0 || h == 0 || w > 16384 || h > 16384) return fail("bad field size");
     const uint64_t tick = in.u64(); const uint32_t ph = in.u32(); const bool dirtyCircuit = in.u8() != 0;
     CellParams pr = params;
     pr.cellSize = in.f32(); pr.dt = in.f32(); pr.ambient = in.f32(); pr.heatSpeed = in.f32(); pr.pressureFlow = in.f32();
     pr.pressurePasses = int(in.u32()); pr.levelMoves = int(in.u32()); pr.electricEvery = int(in.u32()); pr.seed = in.u32();
-    if (in.u32() != uint32_t(mats_.size()) || !in.ok) return fail("the material table has a different size");
-    for (const CellMaterial& m : mats_) {
+    // materials are matched by name: a file from an older version (fewer or reordered materials) loads
+    const uint32_t fileMats = in.u32();
+    if (!in.ok || fileMats == 0 || fileMats > 255) return fail("bad material table");
+    std::vector<uint8_t> remap(256, 255);
+    for (uint32_t k = 0; k < fileMats; ++k) {
         const uint32_t len = in.u32();
-        if (!in.ok || len != m.name.size() || !in.need(len) || std::memcmp(data + in.at, m.name.data(), len) != 0) return fail("the material table differs");
+        if (!in.ok || len > 256 || !in.need(len)) return fail("bad material table");
+        const int id = findMaterial(std::string(reinterpret_cast<const char*>(data + in.at), len));
         in.at += len;
+        if (id < 0) return fail("the material table differs");
+        remap[k] = uint8_t(id);
     }
     const size_t n = size_t(w) * size_t(h);
     if (!in.ok || (size - in.at) / perCell < n || size - in.at != n * perCell) return fail("the file is cut short or has extra bytes");
-    for (size_t i = 0; i < n; ++i) if (data[in.at + i] >= mats_.size()) return fail("a cell names an unknown material");
+    for (size_t i = 0; i < n; ++i) if (data[in.at + i] >= fileMats) return fail("a cell names an unknown material");
     // everything checked: nothing below can fail, so the world is never left half loaded
     w_ = int(w); h_ = int(h); params = pr; tick_ = long(tick); phases = ph & AllPhases; circuitDirty_ = dirtyCircuit;
     motion_.assign(n * 2, 0); events_.clear();
     mat_.resize(n); temp_.resize(n); amount_.resize(n); acc_.resize(n); life_.resize(n); cur_.resize(n); volt_.resize(n); moist_.assign(n, 0.0f);
     aux_.assign(n, 0); carry_.assign(n, 0); carryTemp_.assign(n, 0.0f); carryAmt_.assign(n, 0.0f); carryDone_.assign(n, 0); carryVisit_.assign(n, 0);
-    machinesDirty_ = true;
+    machinesDirty_ = true; sig_.assign(n, 0); signalDirty_ = true;
     scratch_.assign(n, 0.0f); stamp_.assign(n, 0); label_.assign(n, 0); labelNow_ = 0;
-    for (size_t i = 0; i < n; ++i) mat_[i] = in.u8();
+    for (size_t i = 0; i < n; ++i) mat_[i] = remap[in.u8()];
     for (size_t i = 0; i < n; ++i) temp_[i] = in.f32();
     for (size_t i = 0; i < n; ++i) amount_[i] = in.f32();
     for (size_t i = 0; i < n; ++i) acc_[i] = in.f32();
@@ -1723,6 +1902,7 @@ bool CellWorld::load(const uint8_t* data, size_t size, std::string* error) {
     for (size_t i = 0; i < n; ++i) volt_[i] = in.f64();
     if (version >= 2) for (size_t i = 0; i < n; ++i) moist_[i] = in.f32();
     if (version >= 3) for (size_t i = 0; i < n; ++i) { aux_[i] = in.u8(); carry_[i] = in.u8(); carryTemp_[i] = in.f32(); carryAmt_[i] = in.f32(); }
+    if (version >= 4) for (size_t i = 0; i < n; ++i) { uint16_t lo = in.u8(); sig_[i] = uint16_t(lo | uint16_t(in.u8()) << 8); }
     dx0_ = 0; dy0_ = 0; dx1_ = w_ - 1; dy1_ = h_ - 1;  // the whole picture changed
     snapMat_.clear(); touchedNow_.clear(); awake_.clear();  // sleep starts over: everything awake
     return true;
@@ -1764,6 +1944,9 @@ uint64_t CellWorld::stateHash() const {
     bool carriers = false;
     for (size_t i = 0; i < aux_.size() && !carriers; ++i) carriers = aux_[i] != 0 || carry_[i] != 0;
     if (carriers) for (size_t i = 0; i < aux_.size(); ++i) { h.u8(aux_[i]); h.u8(carry_[i]); if (carry_[i]) { h.f32(carryTemp_[i]); h.f32(carryAmt_[i]); } }
+    bool signals = false;
+    for (uint16_t v : sig_) if (v) { signals = true; break; }
+    if (signals) for (uint16_t v : sig_) h.u32(v);  // a world without live signals hashes as before
     h.u64(uint64_t(tick_));
     return h.value();
 }

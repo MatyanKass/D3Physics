@@ -102,6 +102,15 @@ struct CellMaterial {
     float magnet = 0;              // electromagnet: pull per ampere of the current through the cell (CellBodies)
     bool magnetic = false;         // iron and steel: bodies made of it are pulled by electromagnets
     bool hidden = false;           // kept for old saves, not shown in the palette
+    // Signals (the light electrics of rea-box: one value per wire, no resistance, one tick per step).
+    // logic: 1 wire (one value for all connected wire cells), 2 bus (16 channels in one line), 3 lamp
+    // (lit by a live neighbour), 4 switch (on/off, setSwitch), 5 gate (variant: AND OR NOT XOR NAND NOR;
+    // inputs on its two sides, NOT from behind, output in front), 6 bus writer (wire behind -> bus channel
+    // `variant` in front), 7 bus reader (bus channel behind -> wire in front). A battery whose + side
+    // touches a wire makes that wire live.
+    int logic = 0;
+    float laser = 0;               // W: a laser fires along its direction (8 ways) while a neighbour is live
+    bool directional = false;      // keeps a direction (bits 0-2); its variant then lives in bits 4-7 (0..15)
 };
 
 struct ContactRule {
@@ -190,15 +199,32 @@ public:
     void setOptimization(int level);
     int optimization() const { return optimization_; }
     // Direction of a directional cell (pumps, conveyors): 0 up, 1 right, 2 down, 3 left.
-    void setDirection(int x, int y, int dir) { if (inside(x, y)) { aux_[idx(x, y)] = uint8_t((aux_[idx(x, y)] & 0xF0) | (dir & 7)); touch(idx(x, y)); if (mats_[mat_[idx(x, y)]].battery != 0) circuitDirty_ = true; } }
+    void setDirection(int x, int y, int dir) { if (inside(x, y)) { aux_[idx(x, y)] = uint8_t((aux_[idx(x, y)] & 0xF8) | (dir & 7)); touch(idx(x, y)); signalDirty_ = true; if (mats_[mat_[idx(x, y)]].battery != 0) circuitDirty_ = true; } }
     int direction(int x, int y) const { return inside(x, y) ? (aux_[idx(x, y)] & 7) : 0; }
     // taps: what a source cell pours (-1: nothing learnt yet)
     void setSource(int x, int y, int material);
     // variants (see CellMaterial::variants): new cells of a material with variants get paintVariant
-    void setPaintVariant(int v) { paintVariant_ = v & 7; }
+    void setPaintVariant(int v) { paintVariant_ = v & 15; }
     int paintVariant() const { return paintVariant_; }
-    void setVariant(int x, int y, int v) { setDirection(x, y, v); }
-    int variant(int x, int y) const { return direction(x, y); }
+    void setVariant(int x, int y, int v) {
+        if (!inside(x, y)) return;
+        const size_t i = idx(x, y);
+        if (mats_[mat_[i]].directional) aux_[i] = uint8_t((aux_[i] & 0x0F) | ((v & 15) << 4));
+        else aux_[i] = uint8_t((aux_[i] & 0xF8) | (v & 7));
+        touch(i); signalDirty_ = true;
+    }
+    int variant(int x, int y) const {
+        if (!inside(x, y)) return 0;
+        const size_t i = idx(x, y);
+        return mats_[mat_[i]].directional ? (aux_[i] >> 4) : (aux_[i] & 7);
+    }
+    // signals: value of a wire (0/1) or the 16 channels of a bus; lamps and lasers: lit; switches
+    int signal(int x, int y) const { return inside(x, y) ? int(sig_[idx(x, y)]) : 0; }
+    bool lit(int x, int y) const;
+    void setSwitch(int x, int y, bool on);
+    bool switchOn(int x, int y) const { return inside(x, y) && mats_[mat_[idx(x, y)]].logic == 4 && (aux_[idx(x, y)] & 8) != 0; }
+    struct Beam { int x0, y0, x1, y1; };
+    const std::vector<Beam>& beams() const { return beams_; }  // lasers fired in the last tick
     int sourceMaterial(int x, int y) const;
     // Speed of a carrier: moves every (slow + 1) ticks, slow 0..15 (0 = one cell per tick).
     void setSlowness(int x, int y, int slow) { if (inside(x, y)) aux_[idx(x, y)] = uint8_t((aux_[idx(x, y)] & 0x0F) | ((slow & 15) << 4)); }
@@ -236,7 +262,7 @@ public:
     // Save and load the whole field: binary, little-endian, with a format version. A loaded world
     // continues bit for bit like the saved one. Materials are not stored, only their names: load()
     // fails if this world's material table differs (size of the field may differ: it is resized).
-    static constexpr uint32_t kSaveVersion = 3;  // 2: humidity per cell; 3: directions and loads of carriers (older versions still load)
+    static constexpr uint32_t kSaveVersion = 4;  // 2: humidity per cell; 3: directions and loads of carriers; 4: signals (older versions still load)
     std::vector<uint8_t> save() const;
     bool load(const uint8_t* data, size_t size, std::string* error = nullptr);
 
@@ -267,6 +293,7 @@ private:
     void conduct();
     void soak();
     void electric();
+    void signals();
     void matter();
 
     int w_, h_;
@@ -345,6 +372,11 @@ private:
     int fx0_ = 0, fy0_ = 0, fx1_ = -1, fy1_ = -1;
     std::vector<uint8_t> gas_, rowLive_, rowHit_, quiet_;  // flowPressure: gas mask, rows to visit, rows with flow
     std::vector<double> volt_;
+    std::vector<uint16_t> sig_;       // signals: wire 0/1, bus channels, gate and switch outputs
+    bool signalDirty_ = true;
+    std::vector<int> wireNet_, sigDevices_, sigWires_;
+    std::vector<uint16_t> netNext_;
+    std::vector<Beam> beams_;
     std::vector<uint16_t> life_;
     std::vector<uint32_t> stamp_;
     std::vector<int> nodes_, queue_;

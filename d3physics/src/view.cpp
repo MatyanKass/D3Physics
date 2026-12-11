@@ -79,7 +79,8 @@ enum class Pat : uint8_t {
     Plain, Air, Brick, Sand, Earth, Water, Ice, Steam, Smoke, Oil, Wood, Fire, Steel, Molten, Copper,
     Nichrome, BatPlus, BatMinus, Hydrogen, Oxygen, Uranium, Graphite, Rod, Sieve, PumpU, PumpR, PumpD, PumpL,
     Turbine, Cooler, Corium, Decay, Grain,
-    Stone, Glass, Diamond, StrongWall, Source, Battery, Magnet, Coal, Snow
+    Stone, Glass, Diamond, StrongWall, Source, Battery, Magnet, Coal, Snow,
+    Wire, Bus, Lamp, Switch, Gate, BusPort, Laser
 };
 struct Pal { uint32_t a, b, c, d; };
 
@@ -152,6 +153,13 @@ struct PixelPainter {
             else if (mat.source) set(Pat::Source, {0x2A7AA0, 0x184A60, 0x8AD0F0, 0});
             else if (mat.battery != 0) set(Pat::Battery, {0xE0C030, 0x806010, 0xE03030, 0x3048E0});
             else if (mat.magnet > 0) set(Pat::Magnet, {0x8A3A2A, 0x50201A, 0xC86A40, 0x9CA0A8});
+            else if (mat.logic == 1) set(Pat::Wire, {0x3A4A2A, 0x2A3420, 0x9AFF5A, 0});
+            else if (mat.logic == 2) set(Pat::Bus, {0x2A3450, 0x1A2238, 0x7AB0FF, 0});
+            else if (mat.logic == 3) set(Pat::Lamp, {0x6A6450, 0x4A4636, 0xFFF0A0, 0xFFFFE0});
+            else if (mat.logic == 4) set(Pat::Switch, {0x606870, 0x3A4048, 0x50E050, 0xE05050});
+            else if (mat.logic == 5) set(Pat::Gate, {0x2E4A3C, 0x1A2E24, 0x8AFFB0, 0});
+            else if (mat.logic == 6 || mat.logic == 7) set(Pat::BusPort, {0x40507A, 0x283050, 0xA0C0FF, 0});
+            else if (mat.laser > 0) set(Pat::Laser, {0x6A2020, 0x401010, 0xFF4040, 0});
             if (p == Pat::Grain) {  // materials added by the game: grain on their own colour
                 Color base = fromArgb(mat.color);
                 auto pack = [](Color k) { return (uint32_t(k.r) << 16) | (uint32_t(k.g) << 8) | k.b; };
@@ -168,6 +176,7 @@ struct PixelPainter {
         if (!w.inside(x, y)) return 0;
         int m = w.get(x, y);
         if (pats[size_t(m)] == Pat::Fire) return 1.0f;
+        if (pats[size_t(m)] == Pat::Lamp && w.lit(x, y)) return 0.7f;
         if (w.material(m).state == State::Gas) return 0;
         return std::clamp((w.temperature(x, y) - 800.0f) / 1000.0f, 0.0f, 0.8f);
     }
@@ -345,6 +354,16 @@ struct PixelPainter {
                 if (w.current(x, y) > 0.0f) k = shade(k, 1.15f + 0.1f * float((f / 4) & 1));
                 return k;
             }
+            case Pat::Wire: return w.signal(x, y) ? C : ((h % 7) == 0 ? B : A);
+            case Pat::Bus: {
+                const int sig = w.signal(x, y);
+                const int lane = pmod(x + y, 4);
+                return sig && ((sig >> (lane * 4)) & 15) ? C : (lane == 0 ? B : A);
+            }
+            case Pat::Lamp: return w.lit(x, y) ? ((h % 5) == 0 ? D : C) : ((h % 9) == 0 ? B : A);
+            case Pat::Switch: return w.switchOn(x, y) ? C : D;
+            case Pat::Gate: case Pat::BusPort: return w.signal(x, y) ? C : A;
+            case Pat::Laser: return w.lit(x, y) ? C : A;
             case Pat::Grain: case Pat::Plain: break;
         }
         return u < 0.15f ? C : (u > 0.85f ? B : A);
@@ -414,6 +433,22 @@ Image renderCellsPixel(const CellWorld& w, const PixelStyle& style, long frame) 
                 const int py = (w.height() - 1 - y) * s;
                 img.fillRect(x * s, py, x * s + s - 1, py + s - 1, p.at(x, y));
             }
+    }
+    // laser beams: a bright line from the laser to what it hits
+    for (const CellWorld::Beam& b : w.beams()) {
+        const int n = std::max(std::abs(b.x1 - b.x0), std::abs(b.y1 - b.y0));
+        for (int k = 1; k <= n; ++k) {
+            const int x = b.x0 + (b.x1 - b.x0) * k / n, y = b.y0 + (b.y1 - b.y0) * k / n;
+            const int py = (w.height() - 1 - y) * s, c = s / 2;
+            const int r = std::max(0, s / 8);
+            const Color red{255, 60, 40, 255};
+            if (b.y1 == b.y0) img.fillRect(x * s, py + c - r, x * s + s - 1, py + c + r, red);
+            else if (b.x1 == b.x0) img.fillRect(x * s + c - r, py, x * s + c + r, py + s - 1, red);
+            else for (int t = 0; t < s; ++t) {  // diagonal: a line through the cell
+                const int sx = ((b.x1 - b.x0) * (b.y1 - b.y0) > 0) ? t : s - 1 - t;  // rising or falling on screen
+                img.fillRect(x * s + sx - r, py + (s - 1 - t) - r, x * s + sx + r, py + (s - 1 - t) + r, red);
+            }
+        }
     }
     return img;
 }

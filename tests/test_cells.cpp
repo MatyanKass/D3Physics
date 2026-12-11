@@ -276,7 +276,7 @@ int main() {
         CHECK(!other.load(file.data(), file.size(), &err), "a world without materials loaded a field");
         d3::StateHash fh; for (uint8_t v : file) fh.u8(v);
         std::printf("cell save hash: 0x%016" PRIx64 " (%zu bytes)\n", fh.value(), file.size());
-        CHECK(fh.value() == 0xb6ce5931445c8315ULL, "saved bytes differ from the recorded ones");
+        CHECK(fh.value() == 0x52fa41103c1642c7ULL, "saved bytes differ from the recorded ones");
     }
     // Humidity: water soaks into sand and leaves the liquid (volume kept), wet sand holds a wall,
     // wet wood does not catch fire, hot wet sand dries and cools by the heat of evaporation.
@@ -597,6 +597,69 @@ int main() {
             }
             CHECK(ok, "palette broken");
         }
+    }
+    // Signals: switch -> wire -> lamp, gates, a 16-channel bus (numpad to lamps), a laser, a clock that saves.
+    {
+        CellWorld w(40, 30); w.addStandardMaterials();
+        const int wire = w.findMaterial("wire"), lamp = w.findMaterial("lamp"), sw = w.findMaterial("switch"), gate = w.findMaterial("gate");
+        w.set(2, 2, sw); w.fill(3, 2, 8, 2, wire); w.set(9, 2, lamp);
+        w.run(3);
+        CHECK(!w.lit(9, 2), "lamp lit with the switch off");
+        w.setSwitch(2, 2, true); w.run(3);
+        CHECK(w.lit(9, 2) && w.signal(5, 2) == 1, "switch on: lamp %d, wire %d", int(w.lit(9, 2)), w.signal(5, 2));
+        w.setSwitch(2, 2, false); w.run(3);
+        CHECK(!w.lit(9, 2), "lamp still lit after the switch went off");
+        // gates facing right at (20, y): inputs above (left side = up when facing right) and below
+        const char* names[] = {"AND", "OR", "XOR", "NAND"};
+        const int truth[4][4] = {{0, 0, 0, 1}, {0, 1, 1, 1}, {0, 1, 1, 0}, {1, 1, 1, 0}};
+        bool ok = true;
+        for (int g = 0; g < 4; ++g) {
+            const int gv[4] = {0, 1, 3, 4};
+            for (int in = 0; in < 4; ++in) {
+                CellWorld v(12, 12); v.addStandardMaterials();
+                v.setPaintVariant(gv[g]); v.set(5, 5, gate); v.setPaintVariant(0);
+                v.set(5, 6, sw); v.set(5, 4, sw); v.set(6, 5, wire); v.set(7, 5, lamp);
+                v.setSwitch(5, 6, (in & 1) != 0); v.setSwitch(5, 4, (in & 2) != 0);
+                v.run(4);
+                if (int(v.lit(7, 5)) != truth[g][in]) { ok = false; std::printf("gate %s inputs %d: lamp %d\n", names[g], in, int(v.lit(7, 5))); }
+            }
+        }
+        CHECK(ok, "gate truth tables");
+        // numpad: switch k -> writer channel k -> bus -> reader channel k -> lamp k
+        CellWorld b(40, 20); b.addStandardMaterials();
+        const int bus = b.findMaterial("bus"), wr = b.findMaterial("bus writer"), rd = b.findMaterial("bus reader");
+        b.fill(2, 10, 30, 10, bus);
+        for (int k = 0; k < 10; ++k) {
+            b.setPaintVariant(k);
+            b.set(2 + k, 8, sw); b.set(2 + k, 9, wr); b.setDirection(2 + k, 9, 0);    // switch below, bus above (0 = up)
+            b.set(20 + k, 11, rd); b.setDirection(20 + k, 11, 0); b.set(20 + k, 12, lamp);  // bus below, lamp above
+        }
+        b.setPaintVariant(0);
+        b.setSwitch(2 + 3, 8, true);
+        b.run(5);
+        int litMask = 0;
+        for (int k = 0; k < 10; ++k) litMask |= int(b.lit(20 + k, 12)) << k;
+        CHECK(litMask == (1 << 3) && b.signal(15, 10) == (1 << 3), "bus: lamps 0x%x, bus word 0x%x", litMask, b.signal(15, 10));
+        // laser: powered by a switch, fires right through air and glass, heats iron
+        CellWorld l(40, 10); l.addStandardMaterials();
+        l.set(2, 5, l.findMaterial("laser")); l.set(2, 4, sw); l.setSwitch(2, 4, true);
+        l.set(10, 5, l.findMaterial("glass")); l.set(30, 5, l.findMaterial("iron"));
+        const float t0 = l.temperature(30, 5);
+        l.run(30);
+        CHECK(l.beams().size() == 1 && l.beams()[0].x1 == 30 && l.temperature(30, 5) > t0 + 10.0f && l.temperature(10, 5) < t0 + 1.0f,
+              "laser: %zu beams, hit x %d, iron %g K", l.beams().size(), l.beams().empty() ? -1 : l.beams()[0].x1, double(l.temperature(30, 5)));
+        // a clock: NOT gate feeding itself; saved halfway it continues bit for bit
+        CellWorld c(12, 12); c.addStandardMaterials();
+        c.setPaintVariant(2); c.set(5, 5, gate); c.setPaintVariant(0);
+        c.set(6, 5, wire); c.fill(4, 7, 6, 7, wire); c.set(6, 6, wire); c.set(4, 6, wire); c.set(4, 5, wire);
+        int flips = 0, last = c.signal(6, 5);
+        for (int t = 0; t < 20; ++t) { c.tick(); if (c.signal(6, 5) != last) { ++flips; last = c.signal(6, 5); } }
+        std::vector<uint8_t> f = c.save();
+        CellWorld c2(4, 4); c2.addStandardMaterials();
+        CHECK(c2.load(f.data(), f.size()), "clock does not load");
+        c.run(17); c2.run(17);
+        CHECK(flips >= 5 && c.stateHash() == c2.stateHash() && c.signal(6, 5) == c2.signal(6, 5), "clock: %d flips in 20 ticks, saved copy %s", flips,
+              c.stateHash() == c2.stateHash() ? "same" : "drifted");
     }
     return finish("cells");
 }
