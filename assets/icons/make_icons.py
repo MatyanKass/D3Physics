@@ -74,11 +74,21 @@ ICONS = {
     'wall': ('solid', bricks('#9a9a9a', K)),
     'wall-strong': ('solid', bricks('#6a6a6a', K, star=True)),
     'iron': ('solid', ibeam()),
-    'copper': ('elec', '<ellipse cx="50" cy="66" rx="30" ry="12" fill="#c8743a" ' + SW + '/><ellipse cx="50" cy="56" rx="30" ry="12" fill="#e08a48" ' + SW + '/><ellipse cx="50" cy="46" rx="30" ry="12" fill="#f0a060" ' + SW + '/><ellipse cx="50" cy="46" rx="10" ry="4" fill="#5a3010"/>'),
+    'copper': ('elec', '<rect x="30" y="20" width="40" height="60" fill="#c8743a" ' + SW + '/>' + ''.join(f'<path d="M30 {y} Q50 {y+5} 70 {y}" stroke="#7a3a10" stroke-width="2" fill="none"/>' for y in range(26, 80, 6)) +
+        '<rect x="22" y="14" width="56" height="8" rx="2" fill="#8a8f96" ' + SW + '/><rect x="22" y="78" width="56" height="8" rx="2" fill="#8a8f96" ' + SW + '/>'
+        '<path d="M70 50 Q86 50 88 70" stroke="#e08a48" stroke-width="5" fill="none" stroke-linecap="round"/>'),
     'nichrome': ('elec', '<path d="M14 50 ' + ' '.join(f'Q{20+i*12} {30 if i%2==0 else 70} {26+i*12} 50' for i in range(6)) + '" fill="none" stroke="#ff7a20" stroke-width="7" stroke-linecap="round"/><path d="M14 50 ' + ' '.join(f'Q{20+i*12} {30 if i%2==0 else 70} {26+i*12} 50' for i in range(6)) + '" fill="none" stroke="#1a1a1a" stroke-width="2"/>'),
-    'graphite': ('nuclear', '<rect x="22" y="22" width="56" height="56" rx="4" fill="#3a3a42" ' + SW + '/><path d="M22 50 H78 M50 22 V78" stroke="#16161a" stroke-width="3"/><path d="M28 30 L40 30" stroke="#8a8c96" stroke-width="4" stroke-linecap="round"/>'),
-    'sieve': ('machine', '<circle cx="50" cy="54" r="32" fill="#c9ced6" ' + SW + '/>' + ''.join(f'<circle cx="{x}" cy="{y}" r="3" fill="#2a2e34"/>' for x in range(30, 72, 10) for y in range(36, 76, 10) if (x-50)**2+(y-54)**2 < 600) + '<path d="M80 30 L92 16" ' + SW + '/>'),
-    'turbine': ('machine', '<circle cx="50" cy="50" r="34" fill="#e0c060" ' + SW + '/>' + ''.join(f'<path d="M50 50 L{50+30*c} {50+30*s} L{50+18*c-14*s} {50+18*s+14*c} Z" fill="#a08020" stroke="#1a1a1a" stroke-width="2"/>' for c, s in [(1,0),(0,1),(-1,0),(0,-1)]) + '<circle cx="50" cy="50" r="7" fill="#1a1a1a"/>'),
+    'graphite': ('nuclear', '<path d="M20 40 L50 26 L80 40 L80 72 L50 86 L20 72 Z" fill="#2e2e34" ' + SW + '/><path d="M20 40 L50 54 L80 40 M50 54 V86" ' + SW + ' fill="none"/>'
+        '<path d="M26 44 L46 53" stroke="#9a9ca6" stroke-width="3" stroke-linecap="round"/>'
+        '<text x="66" y="72" font-family="DejaVu Sans, sans-serif" font-weight="bold" font-size="20" text-anchor="middle" fill="#e8e8ee">C</text>'),
+    'sieve': ('machine', '<path d="M36 34 V12 M28 20 L36 10 L44 20" stroke="#ffffff" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<path d="M56 30 Q50 24 56 18 Q62 12 56 6" stroke="#ffffff" stroke-width="4" fill="none" stroke-linecap="round"/>'
+        '<rect x="10" y="42" width="80" height="14" fill="#c9ced6" ' + SW + '/>' + ''.join(f'<rect x="{x}" y="46" width="4" height="6" fill="#2a2e34"/>' for x in range(16, 86, 8)) +
+        drop(34, 78, 0.45, '#2a8cff') + drop(62, 82, 0.45, '#2a8cff')),
+    'turbine': ('machine', '<path d="M8 40 Q16 30 22 38 Q28 28 34 38" stroke="#ffffff" stroke-width="5" fill="none" stroke-linecap="round"/>'
+        '<path d="M16 46 L44 36 V80 L16 70 Z" fill="#9aa3ae" ' + SW + '/>' + ''.join(f'<line x1="{x}" y1="{46-(x-16)*10/28+3}" x2="{x}" y2="{70+(x-16)*10/28-3}" stroke="#4a525c" stroke-width="2.5"/>' for x in (22, 28, 34, 40)) +
+        '<rect x="44" y="54" width="14" height="8" fill="#6a717a" ' + SW + '/><rect x="58" y="42" width="32" height="32" rx="4" fill="#3a4a6a" ' + SW + '/>'
+        '<path d="M77 46 L66 60 H74 L70 70 L82 56 H74 Z" fill="#ffd21a" stroke="#1a1a1a" stroke-width="1.5"/>'),
     'cooler': ('liquid', '<rect x="18" y="30" width="64" height="44" rx="4" fill="#9ad8f0" ' + SW + '/>' + ''.join(f'<line x1="{x}" y1="30" x2="{x}" y2="74" stroke="#3a90b0" stroke-width="4"/>' for x in range(28, 80, 10)) + '<path d="M50 10 V26 M43 14 L57 22 M57 14 L43 22" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/>'),
     'control rod': ('nuclear', '<rect x="40" y="14" width="20" height="72" rx="3" fill="#b8c0ca" ' + SW + '/>' + ''.join(f'<rect x="40" y="{y}" width="20" height="5" fill="#e8c020"/>' for y in (26, 46, 66)) + '<path d="M20 30 L20 70 M12 38 L20 28 L28 38 M12 62 L20 72 L28 62" ' + SW + ' fill="none"/>'),
     # powders
@@ -113,11 +123,27 @@ ICONS = {
     'tool-pause': ('tool', '<rect x="30" y="24" width="14" height="52" rx="7" fill="#ffffff" ' + SW + '/><rect x="56" y="24" width="14" height="52" rx="7" fill="#ffffff" ' + SW + '/>'),
     'tool-save': ('tool', '<rect x="20" y="18" width="60" height="64" rx="4" fill="#2a3a6a" ' + SW + '/><rect x="32" y="18" width="34" height="18" fill="#c9ced6" ' + SW + '/><rect x="28" y="50" width="44" height="28" fill="#ffffff" ' + SW + '/>'),
     'tool-settings': ('tool', '<circle cx="50" cy="50" r="22" fill="#ffffff" ' + SW + '/>' + ''.join(f'<rect x="45" y="18" width="10" height="14" fill="#ffffff" {SW} transform="rotate({a} 50 50)"/>' for a in range(0, 360, 45)) + '<circle cx="50" cy="50" r="10" fill="#7a7a7a" ' + SW + '/>'),
-    'tool-view': ('tool', '<path d="M14 50 Q50 18 86 50 Q50 82 14 50 Z" fill="#ffffff" ' + SW + '/><circle cx="50" cy="50" r="13" fill="#1a1a1a"/><circle cx="45" cy="45" r="4" fill="#ffffff"/>'),
+    'tool-view': ('tool', '<defs><linearGradient id="hm" x1="0" x2="1"><stop offset="0" stop-color="#2a48d0"/><stop offset="0.5" stop-color="#40d040"/><stop offset="1" stop-color="#e03030"/></linearGradient></defs>'
+        '<rect x="12" y="18" width="62" height="46" rx="3" fill="url(#hm)" ' + SW + '/>'
+        '<circle cx="58" cy="58" r="16" fill="#ffffff" fill-opacity="0.55" ' + SW + '/><path d="M70 70 L86 86" stroke="#1a1a1a" stroke-width="8" stroke-linecap="round"/>'),
     'tool-heat': ('hot', flame(40, 58, 1.0) + '<path d="M70 70 V30 M62 40 L70 28 L78 40" stroke="#ffffff" stroke-width="6" fill="none" stroke-linecap="round"/>'),
     'tool-cool': ('liquid', '<path d="M40 22 V78 M24 34 L56 66 M56 34 L24 66" stroke="#ffffff" stroke-width="6" stroke-linecap="round"/><path d="M74 30 V70 M66 60 L74 72 L82 60" stroke="#1a3a6a" stroke-width="6" fill="none" stroke-linecap="round"/>'),
     'tool-probe': ('tool', '<rect x="40" y="14" width="20" height="56" rx="10" fill="#ffffff" ' + SW + '/><circle cx="50" cy="76" r="12" fill="#e03030" ' + SW + '/><rect x="46" y="40" width="8" height="34" fill="#e03030"/>' + ''.join(f'<line x1="60" y1="{y}" x2="66" y2="{y}" {SW}/>' for y in (24, 34, 44, 54))),
     'tool-current': ('elec', '<path d="M56 10 L26 56 H48 L40 90 L76 40 H54 Z" fill="#ffd21a" ' + SW + '/>'),
+}
+
+
+NAMES_RU = {
+    'wall': 'Стена', 'wall-strong': 'Неуязвимая стена', 'iron': 'Сталь', 'copper': 'Медь (провод)',
+    'nichrome': 'Нихром (нагрев)', 'graphite': 'Графит', 'sieve': 'Сито', 'turbine': 'Турбина',
+    'cooler': 'Охладитель', 'control rod': 'Регулир. стержень', 'sand': 'Песок', 'earth': 'Земля',
+    'water': 'Вода', 'ice': 'Лёд', 'oil': 'Масло', 'molten iron': 'Жидкое железо', 'corium': 'Кориум',
+    'air': 'Воздух', 'steam': 'Пар', 'smoke': 'Дым', 'hydrogen': 'Водород', 'oxygen': 'Кислород',
+    'fire': 'Огонь', 'wood': 'Дерево', 'battery+': 'Батарея +', 'battery-': 'Батарея −',
+    'uranium': 'Уран', 'decay': 'Частица распада', 'pump': 'Насос', 'conveyor': 'Конвейер',
+    'tool-erase': 'Ластик', 'tool-pause': 'Пауза', 'tool-save': 'Сохранить', 'tool-settings': 'Настройки',
+    'tool-view': 'Режим просмотра', 'tool-heat': 'Нагреть', 'tool-cool': 'Охладить',
+    'tool-probe': 'Термометр', 'tool-current': 'Ток',
 }
 
 def main():
@@ -132,16 +158,17 @@ def main():
             f.write(svg(body, group))
         subprocess.run(['rsvg-convert', '-w', '128', '-h', '128', path, '-o', os.path.join(OUT, 'png', fn + '.png')], check=True)
     # atlas: 8 per row with a dark grid like a palette
-    per, cell, gap = 8, 128, 6
+    per, cell, gap, lab = 8, 128, 6, 26
     rows = (len(names) + per - 1) // per
     parts = []
     for k, name in enumerate(names):
         fn = name.replace(' ', '_').replace('+', 'plus').replace('-', '_minus' if name.endswith('-') and name.startswith('battery') else '-')
-        x, y = gap + (k % per) * (cell + gap), gap + (k // per) * (cell + gap)
+        x, y = gap + (k % per) * (cell + gap), gap + (k // per) * (cell + gap + lab)
         with open(os.path.join(OUT, 'svg', fn + '.svg')) as f:
             inner = f.read().replace('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">', '').replace('</svg>', '')
         parts.append(f'<g transform="translate({x} {y}) scale({cell/100})">{inner}</g>')
-    W, H = gap + per * (cell + gap), gap + rows * (cell + gap)
+        parts.append(f'<text x="{x + cell/2}" y="{y + cell + 19}" font-family="DejaVu Sans, sans-serif" font-size="{15 if len(NAMES_RU[name]) < 16 else 12.5}" text-anchor="middle" fill="#ffffff">{NAMES_RU[name]}</text>')
+    W, H = gap + per * (cell + gap), gap + rows * (cell + gap + lab)
     atlas = f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}"><rect width="{W}" height="{H}" fill="#2e2e2e"/>{"".join(parts)}</svg>'
     with open(os.path.join(OUT, 'atlas.svg'), 'w') as f:
         f.write(atlas)
