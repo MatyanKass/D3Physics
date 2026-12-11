@@ -112,6 +112,28 @@ void CellWorld::addStandardMaterials() {
     CellMaterial earth = M("earth", State::Powder, 1300, 800, 0.5f, 0xFF6B4A2Fu);
     earth.porosity = 0.45f;
     addMaterial(earth);
+    // rea-box plant. "uranium" is a light game uranium: 300 MW/m^3 of heat at factor 1 (fast for play), more
+    // next to graphite and other uranium, less next to control rods pushed in.
+    CellMaterial uranium = M("uranium", State::Solid, 19050, 116, 27.0f, 0xFF60C040u);
+    uranium.fission = 6.0e8f;
+    uranium.hotAt = 1405.0f; uranium.hotTo = -1;  // set below: melts to corium
+    CellMaterial graphite = M("graphite", State::Solid, 2200, 710, 120.0f, 0xFF303034u); graphite.moderates = 0.25f;
+    CellMaterial rod = M("control rod", State::Solid, 2500, 1000, 30.0f, 0xFF9AA4B0u); rod.absorbs = 1.0f; rod.channel = 0;
+    CellMaterial sieve = M("sieve", State::Solid, 7800, 450, 40.0f, 0xFF8A8F96u); sieve.sieve = true;
+    CellMaterial pumpUp = M("pump up", State::Solid, 7800, 450, 40.0f, 0xFF4A90C0u); pumpUp.pump = 0;
+    CellMaterial pumpRight = M("pump right", State::Solid, 7800, 450, 40.0f, 0xFF4A90C0u); pumpRight.pump = 1;
+    CellMaterial pumpDown = M("pump down", State::Solid, 7800, 450, 40.0f, 0xFF4A90C0u); pumpDown.pump = 2;
+    CellMaterial pumpLeft = M("pump left", State::Solid, 7800, 450, 40.0f, 0xFF4A90C0u); pumpLeft.pump = 3;
+    CellMaterial turbine = M("turbine", State::Solid, 7800, 450, 40.0f, 0xFFC0A040u); turbine.turbine = 0.35f;
+    CellMaterial cooler = M("cooler", State::Solid, 2700, 900, 200.0f, 0xFF70C8E8u); cooler.holdAt = 290.0f;
+    CellMaterial corium = M("corium", State::Liquid, 8000, 500, 5.0f, 0xFFFF6020u); corium.fission = 1.5e8f; corium.flow = 1;
+    const int iU = addMaterial(uranium);
+    addMaterial(graphite); addMaterial(rod); addMaterial(sieve);
+    addMaterial(pumpUp); addMaterial(pumpRight); addMaterial(pumpDown); addMaterial(pumpLeft);
+    addMaterial(turbine); addMaterial(cooler);
+    const int iCorium = addMaterial(corium);
+    mats_[size_t(iU)].hotTo = iCorium; mats_[size_t(iU)].latent = 5.0e4f;
+    mats_[size_t(iCorium)].coldAt = 1405.0f; mats_[size_t(iCorium)].coldTo = iU; mats_[size_t(iCorium)].coldLatent = 5.0e4f;
 }
 
 void CellWorld::setHumidity(int x, int y, float h) {
@@ -225,6 +247,7 @@ void CellWorld::become(size_t i, int material) {
     const CellMaterial& oldM = mats_[mat_[i]];
     const CellMaterial& newM = mats_[size_t(material)];
     if (isConductor(oldM) || isConductor(newM)) circuitDirty_ = true;
+    if (isMachine(oldM) || isMachine(newM)) machinesDirty_ = true;
     if (newM.state == State::Gas && oldM.state != State::Gas) amount_[i] = newM.bornAmount;
     if (newM.wets && !oldM.wets) amount_[i] = 1.0f;  // a fresh liquid cell holds one cell of water
     if (mat_[i] != uint8_t(material)) {
@@ -245,6 +268,7 @@ void CellWorld::set(int x, int y, int material, float t) {
     if (!inside(x, y)) return;
     size_t i = idx(x, y);
     if (isConductor(mats_[mat_[i]]) || isConductor(mats_[size_t(material)])) circuitDirty_ = true;
+    if (isMachine(mats_[mat_[i]]) || isMachine(mats_[size_t(material)])) machinesDirty_ = true;
     if (mat_[i] != uint8_t(material)) dirty(i);
     mat_[i] = uint8_t(material);
     temp_[i] = std::max(t, mats_[size_t(material)].bornTemperature);
@@ -311,6 +335,7 @@ float CellWorld::pressure(int x, int y) const {
 
 void CellWorld::swapCells(size_t a, size_t b) {
     if (isConductor(mats_[mat_[a]]) || isConductor(mats_[mat_[b]])) circuitDirty_ = true;
+    if (isMachine(mats_[mat_[a]]) || isMachine(mats_[mat_[b]])) machinesDirty_ = true;
     if (mat_[a] != mat_[b]) { dirty(a); dirty(b); }
     std::swap(mat_[a], mat_[b]);
     std::swap(temp_[a], temp_[b]);
@@ -443,6 +468,11 @@ void CellWorld::move() {
                     moved = true;
                 }
             if (moved || m.state != State::Liquid) continue;
+            // convection: warm liquid rises through colder liquid of its own kind (it is lighter)
+            if (y + 1 < h_) {
+                const size_t up = idx(x, y + 1);
+                if (mat_[up] == mat_[i] && stamp_[up] != now && !(blk && blk[up]) && temp_[i] > temp_[up] + 2.0f) { swapCells(i, up); continue; }
+            }
             for (int k = 0; k < 2 && !moved; ++k, dir = -dir) {
                 int best = x;
                 for (int s = 1; s <= m.flow; ++s) {
@@ -796,6 +826,134 @@ void CellWorld::conduct() {
     });
 }
 
+// ---------------------------------------------------------------- machines
+
+float CellWorld::neutronFactor(int x, int y) const {
+    if (!inside(x, y)) return 0.0f;
+    const CellMaterial& m = mats_[mat_[idx(x, y)]];
+    if (m.fission <= 0) return 0.0f;
+    float f = 1.0f;
+    for (int dy = -2; dy <= 2; ++dy)
+        for (int dx = -2; dx <= 2; ++dx) {
+            if ((dx == 0 && dy == 0) || !inside(x + dx, y + dy)) continue;
+            const CellMaterial& o = mats_[mat_[idx(x + dx, y + dy)]];
+            f += o.moderates;
+            if (o.absorbs > 0) f -= o.absorbs * (o.channel >= 0 ? control(o.channel) : 1.0f);
+            if (o.fission > 0) f += 0.05f;  // neighbours' neutrons
+        }
+    return std::max(f, 0.0f);
+}
+
+// Fission heat, pumps, turbines, coolers and sieves. The list of machine cells is rebuilt only
+// when a machine cell appears, moves or goes; cells are handled in index order (deterministic).
+void CellWorld::machines() {
+    if (machinesDirty_) {
+        machineCells_.clear();
+        for (size_t i = 0; i < mat_.size(); ++i)
+            if (isMachine(mats_[mat_[i]])) machineCells_.push_back(int(i));
+        machinesDirty_ = false;
+    }
+    power_ = 0;
+    const float vol = params.cellSize * params.cellSize;  // m^3 per metre of depth
+    const int dxs[4] = {0, 1, 0, -1}, dys[4] = {1, 0, -1, 0};
+    const int steam = findMaterial("steam"), water = findMaterial("water");
+    for (size_t k = 0; k < machineCells_.size(); ++k) {
+        const size_t i = size_t(machineCells_[k]);
+        const CellMaterial& m = mats_[mat_[i]];
+        const int y = int(i / size_t(w_)), x = int(i - size_t(y) * size_t(w_));
+        if (m.fission > 0) {
+            const float f = neutronFactor(x, y);
+            if (f > 0) { temp_[i] += m.fission * f * params.dt / cellHeat(mat_[i]); touch(i); }
+        }
+        if (m.holdAt > 0 && temp_[i] != m.holdAt) { temp_[i] = m.holdAt; touch(i); }
+        if (m.pump >= 0) {
+            const int fx = x + dxs[m.pump], fy = y + dys[m.pump], bx = x - dxs[m.pump], by = y - dys[m.pump];
+            if (!inside(fx, fy) || !inside(bx, by)) continue;
+            const size_t front = idx(fx, fy), back = idx(bx, by);
+            const CellMaterial& b = mats_[mat_[back]];
+            const CellMaterial& f = mats_[mat_[front]];
+            // Takes liquid, or any gas but plain air (steam, hydrogen...), and puts it where there is
+            // air: right in front, or - if the front is full of the same fluid - at the nearest free
+            // place of that body of fluid, so a pump fills a vessel against its level like a real one.
+            bool takes = b.state == State::Liquid || (b.state == State::Gas && !b.oxidizer && mat_[back] != 0);
+            if (!takes && b.state == State::Gas) {
+                // suction: air at the intake; draw the nearest other gas (steam) of the connected
+                // space behind to the intake first
+                pumpSeen_.resize(mat_.size(), 0);
+                pumpQueue_.clear();
+                pumpQueue_.push_back(int(back));
+                pumpSeen_[back] = 1;
+                size_t found = size_t(-1);
+                for (size_t q = 0; q < pumpQueue_.size() && q < 4096 && found == size_t(-1); ++q) {
+                    const int c = pumpQueue_[q], cx = c % w_, cy = c / w_;
+                    for (int d = 0; d < 4; ++d) {
+                        const int nx = cx + dxs[d], ny = cy + dys[d];
+                        if (!inside(nx, ny)) continue;
+                        const size_t j = idx(nx, ny);
+                        if (pumpSeen_[j] || j == i) continue;
+                        const CellMaterial& o = mats_[mat_[j]];
+                        if (o.state != State::Gas) continue;
+                        if (!o.oxidizer && mat_[j] != 0) { found = j; break; }
+                        pumpSeen_[j] = 1; pumpQueue_.push_back(int(j));
+                    }
+                }
+                for (int c : pumpQueue_) pumpSeen_[size_t(c)] = 0;
+                if (found != size_t(-1)) { swapCells(found, back); takes = true; }
+            }
+            if (!takes) continue;
+            auto free = [&](size_t j) { const CellMaterial& o = mats_[mat_[j]]; return o.state == State::Gas && (o.oxidizer || mat_[j] == 0); };
+            (void)f;
+            if (free(front)) { swapCells(back, front); continue; }
+            if (mat_[front] != mat_[back]) continue;
+            // breadth-first through the same fluid from the front, neighbours in a fixed order
+            pumpSeen_.resize(mat_.size(), 0);
+            pumpQueue_.clear();
+            pumpQueue_.push_back(int(front));
+            pumpSeen_[front] = 1;
+            size_t target = size_t(-1);
+            const uint8_t fluid = mat_[back];
+            for (size_t q = 0; q < pumpQueue_.size() && q < 4096 && target == size_t(-1); ++q) {
+                const int c = pumpQueue_[q], cx = c % w_, cy = c / w_;
+                for (int d = 0; d < 4; ++d) {
+                    const int nx = cx + dxs[d], ny = cy + dys[d];
+                    if (!inside(nx, ny)) continue;
+                    const size_t j = idx(nx, ny);
+                    if (pumpSeen_[j] || j == back) continue;
+                    if (free(j)) { target = j; break; }
+                    if (mat_[j] == fluid) { pumpSeen_[j] = 1; pumpQueue_.push_back(int(j)); }
+                }
+            }
+            for (int c : pumpQueue_) pumpSeen_[size_t(c)] = 0;
+            if (target != size_t(-1)) swapCells(back, target);
+        }
+        if (m.turbine > 0 && steam >= 0 && water >= 0) {
+            for (int d = 0; d < 4; ++d) {
+                const int nx = x + dxs[d], ny = y + dys[d];
+                if (!inside(nx, ny) || mat_[idx(nx, ny)] != uint8_t(steam)) continue;
+                const size_t j = idx(nx, ny);
+                // the steam gives up its heat of condensation; the turbine turns part of it into energy
+                const double mass = double(mats_[size_t(steam)].density) * double(amount_[j]) * vol;
+                const double e = mass * 2.26e6 * double(m.turbine);
+                energy_ += e; power_ += e / double(params.dt);
+                become(j, water);
+                temp_[j] = 360.0f;
+                touch(j);
+            }
+        }
+        if (m.sieve) {
+            // gas just under the sieve changes place with what is just above, if that is heavier gas;
+            // liquid on top drips through into gas below (the sieve only stops liquid going up)
+            if (!inside(x, y - 1) || !inside(x, y + 1)) continue;
+            const size_t below = idx(x, y - 1), above = idx(x, y + 1);
+            const CellMaterial& b = mats_[mat_[below]];
+            const CellMaterial& a = mats_[mat_[above]];
+            if (a.state == State::Liquid && b.state == State::Gas) { swapCells(above, below); continue; }
+            if (b.state == State::Gas && a.state == State::Gas && mat_[below] != mat_[above] && b.density < a.density)
+                swapCells(below, above);  // a lighter kind of gas (steam under air) goes through
+        }
+    }
+}
+
 // ---------------------------------------------------------------- electricity
 
 void CellWorld::electric() {
@@ -1035,6 +1193,7 @@ void CellWorld::tick() {
     if (phases & Humidity) soak();
     else std::fill(soakHit_.begin(), soakHit_.end(), 1);
     if (!(phases & Matter)) std::fill(matterHit_.begin(), matterHit_.end(), 1);
+    if (phases & Machines) machines();
     if (phases & Electric) electric();
     if (phases & Matter) matter();
     ++tick_;

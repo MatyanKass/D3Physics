@@ -22,6 +22,7 @@
 #pragma once
 
 #include <cstdint>
+#include <array>
 #include <limits>
 #include <string>
 #include <utility>
@@ -66,6 +67,15 @@ struct CellMaterial {
     // electricity
     float resistivity = 0;         // ohm*m, 0 = insulator
     float terminal = std::numeric_limits<float>::quiet_NaN();  // battery pole: fixed potential, V
+    // machines (rea-box reactor and plant; a game model, not reactor physics)
+    float fission = 0;             // W/m^3 of heat at neutron factor 1 (uranium)
+    float moderates = 0;           // + neutron factor per such cell within 2 cells (graphite)
+    float absorbs = 0;             // - neutron factor per such cell within 2 cells (control rod, times its channel)
+    int channel = -1;              // control channel 0..15 that scales absorbs (rods pulled out = 0)
+    bool sieve = false;            // solid that lets gas rise through it and holds liquid back
+    int pump = -1;                 // 0 up, 1 right, 2 down, 3 left: moves fluid from behind to the front
+    float turbine = 0;             // efficiency 0..1: steam touching it turns to water, the heat becomes energy
+    float holdAt = 0;              // K: the cell keeps this temperature (cooler); 0 = off
 };
 
 struct ContactRule {
@@ -136,6 +146,14 @@ public:
     float amount(int x, int y) const { return amount_[idx(x, y)]; }
     void setHumidity(int x, int y, float h);
     const float* humidities() const { return moist_.data(); }
+    // Machines: control channels (0..1; a control rod absorbs `absorbs * value`), energy made by
+    // turbines (J per metre of depth) and the power of the last tick (W per metre).
+    void setControl(int channel, float value) { if (channel >= 0 && channel < 16) control_[size_t(channel)] = value; }
+    float control(int channel) const { return channel >= 0 && channel < 16 ? control_[size_t(channel)] : 0.0f; }
+    double energyMade() const { return energy_; }
+    double power() const { return power_; }
+    // neutron factor at a uranium cell (for a probe tool); 0 elsewhere
+    float neutronFactor(int x, int y) const;
     // For smooth drawing: per cell (dx, dy) of where its content was before the last tick
     // (0, 0: did not move; jumps over 8 cells, e.g. liquid levelling, are reported as 0).
     const int8_t* motion() const { return motion_.data(); }
@@ -162,7 +180,7 @@ public:
     bool load(const uint8_t* data, size_t size, std::string* error = nullptr);
 
     // Which parts of a tick run (all by default).
-    enum Phase : uint32_t { Move = 1, Level = 2, Pressure = 4, Heat = 8, Electric = 16, Matter = 32, Humidity = 64, Rules = 128, AllPhases = 255 };  // Rules: contact rules (reactions) apart from phase changes and burning
+    enum Phase : uint32_t { Move = 1, Level = 2, Pressure = 4, Heat = 8, Electric = 16, Matter = 32, Humidity = 64, Rules = 128, Machines = 256, AllPhases = 511 };  // Rules: contact rules (reactions) apart from phase changes and burning
     uint32_t phases = AllPhases;
 
     void tick();
@@ -198,6 +216,13 @@ private:
     std::vector<float> temp_, amount_, cur_, scratch_, acc_, vflow_, zeroRow_, moist_;
     std::vector<int8_t> motion_;
     std::vector<uint8_t> blocked_;
+    std::array<float, 16> control_{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+    double energy_ = 0, power_ = 0;
+    std::vector<int> machineCells_, pumpQueue_;
+    std::vector<uint8_t> pumpSeen_;
+    bool machinesDirty_ = true;
+    void machines();
+    static bool isMachine(const CellMaterial& m) { return m.fission > 0 || m.pump >= 0 || m.turbine > 0 || m.holdAt > 0 || m.sieve; }
     // tile sleep for move(): 16x16 tiles; a tile is processed if it or a neighbour changed since
     // the last tick (material, temperature, gas amount, blocked), or if it holds gas that may mix
     // at random; tiles are woken at once when an awake cell writes into them

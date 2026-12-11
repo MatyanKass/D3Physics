@@ -5,6 +5,7 @@
 #include "check.h"
 #include "d3/core/hash.h"
 #include "d3/physics/cells/cell_world.h"
+#include "d3/physics/cells/presets.h"
 #include "d3/physics/chem.h"
 
 using namespace d3;
@@ -231,7 +232,7 @@ int main() {
         uint64_t a = run(), b = run();
         std::printf("cell world hash: 0x%016" PRIx64 "\n", a);
         CHECK(a == b, "two runs differ");
-        const uint64_t golden = 0x10ed582e51096d6fULL;
+        const uint64_t golden = 0x49b8313b519db497ULL;
         CHECK(a == golden, "cell world hash differs from golden");
         CellWorld w(8, 8); w.addStandardMaterials();
         PropertyRegistry reg;
@@ -274,7 +275,7 @@ int main() {
         CHECK(!other.load(file.data(), file.size(), &err), "a world without materials loaded a field");
         d3::StateHash fh; for (uint8_t v : file) fh.u8(v);
         std::printf("cell save hash: 0x%016" PRIx64 " (%zu bytes)\n", fh.value(), file.size());
-        CHECK(fh.value() == 0x2ecea0561b79001fULL, "saved bytes differ from the recorded ones");
+        CHECK(fh.value() == 0x918a6a7dc8da24f1ULL, "saved bytes differ from the recorded ones");
     }
     // Humidity: water soaks into sand and leaves the liquid (volume kept), wet sand holds a wall,
     // wet wood does not catch fire, hot wet sand dries and cools by the heat of evaporation.
@@ -391,6 +392,37 @@ int main() {
         CellWorld calm(64, 64); calm.addStandardMaterials(); calm.fill(0, 0, 63, 20, calm.findMaterial("sand"));
         calm.run(200);
         CHECK(calm.awakeTiles() == 0, "a settled sand bed keeps %d tiles awake", calm.awakeTiles());
+    }
+    // The reactor preset works as a plant: rods out -> steam -> turbines make energy; rods in ->
+    // the power stops; water goes round the loop and is not lost.
+    {
+        const d3::phys::cells::Preset* pr = d3::phys::cells::findPreset("reactor");
+        CHECK(pr != nullptr, "no reactor preset");
+        if (pr) {
+            CellWorld w(pr->width, pr->height); w.addStandardMaterials();
+            CHECK(buildPreset("reactor", w), "reactor preset did not build");
+            const int water = w.findMaterial("water"), steam = w.findMaterial("steam");
+            auto fluid = [&] { int n = 0; for (int y = 0; y < w.height(); ++y) for (int x = 0; x < w.width(); ++x) n += w.get(x, y) == water || w.get(x, y) == steam; return n; };
+            const int f0 = fluid();
+            w.run(600);
+            const double calm = w.energyMade();
+            w.setControl(0, 0.2f);
+            w.run(1800);
+            const double made = w.energyMade() - calm;
+            w.setControl(0, 1.0f);
+            w.run(1800);  // the hot water boils off for a while
+            const double before = w.energyMade();
+            w.run(300);
+            const double after = w.energyMade() - before;
+            CHECK(made > 1e5, "rods out for 30 s made only %g J/m", made);
+            // the core stops at once (no fission heat), the plant runs down on the heat stored in the water
+            double factor = 0; int fuel = 0;
+            for (int y = 0; y < w.height(); ++y) for (int x = 0; x < w.width(); ++x) if (w.get(x, y) == w.findMaterial("uranium")) { factor += w.neutronFactor(x, y); ++fuel; }
+            CHECK(fuel > 100 && factor == 0.0, "rods in: neutron factor sums to %g over %d fuel cells", factor, fuel);
+            CHECK(after < 0.5 * made / 6.0, "rods in for 30 s: still %g J/m in 5 s (rods out: %g per 5 s)", after, made / 6.0);
+            const int f1 = fluid();
+            CHECK(std::abs(f1 - f0) < f0 / 50, "water and steam cells %d -> %d", f0, f1);
+        }
     }
     return finish("cells");
 }

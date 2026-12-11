@@ -1,0 +1,99 @@
+#include "d3/physics/cells/presets.h"
+
+namespace d3::phys::cells {
+
+namespace {
+
+struct Pen {
+    CellWorld& w;
+    int mat(const char* n) const { return w.findMaterial(n); }
+    void fill(int x0, int y0, int x1, int y1, const char* n) const { w.fill(x0, y0, x1, y1, mat(n)); }
+    // a hollow box: walls of `n`, inside left as it is
+    void box(int x0, int y0, int x1, int y1, const char* n) const {
+        fill(x0, y0, x1, y0, n); fill(x0, y1, x1, y1, n); fill(x0, y0, x0, y1, n); fill(x1, y0, x1, y1, n);
+    }
+};
+
+// A boiling-water reactor plant, laid out like the ones players build in sand:box:
+//   main tank (bottom right) -> pump -> reactor (left): water enters from below;
+//   core: uranium columns between graphite, control rods from above (channel 0);
+//   a sieve above the water keeps the water in and lets the steam up;
+//   steam -> pump -> turbine hall (energy) -> condenser with cold walls above the tank;
+//   condensed water rains back into the tank.
+void buildReactor(CellWorld& w) {
+    Pen p{w};
+    const int W = w.width(), H = w.height();  // 192 x 112
+    p.box(0, 0, W - 1, H - 1, "wall");
+
+    // main tank, bottom right; its roof has an opening under the condenser
+    p.box(132, 1, 188, 38, "wall");
+    p.fill(133, 2, 187, 30, "water");
+    p.fill(150, 38, 176, 38, "air");
+
+    // feed pipe from the bottom of the tank to the bottom of the reactor, pump pushing left
+    p.fill(110, 2, 132, 2, "wall"); p.fill(110, 8, 132, 8, "wall");
+    p.fill(111, 3, 132, 7, "water");
+    p.fill(124, 3, 124, 7, "pump left");
+
+    // reactor vessel
+    p.box(56, 1, 110, 65, "wall");
+    p.fill(110, 3, 110, 7, "water");          // inlet through the right wall, at the bottom
+    p.fill(57, 2, 109, 27, "water");
+    // core: columns of uranium with graphite around, control rods hanging from above the core
+    p.fill(60, 6, 60, 34, "control rod");  // the first column of fuel has its rod on the left
+    for (int k = 0; k < 6; ++k) {
+        const int x = 62 + k * 8;
+        p.fill(x, 6, x, 24, "uranium");
+        p.fill(x + 2, 6, x + 2, 24, "graphite");
+        p.fill(x + 6, 6, x + 6, 34, "control rod");   // channel 0 at 1: pushed in, the reactor is calm
+    }
+    // the sieve: water stays below, steam goes up
+    p.fill(57, 36, 109, 36, "sieve");
+    // steam dome; outlet at the top right, just under the roof
+    p.fill(110, 58, 110, 64, "air");
+
+    // steam line with a pump and the turbine hall
+    p.fill(110, 57, 150, 57, "wall"); p.fill(110, 65, 150, 65, "wall");
+    p.fill(113, 58, 113, 64, "pump right");
+    p.fill(118, 57, 146, 57, "turbine"); p.fill(118, 65, 146, 65, "turbine");
+
+    // condenser above the tank: cold walls, open at the bottom into the tank
+    p.box(150, 39, 188, 96, "wall");
+    p.fill(151, 58, 151, 64, "air");           // steam comes in from the turbine hall
+    p.fill(150, 58, 150, 64, "air");
+    p.fill(151, 70, 187, 71, "cooler"); p.fill(151, 82, 187, 83, "cooler"); p.fill(186, 40, 187, 95, "cooler");
+    p.fill(151, 39, 187, 39, "air");           // open floor: water rains into the tank
+    p.fill(150, 39, 150, 39, "wall");
+    w.setControl(0, 1.0f);
+}
+
+const std::vector<Preset> kPresets = {
+    {"reactor", "Реактор", "Reactor",
+     "Кипящий реактор: насос подаёт воду из бака снизу, уран между графитом греет её, сито держит воду и пропускает пар, "
+     "пар крутит турбины и остывает в конденсаторе над баком. Стержни управления — канал 0.",
+     "A boiling-water reactor: a pump feeds water from the tank from below, uranium between graphite heats it, a sieve "
+     "holds the water and lets the steam up, steam drives the turbines and cools in the condenser above the tank. "
+     "Control rods: channel 0.",
+     192, 112, 0.02f, 200.0f, &buildReactor},
+};
+
+}  // namespace
+
+const std::vector<Preset>& presets() { return kPresets; }
+
+const Preset* findPreset(const std::string& id) {
+    for (const Preset& p : kPresets)
+        if (p.id == id) return &p;
+    return nullptr;
+}
+
+bool buildPreset(const std::string& id, CellWorld& w) {
+    const Preset* p = findPreset(id);
+    if (!p || w.width() != p->width || w.height() != p->height || w.findMaterial("uranium") < 0) return false;
+    w.params.cellSize = p->cellSize;
+    w.params.heatSpeed = p->heatSpeed;
+    p->build(w);
+    return true;
+}
+
+}  // namespace d3::phys::cells

@@ -71,6 +71,7 @@ if(NOT TARGET d3physics)
     d3physics/src/cells/cell_world.cpp
     d3physics/src/cells/cell_bodies.cpp
     d3physics/src/cells/cell_io.cpp
+    d3physics/src/cells/presets.cpp
     d3physics/src/view.cpp
     d3physics/src/c_api.cpp)
   target_link_libraries(d3physics PUBLIC Threads::Threads)
