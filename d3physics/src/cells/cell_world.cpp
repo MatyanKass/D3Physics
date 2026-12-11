@@ -24,6 +24,7 @@ CellWorld::CellWorld(int width, int height) : w_(width), h_(height) {
     scratch_.assign(n, 0.0f);
     acc_.assign(n, 0.0f);
     moist_.assign(n, 0.0f);
+    motion_.assign(n * 2, 0);
     volt_.assign(n, 0.0);
     life_.assign(n, 0);
     stamp_.assign(n, 0);
@@ -195,7 +196,11 @@ void CellWorld::become(size_t i, int material) {
     if (isConductor(oldM) || isConductor(newM)) circuitDirty_ = true;
     if (newM.state == State::Gas && oldM.state != State::Gas) amount_[i] = newM.bornAmount;
     if (newM.wets && !oldM.wets) amount_[i] = 1.0f;  // a fresh liquid cell holds one cell of water
-    if (mat_[i] != uint8_t(material)) dirty(i);
+    if (mat_[i] != uint8_t(material)) {
+        dirty(i);
+        const int y = int(i / size_t(w_)), x = int(i - size_t(y) * size_t(w_));
+        if (x >= fx0_ && x <= fx1_ && y >= fy0_ && y <= fy1_) events_.push_back({x, y, int(mat_[i]), material});
+    }
     mat_[i] = uint8_t(material);
     if (newM.porosity <= 0) moist_[i] = 0;
     life_[i] = uint16_t(newM.life);
@@ -235,6 +240,16 @@ void CellWorld::swapCells(size_t a, size_t b) {
     std::swap(life_[a], life_[b]);
     std::swap(acc_[a], acc_[b]);
     std::swap(moist_[a], moist_[b]);
+    {   // what is now at a came from b and vice versa; moves in one tick add up
+        const int ya = int(a / size_t(w_)), xa = int(a - size_t(ya) * size_t(w_));
+        const int yb = int(b / size_t(w_)), xb = int(b - size_t(yb) * size_t(w_));
+        int8_t* ma = &motion_[a * 2]; int8_t* mb = &motion_[b * 2];
+        const int adx = mb[0] + (xb - xa), ady = mb[1] + (yb - ya), bdx = ma[0] + (xa - xb), bdy = ma[1] + (ya - yb);
+        auto put = [](int8_t* m, int dx, int dy) {
+            if (dx < -8 || dx > 8 || dy < -8 || dy > 8) { m[0] = 0; m[1] = 0; } else { m[0] = int8_t(dx); m[1] = int8_t(dy); }
+        };
+        put(ma, adx, ady); put(mb, bdx, bdy);
+    }
     stamp_[a] = stamp_[b] = uint32_t(tick_ + 1);
 }
 
@@ -709,6 +724,8 @@ void CellWorld::matter() {
 }
 
 void CellWorld::tick() {
+    std::fill(motion_.begin(), motion_.end(), int8_t(0));
+    events_.clear();
     if (phases & Move) move();
     if (phases & Level) levelLiquids();
     if (phases & Pressure) flowPressure();
@@ -795,6 +812,7 @@ bool CellWorld::load(const uint8_t* data, size_t size, std::string* error) {
     for (size_t i = 0; i < n; ++i) if (data[in.at + i] >= mats_.size()) return fail("a cell names an unknown material");
     // everything checked: nothing below can fail, so the world is never left half loaded
     w_ = int(w); h_ = int(h); params = pr; tick_ = long(tick); phases = ph & AllPhases; circuitDirty_ = dirtyCircuit;
+    motion_.assign(n * 2, 0); events_.clear();
     mat_.resize(n); temp_.resize(n); amount_.resize(n); acc_.resize(n); life_.resize(n); cur_.resize(n); volt_.resize(n); moist_.assign(n, 0.0f);
     scratch_.assign(n, 0.0f); stamp_.assign(n, 0); label_.assign(n, 0); labelNow_ = 0;
     for (size_t i = 0; i < n; ++i) mat_[i] = in.u8();

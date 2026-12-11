@@ -76,6 +76,29 @@ int main() {
         CHECK(d3p_cells_take_dirty(k, &x0, &y0, &x1, &y1) == 1 && y0 == 1 && y1 == 33, "falling sand: dirty rows %d..%d", y0, y1);
         CHECK(d3p_cells_width(k) == 64 && d3p_cells_height(k) == 48 && d3p_cells_material_count(k) >= 18 && d3p_cells_material_state(k, ksand) == 2 &&
               std::strcmp(d3p_cells_material_name(k, ksand), "sand") == 0 && (d3p_cells_material_color(k, ksand) >> 24) == 0xFF && d3p_cells_temperatures(k)[0] > 280, "palette and raw fields");
+        {   // motion, focus events, material info
+            d3p_cells* m = d3p_cells_create(16, 16, 0.02f);
+            int s = d3p_cells_material(m, "sand"), wtr = d3p_cells_material(m, "water"), ice = d3p_cells_material(m, "ice");
+            d3p_cells_set(m, 5, 10, s);
+            d3p_cells_set_focus(m, 0, 0, 15, 15);
+            d3p_cells_fill(m, 10, 0, 12, 0, ice);
+            for (int x = 10; x <= 12; ++x) d3p_cells_set_temperature(m, x, 0, 400.0f);
+            d3p_cells_step(m, 1);
+            const int8_t* mo = d3p_cells_motion(m);
+            int ev[64];
+            int n = d3p_cells_events(m, ev, 16);
+            CHECK(d3p_cells_get(m, 5, 9) == s && mo[(9 * 16 + 5) * 2] == 0 && mo[(9 * 16 + 5) * 2 + 1] == 1, "falling sand: motion (%d, %d)", mo[(9 * 16 + 5) * 2], mo[(9 * 16 + 5) * 2 + 1]);
+            bool melted = false;
+            for (int i = 0; i < 600 && !melted; ++i) {
+                d3p_cells_step(m, 1);
+                n = d3p_cells_events(m, ev, 16);
+                for (int e = 0; e < n && e < 16; ++e) melted = melted || (ev[e * 4 + 2] == ice && ev[e * 4 + 3] == wtr);
+            }
+            CHECK(melted, "no ice -> water event inside the focus");
+            d3p_material_info fi = d3p_cells_material_info(m, d3p_cells_material(m, "fire")), wi = d3p_cells_material_info(m, wtr);
+            CHECK(fi.emissive == 1 && wi.state == 1 && wi.opacity > 0 && wi.opacity < 1 && d3p_cells_material_info(m, -5).state == -1, "material info");
+            d3p_cells_destroy(m);
+        }
         d3p_cells_destroy(k);
     }
     d3p_cells_destroy(c);

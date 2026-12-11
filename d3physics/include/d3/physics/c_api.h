@@ -77,6 +77,24 @@ int d3p_cells_take_dirty(d3p_cells* c, int* x0, int* y0, int* x1, int* y1);
    d3p_cells_load returns 1 on success; on failure the world is unchanged. */
 size_t d3p_cells_save(const d3p_cells* c, uint8_t* out, size_t capacity);
 int d3p_cells_load(d3p_cells* c, const uint8_t* data, size_t size);
+/* Smooth drawing: int8 (dx, dy) per cell, where its content was one tick ago; 0, 0 = did not move. */
+const int8_t* d3p_cells_motion(const d3p_cells* c);
+/* High zoom: set the rectangle you look at; d3p_cells_events lists cells inside it that changed
+   material in the last tick (water -> steam etc.) for decorative particles. Does not change the world.
+   Writes up to `capacity` events (x, y, from, to as 4 ints each); returns how many there were. */
+void d3p_cells_set_focus(d3p_cells* c, int x0, int y0, int x1, int y1);
+int d3p_cells_events(const d3p_cells* c, int* out, int capacity);
+/* Everything about one material for drawing. */
+typedef struct d3p_material_info {
+    int state;              /* 0 gas, 1 liquid, 2 powder, 3 solid */
+    uint32_t color;         /* 0xAARRGGBB */
+    float density;          /* kg/m^3 */
+    int emissive;           /* 1: glows by itself (fire) */
+    float glow_from_k;      /* glows red-hot above this temperature (0: never) */
+    float opacity;          /* 0..1 for light passing through: gas ~0, liquid ~0.3, powder/solid 1 */
+    float porosity;         /* gets darker when wet */
+} d3p_material_info;
+d3p_material_info d3p_cells_material_info(const d3p_cells* c, int material);
 /* Palette. */
 int d3p_cells_material_count(const d3p_cells* c);
 uint32_t d3p_cells_material_color(const d3p_cells* c, int material);  /* 0xAARRGGBB */

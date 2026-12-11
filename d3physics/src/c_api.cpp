@@ -150,6 +150,27 @@ size_t d3p_cells_save(const d3p_cells* c, uint8_t* out, size_t capacity) {
     return b.size();
 }
 int d3p_cells_load(d3p_cells* c, const uint8_t* data, size_t size) { return c && c->c.load(data, size) ? 1 : 0; }
+const int8_t* d3p_cells_motion(const d3p_cells* c) { return c ? c->c.motion() : nullptr; }
+void d3p_cells_set_focus(d3p_cells* c, int x0, int y0, int x1, int y1) { if (c) c->c.setFocus(x0, y0, x1, y1); }
+int d3p_cells_events(const d3p_cells* c, int* out, int capacity) {
+    if (!c) return 0;
+    const auto& ev = c->c.stateEvents();
+    for (int i = 0; out && i < capacity && i < int(ev.size()); ++i) {
+        out[i * 4] = ev[size_t(i)].x; out[i * 4 + 1] = ev[size_t(i)].y; out[i * 4 + 2] = ev[size_t(i)].from; out[i * 4 + 3] = ev[size_t(i)].to;
+    }
+    return int(ev.size());
+}
+d3p_material_info d3p_cells_material_info(const d3p_cells* c, int m) {
+    d3p_material_info info{-1, 0, 0, 0, 0, 0, 0};
+    if (!okMat(c, m)) return info;
+    const auto& mat = c->c.material(m);
+    info.state = int(mat.state); info.color = mat.color; info.density = mat.density;
+    info.emissive = mat.igniter ? 1 : 0;
+    info.glow_from_k = mat.state == cells::State::Gas ? 0.0f : 800.0f;
+    info.opacity = mat.state == cells::State::Gas ? 0.02f : (mat.state == cells::State::Liquid ? 0.3f : 1.0f);
+    info.porosity = mat.porosity;
+    return info;
+}
 int d3p_cells_material_count(const d3p_cells* c) { return c ? c->c.materialCount() : 0; }
 uint32_t d3p_cells_material_color(const d3p_cells* c, int m) { return okMat(c, m) ? c->c.material(m).color : 0; }
 const char* d3p_cells_material_name(const d3p_cells* c, int m) { return okMat(c, m) ? c->c.material(m).name.c_str() : ""; }

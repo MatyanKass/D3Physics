@@ -122,7 +122,15 @@ public:
     // gas: amount of gas; a wetting liquid: how much of one cell of it is left (it soaks away)
     float amount(int x, int y) const { return amount_[idx(x, y)]; }
     void setHumidity(int x, int y, float h);
-    const float* humidities() const { return moist_.data(); }   // gas cells: amount * T / ambient, in "atmospheres"; others 0
+    const float* humidities() const { return moist_.data(); }
+    // For smooth drawing: per cell (dx, dy) of where its content was before the last tick
+    // (0, 0: did not move; jumps over 8 cells, e.g. liquid levelling, are reported as 0).
+    const int8_t* motion() const { return motion_.data(); }
+    // For decorative detail at high zoom: a rectangle of interest; cells inside it that changed
+    // state (melted, boiled, froze, burnt...) in the last tick are listed. Has no effect on the world.
+    struct StateEvent { int x, y, from, to; };
+    void setFocus(int x0, int y0, int x1, int y1) { fx0_ = x0; fy0_ = y0; fx1_ = x1; fy1_ = y1; }
+    const std::vector<StateEvent>& stateEvents() const { return events_; }   // gas cells: amount * T / ambient, in "atmospheres"; others 0
     float potential(int x, int y) const { return float(volt_[idx(x, y)]); }  // V
     float current(int x, int y) const { return cur_[idx(x, y)]; }            // A through the cell
 
@@ -175,6 +183,9 @@ private:
     std::vector<int> ruleOf_;  // materialCount x materialCount -> rule index, -1 = none
     std::vector<uint8_t> mat_;
     std::vector<float> temp_, amount_, cur_, scratch_, acc_, vflow_, zeroRow_, moist_;
+    std::vector<int8_t> motion_;
+    std::vector<StateEvent> events_;
+    int fx0_ = 0, fy0_ = 0, fx1_ = -1, fy1_ = -1;
     std::vector<uint8_t> gas_, rowLive_, rowHit_, quiet_;  // flowPressure: gas mask, rows to visit, rows with flow
     std::vector<double> volt_;
     std::vector<uint16_t> life_;
