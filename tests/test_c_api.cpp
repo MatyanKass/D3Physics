@@ -78,22 +78,22 @@ int main() {
               std::strcmp(d3p_cells_material_name(k, ksand), "sand") == 0 && (d3p_cells_material_color(k, ksand) >> 24) == 0xFF && d3p_cells_temperatures(k)[0] > 280, "palette and raw fields");
         {   // motion, focus events, material info
             d3p_cells* m = d3p_cells_create(16, 16, 0.02f);
-            int s = d3p_cells_material(m, "sand"), wtr = d3p_cells_material(m, "water"), ice = d3p_cells_material(m, "ice");
-            d3p_cells_set(m, 5, 10, s);
+            int msand = d3p_cells_material(m, "sand"), wtr = d3p_cells_material(m, "water"), ice = d3p_cells_material(m, "ice");
+            d3p_cells_set(m, 5, 10, msand);
             d3p_cells_set_focus(m, 0, 0, 15, 15);
             d3p_cells_fill(m, 10, 0, 12, 0, ice);
-            for (int x = 10; x <= 12; ++x) d3p_cells_set_temperature(m, x, 0, 2000.0f);  // enough for the latent heat at once
+            for (int ix = 10; ix <= 12; ++ix) d3p_cells_set_temperature(m, ix, 0, 2000.0f);  // enough for the latent heat at once
             d3p_cells_step(m, 1);
             const int8_t* mo = d3p_cells_motion(m);
             int ev[64];
-            int n = d3p_cells_events(m, ev, 16);
-            CHECK(d3p_cells_get(m, 5, 9) == s && mo[(9 * 16 + 5) * 2] == 0 && mo[(9 * 16 + 5) * 2 + 1] == 1, "falling sand: motion (%d, %d)", mo[(9 * 16 + 5) * 2], mo[(9 * 16 + 5) * 2 + 1]);
+            int nev = d3p_cells_events(m, ev, 16);
+            CHECK(d3p_cells_get(m, 5, 9) == msand && mo[(9 * 16 + 5) * 2] == 0 && mo[(9 * 16 + 5) * 2 + 1] == 1, "falling sand: motion (%d, %d)", mo[(9 * 16 + 5) * 2], mo[(9 * 16 + 5) * 2 + 1]);
             bool melted = false;
-            for (int e = 0; e < n && e < 16; ++e) melted = melted || (ev[e * 4 + 2] == ice && ev[e * 4 + 3] == wtr);
+            for (int e = 0; e < nev && e < 16; ++e) melted = melted || (ev[e * 4 + 2] == ice && ev[e * 4 + 3] == wtr);
             for (int i = 0; i < 600 && !melted; ++i) {
                 d3p_cells_step(m, 1);
-                n = d3p_cells_events(m, ev, 16);
-                for (int e = 0; e < n && e < 16; ++e) melted = melted || (ev[e * 4 + 2] == ice && ev[e * 4 + 3] == wtr);
+                nev = d3p_cells_events(m, ev, 16);
+                for (int e = 0; e < nev && e < 16; ++e) melted = melted || (ev[e * 4 + 2] == ice && ev[e * 4 + 3] == wtr);
             }
             CHECK(melted, "no ice -> water event inside the focus");
             d3p_material_info fi = d3p_cells_material_info(m, d3p_cells_material(m, "fire")), wi = d3p_cells_material_info(m, wtr);
