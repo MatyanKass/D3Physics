@@ -582,7 +582,7 @@ void CellWorld::prepareSleep() {
                     on = changedTile_[size_t(b * tilesX_ + a)] != 0 || (wrote && touchedNow_[size_t(b * tilesX_ + a)] != 0);
             awake_[size_t(ty * tilesX_ + tx)] = on;
         }
-    std::fill(restless_.begin(), restless_.end(), 0);
+    std::fill(restless_.begin(), restless_.end(), uint8_t(0));
 }
 
 int CellWorld::awakeTiles() const {
@@ -1582,7 +1582,7 @@ void CellWorld::tick() {
         const size_t nt = size_t(tilesX_) * size_t(tilesY_);
         if (touchedNow_.size() != nt) { touchedNow_.assign(nt, 1); touchedPrev_.assign(nt, 1); heatHit_.assign(nt, 1); }
         touchedPrev_.swap(touchedNow_);
-        std::fill(touchedNow_.begin(), touchedNow_.end(), 0);
+        std::fill(touchedNow_.begin(), touchedNow_.end(), uint8_t(0));
         heatHitPrev_.swap(heatHit_);
         heatHit_.assign(nt, 0);
         if (soakHit_.size() != nt) soakHit_.assign(nt, 1);
@@ -1604,14 +1604,14 @@ void CellWorld::tick() {
     };
     if ((phases & Level) && due(params.levelEvery)) levelLiquids();
     if (phases & Pressure) flowPressure();
-    else std::fill(presHit_.begin(), presHit_.end(), 1);
-    if (!(phases & Heat)) std::fill(heatHit_.begin(), heatHit_.end(), 1);  // nothing was computed: next time compute everywhere
+    else std::fill(presHit_.begin(), presHit_.end(), uint8_t(1));
+    if (!(phases & Heat)) std::fill(heatHit_.begin(), heatHit_.end(), uint8_t(1));  // nothing was computed: next time compute everywhere
     else if (due(params.heatEvery)) { heatStep_ = float(std::max(params.heatEvery, 1)); conduct(); heatStep_ = 1.0f; }
     else keep(heatHit_, heatHitPrev_);
-    if (!(phases & Humidity)) std::fill(soakHit_.begin(), soakHit_.end(), 1);
+    if (!(phases & Humidity)) std::fill(soakHit_.begin(), soakHit_.end(), uint8_t(1));
     else if (due(params.humidityEvery)) soak();
     else keep(soakHit_, soakHitPrev_);
-    if (!(phases & Matter)) std::fill(matterHit_.begin(), matterHit_.end(), 1);
+    if (!(phases & Matter)) std::fill(matterHit_.begin(), matterHit_.end(), uint8_t(1));
     if (phases & Machines) machines();
     if ((tick_ & 3) == 0) radiate();
     if (phases & Electric) electric();
