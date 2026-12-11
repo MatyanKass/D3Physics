@@ -1,3 +1,4 @@
+#include <cstring>
 #include "d3/physics/c_api.h"
 
 #include "d3/physics/cells/cell_world.h"
@@ -139,6 +140,13 @@ int d3p_cells_take_dirty(d3p_cells* c, int* x0, int* y0, int* x1, int* y1) {
     if (y1) *y1 = e;
     return 1;
 }
+size_t d3p_cells_save(const d3p_cells* c, uint8_t* out, size_t capacity) {
+    if (!c) return 0;
+    std::vector<uint8_t> b = c->c.save();
+    if (out && capacity >= b.size()) std::memcpy(out, b.data(), b.size());
+    return b.size();
+}
+int d3p_cells_load(d3p_cells* c, const uint8_t* data, size_t size) { return c && c->c.load(data, size) ? 1 : 0; }
 int d3p_cells_material_count(const d3p_cells* c) { return c ? c->c.materialCount() : 0; }
 uint32_t d3p_cells_material_color(const d3p_cells* c, int m) { return okMat(c, m) ? c->c.material(m).color : 0; }
 const char* d3p_cells_material_name(const d3p_cells* c, int m) { return okMat(c, m) ? c->c.material(m).name.c_str() : ""; }

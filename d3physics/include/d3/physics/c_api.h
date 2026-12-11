@@ -5,6 +5,7 @@
 #ifndef D3_PHYSICS_C_API_H
 #define D3_PHYSICS_C_API_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -67,6 +68,11 @@ const uint8_t* d3p_cells_materials(const d3p_cells* c);
 const float* d3p_cells_temperatures(const d3p_cells* c);
 /* Rectangle (inclusive) of cells whose material changed since the last call. Returns 0 if none. */
 int d3p_cells_take_dirty(d3p_cells* c, int* x0, int* y0, int* x1, int* y1);
+/* Save / load the whole field (binary, little-endian, versioned; a loaded world continues bit for bit).
+   d3p_cells_save returns the size needed; it writes only if capacity is enough (pass NULL, 0 to ask the size).
+   d3p_cells_load returns 1 on success; on failure the world is unchanged. */
+size_t d3p_cells_save(const d3p_cells* c, uint8_t* out, size_t capacity);
+int d3p_cells_load(d3p_cells* c, const uint8_t* data, size_t size);
 /* Palette. */
 int d3p_cells_material_count(const d3p_cells* c);
 uint32_t d3p_cells_material_color(const d3p_cells* c, int material);  /* 0xAARRGGBB */

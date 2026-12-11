@@ -123,6 +123,13 @@ public:
     const float* temperatures() const { return temp_.data(); }
     // The rectangle of cells whose material changed since the last call (inclusive); false: none.
     bool takeDirty(int& x0, int& y0, int& x1, int& y1);
+    // Save and load the whole field: binary, little-endian, with a format version. A loaded world
+    // continues bit for bit like the saved one. Materials are not stored, only their names: load()
+    // fails if this world's material table differs (size of the field may differ: it is resized).
+    static constexpr uint32_t kSaveVersion = 1;
+    std::vector<uint8_t> save() const;
+    bool load(const uint8_t* data, size_t size, std::string* error = nullptr);
+
     // Which parts of a tick run (all by default).
     enum Phase : uint32_t { Move = 1, Level = 2, Pressure = 4, Heat = 8, Electric = 16, Matter = 32, AllPhases = 63 };
     uint32_t phases = AllPhases;

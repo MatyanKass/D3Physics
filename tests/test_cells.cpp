@@ -3,6 +3,7 @@
 #include <cmath>
 
 #include "check.h"
+#include "d3/core/hash.h"
 #include "d3/physics/cells/cell_world.h"
 #include "d3/physics/chem.h"
 
@@ -237,6 +238,37 @@ int main() {
         w.registerProperties(reg, "cells/");
         CHECK(reg.set("cells/heatSpeed", 25.0) == PropResult::Ok && w.params.heatSpeed == 25.0f, "heatSpeed via the registry");
         CHECK(reg.set("cells/material/wood/igniteAt", 500.0) == PropResult::Ok && w.material(w.findMaterial("wood")).igniteAt == 500.0f, "material property via the registry");
+    }
+    // Save / load: the loaded world continues bit for bit; damaged files are refused and change nothing.
+    {
+        auto scene = [] {
+            CellWorld w(96, 64); w.addStandardMaterials(); w.params.heatSpeed = 20;
+            w.fill(0, 0, 95, 0, w.findMaterial("wall")); w.fill(10, 20, 40, 40, w.findMaterial("sand")); w.fill(50, 10, 80, 30, w.findMaterial("water"));
+            w.fill(20, 5, 60, 6, w.findMaterial("wood")); w.set(20, 7, w.findMaterial("fire"));
+            w.fill(5, 50, 30, 50, w.findMaterial("copper")); w.set(4, 50, w.findMaterial("battery+")); w.set(31, 50, w.findMaterial("battery-"));
+            return w;
+        };
+        CellWorld a = scene();
+        a.run(137);
+        std::vector<uint8_t> file = a.save();
+        CellWorld b(8, 8); b.addStandardMaterials();
+        std::string err;
+        CHECK(b.load(file.data(), file.size(), &err), "load failed: %s", err.c_str());
+        CHECK(b.width() == 96 && b.height() == 64 && b.stateHash() == a.stateHash() && b.save() == file, "loaded world differs right after load");
+        a.run(200); b.run(200);
+        CHECK(a.stateHash() == b.stateHash(), "loaded world drifted from the original after 200 ticks");
+        uint64_t before = b.stateHash();
+        std::vector<uint8_t> bad = file; bad.resize(bad.size() - 5);
+        CHECK(!b.load(bad.data(), bad.size(), &err) && b.stateHash() == before, "a cut file was accepted");
+        bad = file; bad[4] = 99;
+        CHECK(!b.load(bad.data(), bad.size(), &err) && err == "unknown format version", "a future version was accepted (%s)", err.c_str());
+        bad = file; bad[0] = 'X';
+        CHECK(!b.load(bad.data(), bad.size()) && !b.load(nullptr, 0), "garbage was accepted");
+        CellWorld other(8, 8);
+        CHECK(!other.load(file.data(), file.size(), &err), "a world without materials loaded a field");
+        d3::StateHash fh; for (uint8_t v : file) fh.u8(v);
+        std::printf("cell save hash: 0x%016" PRIx64 " (%zu bytes)\n", fh.value(), file.size());
+        CHECK(fh.value() == 0x74bf4309c606616fULL, "saved bytes differ from the recorded ones");
     }
     return finish("cells");
 }

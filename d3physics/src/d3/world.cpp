@@ -332,10 +332,10 @@ void World::findContacts(float dt) {
             for (int k = 0; k < c.count; ++k) {
                 Vec3 local = invRotate(a.q, c.p[k].point - a.p);
                 float best = 0.03f * 0.03f;
-                for (int m = 0; m < prev.count; ++m) {
-                    Vec3 d = prev.p[m].localA - local;
+                for (int q = 0; q < prev.count; ++q) {
+                    Vec3 d = prev.p[q].localA - local;
                     float l = dot(d, d);
-                    if (l < best) { best = l; c.p[k].jn = prev.p[m].jn; c.p[k].jt1 = 0; c.p[k].jt2 = 0; }
+                    if (l < best) { best = l; c.p[k].jn = prev.p[q].jn; c.p[k].jt1 = 0; c.p[k].jt2 = 0; }
                 }
             }
         }

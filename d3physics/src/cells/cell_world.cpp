@@ -546,6 +546,83 @@ int CellWorld::paint(int cx, int cy, int radius, int material) {
     return n;
 }
 
+namespace {
+struct Out {
+    std::vector<uint8_t> b;
+    void u8(uint8_t v) { b.push_back(v); }
+    void u32(uint32_t v) { for (int i = 0; i < 4; ++i) b.push_back(uint8_t(v >> (8 * i))); }
+    void u64(uint64_t v) { for (int i = 0; i < 8; ++i) b.push_back(uint8_t(v >> (8 * i))); }
+    void f32(float v) { uint32_t u; std::memcpy(&u, &v, 4); u32(u); }
+    void f64(double v) { uint64_t u; std::memcpy(&u, &v, 8); u64(u); }
+};
+struct In {
+    const uint8_t* p; size_t n, at = 0; bool ok = true;
+    bool need(size_t k) { if (!ok || n - at < k) { ok = false; return false; } return true; }
+    uint8_t u8() { return need(1) ? p[at++] : uint8_t(0); }
+    uint32_t u32() { if (!need(4)) return 0; uint32_t v = 0; for (int i = 0; i < 4; ++i) v |= uint32_t(p[at++]) << (8 * i); return v; }
+    uint64_t u64() { if (!need(8)) return 0; uint64_t v = 0; for (int i = 0; i < 8; ++i) v |= uint64_t(p[at++]) << (8 * i); return v; }
+    float f32() { uint32_t u = u32(); float v; std::memcpy(&v, &u, 4); return v; }
+    double f64() { uint64_t u = u64(); double v; std::memcpy(&v, &u, 8); return v; }
+};
+}  // namespace
+
+std::vector<uint8_t> CellWorld::save() const {
+    Out o;
+    o.b.reserve(mat_.size() * 27 + 1024);
+    o.u8('D'); o.u8('3'); o.u8('P'); o.u8('C');
+    o.u32(kSaveVersion);
+    o.u32(uint32_t(w_)); o.u32(uint32_t(h_));
+    o.u64(uint64_t(tick_)); o.u32(phases); o.u8(circuitDirty_ ? 1 : 0);
+    o.f32(params.cellSize); o.f32(params.dt); o.f32(params.ambient); o.f32(params.heatSpeed); o.f32(params.pressureFlow);
+    o.u32(uint32_t(params.pressurePasses)); o.u32(uint32_t(params.levelMoves)); o.u32(uint32_t(params.electricEvery)); o.u32(params.seed);
+    o.u32(uint32_t(mats_.size()));
+    for (const CellMaterial& m : mats_) { o.u32(uint32_t(m.name.size())); for (char ch : m.name) o.u8(uint8_t(ch)); }
+    for (uint8_t v : mat_) o.u8(v);
+    for (float v : temp_) o.f32(v);
+    for (float v : amount_) o.f32(v);
+    for (float v : acc_) o.f32(v);
+    for (uint16_t v : life_) { o.u8(uint8_t(v)); o.u8(uint8_t(v >> 8)); }
+    for (float v : cur_) o.f32(v);
+    for (double v : volt_) o.f64(v);
+    return o.b;
+}
+
+bool CellWorld::load(const uint8_t* data, size_t size, std::string* error) {
+    auto fail = [&](const char* why) { if (error) *error = why; return false; };
+    if (!data) return fail("no data");
+    In in{data, size};
+    if (in.u8() != 'D' || in.u8() != '3' || in.u8() != 'P' || in.u8() != 'C' || !in.ok) return fail("not a D3 Physics cell field");
+    if (in.u32() != kSaveVersion) return fail("unknown format version");
+    const uint32_t w = in.u32(), h = in.u32();
+    if (!in.ok || w == 0 || h == 0 || w > 16384 || h > 16384) return fail("bad field size");
+    const uint64_t tick = in.u64(); const uint32_t ph = in.u32(); const bool dirtyCircuit = in.u8() != 0;
+    CellParams pr = params;
+    pr.cellSize = in.f32(); pr.dt = in.f32(); pr.ambient = in.f32(); pr.heatSpeed = in.f32(); pr.pressureFlow = in.f32();
+    pr.pressurePasses = int(in.u32()); pr.levelMoves = int(in.u32()); pr.electricEvery = int(in.u32()); pr.seed = in.u32();
+    if (in.u32() != uint32_t(mats_.size()) || !in.ok) return fail("the material table has a different size");
+    for (const CellMaterial& m : mats_) {
+        const uint32_t len = in.u32();
+        if (!in.ok || len != m.name.size() || !in.need(len) || std::memcmp(data + in.at, m.name.data(), len) != 0) return fail("the material table differs");
+        in.at += len;
+    }
+    const size_t n = size_t(w) * size_t(h);
+    if (!in.ok || (size - in.at) / 27 < n || size - in.at != n * 27) return fail("the file is cut short or has extra bytes");
+    for (size_t i = 0; i < n; ++i) if (data[in.at + i] >= mats_.size()) return fail("a cell names an unknown material");
+    // everything checked: nothing below can fail, so the world is never left half loaded
+    w_ = int(w); h_ = int(h); params = pr; tick_ = long(tick); phases = ph & AllPhases; circuitDirty_ = dirtyCircuit;
+    mat_.resize(n); temp_.resize(n); amount_.resize(n); acc_.resize(n); life_.resize(n); cur_.resize(n); volt_.resize(n);
+    scratch_.assign(n, 0.0f); stamp_.assign(n, 0); label_.assign(n, 0); labelNow_ = 0;
+    for (size_t i = 0; i < n; ++i) mat_[i] = in.u8();
+    for (size_t i = 0; i < n; ++i) temp_[i] = in.f32();
+    for (size_t i = 0; i < n; ++i) amount_[i] = in.f32();
+    for (size_t i = 0; i < n; ++i) acc_[i] = in.f32();
+    for (size_t i = 0; i < n; ++i) { uint16_t lo = in.u8(); life_[i] = uint16_t(lo | uint16_t(in.u8()) << 8); }
+    for (size_t i = 0; i < n; ++i) cur_[i] = in.f32();
+    for (size_t i = 0; i < n; ++i) volt_[i] = in.f64();
+    dx0_ = 0; dy0_ = 0; dx1_ = w_ - 1; dy1_ = h_ - 1;  // the whole picture changed
+    return true;
+}
+
 bool CellWorld::takeDirty(int& x0, int& y0, int& x1, int& y1) {
     if (dx1_ < 0) return false;
     x0 = dx0_; y0 = dy0_; x1 = dx1_; y1 = dy1_;
