@@ -87,6 +87,21 @@ struct CellMaterial {
     // radiation (for the radiation view, probes and sensors; it does not harm anything yet)
     float radiates = 0;            // source strength (uranium 1, corium 2, decay 4)
     float shields = 0.15f;         // share of radiation a cell of it takes away (air 0.02, water 0.35, wall 0.5, lead-like 0.9)
+    // placing: a cell painted without a temperature starts at this one (lava hot, liquid nitrogen cold); 0 = ambient
+    float placeAt = 0;
+    // a tap (sand:box "кран"): learns the first material that touches it (or setSource) and pours it
+    // into the gas cells around it every tick, at that material's placing temperature
+    bool source = false;
+    bool indestructible = false;   // decay, acid and burning leave it as it is
+    // variants: one palette item, several kinds picked from a menu (sieve: what it lets through).
+    // The kind is kept per cell (variant(), set with setPaintVariant before painting, or setVariant).
+    std::vector<std::string> variants;
+    // a one-cell battery: + on the side it faces (direction, rotate it like a pump), - on the opposite
+    // side; the cells there are joined by a voltage source of this many volts. The sides are not connected.
+    float battery = 0;
+    float magnet = 0;              // electromagnet: pull per ampere of the current through the cell (CellBodies)
+    bool magnetic = false;         // iron and steel: bodies made of it are pulled by electromagnets
+    bool hidden = false;           // kept for old saves, not shown in the palette
 };
 
 struct ContactRule {
@@ -135,7 +150,7 @@ public:
     int height() const { return h_; }
     bool inside(int x, int y) const { return x >= 0 && y >= 0 && x < w_ && y < h_; }
     int get(int x, int y) const { return mat_[idx(x, y)]; }
-    void set(int x, int y, int material);               // at ambient temperature
+    void set(int x, int y, int material);               // at the material's placing temperature (placeAt), else ambient
     void set(int x, int y, int material, float temperature);
     void fill(int x0, int y0, int x1, int y1, int material);  // inclusive rectangle
     float temperature(int x, int y) const { return temp_[idx(x, y)]; }
@@ -175,8 +190,16 @@ public:
     void setOptimization(int level);
     int optimization() const { return optimization_; }
     // Direction of a directional cell (pumps, conveyors): 0 up, 1 right, 2 down, 3 left.
-    void setDirection(int x, int y, int dir) { if (inside(x, y)) { aux_[idx(x, y)] = uint8_t((aux_[idx(x, y)] & 0xF0) | (dir & 7)); touch(idx(x, y)); } }
+    void setDirection(int x, int y, int dir) { if (inside(x, y)) { aux_[idx(x, y)] = uint8_t((aux_[idx(x, y)] & 0xF0) | (dir & 7)); touch(idx(x, y)); if (mats_[mat_[idx(x, y)]].battery != 0) circuitDirty_ = true; } }
     int direction(int x, int y) const { return inside(x, y) ? (aux_[idx(x, y)] & 7) : 0; }
+    // taps: what a source cell pours (-1: nothing learnt yet)
+    void setSource(int x, int y, int material);
+    // variants (see CellMaterial::variants): new cells of a material with variants get paintVariant
+    void setPaintVariant(int v) { paintVariant_ = v & 7; }
+    int paintVariant() const { return paintVariant_; }
+    void setVariant(int x, int y, int v) { setDirection(x, y, v); }
+    int variant(int x, int y) const { return direction(x, y); }
+    int sourceMaterial(int x, int y) const;
     // Speed of a carrier: moves every (slow + 1) ticks, slow 0..15 (0 = one cell per tick).
     void setSlowness(int x, int y, int slow) { if (inside(x, y)) aux_[idx(x, y)] = uint8_t((aux_[idx(x, y)] & 0x0F) | ((slow & 15) << 4)); }
     int decayGeneration(int x, int y) const { return inside(x, y) ? (aux_[idx(x, y)] >> 4) & 7 : 0; }
@@ -262,7 +285,8 @@ private:
     std::vector<uint8_t> pumpSeen_;
     bool machinesDirty_ = true;
     void machines();
-    static bool isMachine(const CellMaterial& m) { return m.radiates > 0 || m.fission > 0 || m.carrier > 0 || m.turbine > 0 || m.holdAt > 0 || m.sieve || m.decay || m.explodeAt > 0; }
+    static bool isMachine(const CellMaterial& m) { return m.radiates > 0 || m.fission > 0 || m.carrier > 0 || m.turbine > 0 || m.holdAt > 0 || m.sieve || m.decay || m.explodeAt > 0 || m.source; }
+    static bool isElectric(const CellMaterial& m) { return m.resistivity > 0 || m.terminal == m.terminal || m.battery != 0; }
     void decays();
     void burst(size_t i);
     int decayCount_ = 0;
@@ -274,7 +298,8 @@ private:
     void carriers();
     bool carrierMove(size_t i, int depth);
     std::vector<uint8_t> aux_;        // per cell: bits 0-2 direction (0 up, 1 right, 2 down, 3 left; 8 ways for lasers), bits 4-7 speed
-    std::vector<uint8_t> carry_;      // carriers: material carried + 1, 0 = empty
+    std::vector<uint8_t> carry_;      // carriers: material carried + 1, 0 = empty; taps: what they pour + 1
+    int paintVariant_ = 0;
     std::vector<float> carryTemp_, carryAmt_;
     std::vector<uint32_t> carryDone_; // tick of the last move in or out (one step per tick)
     std::vector<uint8_t> carryVisit_;

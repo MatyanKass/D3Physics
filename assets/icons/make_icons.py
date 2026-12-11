@@ -69,18 +69,21 @@ def ibeam():
     out += '<path d="M18 50 H46" stroke="#f4f6f8" stroke-width="3" stroke-linecap="round"/>'
     return out
 
+def plate(sym, num, fill='#ffffff', ink='#1a1a1a', extra=''):
+    """A chemical element like a cell of the periodic table: number in the corner, big symbol."""
+    size = 44 if len(sym.replace('₂', '')) == 1 else 36
+    return (f'<rect x="12" y="12" width="76" height="76" rx="8" fill="{fill}" {SW}/>'
+            f'<text x="20" y="30" font-family="DejaVu Sans, sans-serif" font-weight="bold" font-size="14" fill="{ink}">{num}</text>'
+            f'<text x="50" y="72" font-family="DejaVu Sans, sans-serif" font-weight="bold" font-size="{size}" text-anchor="middle" fill="{ink}">{sym}</text>' + extra)
+
 ICONS = {
     # solids
     'wall': ('solid', bricks('#9a9a9a', K)),
     'wall-strong': ('solid', bricks('#6a6a6a', K, star=True)),
     'iron': ('solid', ibeam()),
-    'copper': ('elec', '<rect x="30" y="20" width="40" height="60" fill="#c8743a" ' + SW + '/>' + ''.join(f'<path d="M30 {y} Q50 {y+5} 70 {y}" stroke="#7a3a10" stroke-width="2" fill="none"/>' for y in range(26, 80, 6)) +
-        '<rect x="22" y="14" width="56" height="8" rx="2" fill="#8a8f96" ' + SW + '/><rect x="22" y="78" width="56" height="8" rx="2" fill="#8a8f96" ' + SW + '/>'
-        '<path d="M70 50 Q86 50 88 70" stroke="#e08a48" stroke-width="5" fill="none" stroke-linecap="round"/>'),
+    'copper': ('elec', plate('Cu', 29, '#f0a060')),
     'nichrome': ('elec', '<path d="M14 50 ' + ' '.join(f'Q{20+i*12} {30 if i%2==0 else 70} {26+i*12} 50' for i in range(6)) + '" fill="none" stroke="#ff7a20" stroke-width="7" stroke-linecap="round"/><path d="M14 50 ' + ' '.join(f'Q{20+i*12} {30 if i%2==0 else 70} {26+i*12} 50' for i in range(6)) + '" fill="none" stroke="#1a1a1a" stroke-width="2"/>'),
-    'graphite': ('nuclear', '<path d="M20 40 L50 26 L80 40 L80 72 L50 86 L20 72 Z" fill="#2e2e34" ' + SW + '/><path d="M20 40 L50 54 L80 40 M50 54 V86" ' + SW + ' fill="none"/>'
-        '<path d="M26 44 L46 53" stroke="#9a9ca6" stroke-width="3" stroke-linecap="round"/>'
-        '<text x="66" y="72" font-family="DejaVu Sans, sans-serif" font-weight="bold" font-size="20" text-anchor="middle" fill="#e8e8ee">C</text>'),
+    'graphite': ('nuclear', plate('C', 6, '#3a3a42', '#f0f0f4')),
     'sieve': ('machine', '<path d="M36 34 V12 M28 20 L36 10 L44 20" stroke="#ffffff" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
         '<path d="M56 30 Q50 24 56 18 Q62 12 56 6" stroke="#ffffff" stroke-width="4" fill="none" stroke-linecap="round"/>'
         '<rect x="10" y="42" width="80" height="14" fill="#c9ced6" ' + SW + '/>' + ''.join(f'<rect x="{x}" y="46" width="4" height="6" fill="#2a2e34"/>' for x in range(16, 86, 8)) +
@@ -104,20 +107,56 @@ ICONS = {
     'air': ('gas', '<path d="M16 38 H60 A10 10 0 1 0 50 28 M16 54 H74 A10 10 0 1 1 64 64 M22 70 H48" stroke="#5a7a8a" stroke-width="6" fill="none" stroke-linecap="round"/>'),
     'steam': ('gas', '<path d="M30 70 H70 L66 86 H34 Z" fill="#c9ced6" ' + SW + '/>' + ''.join(f'<path d="M{x} 62 Q{x-8} 50 {x} 40 Q{x+8} 30 {x} 18" stroke="#ffffff" stroke-width="5" fill="none" stroke-linecap="round"/>' for x in (38, 50, 62))),
     'smoke': ('gas', '<circle cx="38" cy="62" r="16" fill="#5a5a5a" ' + SW + '/><circle cx="60" cy="50" r="18" fill="#6e6e6e" ' + SW + '/><circle cx="46" cy="34" r="13" fill="#868686" ' + SW + '/>'),
-    'hydrogen': ('gas', '<ellipse cx="50" cy="40" rx="24" ry="28" fill="#80ffff" ' + SW + '/><path d="M50 68 Q44 78 52 88" stroke="#1a1a1a" stroke-width="2.5" fill="none"/><text x="50" y="50" font-family="DejaVu Sans, sans-serif" font-weight="bold" font-size="26" text-anchor="middle" fill="#1a1a1a">H₂</text>'),
-    'oxygen': ('gas', '<rect x="32" y="22" width="36" height="66" rx="14" fill="#3a6ad0" ' + SW + '/><rect x="42" y="12" width="16" height="12" fill="#8a8f96" ' + SW + '/><text x="50" y="64" font-family="DejaVu Sans, sans-serif" font-weight="bold" font-size="22" text-anchor="middle" fill="#ffffff">O₂</text>'),
+    'hydrogen': ('gas', plate('H₂', 1, '#80ffff')),
+    'oxygen': ('gas', plate('O₂', 8, '#7aa0ff')),
     # fire and fuel
     'fire': ('hot', flame(50, 56, 1.25)),
     'wood': ('burn', '<path d="M14 62 L58 30 L88 46 L44 78 Z" fill="#c57a3a" ' + SW + '/><path d="M14 62 L44 78 L44 86 L14 70 Z" fill="#8a4a1a" ' + SW + '/><path d="M44 78 L88 46 L88 54 L44 86Z" fill="#a05a24" ' + SW + '/><ellipse cx="54" cy="52" rx="8" ry="4" fill="none" stroke="#7a3a10" stroke-width="2.5"/>'),
     # electric
-    'battery+': ('elec', '<rect x="30" y="22" width="40" height="64" rx="6" fill="#d03030" ' + SW + '/><rect x="42" y="14" width="16" height="9" fill="#d0d4da" ' + SW + '/><path d="M50 42 V66 M38 54 H62" stroke="#ffffff" stroke-width="7" stroke-linecap="round"/>'),
-    'battery-': ('elec', '<rect x="30" y="22" width="40" height="64" rx="6" fill="#2a48d0" ' + SW + '/><rect x="42" y="14" width="16" height="9" fill="#d0d4da" ' + SW + '/><path d="M38 54 H62" stroke="#ffffff" stroke-width="7" stroke-linecap="round"/>'),
     # nuclear
-    'uranium': ('nuclear', '<circle cx="50" cy="50" r="32" fill="#ffe14d" ' + SW + '/>' + ''.join(f'<path d="M50 50 L{50+28*__import__("math").cos(a)} {50+28*__import__("math").sin(a)} A28 28 0 0 1 {50+28*__import__("math").cos(a+1.047)} {50+28*__import__("math").sin(a+1.047)} Z" fill="#1a1a1a"/>' for a in (-1.571-0.524, 0.524, 2.618-0.0)) + '<circle cx="50" cy="50" r="8" fill="#ffe14d" stroke="#1a1a1a" stroke-width="3"/><circle cx="50" cy="50" r="4" fill="#1a1a1a"/>'),
+    'uranium': ('nuclear', plate('U', 92, '#c8f07a')),
     'decay': ('nuclear', '<path d="M50 50 L18 20 M50 50 L86 30 M50 50 L80 84 M50 50 L22 78" stroke="#d01010" stroke-width="6" stroke-linecap="round"/><circle cx="50" cy="50" r="10" fill="#ff3030" ' + SW + '/>' + ''.join(f'<circle cx="{x}" cy="{y}" r="4" fill="#801010"/>' for x, y in [(18, 20), (86, 30), (80, 84), (22, 78)])),
     # machines
     'pump': ('machine', '<rect x="26" y="40" width="26" height="44" rx="3" fill="#2a3a5a" ' + SW + '/><path d="M52 50 H82 V62 H70" fill="none" stroke="#2a3a5a" stroke-width="9" stroke-linecap="round"/><path d="M39 40 V22 Q39 14 50 14 L74 22" stroke="#2a3a5a" stroke-width="6" fill="none" stroke-linecap="round"/><path d="M58 78 L82 78 L74 70 M82 78 L74 86" ' + SW + ' fill="none"/>'),
     'conveyor': ('machine', '<path d="M30 50 Q40 30 50 28 Q60 30 70 50 Z" fill="#e6c77a" ' + SW + '/><rect x="12" y="50" width="76" height="18" rx="9" fill="#5a5048" ' + SW + '/><circle cx="21" cy="59" r="6" fill="#c9ced6"/><circle cx="79" cy="59" r="6" fill="#c9ced6"/><circle cx="50" cy="59" r="6" fill="#c9ced6"/><path d="M40 80 H64 L56 74 M64 80 L56 86" ' + SW + ' fill="none"/>'),
+    # more elements
+    'gallium': ('elec', plate('Ga', 31, '#c8ccd4')),
+    'aluminium': ('elec', plate('Al', 13, '#e4e8ec')),
+    'nitrogen': ('gas', plate('N₂', 7, '#b8c0e8')),
+    'liquid nitrogen': ('liquid', plate('N₂', 7, '#d8f0ff', extra=drop(74, 30, 0.32, '#7ac8ff'))),
+    # our blocks
+    'battery': ('elec', '<rect x="16" y="32" width="68" height="36" rx="5" fill="#e0c030" ' + SW + '/><rect x="84" y="42" width="8" height="16" fill="#d0d4da" ' + SW + '/>'
+                '<rect x="16" y="32" width="28" height="36" rx="5" fill="#3048e0" ' + SW + '/><path d="M24 50 H36" stroke="#fff" stroke-width="5" stroke-linecap="round"/>'
+                '<path d="M64 50 H76 M70 44 V56" stroke="#d02020" stroke-width="5" stroke-linecap="round"/>'),
+    'electromagnet': ('elec', '<path d="M24 18 V60 A26 26 0 0 0 76 60 V18" fill="none" stroke="#9ca0a8" stroke-width="16" stroke-linecap="butt"/>'
+                '<path d="M24 18 V60 A26 26 0 0 0 76 60 V18" fill="none" stroke="#1a1a1a" stroke-width="3"/>'
+                + ''.join(f'<line x1="14" y1="{y}" x2="34" y2="{y+4}" stroke="#c8743a" stroke-width="4"/>' for y in range(22, 56, 7))
+                + '<rect x="14" y="10" width="20" height="10" fill="#d03030" ' + SW + '/><rect x="66" y="10" width="20" height="10" fill="#3048e0" ' + SW + '/>'
+                '<path d="M42 30 L36 26 M58 30 L64 26 M50 28 V20" stroke="#ffd21a" stroke-width="4" stroke-linecap="round"/>'),
+    'crate-iron': ('solid', '<path d="M18 38 L50 24 L82 38 L82 72 L50 86 L18 72 Z" fill="#9ca0a8" ' + SW + '/><path d="M18 38 L50 52 L82 38 M50 52 V86" ' + SW + ' fill="none"/>'
+                + ''.join(f'<circle cx="{x}" cy="{y}" r="2.5" fill="#4a4e56"/>' for x, y in [(24, 46), (44, 56), (24, 66), (44, 76), (56, 56), (76, 46), (56, 76), (76, 66)])),
+    'crate-wood': ('burn', '<path d="M18 38 L50 24 L82 38 L82 72 L50 86 L18 72 Z" fill="#c57a3a" ' + SW + '/><path d="M18 38 L50 52 L82 38 M50 52 V86" ' + SW + ' fill="none"/>'
+                '<path d="M20 44 L48 74 M52 74 L80 44" stroke="#7a3a10" stroke-width="4"/>'),
+    'source': ('machine', '<rect x="8" y="22" width="18" height="22" fill="#8a8f96" ' + SW + '/><path d="M26 28 H62 Q74 28 74 40 V50" fill="none" stroke="#c9ced6" stroke-width="12"/>'
+                '<path d="M26 28 H62 Q74 28 74 40 V50" fill="none" stroke="#1a1a1a" stroke-width="2"/><rect x="40" y="12" width="12" height="12" fill="#d03030" ' + SW + '/><rect x="32" y="8" width="28" height="6" rx="3" fill="#d03030" ' + SW + '/>'
+                + drop(74, 72, 0.5, '#2a8cff')),
+    # matter
+    'stone': ('solid', '<path d="M16 76 L24 44 L46 30 L72 36 L86 58 L80 78 Z" fill="#8a8a90" ' + SW + '/><path d="M24 44 L44 52 L72 36 M44 52 L48 78" stroke="#5e5e64" stroke-width="3" fill="none"/><path d="M30 46 L40 40" stroke="#c0c0c6" stroke-width="3" stroke-linecap="round"/>'),
+    'lava': ('hot', '<path d="M10 60 Q30 46 50 58 Q70 70 90 56 V90 H10 Z" fill="#ff5a10" ' + SW + '/><path d="M20 72 Q34 64 48 72 M58 80 Q70 72 82 78" stroke="#ffe060" stroke-width="5" fill="none" stroke-linecap="round"/>'
+                '<path d="M30 52 L40 40 L52 52 Z" fill="#3a2a22" ' + SW + '/><circle cx="66" cy="34" r="4" fill="#ffb040"/><circle cx="58" cy="22" r="3" fill="#ffb040"/>'),
+    'glass': ('solid', '<rect x="22" y="14" width="56" height="72" fill="#c8eaf4" fill-opacity="0.9" ' + SW + '/><path d="M30 40 L50 22 M30 58 L64 26 M54 80 L70 64" stroke="#ffffff" stroke-width="5" stroke-linecap="round"/>'),
+    'diamond': ('solid', '<path d="M22 38 L36 22 H64 L78 38 L50 84 Z" fill="#c8f4ff" ' + SW + '/><path d="M22 38 H78 M36 22 L44 38 L50 84 L56 38 L64 22 M44 38 L50 22 L56 38" stroke="#1a1a1a" stroke-width="2" fill="none"/><path d="M28 36 L38 26" stroke="#ffffff" stroke-width="3"/>'),
+    'coal': ('powder', '<path d="M18 74 L24 54 L42 48 L50 62 L40 78 Z" fill="#2a2a30" ' + SW + '/><path d="M46 76 L52 50 L70 42 L84 56 L78 78 Z" fill="#202024" ' + SW + '/><path d="M34 36 L46 24 L62 30 L58 44 L42 46 Z" fill="#34343a" ' + SW + '/>'
+                '<path d="M28 56 L36 52 M56 52 L66 48 M44 30 L52 28" stroke="#7a7a86" stroke-width="3" stroke-linecap="round"/>'),
+    'snow': ('liquid', '<path d="M12 84 Q30 60 50 58 Q72 60 88 84 Z" fill="#ffffff" ' + SW + '/><path d="M50 12 V44 M36 20 L64 36 M64 20 L36 36" stroke="#ffffff" stroke-width="5" stroke-linecap="round"/><path d="M50 12 V44 M36 20 L64 36 M64 20 L36 36" stroke="#5aa0d8" stroke-width="2" stroke-linecap="round"/>'),
+    'petrol': ('burn', '<path d="M24 26 H64 L78 40 V86 H24 Z" fill="#d03030" ' + SW + '/><rect x="30" y="14" width="22" height="12" rx="2" fill="#8a8f96" ' + SW + '/><path d="M32 48 L68 76 M68 48 L32 76" stroke="#ffffff" stroke-width="4"/>'
+                + drop(74, 22, 0.35, '#e8d060')),
+    'crude oil': ('burn', '<path d="M30 86 L44 20 H56 L70 86" fill="none" ' + SW + '/><path d="M34 66 H66 M38 46 H62" ' + SW + '/><path d="M20 30 H80 L76 20 H24 Z" fill="#4a4a52" ' + SW + '/>' + drop(50, 70, 0.55, '#1a1410')),
+    'acid': ('powder', '<path d="M40 14 H60 V38 L80 80 Q82 86 76 86 H24 Q18 86 20 80 L40 38 Z" fill="#f2f2f2" ' + SW + '/><path d="M30 62 H70 L78 80 Q80 84 76 84 H24 Q20 84 22 80 Z" fill="#60ff30"/>'
+                '<circle cx="44" cy="72" r="4" fill="#d8ffc8"/><circle cx="58" cy="66" r="3" fill="#d8ffc8"/><circle cx="52" cy="50" r="3" fill="#60ff30"/><path d="M40 38 L20 80 Q18 86 24 86 H76 Q82 86 80 80 L60 38" fill="none" ' + SW + '/>'),
+    'methane': ('gas', '<rect x="30" y="56" width="40" height="30" rx="4" fill="#5a6a7a" ' + SW + '/><rect x="44" y="46" width="12" height="10" fill="#8a8f96" ' + SW + '/>'
+                '<path d="M50 14 C62 26 62 40 50 46 C38 40 38 26 50 14 Z" fill="#3a8aff" ' + SW + '/><path d="M50 26 C56 32 56 40 50 44 C44 40 44 32 50 26Z" fill="#c8e8ff"/><text x="50" y="78" font-family="DejaVu Sans, sans-serif" font-weight="bold" font-size="13" text-anchor="middle" fill="#ffffff">CH₄</text>'),
+    'paraffin': ('burn', '<rect x="36" y="40" width="28" height="46" rx="3" fill="#f8f2dc" ' + SW + '/><path d="M36 46 Q42 54 44 46 Q48 58 52 46" fill="#f8f2dc" stroke="#1a1a1a" stroke-width="2"/><path d="M50 40 V32" ' + SW + '/>' + flame(50, 24, 0.45)),
     # tools
     'tool-erase': ('tool', '<path d="M24 62 L56 30 L78 52 L50 80 L34 80 Z" fill="#2a2e34" ' + SW + '/><path d="M24 62 L40 46 L62 68 L50 80 L34 80 Z" fill="#ffffff" ' + SW + '/><line x1="22" y1="86" x2="80" y2="86" stroke="#2a2e34" stroke-width="3"/>'),
     'tool-pause': ('tool', '<rect x="30" y="24" width="14" height="52" rx="7" fill="#ffffff" ' + SW + '/><rect x="56" y="24" width="14" height="52" rx="7" fill="#ffffff" ' + SW + '/>'),
@@ -134,7 +173,7 @@ ICONS = {
 
 
 NAMES_RU = {
-    'wall': 'Стена', 'wall-strong': 'Неуязвимая стена', 'iron': 'Сталь', 'copper': 'Медь (провод)',
+    'wall': 'Кирпич', 'wall-strong': 'Неуязвимый кирпич', 'iron': 'Сталь', 'copper': 'Медь (провод)',
     'nichrome': 'Нихром (нагрев)', 'graphite': 'Графит', 'sieve': 'Сито', 'turbine': 'Турбина',
     'cooler': 'Охладитель', 'control rod': 'Регулир. стержень', 'sand': 'Песок', 'earth': 'Земля',
     'water': 'Вода', 'ice': 'Лёд', 'oil': 'Масло', 'molten iron': 'Жидкое железо', 'corium': 'Кориум',
@@ -144,6 +183,10 @@ NAMES_RU = {
     'tool-erase': 'Ластик', 'tool-pause': 'Пауза', 'tool-save': 'Сохранить', 'tool-settings': 'Настройки',
     'tool-view': 'Режим просмотра', 'tool-heat': 'Нагреть', 'tool-cool': 'Охладить',
     'tool-probe': 'Термометр', 'tool-current': 'Ток',
+    'gallium': 'Галлий', 'aluminium': 'Алюминий', 'nitrogen': 'Азот', 'liquid nitrogen': 'Жидкий азот',
+    'battery': 'Батарея', 'electromagnet': 'Электромагнит', 'crate-iron': 'Стальной куб', 'crate-wood': 'Деревянный ящик',
+    'source': 'Кран', 'stone': 'Камень', 'lava': 'Лава', 'glass': 'Стекло', 'diamond': 'Алмаз', 'coal': 'Уголь',
+    'snow': 'Снег', 'petrol': 'Бензин', 'crude oil': 'Нефть', 'acid': 'Кислота', 'methane': 'Метан', 'paraffin': 'Парафин',
 }
 
 def main():

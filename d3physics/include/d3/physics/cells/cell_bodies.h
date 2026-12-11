@@ -48,6 +48,17 @@ public:
     int terrainBody() const { return terrain_; }
     void removeBlocks() { if (mut_) mut_->clearBlocked(); prev_.clear(); }
 
+    // A crate of cells: a dynamic box w x h cells with its lower-left corner at cell (x, y), as heavy as
+    // that material (shape material = the cell material, so an iron crate is pulled by magnets).
+    int addCrate(int x, int y, int wCells, int hCells, int material);
+    // Electromagnets: every electromagnet cell with current pulls dynamic shapes whose ShapeDef.material
+    // is a magnetic cell material (iron) towards itself: pull x magnet x amperes / (1 + (r / 4 cells)^2)
+    // newtons, out to magnetRange cells, at most magnetMaxG times the body's weight in all. Tuned for play.
+    float magnetPull = 0.05f;
+    int magnetRange = 32;
+    float magnetMaxG = 30.0f;
+    d2::Vec2 magnetForce(int body) const { return body < int(magF_.size()) ? magF_[size_t(body)] : d2::Vec2{}; }
+
     int terrainBoxes() const { return boxes_; }
     int rebuilds() const { return rebuilds_; }
     // Share of the body's area that is under liquid, 0..1 (from the last update).
@@ -56,6 +67,7 @@ public:
 private:
     void rebuildTerrain();
     void applyLiquids();
+    void applyMagnets();
 
     d2::World& w_;
     const CellWorld& c_;
@@ -65,6 +77,8 @@ private:
     int terrain_ = -1, boxes_ = 0, rebuilds_ = 0;
     uint64_t maskHash_ = 0;
     std::vector<float> sub_;
+    std::vector<d2::Vec2> magF_;
+    std::vector<int> magnets_;
     std::vector<std::pair<int, int>> covered_;
     std::vector<uint8_t> prev_;  // cells taken at the last update
 };

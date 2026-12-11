@@ -214,5 +214,32 @@ int d3p_cells_material_count(const d3p_cells* c) { return c ? c->c.materialCount
 uint32_t d3p_cells_material_color(const d3p_cells* c, int m) { return okMat(c, m) ? c->c.material(m).color : 0; }
 const char* d3p_cells_material_name(const d3p_cells* c, int m) { return okMat(c, m) ? c->c.material(m).name.c_str() : ""; }
 int d3p_cells_material_state(const d3p_cells* c, int m) { return okMat(c, m) ? int(c->c.material(m).state) : -1; }
+int d3p_cells_material_hidden(const d3p_cells* c, int m) { return okMat(c, m) && c->c.material(m).hidden ? 1 : 0; }
+int d3p_palette_count(void) { return int(cells::palette().size()); }
+int d3p_palette_item(int i, const char** id, const char** ru, const char** group, const char** kind, const char** material) {
+    const auto& p = cells::palette();
+    if (i < 0 || i >= int(p.size())) return 0;
+    const auto& it = p[size_t(i)];
+    if (id) *id = it.id.c_str();
+    if (ru) *ru = it.nameRu.c_str();
+    if (group) *group = it.group.c_str();
+    if (kind) *kind = it.kind.c_str();
+    if (material) *material = it.material.c_str();
+    return 1;
+}
+int d3p_palette_variant_count(int i) { const auto& p = cells::palette(); return i >= 0 && i < int(p.size()) ? int(p[size_t(i)].variantsRu.size()) : 0; }
+const char* d3p_palette_variant_ru(int i, int v) {
+    const auto& p = cells::palette();
+    if (i < 0 || i >= int(p.size()) || v < 0 || v >= int(p[size_t(i)].variantsRu.size())) return "";
+    return p[size_t(i)].variantsRu[size_t(v)].c_str();
+}
+void d3p_cells_set_paint_variant(d3p_cells* c, int v) { if (c) c->c.setPaintVariant(v); }
+void d3p_cells_set_variant(d3p_cells* c, int x, int y, int v) { if (c) c->c.setVariant(x, y, v); }
+int d3p_cells_variant(const d3p_cells* c, int x, int y) { return c ? c->c.variant(x, y) : 0; }
+int d3p_cells_material_variants(const d3p_cells* c, int m) { return okMat(c, m) ? int(c->c.material(m).variants.size()) : 0; }
+void d3p_cells_set_source(d3p_cells* c, int x, int y, int m) { if (c) c->c.setSource(x, y, m); }
+int d3p_cells_source(const d3p_cells* c, int x, int y) { return c ? c->c.sourceMaterial(x, y) : -1; }
+float d3p_cells_current(const d3p_cells* c, int x, int y) { return c && c->c.inside(x, y) ? c->c.current(x, y) : 0.0f; }
+int d3p_cell_bodies_add_crate(d3p_cell_bodies* cb, int x, int y, int w, int h, int m) { return cb ? cb->b.addCrate(x, y, w, h, m) : -1; }
 
 }  // extern "C"

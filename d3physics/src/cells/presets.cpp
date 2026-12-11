@@ -171,4 +171,32 @@ bool buildPreset(const std::string& id, CellWorld& w) {
     return true;
 }
 
+
+const std::vector<PaletteItem>& palette() {
+    static const std::vector<PaletteItem> items = [] {
+        std::vector<PaletteItem> v;
+        auto cell = [&](const char* id, const char* ru, const char* group) { v.push_back({id, ru, group, "cell", id, {}}); };
+        cell("iron", "Сталь", "Основа"); cell("copper", "Медь", "Основа"); cell("wall", "Кирпич", "Основа");
+        cell("strong wall", "Неуязвимый кирпич", "Основа"); cell("glass", "Стекло", "Основа"); cell("wood", "Дерево", "Основа");
+        cell("stone", "Камень", "Основа"); cell("diamond", "Алмаз", "Основа"); cell("paraffin", "Парафин", "Основа");
+        v.push_back({"crate-iron", "Стальной куб", "Тела", "crate", "iron", {}});
+        v.push_back({"crate-wood", "Деревянный ящик", "Тела", "crate", "wood", {}});
+        cell("battery", "Батарея", "Электрика"); cell("electromagnet", "Электромагнит", "Электрика");
+        cell("nichrome", "Нихром", "Электрика"); cell("aluminium", "Алюминий", "Электрика"); cell("gallium", "Галлий", "Электрика");
+        cell("pump", "Насос", "Механизмы"); cell("conveyor", "Конвейер", "Механизмы");
+        v.push_back({"sieve", "Сито", "Механизмы", "cell", "sieve", {"Жидкости и сыпучие", "Только жидкости", "Только сыпучие"}});
+        cell("source", "Кран", "Механизмы"); cell("turbine", "Турбина", "Механизмы"); cell("cooler", "Охладитель", "Механизмы");
+        cell("sand", "Песок", "Сыпучие"); cell("earth", "Земля", "Сыпучие"); cell("coal", "Уголь", "Сыпучие"); cell("snow", "Снег", "Сыпучие");
+        cell("water", "Вода", "Жидкости"); cell("oil", "Масло", "Жидкости"); cell("petrol", "Бензин", "Жидкости");
+        cell("crude oil", "Нефть", "Жидкости"); cell("acid", "Кислота", "Жидкости"); cell("liquid nitrogen", "Жидкий азот", "Жидкости");
+        cell("lava", "Лава", "Жидкости");
+        cell("steam", "Пар", "Газы"); cell("hydrogen", "Водород", "Газы"); cell("oxygen", "Кислород", "Газы");
+        cell("methane", "Метан", "Газы"); cell("nitrogen", "Азот", "Газы"); cell("smoke", "Дым", "Газы");
+        cell("fire", "Огонь", "Огонь"); cell("ice", "Лёд", "Жидкости");
+        cell("uranium", "Уран", "Ядерное"); cell("graphite", "Графит", "Ядерное"); cell("control rod", "Регулирующий стержень", "Ядерное");
+        return v;
+    }();
+    return items;
+}
+
 }  // namespace d3::phys::cells

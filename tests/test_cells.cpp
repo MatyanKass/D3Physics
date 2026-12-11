@@ -233,7 +233,7 @@ int main() {
         uint64_t a = run(), b = run();
         std::printf("cell world hash: 0x%016" PRIx64 "\n", a);
         CHECK(a == b, "two runs differ");
-        const uint64_t golden = 0x49b8313b519db497ULL;
+        const uint64_t golden = 0x5415000ea93133c2ULL;
         CHECK(a == golden, "cell world hash differs from golden");
         CellWorld w(8, 8); w.addStandardMaterials();
         PropertyRegistry reg;
@@ -276,7 +276,7 @@ int main() {
         CHECK(!other.load(file.data(), file.size(), &err), "a world without materials loaded a field");
         d3::StateHash fh; for (uint8_t v : file) fh.u8(v);
         std::printf("cell save hash: 0x%016" PRIx64 " (%zu bytes)\n", fh.value(), file.size());
-        CHECK(fh.value() == 0x595bc7ac6949dbd0ULL, "saved bytes differ from the recorded ones");
+        CHECK(fh.value() == 0xb6ce5931445c8315ULL, "saved bytes differ from the recorded ones");
     }
     // Humidity: water soaks into sand and leaves the liquid (volume kept), wet sand holds a wall,
     // wet wood does not catch fire, hot wet sand dries and cools by the heat of evaporation.
@@ -526,6 +526,77 @@ int main() {
         CHECK(peak > 20 && peak <= CellWorld::kMaxDecay && end == 0, "decay: peak %d particles, %d left at the end", peak, end);
         CHECK(left < before - 50, "decay ate only %d of %d sand cells", before - left, before);
         CHECK(h1 == h2, "the blast does not repeat itself");
+    }
+    // New blocks: one-cell battery, sieve kinds, tap, acid, placing temperatures, the palette.
+    {
+        {   // battery: + in front, - behind; turned so that it faces nothing, no current
+            CellWorld w(16, 12); w.addStandardMaterials();
+            int cu = w.findMaterial("copper"), ni = w.findMaterial("nichrome"), bat = w.findMaterial("battery");
+            w.set(5, 5, bat);  // faces right by default
+            w.fill(6, 5, 10, 5, cu); w.set(8, 5, ni); w.fill(4, 6, 10, 6, cu); w.set(4, 5, cu);
+            w.set(5, 6, w.findMaterial("wall"));  // keep the row under the battery from shorting it
+            w.fill(4, 6, 4, 6, cu); w.set(5, 6, cu);
+            w.run(8);
+            const float on = w.current(8, 5);
+            const float t0 = w.temperature(8, 5);
+            CHECK(on > 1.0f && t0 > 293.2f && w.current(5, 5) > 1.0f, "battery: %g A through the heater, %g K", double(on), double(t0));
+            w.setDirection(5, 5, 0);  // + faces up (copper below it is the - side, nothing above)
+            w.run(8);
+            CHECK(w.current(8, 5) == 0.0f, "a battery facing nothing still drives %g A", double(w.current(8, 5)));
+            CHECK(w.material(w.findMaterial("battery+")).hidden && !w.material(bat).hidden, "old poles are not hidden");
+        }
+        for (int kind = 0; kind < 3; ++kind) {  // sieve kinds: 0 liquids and powders, 1 liquids, 2 powders
+            int through[2] = {0, 0};
+            for (int what = 0; what < 2; ++what) {
+                CellWorld w(8, 24); w.addStandardMaterials(); box(w, w.findMaterial("wall"));
+                w.setPaintVariant(kind);
+                w.fill(1, 10, 6, 10, w.findMaterial("sieve"));
+                CHECK(w.variant(3, 10) == kind, "sieve kind %d painted as %d", kind, w.variant(3, 10));
+                w.fill(1, 12, 6, 16, w.findMaterial(what == 0 ? "sand" : "water"));
+                w.run(300);
+                for (int y = 1; y < 10; ++y) for (int x = 1; x < 7; ++x) through[what] += w.get(x, y) != 0;
+            }
+            const bool sand = through[0] > 10, water = through[1] > 10;
+            CHECK(sand == (kind != 1) && water == (kind != 2), "sieve kind %d: %d sand and %d water cells went through", kind, through[0], through[1]);
+        }
+        {   // tap: learns water from the first touch and pours it
+            CellWorld w(20, 20); w.addStandardMaterials(); box(w, w.findMaterial("wall"));
+            int water = w.findMaterial("water");
+            w.set(10, 15, w.findMaterial("source"));
+            CHECK(w.sourceMaterial(10, 15) == -1, "a new tap already pours something");
+            w.set(10, 16, water);
+            w.run(60);
+            CHECK(w.sourceMaterial(10, 15) == water && w.count(water) > 40, "tap: pours %d, %d water cells", w.sourceMaterial(10, 15), w.count(water));
+            w.setSource(10, 15, w.findMaterial("sand"));
+            CHECK(w.sourceMaterial(10, 15) == w.findMaterial("sand"), "setSource");
+        }
+        {   // acid eats iron, not glass; lava and liquid nitrogen are placed hot and cold
+            CellWorld w(20, 20); w.addStandardMaterials(); box(w, w.findMaterial("wall"));
+            int acid = w.findMaterial("acid"), iron = w.findMaterial("iron"), glass = w.findMaterial("glass");
+            w.fill(1, 1, 9, 3, iron); w.fill(10, 1, 18, 3, glass);
+            w.fill(1, 4, 18, 6, acid);
+            w.run(400);
+            CHECK(w.count(iron) < 20 && w.count(glass) == 27, "acid: %d iron and %d glass left", w.count(iron), w.count(glass));
+            CellWorld v(8, 8); v.addStandardMaterials();
+            v.set(2, 2, v.findMaterial("lava")); v.set(5, 5, v.findMaterial("liquid nitrogen")); v.set(3, 5, v.findMaterial("snow"));
+            CHECK(v.temperature(2, 2) >= 1500.0f && v.temperature(5, 5) < 77.4f && v.temperature(3, 5) < 273.15f, "placing temperatures %g %g %g",
+                  double(v.temperature(2, 2)), double(v.temperature(5, 5)), double(v.temperature(3, 5)));
+            v.params.heatSpeed = 200;
+            v.run(600);
+            CHECK(v.count(v.findMaterial("liquid nitrogen")) == 0 && v.count(v.findMaterial("snow")) == 0, "liquid nitrogen %d, snow %d left",
+                  v.count(v.findMaterial("liquid nitrogen")), v.count(v.findMaterial("snow")));
+        }
+        {   // the palette names real, visible materials and starts with our own blocks
+            CellWorld w(4, 4); w.addStandardMaterials();
+            const auto& pal = palette();
+            bool ok = pal.size() > 30 && pal[0].material == "iron" && pal[1].material == "copper";
+            for (const auto& it : pal) {
+                const int m = w.findMaterial(it.material);
+                if (m < 0 || w.material(m).hidden) { ok = false; std::printf("palette: %s -> %s missing\n", it.id.c_str(), it.material.c_str()); }
+                if (!it.variantsRu.empty() && it.variantsRu.size() != w.material(m).variants.size()) ok = false;
+            }
+            CHECK(ok, "palette broken");
+        }
     }
     return finish("cells");
 }

@@ -186,5 +186,29 @@ int main() {
         for (int i = 0; i < 60; ++i) { p.step(kDt, &w); w.step(kDt); }
         CHECK(held > 1.9f && w.position(crate).y < held - 3.0f && !p.attached(first + 8) && p.attached(first), "detach: crate held at %g, then at %g", held, w.position(crate).y);
     }
+    // Electromagnet: a coil fed by a one-cell battery lifts an iron crate, not a wooden one; off, it falls.
+    {
+        auto run = [](const char* crateMat, bool on, float* lifted) {
+            CellWorld cw(80, 60); cw.addStandardMaterials(); cw.params.cellSize = 0.05f;
+            int wall = cw.findMaterial("wall"), cu = cw.findMaterial("copper"), em = cw.findMaterial("electromagnet"), bat = cw.findMaterial("battery");
+            cw.fill(0, 0, 79, 1, wall);
+            cw.fill(30, 20, 50, 20, em);                 // the coil
+            cw.set(29, 20, on ? bat : cu);              // + in front (the coil), - behind
+            cw.set(28, 20, cu); cw.fill(28, 21, 28, 22, cu); cw.fill(28, 22, 51, 22, cu); cw.fill(51, 20, 51, 21, cu);
+            d2::World w;
+            CellBodies link(w, cw);
+            int crate = link.addCrate(39, 2, 2, 2, cw.findMaterial(crateMat));
+            float y0 = 0;
+            for (int i = 0; i < 120; ++i) { cw.tick(); link.update(); w.step(kDt); if (i == 0) y0 = w.position(crate).y; }
+            *lifted = w.position(crate).y - y0;
+            return link.magnetForce(crate).y;
+        };
+        float upIron = 0, upWood = 0, upOff = 0;
+        float f = run("iron", true, &upIron);
+        run("wood", true, &upWood);
+        run("iron", false, &upOff);
+        CHECK(upIron > 0.3f && std::fabs(upWood) < 0.02f && std::fabs(upOff) < 0.02f && f >= 0.0f,
+              "electromagnet: iron rose %g m (pull %g N), wood %g m, switched off %g m", double(upIron), double(f), double(upWood), double(upOff));
+    }
     return finish("cell_bodies");
 }

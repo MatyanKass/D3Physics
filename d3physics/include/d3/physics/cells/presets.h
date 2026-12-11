@@ -24,4 +24,14 @@ const Preset* findPreset(const std::string& id);
 // Sets size-independent parameters and builds the scene; `w` must be width x height of the preset.
 bool buildPreset(const std::string& id, CellWorld& w);
 
+// The palette of rea-box in order: our own blocks first (steel, copper, bricks...), then the rest.
+// kind "cell": paint cells of `material`; "crate": a physical body of `material` (CellBodies::addCrate),
+// an iron crate is pulled by electromagnets. Variants of a cell material (the sieve) come from
+// CellMaterial::variants; their Russian names are in variantsRu here.
+struct PaletteItem {
+    std::string id, nameRu, group, kind, material;
+    std::vector<std::string> variantsRu;
+};
+const std::vector<PaletteItem>& palette();
+
 }  // namespace d3::phys::cells

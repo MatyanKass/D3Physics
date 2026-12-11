@@ -130,6 +130,25 @@ int d3p_cells_material_count(const d3p_cells* c);
 uint32_t d3p_cells_material_color(const d3p_cells* c, int material);  /* 0xAARRGGBB */
 const char* d3p_cells_material_name(const d3p_cells* c, int material);
 int d3p_cells_material_state(const d3p_cells* c, int material);       /* 0 gas, 1 liquid, 2 powder, 3 solid; -1 unknown */
+int d3p_cells_material_hidden(const d3p_cells* c, int material);      /* 1: old, not for the palette */
+/* rea-box palette in order (our blocks first). kind: "cell" or "crate"; strings live as long as the library.
+   Returns 0 past the end. */
+int d3p_palette_count(void);
+int d3p_palette_item(int i, const char** id, const char** name_ru, const char** group, const char** kind, const char** material);
+int d3p_palette_variant_count(int i);
+const char* d3p_palette_variant_ru(int i, int variant);
+/* Variants (sieve: 0 liquids and powders, 1 liquids, 2 powders): new cells get the paint variant. */
+void d3p_cells_set_paint_variant(d3p_cells* c, int variant);
+void d3p_cells_set_variant(d3p_cells* c, int x, int y, int variant);
+int d3p_cells_variant(const d3p_cells* c, int x, int y);
+int d3p_cells_material_variants(const d3p_cells* c, int material);    /* how many, 0 = none */
+/* Taps ("source"): what it pours, -1 = learns from the first touch. */
+void d3p_cells_set_source(d3p_cells* c, int x, int y, int material);
+int d3p_cells_source(const d3p_cells* c, int x, int y);
+/* Batteries are one cell: + on the side it faces (d3p_cells_set_direction), - on the opposite side. */
+float d3p_cells_current(const d3p_cells* c, int x, int y);             /* A */
+/* A physical crate of cells (iron is pulled by electromagnets); returns the body. */
+int d3p_cell_bodies_add_crate(d3p_cell_bodies* cb, int x, int y, int w, int h, int material);
 
 #ifdef __cplusplus
 }

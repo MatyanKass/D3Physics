@@ -21,6 +21,71 @@ void CellBodies::update() {
     if (terrain_ < 0 || h.value() != maskHash_) { maskHash_ = h.value(); rebuildTerrain(); }
     if (mut_ && displace) displaceCells();
     applyLiquids();
+    applyMagnets();
+}
+
+int CellBodies::addCrate(int x, int y, int wCells, int hCells, int material) {
+    if (material < 0 || material >= c_.materialCount() || wCells <= 0 || hCells <= 0) return -1;
+    const float dx = c_.params.cellSize;
+    d2::BodyDef bd;
+    bd.position = origin_ + Vec2{(float(x) + 0.5f * float(wCells)) * dx, (float(y) + 0.5f * float(hCells)) * dx};
+    const int body = w_.createBody(bd);
+    d2::ShapeDef sd;
+    sd.density = c_.material(material).density;
+    sd.material = material;
+    w_.addBox(body, 0.5f * float(wCells) * dx, 0.5f * float(hCells) * dx, sd);
+    return body;
+}
+
+void CellBodies::applyMagnets() {
+    magF_.assign(size_t(w_.shapeCount()) + 1, Vec2{});
+    // magnetic dynamic shapes first: no work at all without them
+    bool any = false;
+    for (int s = 0; s < w_.shapeCount() && !any; ++s) {
+        if (!w_.shapeAlive(s) || w_.bodyType(w_.shapeBody(s)) != d2::BodyType::Dynamic) continue;
+        const int m = w_.shapeMaterial(s);
+        any = m >= 0 && m < c_.materialCount() && c_.material(m).magnetic;
+    }
+    if (!any) return;
+    magnets_.clear();
+    bool anyMagnet = false;
+    for (int m = 0; m < c_.materialCount() && !anyMagnet; ++m) anyMagnet = c_.material(m).magnet > 0;
+    if (!anyMagnet) return;
+    for (int y = 0; y < c_.height(); ++y)
+        for (int x = 0; x < c_.width(); ++x) {
+            const CellMaterial& m = c_.material(c_.get(x, y));
+            if (m.magnet > 0 && c_.current(x, y) > 0.0f) magnets_.push_back(y * c_.width() + x);
+        }
+    if (magnets_.empty()) return;
+    const float dx = c_.params.cellSize;
+    const float range2 = float(magnetRange) * float(magnetRange);
+    for (int s = 0; s < w_.shapeCount(); ++s) {
+        if (!w_.shapeAlive(s)) continue;
+        const int body = w_.shapeBody(s);
+        if (w_.bodyType(body) != d2::BodyType::Dynamic) continue;
+        const int sm = w_.shapeMaterial(s);
+        if (sm < 0 || sm >= c_.materialCount() || !c_.material(sm).magnetic) continue;
+        const Vec2 p = (w_.shapeLow(s) + w_.shapeHigh(s)) * 0.5f - origin_;
+        const float px = p.x / dx, py = p.y / dx;  // in cells
+        float fx = 0, fy = 0;
+        for (int k : magnets_) {
+            const int y = k / c_.width(), x = k - y * c_.width();
+            const float rx = float(x) + 0.5f - px, ry = float(y) + 0.5f - py;
+            const float r2 = rx * rx + ry * ry;
+            if (r2 > range2 || r2 < 1e-6f) continue;
+            const float r = std::sqrt(r2);
+            const float f = magnetPull * c_.material(c_.get(x, y)).magnet * c_.current(x, y) / (1.0f + r2 / 16.0f);
+            fx += f * rx / r; fy += f * ry / r;
+        }
+        const float g = std::sqrt(w_.gravity().x * w_.gravity().x + w_.gravity().y * w_.gravity().y);
+        const float cap = magnetMaxG * w_.mass(body) * (g > 0 ? g : 9.81f);
+        const float len = std::sqrt(fx * fx + fy * fy);
+        if (len > cap && len > 0) { fx *= cap / len; fy *= cap / len; }
+        if (fx == 0 && fy == 0) continue;
+        if (size_t(body) >= magF_.size()) magF_.resize(size_t(body) + 1, Vec2{});
+        magF_[size_t(body)] = magF_[size_t(body)] + Vec2{fx, fy};
+        w_.applyForceToCenter(body, Vec2{fx, fy});
+    }
 }
 
 // Mark the cells whose centres lie inside dynamic bodies as blocked and push their liquid and

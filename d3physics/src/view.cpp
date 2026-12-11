@@ -78,7 +78,8 @@ inline float unit(uint32_t h) { return float(h & 0xffffu) / 65535.0f; }  // 0..1
 enum class Pat : uint8_t {
     Plain, Air, Brick, Sand, Earth, Water, Ice, Steam, Smoke, Oil, Wood, Fire, Steel, Molten, Copper,
     Nichrome, BatPlus, BatMinus, Hydrogen, Oxygen, Uranium, Graphite, Rod, Sieve, PumpU, PumpR, PumpD, PumpL,
-    Turbine, Cooler, Corium, Decay, Grain
+    Turbine, Cooler, Corium, Decay, Grain,
+    Stone, Glass, Diamond, StrongWall, Source, Battery, Magnet, Coal, Snow
 };
 struct Pal { uint32_t a, b, c, d; };
 
@@ -130,6 +131,27 @@ struct PixelPainter {
             else if (mat.holdAt > 0) set(Pat::Cooler, {0x70C8E8, 0x4090B0, 0xC8F0FF, 0xFFFFFF});
             else if (n == "corium") set(Pat::Corium, {0xFF6020, 0xA02810, 0x80FF40, 0xFFE060});
             else if (mat.decay) set(Pat::Decay, {0xFF2020, 0x601010, 0xFFA0A0, 0});
+            else if (n == "stone") set(Pat::Stone, {0x7A7A80, 0x5E5E64, 0x96969C, 0x6A6A70});
+            else if (n == "lava") set(Pat::Molten, {0xFF5A10, 0xA02008, 0xFFC040, 0xFFF0A0});
+            else if (n == "glass") set(Pat::Glass, {0xA8D4E0, 0x86B8C8, 0xF0FCFF, 0});
+            else if (n == "molten glass" || n == "molten aluminium") set(Pat::Molten, {0xFFA040, 0xC05818, 0xFFE0A0, 0xFFFFFF});
+            else if (n == "diamond") set(Pat::Diamond, {0xC8F4FF, 0x8AD0E8, 0xFFFFFF, 0x60B0D0});
+            else if (n == "strong wall") set(Pat::StrongWall, {0x4A4A50, 0x26262A, 0x6A6A72, 0xE0B040});
+            else if (n == "coal") set(Pat::Coal, {0x202022, 0x101012, 0x3A3A40, 0x55555E});
+            else if (n == "snow") set(Pat::Snow, {0xF4F8FF, 0xDDE6F2, 0xFFFFFF, 0xC8D8EE});
+            else if (n == "petrol") set(Pat::Water, {0xE8D060, 0xC8B040, 0xF8E890, 0xFFFFE0});
+            else if (n == "crude oil") set(Pat::Oil, {0x1A1410, 0x0E0A08, 0x2E261E, 0x5A4A8A});
+            else if (n == "acid") set(Pat::Water, {0x60FF30, 0x40C020, 0xB0FF90, 0xE8FFD8});
+            else if (n == "liquid nitrogen") set(Pat::Water, {0xC0E8FF, 0xA0D0F0, 0xE8F8FF, 0xFFFFFF});
+            else if (n == "liquid paraffin" || n == "liquid gallium") set(Pat::Water, {mat.color & 0xFFFFFFu, 0xB8B0A0, 0xFFFFFF, 0xFFFFFF});
+            else if (n == "methane") set(Pat::Hydrogen, {0x90C890, 0x90C890, 0xD0F0D0, 0});
+            else if (n == "nitrogen") set(Pat::Oxygen, {0x9098C0, 0x9098C0, 0xC8D0F0, 0});
+            else if (n == "aluminium") set(Pat::Steel, {0xD0D4D8, 0x9CA2A8, 0xF0F4F8, 0xB0B6BC});
+            else if (n == "gallium") set(Pat::Ice, {0xB8BCC4, 0x9CA0A8, 0xE8ECF0, 0xD0D4DC});
+            else if (n == "paraffin") set(Pat::Earth, {0xF0EAD0, 0xE0D8BC, 0xFFF8E0, 0xD8D0B0});
+            else if (mat.source) set(Pat::Source, {0x2A7AA0, 0x184A60, 0x8AD0F0, 0});
+            else if (mat.battery != 0) set(Pat::Battery, {0xE0C030, 0x806010, 0xE03030, 0x3048E0});
+            else if (mat.magnet > 0) set(Pat::Magnet, {0x8A3A2A, 0x50201A, 0xC86A40, 0x9CA0A8});
             if (p == Pat::Grain) {  // materials added by the game: grain on their own colour
                 Color base = fromArgb(mat.color);
                 auto pack = [](Color k) { return (uint32_t(k.r) << 16) | (uint32_t(k.g) << 8) | k.b; };
@@ -287,6 +309,41 @@ struct PixelPainter {
             case Pat::Decay: {  // each generation darker
                 const int gen = (w.direction(x, y) >= 0 ? 0 : 0) + w.decayGeneration(x, y);
                 return gen == 0 ? C : shade(A, 1.0f - 0.15f * float(gen));
+            }
+            case Pat::Stone: {
+                const uint32_t blob = mixHash(hx / 3, hy / 3, 21);
+                Color k = (blob & 3) == 0 ? D : ((blob & 3) == 1 ? C : A);
+                return (h % 9) == 0 ? B : k;
+            }
+            case Pat::Glass: {
+                if (pmod(x - y, 6) == 0 && unit(mixHash(hx / 6, hy / 6, 22)) > 0.3f) return C;  // shine
+                return (h % 17) == 0 ? B : A;
+            }
+            case Pat::Diamond: {
+                if ((mixHash(hx, hy, f / 8) & 31) == 0) return C;  // sparkle
+                return pmod(x + y, 3) == 0 ? B : (pmod(x - y, 3) == 0 ? D : A);
+            }
+            case Pat::StrongWall: {
+                const int by = pmod(y, 3), row = y / 3;
+                if (by == 0 || pmod(x + 3 * (row & 1), 6) == 0) return B;
+                if (pmod(x + 3 * (row & 1), 6) == 3 && by == 2) return D;  // rivet
+                return u < 0.2f ? C : A;
+            }
+            case Pat::Coal: return (h % 11) == 0 ? D : (u < 0.3f ? C : (u > 0.8f ? B : A));
+            case Pat::Snow: return (h % 13) == 0 ? D : (u < 0.25f ? C : (u > 0.85f ? B : A));
+            case Pat::Source: {
+                const int bx = pmod(x, 3), by = pmod(y, 3);
+                const int pour = w.sourceMaterial(x, y);
+                if (bx == 1 && by == 1 && pour >= 0) return pats[size_t(pour)] == Pat::Grain ? fromArgb(w.material(pour).color) : rgb(pals[size_t(pour)].a);
+                return (bx == 0 || by == 0) ? B : (bx + by == 4 ? C : A);
+            }
+            case Pat::Battery:  // one cell: the + and - marks are drawn by the game at high zoom (direction())
+                return w.current(x, y) > 0.0f && ((f / 8) & 1) ? shade(A, 1.15f) : A;
+            case Pat::Magnet: {  // copper windings over an iron core; brighter with current
+                Color k = pmod(y, 2) == 0 ? C : A;
+                if (pmod(x, 4) == 0) k = D;
+                if (w.current(x, y) > 0.0f) k = shade(k, 1.15f + 0.1f * float((f / 4) & 1));
+                return k;
             }
             case Pat::Grain: case Pat::Plain: break;
         }
