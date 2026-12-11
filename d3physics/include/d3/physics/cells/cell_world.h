@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <array>
 #include <limits>
+#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
@@ -157,7 +158,9 @@ public:
     // ---- materials and rules
     int addMaterial(const CellMaterial& m);
     int findMaterial(const std::string& name) const;
+    // After changing a material during play call wakeAll(): sleeping tiles do not notice it otherwise.
     CellMaterial& material(int id) { return mats_[size_t(id)]; }
+    void wakeAll() { wakeAll_ = true; }
     const CellMaterial& material(int id) const { return mats_[size_t(id)]; }
     int materialCount() const { return int(mats_.size()); }
     void addRule(const ContactRule& r);
@@ -174,7 +177,7 @@ public:
     void set(int x, int y, int material, float temperature);
     void fill(int x0, int y0, int x1, int y1, int material);  // inclusive rectangle
     float temperature(int x, int y) const { return temp_[idx(x, y)]; }
-    void setTemperature(int x, int y, float t) { temp_[idx(x, y)] = t; touch(idx(x, y)); }
+    void setTemperature(int x, int y, float t) { if (inside(x, y) && t == t) { temp_[idx(x, y)] = std::max(t, 0.1f); touch(idx(x, y)); } }  // above 0 K
     float pressure(int x, int y) const;
     void setPressure(int x, int y, float atm);
     // Pressure for the view and probes, atm: gas as above; in liquids and powders the weight of
@@ -182,7 +185,7 @@ public:
     float pressureAt(int x, int y) const;
     // Radiation level 0..: sources (uranium, corium, decay) spread outwards and fade, more in
     // shielding materials; recomputed every 4th tick while there are sources.
-    float radiation(int x, int y) const { return rad_.empty() ? 0.0f : rad_[idx(x, y)]; }
+    float radiation(int x, int y) const { return inside(x, y) && rad_.size() == mat_.size() ? rad_[idx(x, y)] : 0.0f; }
     // Cells taken by rigid bodies (set by CellBodies): nothing moves into them, and what is in
     // them does not move by itself. Empty mask (the default) changes nothing.
     void clearBlocked() { blocked_.clear(); }
@@ -210,7 +213,7 @@ public:
     void setOptimization(int level);
     int optimization() const { return optimization_; }
     // Direction of a directional cell (pumps, conveyors): 0 up, 1 right, 2 down, 3 left.
-    void setDirection(int x, int y, int dir) { if (inside(x, y)) { aux_[idx(x, y)] = uint8_t((aux_[idx(x, y)] & 0xF8) | (dir & 7)); touch(idx(x, y)); signalDirty_ = true; if (mats_[mat_[idx(x, y)]].battery != 0) circuitDirty_ = true; } }
+    void setDirection(int x, int y, int dir) { if (inside(x, y)) { const CellMaterial& dm = mats_[mat_[idx(x, y)]]; if (dm.laser <= 0) dir &= 3; aux_[idx(x, y)] = uint8_t((aux_[idx(x, y)] & 0xF8) | (dir & 7)); touch(idx(x, y)); signalDirty_ = true; if (mats_[mat_[idx(x, y)]].battery != 0) circuitDirty_ = true; } }
     int direction(int x, int y) const { return inside(x, y) ? (aux_[idx(x, y)] & 7) : 0; }
     // taps: what a source cell pours (-1: nothing learnt yet)
     void setSource(int x, int y, int material);
@@ -220,13 +223,17 @@ public:
     void setVariant(int x, int y, int v) {
         if (!inside(x, y)) return;
         const size_t i = idx(x, y);
-        if (mats_[mat_[i]].directional) aux_[i] = uint8_t((aux_[i] & 0x0F) | ((v & 15) << 4));
+        const CellMaterial& vm = mats_[mat_[i]];
+        if (vm.variants.empty()) return;  // nothing to choose (would overwrite its direction)
+        v = std::clamp(v, 0, int(vm.variants.size()) - 1);
+        if (vm.directional) aux_[i] = uint8_t((aux_[i] & 0x0F) | ((v & 15) << 4));
         else aux_[i] = uint8_t((aux_[i] & 0xF8) | (v & 7));
         touch(i); signalDirty_ = true;
     }
     int variant(int x, int y) const {
         if (!inside(x, y)) return 0;
         const size_t i = idx(x, y);
+        if (mats_[mat_[i]].variants.empty()) return 0;
         return mats_[mat_[i]].directional ? (aux_[i] >> 4) : (aux_[i] & 7);
     }
     // signals: value of a wire (0/1) or the 16 channels of a bus; lamps and lasers: lit; switches
@@ -238,7 +245,7 @@ public:
     const std::vector<Beam>& beams() const { return beams_; }  // lasers fired in the last tick
     int sourceMaterial(int x, int y) const;
     // Speed of a carrier: moves every (slow + 1) ticks, slow 0..15 (0 = one cell per tick).
-    void setSlowness(int x, int y, int slow) { if (inside(x, y)) aux_[idx(x, y)] = uint8_t((aux_[idx(x, y)] & 0x0F) | ((slow & 15) << 4)); }
+    void setSlowness(int x, int y, int slow) { if (inside(x, y) && mats_[mat_[idx(x, y)]].carrier > 0) { aux_[idx(x, y)] = uint8_t((aux_[idx(x, y)] & 0x0F) | ((slow & 15) << 4)); touch(idx(x, y)); } }
     int decayGeneration(int x, int y) const { return inside(x, y) ? (aux_[idx(x, y)] >> 4) & 7 : 0; }
     int carried(int x, int y) const { return inside(x, y) ? int(carry_[idx(x, y)]) - 1 : -1; }  // material inside a carrier, -1 none
     // Paint a straight stroke of `radius`; directional materials face along the stroke (the
@@ -273,7 +280,7 @@ public:
     // Save and load the whole field: binary, little-endian, with a format version. A loaded world
     // continues bit for bit like the saved one. Materials are not stored, only their names: load()
     // fails if this world's material table differs (size of the field may differ: it is resized).
-    static constexpr uint32_t kSaveVersion = 4;  // 2: humidity per cell; 3: directions and loads of carriers; 4: signals (older versions still load)
+    static constexpr uint32_t kSaveVersion = 5;  // 2: humidity per cell; 3: directions and loads of carriers; 4: signals; 5: controls, energy, optimization (older versions still load)
     std::vector<uint8_t> save() const;
     bool load(const uint8_t* data, size_t size, std::string* error = nullptr);
 
@@ -329,6 +336,8 @@ private:
     void decays();
     void burst(size_t i);
     int decayCount_ = 0;
+    bool wakeAll_ = false;
+    long lastSolve_ = -1;
 public:
     int decayParticles() const { return decayCount_; }   // decay cells after the last tick
     static constexpr int kMaxDecay = 20000;               // no more splitting above this many

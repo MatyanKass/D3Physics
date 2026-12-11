@@ -175,7 +175,28 @@ struct PixelPainter {
         }
         sky = st.sky ? fromArgb(st.sky) : rgb(pals.empty() ? 0x101418 : pals[0].a);
         turbineSpeed = float(std::min(w.power() / 2e5, 4.0));
+        if (st.glow) {  // which cells have something glowing within 2 cells (dilated once, so gas far from fire skips the 5x5 look)
+            const int W = w.width(), H = w.height();
+            std::vector<uint8_t> src(size_t(W) * size_t(H)), tmp(src.size());
+            glowNear.assign(src.size(), 0);
+            for (int y = 0; y < H; ++y)
+                for (int x = 0; x < W; ++x)
+                    src[size_t(y) * size_t(W) + size_t(x)] = hotness(x, y) > 0 || pats[size_t(w.get(x, y))] == Pat::Uranium;
+            for (int y = 0; y < H; ++y)
+                for (int x = 0; x < W; ++x) {
+                    uint8_t v = 0;
+                    for (int d = -2; d <= 2 && !v; ++d) { const int xx = x + d; if (xx >= 0 && xx < W) v = src[size_t(y) * size_t(W) + size_t(xx)]; }
+                    tmp[size_t(y) * size_t(W) + size_t(x)] = v;
+                }
+            for (int y = 0; y < H; ++y)
+                for (int x = 0; x < W; ++x) {
+                    uint8_t v = 0;
+                    for (int d = -2; d <= 2 && !v; ++d) { const int yy = y + d; if (yy >= 0 && yy < H) v = tmp[size_t(yy) * size_t(W) + size_t(x)]; }
+                    glowNear[size_t(y) * size_t(W) + size_t(x)] = v;
+                }
+        }
     }
+    std::vector<uint8_t> glowNear;
     bool isGas(int x, int y) const { return w.inside(x, y) && w.material(w.get(x, y)).state == State::Gas; }
     float hotness(int x, int y) const {  // 0..1: how much a cell glows
         if (!w.inside(x, y)) return 0;
@@ -390,7 +411,7 @@ struct PixelPainter {
             const bool top = isGas(x, y + 1);
             if (top || isGas(x - 1, y) || isGas(x + 1, y) || isGas(x, y - 1)) c = shade(c, top ? 1.15f : 0.78f);
         }
-        if (st.glow && mat.state == State::Gas && pat != Pat::Fire) {
+        if (st.glow && mat.state == State::Gas && pat != Pat::Fire && glowNear[size_t(y) * size_t(w.width()) + size_t(x)]) {
             float g = 0, gu = 0;
             for (int dy = -2; dy <= 2; ++dy)
                 for (int dx = -2; dx <= 2; ++dx) {
@@ -471,7 +492,7 @@ void drawPieces(Image& img, const CellWorld& w, const cells::CellBodies& b, cons
             for (int cx = 0; cx < b.pieceWidth(id); ++cx) {
                 const int m = b.pieceMaterial(id, cx, cy);
                 if (m < 0) continue;
-                const uint32_t hsh = uint32_t(cx * 73856093) ^ uint32_t(cy * 19349663) ^ uint32_t(id * 83492791);
+                const uint32_t hsh = uint32_t(cx) * 73856093u ^ uint32_t(cy) * 19349663u ^ uint32_t(id) * 83492791u;
                 Color col = shade(fromArgb(w.material(m).color | 0xFF000000u), 0.9f + 0.2f * float(hsh % 100) / 100.0f);
                 const bool edge = (highlight == id) && (cx == 0 || cy == 0 || cx == b.pieceWidth(id) - 1 || cy == b.pieceHeight(id) - 1 ||
                                   b.pieceMaterial(id, cx - 1, cy) < 0 || b.pieceMaterial(id, cx + 1, cy) < 0 ||

@@ -1,6 +1,8 @@
 #include <cstring>
 #include "d3/physics/c_api.h"
 
+#include <algorithm>
+
 #include "d3/physics/cells/cell_bodies.h"
 #include "d3/physics/cells/cell_world.h"
 #include "d3/physics/cells/presets.h"
@@ -90,8 +92,11 @@ static bool okCell(const d3p_cells* c, int x, int y) { return c && c->c.inside(x
 void d3p_cells_set(d3p_cells* c, int x, int y, int m) { if (okCell(c, x, y) && m >= 0 && m < c->c.materialCount()) c->c.set(x, y, m); }
 void d3p_cells_fill(d3p_cells* c, int x0, int y0, int x1, int y1, int m) {
     if (!c || m < 0 || m >= c->c.materialCount()) return;
+    if (x0 > x1) std::swap(x0, x1);
+    if (y0 > y1) std::swap(y0, y1);
+    x0 = std::max(x0, 0); y0 = std::max(y0, 0); x1 = std::min(x1, c->c.width() - 1); y1 = std::min(y1, c->c.height() - 1);
     for (int y = y0; y <= y1; ++y)
-        for (int x = x0; x <= x1; ++x) c->c.set(x, y, m);  // set() ignores cells outside the world
+        for (int x = x0; x <= x1; ++x) c->c.set(x, y, m);
 }
 int d3p_cells_get(const d3p_cells* c, int x, int y) { return okCell(c, x, y) ? c->c.get(x, y) : -1; }
 float d3p_cells_temperature(const d3p_cells* c, int x, int y) { return okCell(c, x, y) ? c->c.temperature(x, y) : 0.0f; }
@@ -256,6 +261,7 @@ int d3p_cells_beams(const d3p_cells* c, int* out, int capacity) {
 }
 int d3p_cell_bodies_make_piece(d3p_cell_bodies* cb, int x0, int y0, int x1, int y1) { return cb ? cb->b.makePiece(x0, y0, x1, y1) : -1; }
 int d3p_cell_bodies_release_piece(d3p_cell_bodies* cb, int p) { return cb && cb->b.releasePiece(p) ? 1 : 0; }
+void d3p_cell_bodies_destroy_piece(d3p_cell_bodies* cb, int p) { if (cb) cb->b.destroyPiece(p); }
 int d3p_cell_bodies_piece_at(const d3p_cell_bodies* cb, float x, float y) { return cb ? cb->b.pieceAt({x, y}) : -1; }
 int d3p_cell_bodies_piece_body(const d3p_cell_bodies* cb, int p) { return cb ? cb->b.pieceBody(p) : -1; }
 void d3p_cell_bodies_set_piece_props(d3p_cell_bodies* cb, int p, int fixed, float friction, float bounce, float densityScale, float gravityScale) {

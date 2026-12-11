@@ -52,6 +52,8 @@ int CellWorld::findMaterial(const std::string& name) const {
 }
 
 void CellWorld::addRule(const ContactRule& r) {
+    const int n = int(mats_.size());
+    if (r.a < 0 || r.b < 0 || r.a >= n || r.b >= n || r.outA >= n || r.outB >= n) return;  // unknown material: ignored
     rules_.push_back(r);
     ruleOf_[size_t(r.a) * mats_.size() + size_t(r.b)] = int(rules_.size()) - 1;
 }
@@ -264,7 +266,7 @@ void CellWorld::addStandardMaterials() {
                         {iStone, 10}, {iWall, 4}, {iCoal, 30}, {iParaffin, 30}, {iGa, 20}, {iLGa, 30}, {iAl, 25}, {iMAl, 30},
                         {iIce, 30}, {iSnow, 50}, {findMaterial("graphite"), 6}};
     for (const Eat& e : eats) {
-        ContactRule r; r.a = iAcid; r.b = e.m; r.outA = iAir; r.outB = iAir; r.chance = e.chance; r.heat = 3.0e5f;  // both cells become air: about +125 K of hot gas
+        ContactRule r; r.a = iAcid; r.b = e.m; r.outA = iAir; r.outB = iAir; r.chance = e.chance; r.heat = 4.0e8f;  // about +60 K (acid and iron)
         addRule(r);
     }
     (void)iPetrol; (void)iCrude; (void)iMethane; (void)iLParaffin; (void)iLN2; (void)iN2; (void)iLava; (void)iGlass;
@@ -274,6 +276,7 @@ void CellWorld::setHumidity(int x, int y, float h) {
     if (!inside(x, y)) return;
     size_t i = idx(x, y);
     moist_[i] = mats_[mat_[i]].porosity > 0 ? std::clamp(h, 0.0f, 1.0f) : 0.0f;
+    touch(i);  // moisture is not in the sleep snapshot
 }
 
 // Water soaks into porous cells (sand, earth, wood) and spreads between them; the water that
@@ -392,7 +395,8 @@ void CellWorld::become(size_t i, int material) {
     mat_[i] = uint8_t(material);
     if (newM.porosity <= 0) moist_[i] = 0;
     if (newM.carrier == 0 && !newM.source) carry_[i] = 0;
-    if (newM.carrier == 0 && !newM.decay && newM.variants.empty() && newM.battery == 0 && !newM.directional && newM.logic == 0) aux_[i] = 0;
+    if (&oldM != &newM && (newM.carrier > 0 || newM.battery != 0)) aux_[i] = 1;  // a fresh one (from a tap): faces right
+    else if (newM.carrier == 0 && !newM.decay && newM.variants.empty() && newM.battery == 0 && !newM.directional && newM.logic == 0) aux_[i] = 0;
     if (oldM.logic || newM.logic || oldM.laser > 0 || newM.laser > 0 || oldM.battery != 0 || newM.battery != 0) { signalDirty_ = true; sig_[i] = 0; }
     life_[i] = uint16_t(newM.life);
     acc_[i] = 0;
@@ -414,7 +418,8 @@ int CellWorld::sourceMaterial(int x, int y) const {
     return int(carry_[idx(x, y)]) - 1;
 }
 void CellWorld::set(int x, int y, int material, float t) {
-    if (!inside(x, y)) return;
+    if (!inside(x, y) || material < 0 || material >= int(mats_.size())) return;
+    if (!(t > 0.1f)) t = 0.1f;  // above 0 K (and no NaN)
     size_t i = idx(x, y);
     if (isElectric(mats_[mat_[i]]) || isElectric(mats_[size_t(material)])) circuitDirty_ = true;
     if (isMachine(mats_[mat_[i]]) || isMachine(mats_[size_t(material)])) machinesDirty_ = true;
@@ -430,7 +435,8 @@ void CellWorld::set(int x, int y, int material, float t) {
         if (nm.directional) aux_[i] = uint8_t((v << 4) | (nm.laser > 0 ? 2 : 1));  // faces right (a laser counts 8 ways)
         else if (!nm.variants.empty()) aux_[i] = uint8_t(v);
         else if (nm.battery != 0) aux_[i] = 1;  // + on the right
-        else if (nm.carrier == 0) aux_[i] = 0;
+        else if (nm.carrier > 0) aux_[i] = 1;   // a new carrier faces right, full speed
+        else aux_[i] = 0;
         if (nm.logic || nm.laser > 0 || nm.battery != 0 || mats_[mat_[i]].logic || mats_[mat_[i]].laser > 0) signalDirty_ = true;
         sig_[i] = 0;
     }
@@ -501,6 +507,12 @@ float CellWorld::pressureAt(int x, int y) const {
 // Radiation: two sweeps of "strongest neighbour times what passes this cell" (a chamfer
 // transform: forward, then backward), with the sources added in. Deterministic and O(cells).
 void CellWorld::radiate() {
+    if (machinesDirty_) {  // the machines phase may be off: the list must still match the field
+        machineCells_.clear();
+        for (size_t i = 0; i < mat_.size(); ++i)
+            if (isMachine(mats_[mat_[i]])) machineCells_.push_back(int(i));
+        machinesDirty_ = false;
+    }
     bool any = false;
     for (int ci : machineCells_) if (mats_[mat_[size_t(ci)]].radiates > 0) { any = true; break; }
     if (!any) { if (!rad_.empty()) rad_.clear(); return; }
@@ -583,7 +595,8 @@ void CellWorld::prepareSleep() {
     const size_t nt = size_t(tilesX_) * size_t(tilesY_), n = mat_.size();
     const bool fresh = snapMat_.size() != n || awake_.size() != nt;
     awake_.assign(nt, 1);
-    if (!params.sleep) { restless_.assign(nt, 0); return; }
+    if (!params.sleep) { restless_.assign(nt, 0); snapMat_.clear(); return; }  // the next tick with sleep starts fresh
+    if (wakeAll_) { wakeAll_ = false; snapMat_.clear(); }
     if (moveSkipped_) {
         moveSkipped_ = false;
         restless_.assign(nt, 0);
@@ -630,7 +643,7 @@ void CellWorld::prepareSleep() {
                     on = changedTile_[size_t(b * tilesX_ + a)] != 0 || (wrote && touchedNow_[size_t(b * tilesX_ + a)] != 0);
             awake_[size_t(ty * tilesX_ + tx)] = on;
         }
-    std::fill(restless_.begin(), restless_.end(), uint8_t(0));
+    // restless_ is cleared by the gas pass when it runs (with gasEvery > 1 it keeps the last pass's tiles)
 }
 
 int CellWorld::awakeTiles() const {
@@ -698,6 +711,7 @@ void CellWorld::move() {
         }
     // gases: lighter rises through heavier; different gases mix sideways now and then
     if (params.gasEvery > 1 && (tick_ % params.gasEvery) != 0) { inMove_ = false; return; }
+    if (restless_.size() == size_t(tilesX_) * size_t(tilesY_)) std::fill(restless_.begin(), restless_.end(), uint8_t(0));
     const float amb = params.ambient;
     for (int y = h_ - 2; y >= 0; --y)
         for (int xi = 0; xi < w_; ++xi) {
@@ -1543,7 +1557,10 @@ void CellWorld::electric() {
     }
     for (int ni : nodes_) volt_[size_t(ni)] = cgX_[size_t(ni)];
     // current through each cell and Joule heat for the ticks until the next solve
-    const double vol = dx * dx * dx, heatTime = double(params.dt) * period;
+    // heat for the ticks since the last solve (an extra solve forced by a change adds only its own share)
+    const long since = lastSolve_ < 0 ? long(period) : std::max(1L, std::min(long(tick_) + 1 - lastSolve_, long(period)));
+    lastSolve_ = long(tick_) + 1;
+    const double vol = dx * dx * dx, heatTime = double(params.dt) * double(since);
     for (size_t i = 0; i < mat_.size(); ++i) {
         if (!isConductor(mats_[mat_[i]])) continue;
         double flow = 0, power = 0;
@@ -1625,6 +1642,7 @@ void CellWorld::signals() {
         const CellMaterial& m = mats_[mat_[size_t(c)]];
         if (m.logic == 1) return sig_[size_t(c)] != 0;
         if (m.logic == 4) return (aux_[size_t(c)] & 8) != 0;
+        if (m.battery != 0) return (aux_[size_t(c)] & 3) == toward;  // its + side
         if (m.logic == 5 || m.logic == 7) return (aux_[size_t(c)] & 3) == toward && sig_[size_t(c)] != 0;
         return 0;
     };
@@ -1815,10 +1833,10 @@ void CellWorld::matter() {
                 if (std::max(temp_[a], temp_[b]) < rule.minTemperature) continue;
                 hit = 1;
                 if (rule.chance < 255 && int(rnd(x, y, 3 + uint32_t(k)) & 255) >= rule.chance) continue;
+                const float ca = cellHeat(mat_[a]), cb = cellHeat(mat_[b]);  // of what reacts, not of the products
                 if (rule.outA >= 0) become(a, rule.outA);
                 if (rule.outB >= 0) become(b, rule.outB);
                 if (rule.heat != 0) {  // shared so that both cells warm by the same amount
-                    float ca = cellHeat(mat_[a]), cb = cellHeat(mat_[b]);
                     float dT = rule.heat / (ca + cb);
                     temp_[a] += dT; temp_[b] += dT;
                     touch(a); touch(b);
@@ -1936,6 +1954,12 @@ std::vector<uint8_t> CellWorld::save() const {
     for (float v : moist_) o.f32(v);
     for (size_t i = 0; i < mat_.size(); ++i) { o.u8(aux_[i]); o.u8(carry_[i]); o.f32(carryTemp_[i]); o.f32(carryAmt_[i]); }
     for (uint16_t v : sig_) { o.u8(uint8_t(v)); o.u8(uint8_t(v >> 8)); }
+    // v5: control channels, energy made, optimization mode and its rates, realistic mode
+    for (float v : control_) o.f32(v);
+    o.f64(energy_);
+    o.u32(uint32_t(optimization_));
+    o.u32(uint32_t(params.heatEvery)); o.u32(uint32_t(params.humidityEvery)); o.u32(uint32_t(params.levelEvery)); o.u32(uint32_t(params.gasEvery));
+    o.u8(params.sleep ? 1 : 0); o.u8(params.realistic ? 1 : 0);
     return o.b;
 }
 
@@ -1947,6 +1971,7 @@ bool CellWorld::load(const uint8_t* data, size_t size, std::string* error) {
     const uint32_t version = in.u32();
     if (version < 1 || version > kSaveVersion) return fail("unknown format version");
     const size_t perCell = version == 1 ? 27 : (version == 2 ? 31 : (version == 3 ? 41 : 43));
+    const size_t trailer = version >= 5 ? 16 * 4 + 8 + 4 + 16 + 2 : 0;
     const uint32_t w = in.u32(), h = in.u32();
     if (!in.ok || w == 0 || h == 0 || w > 16384 || h > 16384) return fail("bad field size");
     const uint64_t tick = in.u64(); const uint32_t ph = in.u32(); const bool dirtyCircuit = in.u8() != 0;
@@ -1966,8 +1991,12 @@ bool CellWorld::load(const uint8_t* data, size_t size, std::string* error) {
         remap[k] = uint8_t(id);
     }
     const size_t n = size_t(w) * size_t(h);
-    if (!in.ok || (size - in.at) / perCell < n || size - in.at != n * perCell) return fail("the file is cut short or has extra bytes");
+    if (!in.ok || size < in.at + trailer || (size - in.at - trailer) / perCell < n || size - in.at - trailer != n * perCell) return fail("the file is cut short or has extra bytes");
     for (size_t i = 0; i < n; ++i) if (data[in.at + i] >= fileMats) return fail("a cell names an unknown material");
+    if (version >= 3) {  // loads of carriers and taps: material + 1, from the file's table too
+        const size_t base = in.at + 31 * n;
+        for (size_t i = 0; i < n; ++i) { const uint8_t c = data[base + 10 * i + 1]; if (c > fileMats) return fail("a carrier holds an unknown material"); }
+    }
     // everything checked: nothing below can fail, so the world is never left half loaded
     w_ = int(w); h_ = int(h); params = pr; tick_ = long(tick); phases = ph & AllPhases; circuitDirty_ = dirtyCircuit;
     motion_.assign(n * 2, 0); events_.clear();
@@ -1983,8 +2012,25 @@ bool CellWorld::load(const uint8_t* data, size_t size, std::string* error) {
     for (size_t i = 0; i < n; ++i) cur_[i] = in.f32();
     for (size_t i = 0; i < n; ++i) volt_[i] = in.f64();
     if (version >= 2) for (size_t i = 0; i < n; ++i) moist_[i] = in.f32();
-    if (version >= 3) for (size_t i = 0; i < n; ++i) { aux_[i] = in.u8(); carry_[i] = in.u8(); carryTemp_[i] = in.f32(); carryAmt_[i] = in.f32(); }
+    if (version >= 3) for (size_t i = 0; i < n; ++i) {
+        aux_[i] = in.u8();
+        const uint8_t c = in.u8();
+        carry_[i] = c ? uint8_t(remap[c - 1] + 1) : 0;
+        carryTemp_[i] = in.f32(); carryAmt_[i] = in.f32();
+    }
     if (version >= 4) for (size_t i = 0; i < n; ++i) { uint16_t lo = in.u8(); sig_[i] = uint16_t(lo | uint16_t(in.u8()) << 8); }
+    if (version >= 5) {
+        for (float& v : control_) v = in.f32();
+        energy_ = in.f64();
+        optimization_ = int(std::min(in.u32(), 4u));
+        params.heatEvery = std::max(1, int(in.u32())); params.humidityEvery = std::max(1, int(in.u32()));
+        params.levelEvery = std::max(1, int(in.u32())); params.gasEvery = std::max(1, int(in.u32()));
+        params.sleep = in.u8() != 0; params.realistic = in.u8() != 0;
+    }
+    // what belongs to the old field
+    blocked_.clear(); rad_.clear(); machineCells_.clear(); machinesDirty_ = true; lastSolve_ = -1;
+    decayCount_ = 0;
+    for (size_t i = 0; i < n; ++i) decayCount_ += mats_[mat_[i]].decay ? 1 : 0;
     dx0_ = 0; dy0_ = 0; dx1_ = w_ - 1; dy1_ = h_ - 1;  // the whole picture changed
     snapMat_.clear(); touchedNow_.clear(); awake_.clear();  // sleep starts over: everything awake
     return true;

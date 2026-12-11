@@ -22,6 +22,8 @@ int World::createBody(const BodyDef& def) {
     int id;
     if (!freeBodies_.empty()) { id = freeBodies_.back(); freeBodies_.pop_back(); }
     else { id = int(bodies_.size()); bodies_.emplace_back(); }
+    if (bodyGen_.size() < bodies_.size()) bodyGen_.resize(bodies_.size(), 0);
+    ++bodyGen_[size_t(id)];  // ids are reused: the generation tells a new body from an old one
     Body& b = bodies_[size_t(id)];
     b = Body{};
     b.alive = true;

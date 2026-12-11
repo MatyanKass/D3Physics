@@ -164,7 +164,12 @@ const Preset* findPreset(const std::string& id) {
 
 bool buildPreset(const std::string& id, CellWorld& w) {
     const Preset* p = findPreset(id);
-    if (!p || w.width() != p->width || w.height() != p->height || w.findMaterial("uranium") < 0) return false;
+    if (!p || w.width() != p->width || w.height() != p->height) return false;
+    // every material the scenes use must exist (a world without them would paint material -1)
+    for (const char* name : {"air", "wall", "water", "steam", "iron", "uranium", "graphite", "control rod", "sieve", "pump",
+                             "turbine", "cooler", "glass", "copper", "sand"})
+        if (w.findMaterial(name) < 0) return false;
+    w.fill(0, 0, w.width() - 1, w.height() - 1, w.findMaterial("air"));  // a preset starts from an empty field
     w.params.cellSize = p->cellSize;
     w.params.heatSpeed = p->heatSpeed;
     p->build(w);

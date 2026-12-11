@@ -276,7 +276,7 @@ int main() {
         CHECK(!other.load(file.data(), file.size(), &err), "a world without materials loaded a field");
         d3::StateHash fh; for (uint8_t v : file) fh.u8(v);
         std::printf("cell save hash: 0x%016" PRIx64 " (%zu bytes)\n", fh.value(), file.size());
-        CHECK(fh.value() == 0x422f7e52b52d5e94ULL, "saved bytes differ from the recorded ones");
+        CHECK(fh.value() == 0x8da7d58704a31f66ULL, "saved bytes differ from the recorded ones");
     }
     // Humidity: water soaks into sand and leaves the liquid (volume kept), wet sand holds a wall,
     // wet wood does not catch fire, hot wet sand dries and cools by the heat of evaporation.
@@ -687,6 +687,60 @@ int main() {
         c.run(17); c2.run(17);
         CHECK(flips >= 5 && c.stateHash() == c2.stateHash() && c.signal(6, 5) == c2.signal(6, 5), "clock: %d flips in 20 ticks, saved copy %s", flips,
               c.stateHash() == c2.stateHash() ? "same" : "drifted");
+    }
+    // Regressions from the code review.
+    {
+        // sleep stays exact with gasEvery > 1 (random gas mixing) and after a humidity change
+        auto mix = [](bool sleep) {
+            CellWorld w(64, 64); w.addStandardMaterials(); w.setOptimization(4); w.params.sleep = sleep;
+            w.fill(1, 1, 31, 62, w.findMaterial("nitrogen")); w.fill(32, 1, 62, 62, w.findMaterial("oxygen"));
+            w.run(400);
+            return w.stateHash();
+        };
+        CHECK(mix(true) == mix(false), "gas mixing with optimization 4: sleep changes the result");
+        auto wet = [](bool sleep) {
+            CellWorld w(20, 20); w.addStandardMaterials(); w.params.sleep = sleep; box(w, w.findMaterial("wall"));
+            for (int y = 1; y <= 11; ++y) { w.set(10, y, w.findMaterial("sand"), 260.0f); w.setHumidity(10, y, 1.0f); }
+            w.run(50);
+            for (int y = 1; y <= 11; ++y) w.setHumidity(10, y, 0.0f);
+            w.run(100);
+            return w.stateHash();
+        };
+        CHECK(wet(true) == wet(false), "drying sand by setHumidity: sleep changes the result");
+        // a battery lights a lamp right in front of it; a pump painted over a bus writer starts fresh
+        CellWorld b(8, 8); b.addStandardMaterials();
+        b.set(2, 2, b.findMaterial("battery")); b.set(3, 2, b.findMaterial("lamp"));
+        b.setPaintVariant(12); b.set(5, 5, b.findMaterial("bus writer")); b.setPaintVariant(0);
+        b.set(5, 5, b.findMaterial("pump"));
+        b.run(3);
+        CHECK(b.lit(3, 2) && b.direction(5, 5) == 1, "battery-lamp %d, pump direction %d", int(b.lit(3, 2)), b.direction(5, 5));
+        // a saved reactor keeps its control rods and continues bit for bit
+        const d3::phys::cells::Preset* p = findPreset("small-reactor");
+        CellWorld r1(p->width, p->height); r1.addStandardMaterials(); buildPreset("small-reactor", r1);
+        r1.setControl(0, 0.0f); r1.run(20);
+        std::vector<uint8_t> f = r1.save();
+        CellWorld r2(4, 4); r2.addStandardMaterials();
+        CHECK(r2.load(f.data(), f.size()) && r2.control(0) == 0.0f, "controls not saved");
+        r1.run(50); r2.run(50);
+        CHECK(r1.stateHash() == r2.stateHash(), "a loaded reactor drifted");
+        // a carrier byte outside the material table is refused
+        CellWorld t(8, 8); t.addStandardMaterials(); t.set(3, 3, t.findMaterial("source")); t.setSource(3, 3, t.findMaterial("water"));
+        std::vector<uint8_t> g = t.save();
+        size_t at = 0;  // find the carry byte of cell (3, 3): header + table, then 31 bytes per cell, then 10 per cell
+        {
+            at = 4 + 4 + 4 + 4 + 8 + 4 + 1 + 5 * 4 + 4 * 4 + 4;
+            for (int m = 0; m < t.materialCount(); ++m) at += 4 + t.material(m).name.size();
+            at += 31 * 64 + 10 * size_t(3 * 8 + 3) + 1;
+        }
+        CHECK(g[at] == uint8_t(t.findMaterial("water") + 1), "test: carry byte not where expected");
+        g[at] = 250;
+        CellWorld t2(4, 4); t2.addStandardMaterials();
+        std::string err;
+        CHECK(!t2.load(g.data(), g.size(), &err), "a bad carry byte was accepted");
+        // nothing at 0 K: no NaN in the pressure pass
+        CellWorld z(8, 8); z.addStandardMaterials(); z.set(3, 3, z.findMaterial("wall")); z.set(4, 3, z.findMaterial("wall"));
+        z.setTemperature(3, 3, 0.0f); z.setTemperature(4, 3, 0.0f); z.run(3);
+        CHECK(z.mass() == z.mass(), "NaN mass after cells at 0 K");
     }
     return finish("cells");
 }

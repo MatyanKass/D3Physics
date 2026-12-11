@@ -57,7 +57,7 @@ public:
     float magnetPull = 0.5f;
     int magnetRange = 32;
     float magnetMaxG = 30.0f;
-    d2::Vec2 magnetForce(int body) const { return body < int(magF_.size()) ? magF_[size_t(body)] : d2::Vec2{}; }
+    d2::Vec2 magnetForce(int body) const { return body >= 0 && body < int(magF_.size()) ? magF_[size_t(body)] : d2::Vec2{}; }
 
     // ---- pieces: drawn cells turned into a physical object (the rea-box "physics selection" tool)
     // makePiece takes the solid and powder cells in the rectangle (or where mask[(y - y0) * w + (x - x0)] != 0)
@@ -73,7 +73,15 @@ public:
     int makePiece(int x0, int y0, int x1, int y1, const uint8_t* mask = nullptr);
     bool releasePiece(int piece);
     int pieceCount() const { return int(pieces_.size()); }
-    bool pieceAlive(int piece) const { return piece >= 0 && piece < int(pieces_.size()) && pieces_[size_t(piece)].body >= 0; }
+    // A piece whose body was destroyed from outside (its id may now belong to another body) is dead.
+    bool pieceAlive(int piece) const {
+        if (piece < 0 || piece >= int(pieces_.size())) return false;
+        const Piece& p = pieces_[size_t(piece)];
+        return p.body >= 0 && w_.isAlive(p.body) && w_.bodyGeneration(p.body) == p.gen;
+    }
+    void destroyPiece(int piece);  // removes the object and its cells
+    // Destroy the CellBodies before the World and the CellWorld it holds; do not destroy piece bodies
+    // directly (use destroyPiece or releasePiece).
     int pieceBody(int piece) const { return pieceAlive(piece) ? pieces_[size_t(piece)].body : -1; }
     int pieceAt(d2::Vec2 worldPoint) const;  // -1 if none
     PieceProps pieceProps(int piece) const { return pieceAlive(piece) ? pieces_[size_t(piece)].props : PieceProps{}; }
@@ -94,11 +102,12 @@ public:
     int heldPiece() const { return handPiece_; }
     float handStiffness = 120.0f;         // 1/s^2: how hard the hand pulls (tuned for play)
     float handMaxG = 40.0f;               // at most this many times the piece's weight
+    int powderRebuildEvery = 8;           // frames: moving powder rebuilds the ground at most this often (solid changes: at once)
 
     int terrainBoxes() const { return boxes_; }
     int rebuilds() const { return rebuilds_; }
     // Share of the body's area that is under liquid, 0..1 (from the last update).
-    float submerged(int body) const { return body < int(sub_.size()) ? sub_[size_t(body)] : 0.0f; }
+    float submerged(int body) const { return body >= 0 && body < int(sub_.size()) ? sub_[size_t(body)] : 0.0f; }
 
 private:
     void rebuildTerrain();
@@ -122,7 +131,13 @@ private:
         std::vector<float> temp;
         d2::Vec2 local;              // body coordinates of the lower-left corner of cell (0, 0)
         PieceProps props;
+        uint32_t gen = 0;            // World::bodyGeneration of body
     };
+    int pieceOfBody(int body) const;
+    uint32_t terrainGen_ = 0;
+    uint64_t powderHash_ = 0;
+    int framesSincePowder_ = 0;
+    bool blockedClean_ = true;
     std::vector<Piece> pieces_;
     int handPiece_ = -1;
     d2::Vec2 handLocal_, handTarget_;

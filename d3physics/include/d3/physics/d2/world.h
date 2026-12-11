@@ -122,6 +122,8 @@ public:
     // ---- bodies
     int bodyCount() const { return liveBodies_; }
     bool isAlive(int body) const { return body >= 0 && body < int(bodies_.size()) && bodies_[size_t(body)].alive; }
+    // Body ids are reused after destroyBody; this number changes each time an id gets a new body.
+    uint32_t bodyGeneration(int body) const { return body >= 0 && body < int(bodyGen_.size()) ? bodyGen_[size_t(body)] : 0; }
     Vec2 position(int body) const;        // body origin
     Vec2 centerOfMass(int body) const;
     float angle(int body) const;
@@ -189,6 +191,7 @@ public:
     void registerProperties(PropertyRegistry& reg, const std::string& prefix);
 
 private:
+    std::vector<uint32_t> bodyGen_;
     struct Body {
         bool alive = false;
         BodyType type = BodyType::Dynamic;

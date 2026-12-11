@@ -108,6 +108,7 @@ void d3p_cells_set_pressure(d3p_cells* c, int x, int y, float atm);  /* gas cell
    bodies up, and bodies take their cells (water and sand are pushed out of them; switch off with
    d3p_cell_bodies_set_displace). (ox, oy): world position of cell (0, 0). Call update after
    d3p_cells_step and before every d3p_world_step. */
+/* Destroy cell_bodies before the world and the cells it was made with. */
 d3p_cell_bodies* d3p_cell_bodies_create(d3p_world* w, d3p_cells* c, float ox, float oy);
 void d3p_cell_bodies_set_displace(d3p_cell_bodies* cb, int on);
 void d3p_cell_bodies_update(d3p_cell_bodies* cb);
@@ -166,6 +167,7 @@ int d3p_cells_beams(const d3p_cells* c, int* out, int capacity);
    Drawing: size in cells, material per cell (-1 empty), world centre of a cell. */
 int d3p_cell_bodies_make_piece(d3p_cell_bodies* cb, int x0, int y0, int x1, int y1);
 int d3p_cell_bodies_release_piece(d3p_cell_bodies* cb, int piece);
+void d3p_cell_bodies_destroy_piece(d3p_cell_bodies* cb, int piece);   /* the object and its cells are gone; never destroy a piece body with d3p_body_destroy */
 int d3p_cell_bodies_piece_at(const d3p_cell_bodies* cb, float wx, float wy);
 int d3p_cell_bodies_piece_body(const d3p_cell_bodies* cb, int piece);
 void d3p_cell_bodies_set_piece_props(d3p_cell_bodies* cb, int piece, int fixed, float friction, float bounce, float density_scale, float gravity_scale);

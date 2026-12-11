@@ -247,5 +247,26 @@ int main() {
         CHECK(link.releasePiece(id) && cw.count(wood) + cw.count(iron) >= 60 && !link.pieceAlive(id),
               "released: %d wood and %d iron cells back", cw.count(wood), cw.count(iron));
     }
+    // Regressions from the code review: rotated release keeps the cells, mask offset, stale piece body, -1 ids.
+    {
+        CellWorld cw(80, 60); cw.addStandardMaterials(); cw.params.cellSize = 0.05f;
+        int wood = cw.findMaterial("wood");
+        cw.fill(30, 30, 49, 49, wood);
+        d2::World w; w.params.gravity = {0, 0};
+        CellBodies link(w, cw);
+        const int id = link.makePiece(30, 30, 49, 49);
+        link.setPiecePose(id, w.position(link.pieceBody(id)), 0.7853982f);
+        link.releasePiece(id);
+        CHECK(cw.count(wood) >= 380, "a piece released at 45 degrees kept %d of 400 cells", cw.count(wood));
+        uint8_t mask[6] = {0, 0, 1, 0, 0, 0};
+        cw.set(0, 5, wood);
+        CHECK(link.makePiece(-2, 5, 3, 5, mask) >= 0, "mask past the left edge took nothing");
+        const int p2 = link.makePiece(30, 30, 49, 49);
+        const int body = link.pieceBody(p2);
+        w.destroyBody(body);
+        d2::BodyDef bd; const int other = w.createBody(bd); w.addBox(other, 0.1f, 0.1f);
+        CHECK(!link.pieceAlive(p2) && !link.releasePiece(p2) && w.isAlive(other), "a stale piece id touched another body");
+        CHECK(link.submerged(-1) == 0.0f && link.magnetForce(-1).x == 0.0f, "-1 ids");
+    }
     return finish("cell_bodies");
 }
