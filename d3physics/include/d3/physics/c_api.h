@@ -64,6 +64,8 @@ void d3p_cells_step(d3p_cells* c, int ticks);
 void d3p_cells_set_phases(d3p_cells* c, unsigned flags);
 /* Threads for gas pressure and heat: 0 = all cores, 1 = one (default). The result is the same for any value. */
 void d3p_cells_set_threads(d3p_cells* c, int threads);
+/* 0 off, 1 light (default, exact), 2 medium, 3 strong, 4 ultra: see CellWorld::setOptimization. */
+void d3p_cells_set_optimization(d3p_cells* c, int level);
 int d3p_cells_width(const d3p_cells* c);
 int d3p_cells_height(const d3p_cells* c);
 /* Raw fields, width * height values, row y = 0 (the bottom) first. Valid until the world is destroyed. */

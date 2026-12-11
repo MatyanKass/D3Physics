@@ -96,7 +96,9 @@ struct CellParams {
     float pressureFlow = 0.2f;   // share of a pressure difference evened out per pass (<= 0.25)
     int pressurePasses = 8;      // passes per tick: pressure travels this many cells per tick
     int levelMoves = 64;         // liquid cells per connected body moved per tick to even out levels
-    bool sleep = true;           // movement skips 16x16 tiles where nothing can move (the result is the same bit for bit)
+    bool sleep = true;           // phases skip 16x16 tiles where nothing can change (the result is the same bit for bit)
+    // Every n-th tick only (1 = every tick); set by setOptimization, changes behaviour a little:
+    int heatEvery = 1, humidityEvery = 1, levelEvery = 1, gasEvery = 1;
     int threads = 1;             // for gas pressure and heat; 0 = all cores. The result is the same bit for bit for any value
     int electricEvery = 4;       // ticks between circuit solves
     uint32_t seed = 1;
@@ -148,6 +150,15 @@ public:
     float amount(int x, int y) const { return amount_[idx(x, y)]; }
     void setHumidity(int x, int y, float h);
     const float* humidities() const { return moist_.data(); }
+    // Optimization modes for the game's settings:
+    //   0 off    - no sleep: every cell every tick (for exact experiments; slowest);
+    //   1 light  - sleep of quiet tiles: the same result bit for bit as "off" (the default);
+    //   2 medium - + pressure 4 passes, heat and humidity every 2nd tick, circuits every 8th;
+    //   3 strong - + pressure 2 passes, heat and humidity every 4th tick, liquid levels every 2nd;
+    //   4 ultra  - + pressure 1 pass, heat and humidity every 8th, levels every 4th, gases move every 2nd tick.
+    // 2-4 change behaviour a little (heat spreads in bigger steps, pressure evens out slower).
+    void setOptimization(int level);
+    int optimization() const { return optimization_; }
     // Direction of a directional cell (pumps, conveyors): 0 up, 1 right, 2 down, 3 left.
     void setDirection(int x, int y, int dir) { if (inside(x, y)) { aux_[idx(x, y)] = uint8_t((aux_[idx(x, y)] & 0xF0) | (dir & 7)); touch(idx(x, y)); } }
     int direction(int x, int y) const { return inside(x, y) ? (aux_[idx(x, y)] & 7) : 0; }
@@ -247,6 +258,8 @@ private:
     static constexpr int kTile = 16;
     int tilesX_ = 0, tilesY_ = 0;
     bool inMove_ = false, moveSkipped_ = false;
+    int optimization_ = 1;
+    float heatStep_ = 1.0f;
     std::vector<uint8_t> awake_, restless_, changedTile_, snapMat_, snapBlk_;
     std::vector<float> snapTemp_, snapAmt_, porosityOf_;
     std::vector<uint8_t> zeroRowBytes_, wetsOf_;

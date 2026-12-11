@@ -1,6 +1,7 @@
 // The cell world: powders, liquids, gases, heat, phase changes, fire, electricity.
 #include <cinttypes>
 #include <cmath>
+#include <tuple>
 
 #include "check.h"
 #include "d3/core/hash.h"
@@ -477,6 +478,27 @@ int main() {
         };
         const int fast = carried(0), slow = carried(1);  // slow: one step every 2nd tick
         CHECK(fast >= 40 && slow > 0 && fast > 2 * slow, "pump speed in 70 ticks: fast %d cells, slow %d", fast, slow);
+    }
+    // Optimization modes: off and light give the same bits; every mode repeats itself and still
+    // lets sand fall and water spread.
+    {
+        auto run = [](int level) {
+            CellWorld w(96, 64); w.addStandardMaterials(); w.setOptimization(level); w.params.heatSpeed = 20;
+            w.fill(0, 0, 95, 0, w.findMaterial("wall"));
+            w.fill(10, 30, 30, 40, w.findMaterial("sand")); w.fill(50, 20, 70, 40, w.findMaterial("water"));
+            w.fill(75, 5, 90, 6, w.findMaterial("wood")); w.set(75, 7, w.findMaterial("fire"));
+            w.run(300);
+            int sandLow = 0, waterLow = 0;
+            for (int y = 1; y < 12; ++y) for (int x = 0; x < 96; ++x) { sandLow += w.get(x, y) == w.findMaterial("sand"); waterLow += w.get(x, y) == w.findMaterial("water"); }
+            return std::make_tuple(w.stateHash(), sandLow, waterLow);
+        };
+        const auto off = run(0), light = run(1);
+        CHECK(std::get<0>(off) == std::get<0>(light), "optimization off and light differ");
+        for (int level = 2; level <= 4; ++level) {
+            const auto a = run(level), b = run(level);
+            CHECK(std::get<0>(a) == std::get<0>(b), "optimization %d does not repeat itself", level);
+            CHECK(std::get<1>(a) > 150 && std::get<2>(a) > 200, "optimization %d: sand down %d, water down %d", level, std::get<1>(a), std::get<2>(a));
+        }
     }
     return finish("cells");
 }

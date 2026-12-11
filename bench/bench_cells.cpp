@@ -51,5 +51,23 @@ int main(int argc, char** argv) {
         w.params.sleep = false;
         run("1024x1024, the same, sleep off", w, 100);
     }
+    // optimization modes on a square field: settled ground, falling lumps of water and sand, a fire
+    const char* names[5] = {"off", "light", "medium", "strong", "ultra"};
+    for (int side : {512, 1024, 2048}) {
+        for (int level = side >= 2048 ? 1 : 0; level <= 4; ++level) {
+            CellWorld w(side, side); w.addStandardMaterials(); w.setOptimization(level); w.params.threads = threads;
+            auto M = [&](const char* n) { return w.findMaterial(n); };
+            w.fill(0, 0, side - 1, 0, M("wall")); w.fill(0, 0, 0, side - 1, M("wall")); w.fill(side - 1, 0, side - 1, side - 1, M("wall"));
+            w.fill(1, 1, side - 2, side * 4 / 10, M("sand"));
+            w.fill(side / 8, side / 2, side / 4, side * 7 / 10, M("water"));
+            w.fill(side / 2, side / 2, side * 5 / 8, side * 6 / 10, M("sand"));
+            w.fill(side * 3 / 4, side * 45 / 100, side * 7 / 8, side * 46 / 100, M("wood")); w.set(side * 3 / 4, side * 46 / 100 + 1, M("fire"));
+            w.params.heatSpeed = 30;
+            w.run(20);
+            char label[80];
+            std::snprintf(label, sizeof label, "%dx%d, optimization %s", side, side, names[level]);
+            run(label, w, side >= 2048 ? 30 : 60);
+        }
+    }
     return 0;
 }

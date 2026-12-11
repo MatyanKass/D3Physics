@@ -131,6 +131,7 @@ d3p_cell_stats d3p_cells_stats(const d3p_cells* c) {
 void d3p_cells_step(d3p_cells* c, int ticks) { if (c) for (int i = 0; i < ticks; ++i) c->c.tick(); }
 void d3p_cells_set_phases(d3p_cells* c, unsigned flags) { if (c) c->c.phases = flags & cells::CellWorld::AllPhases; }
 void d3p_cells_set_threads(d3p_cells* c, int threads) { if (c) c->c.params.threads = threads < 0 ? 0 : threads; }
+void d3p_cells_set_optimization(d3p_cells* c, int level) { if (c) c->c.setOptimization(level); }
 int d3p_cells_width(const d3p_cells* c) { return c ? c->c.width() : 0; }
 int d3p_cells_height(const d3p_cells* c) { return c ? c->c.height() : 0; }
 const uint8_t* d3p_cells_materials(const d3p_cells* c) { return c ? c->c.materials() : nullptr; }

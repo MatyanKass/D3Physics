@@ -489,6 +489,7 @@ void CellWorld::move() {
             }
         }
     // gases: lighter rises through heavier; different gases mix sideways now and then
+    if (params.gasEvery > 1 && (tick_ % params.gasEvery) != 0) { inMove_ = false; return; }
     const float amb = params.ambient;
     for (int y = h_ - 2; y >= 0; --y)
         for (int xi = 0; xi < w_; ++xi) {
@@ -752,7 +753,7 @@ void CellWorld::dilate(const std::vector<uint8_t>& in, std::vector<uint8_t>& out
 // link carries exactly 0 and adds nothing, so the sums - built in the order of a full scan -
 // are the same bit for bit.
 void CellWorld::conduct() {
-    const float base = params.dt * params.heatSpeed / (params.cellSize * params.cellSize);
+    const float base = params.dt * heatStep_ * params.heatSpeed / (params.cellSize * params.cellSize);
     // J/m^3 moved from b to a over one link
     auto flow = [&](size_t a, size_t b) {
         float dT = temp_[b] - temp_[a];
@@ -1283,18 +1284,38 @@ void CellWorld::tick() {
     }
     if (phases & Move) move();
     else moveSkipped_ = true;  // nothing was tried: next time every tile must be tried again
-    if (phases & Level) levelLiquids();
+    auto due = [&](int every) { return every <= 1 || (tick_ % every) == 0; };
+    // a phase that waits keeps what happened meanwhile, so it looks there when it runs
+    auto keep = [&](std::vector<uint8_t>& hit, const std::vector<uint8_t>& prev) {
+        for (size_t t = 0; t < hit.size(); ++t) hit[t] = uint8_t(prev[t] | touchedNow_[t] | touchedPrev_[t]);
+    };
+    if ((phases & Level) && due(params.levelEvery)) levelLiquids();
     if (phases & Pressure) flowPressure();
     else std::fill(presHit_.begin(), presHit_.end(), 1);
-    if (phases & Heat) conduct();
-    else std::fill(heatHit_.begin(), heatHit_.end(), 1);  // nothing was computed: next time compute everywhere
-    if (phases & Humidity) soak();
-    else std::fill(soakHit_.begin(), soakHit_.end(), 1);
+    if (!(phases & Heat)) std::fill(heatHit_.begin(), heatHit_.end(), 1);  // nothing was computed: next time compute everywhere
+    else if (due(params.heatEvery)) { heatStep_ = float(std::max(params.heatEvery, 1)); conduct(); heatStep_ = 1.0f; }
+    else keep(heatHit_, heatHitPrev_);
+    if (!(phases & Humidity)) std::fill(soakHit_.begin(), soakHit_.end(), 1);
+    else if (due(params.humidityEvery)) soak();
+    else keep(soakHit_, soakHitPrev_);
     if (!(phases & Matter)) std::fill(matterHit_.begin(), matterHit_.end(), 1);
     if (phases & Machines) machines();
     if (phases & Electric) electric();
     if (phases & Matter) matter();
     ++tick_;
+}
+
+void CellWorld::setOptimization(int level) {
+    level = std::clamp(level, 0, 4);
+    optimization_ = level;
+    params.sleep = level >= 1;
+    static const int passes[5] = {8, 8, 4, 2, 1}, heat[5] = {1, 1, 2, 4, 8}, levels[5] = {1, 1, 1, 2, 4}, gas[5] = {1, 1, 1, 1, 2}, elec[5] = {4, 4, 8, 8, 16};
+    params.pressurePasses = passes[level];
+    params.heatEvery = heat[level];
+    params.humidityEvery = heat[level];
+    params.levelEvery = levels[level];
+    params.gasEvery = gas[level];
+    params.electricEvery = elec[level];
 }
 
 int CellWorld::paint(int cx, int cy, int radius, int material) {
