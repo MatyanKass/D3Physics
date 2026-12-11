@@ -137,6 +137,7 @@ struct PixelPainter {
                 break;
             }
         }
+        if (mat.porosity > 0) c = shade(c, 1.0f - 0.35f * w.humidity(x, y));  // wet: darker
         if (look != Look::Flame && mat.state != State::Gas) {
             float t = w.temperature(x, y);
             if (t > 800.0f) c = mix(c, Color{255, 120, 20, 255}, std::min((t - 800.0f) / 1000.0f, 0.8f));  // red-hot

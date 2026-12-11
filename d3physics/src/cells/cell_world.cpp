@@ -23,6 +23,7 @@ CellWorld::CellWorld(int width, int height) : w_(width), h_(height) {
     cur_.assign(n, 0.0f);
     scratch_.assign(n, 0.0f);
     acc_.assign(n, 0.0f);
+    moist_.assign(n, 0.0f);
     volt_.assign(n, 0.0);
     life_.assign(n, 0);
     stamp_.assign(n, 0);
@@ -103,6 +104,83 @@ void CellWorld::addStandardMaterials() {
     mats_[size_t(iPlus)].terminal = 12.0f; mats_[size_t(iPlus)].resistivity = 1e-8f;
     mats_[size_t(iGround)].terminal = 0.0f; mats_[size_t(iGround)].resistivity = 1e-8f;
     mats_[size_t(iOil)].flow = 2;
+    // humidity (porosity: rounded handbook values; soaking speeds are tuned for play)
+    mats_[size_t(iWater)].wets = true;
+    mats_[size_t(iSand)].porosity = 0.35f;
+    mats_[size_t(iWood)].porosity = 0.5f;
+    CellMaterial earth = M("earth", State::Powder, 1300, 800, 0.5f, 0xFF6B4A2Fu);
+    earth.porosity = 0.45f;
+    addMaterial(earth);
+}
+
+void CellWorld::setHumidity(int x, int y, float h) {
+    if (!inside(x, y)) return;
+    size_t i = idx(x, y);
+    moist_[i] = mats_[mat_[i]].porosity > 0 ? std::clamp(h, 0.0f, 1.0f) : 0.0f;
+}
+
+// Water soaks into porous cells (sand, earth, wood) and spreads between them; the water that
+// goes into pores leaves the liquid cell, which turns to air once it has given all of it. Hot wet
+// cells dry and pay the heat of evaporation. Wet powder holds together (see move), wet fuel does
+// not catch fire (see matter). One pass in scan order, from the state at the start of the tick.
+void CellWorld::soak() {
+    const size_t nm = mats_.size();
+    bool any = false;
+    for (size_t m = 0; m < nm && !any; ++m) any = mats_[m].porosity > 0;
+    if (!any) return;
+    scratch_.assign(mat_.size(), 0.0f);  // change of water volume per cell, m^3 water per m^3 cell
+    const float rate = 0.02f;            // liquid into pores: share of the empty pores filled per tick (x4)
+    const float drySpeed = 0.002f;       // per tick per 100 K above boiling, and in dry air at room temperature / 50
+    auto porous = [&](size_t i) { return mats_[mat_[i]].porosity; };
+    for (int y = 0; y < h_; ++y)
+        for (int x = 0; x < w_; ++x) {
+            const size_t i = idx(x, y);
+            const float pi = porous(i);
+            const bool wi = mats_[mat_[i]].wets;
+            if (pi <= 0 && !wi) continue;
+            const int nx[2] = {x + 1, x}, ny[2] = {y, y + 1};
+            for (int k = 0; k < 2; ++k) {
+                if (!inside(nx[k], ny[k])) continue;
+                const size_t j = idx(nx[k], ny[k]);
+                const float pj = porous(j);
+                const bool wj = mats_[mat_[j]].wets;
+                if (pi > 0 && pj > 0) {  // pores to pores: even out how full they are
+                    const float d = 0.2f * (moist_[i] - moist_[j]) * std::min(pi, pj);  // <= 0.25: stable with 4 links
+                    scratch_[i] -= d; scratch_[j] += d;
+                } else if (pi > 0 && wj) {  // liquid into pores
+                    const float d = rate * 4.0f * (1.0f - moist_[i]) * pi;
+                    scratch_[i] += d; scratch_[j] -= d;
+                } else if (pj > 0 && wi) {
+                    const float d = rate * 4.0f * (1.0f - moist_[j]) * pj;
+                    scratch_[j] += d; scratch_[i] -= d;
+                }
+            }
+        }
+    const float boil = 373.15f, latent = 2.26e6f, rhoW = 1000.0f;
+    for (size_t i = 0; i < mat_.size(); ++i) {
+        const CellMaterial& m = mats_[mat_[i]];
+        if (m.wets) {
+            if (scratch_[i] != 0) { amount_[i] += scratch_[i]; if (amount_[i] <= 0) become(i, 0); }
+            continue;
+        }
+        if (m.porosity <= 0) continue;
+        float water = moist_[i] * m.porosity + scratch_[i];  // m^3 of water per m^3 of cell
+        // drying: fast above boiling, slowly at the surface otherwise
+        float dry = 0;
+        if (temp_[i] > boil) dry = drySpeed * (temp_[i] - boil) / 100.0f * m.porosity;
+        else {
+            const int y = int(i / size_t(w_)), x = int(i % size_t(w_));
+            if (inside(x, y + 1) && mats_[mat_[idx(x, y + 1)]].state == State::Gas)
+                dry = drySpeed / 50.0f * std::max(temp_[i] - 273.15f, 0.0f) / 20.0f * m.porosity;
+        }
+        dry = std::min(dry, std::max(water, 0.0f));
+        if (dry > 0) {
+            water -= dry;
+            temp_[i] -= dry * rhoW * latent / cellHeat(mat_[i]);
+        }
+        moist_[i] = std::clamp(water / m.porosity, 0.0f, 1.0f);
+    }
+    std::fill(scratch_.begin(), scratch_.end(), 0.0f);
 }
 
 uint32_t CellWorld::rnd(int x, int y, uint32_t salt) const {
@@ -116,8 +194,10 @@ void CellWorld::become(size_t i, int material) {
     const CellMaterial& newM = mats_[size_t(material)];
     if (isConductor(oldM) || isConductor(newM)) circuitDirty_ = true;
     if (newM.state == State::Gas && oldM.state != State::Gas) amount_[i] = newM.bornAmount;
+    if (newM.wets && !oldM.wets) amount_[i] = 1.0f;  // a fresh liquid cell holds one cell of water
     if (mat_[i] != uint8_t(material)) dirty(i);
     mat_[i] = uint8_t(material);
+    if (newM.porosity <= 0) moist_[i] = 0;
     life_[i] = uint16_t(newM.life);
     acc_[i] = 0;
     if (temp_[i] < newM.bornTemperature) temp_[i] = newM.bornTemperature;
@@ -131,6 +211,7 @@ void CellWorld::set(int x, int y, int material, float t) {
     if (mat_[i] != uint8_t(material)) dirty(i);
     mat_[i] = uint8_t(material);
     temp_[i] = std::max(t, mats_[size_t(material)].bornTemperature);
+    moist_[i] = 0;
     amount_[i] = 1.0f;
     life_[i] = uint16_t(mats_[size_t(material)].life);
     acc_[i] = 0;
@@ -153,6 +234,7 @@ void CellWorld::swapCells(size_t a, size_t b) {
     std::swap(amount_[a], amount_[b]);
     std::swap(life_[a], life_[b]);
     std::swap(acc_[a], acc_[b]);
+    std::swap(moist_[a], moist_[b]);
     stamp_[a] = stamp_[b] = uint32_t(tick_ + 1);
 }
 
@@ -179,7 +261,7 @@ void CellWorld::move() {
             if (y > 0 && yields(i, idx(x, y - 1))) { swapCells(i, idx(x, y - 1)); continue; }
             int dir = (rnd(x, y, 1) & 1) ? 1 : -1;
             bool moved = false;
-            if (y > 0)
+            if (y > 0 && !(m.state == State::Powder && moist_[i] > 0.3f))  // wet sand holds its shape
                 for (int k = 0; k < 2 && !moved; ++k, dir = -dir) {
                     int nx = x + dir;
                     // slide diagonally only past a free corner, so piles keep their slope
@@ -579,9 +661,9 @@ void CellWorld::matter() {
             // burning needs an oxidizer next to the cell and uses it up
             {
                 const CellMaterial& m = mats_[mat_[i]];
-                bool lit = m.burnTo >= 0 && temp_[i] >= m.igniteAt;
+                bool lit = m.burnTo >= 0 && temp_[i] >= m.igniteAt && moist_[i] < 0.2f;  // wet fuel does not burn
                 const int nx[4] = {x, x + 1, x, x - 1}, ny[4] = {y + 1, y, y - 1, y};
-                if (!lit && m.burnTo >= 0 && m.flammability > 0)
+                if (!lit && m.burnTo >= 0 && m.flammability > 0 && moist_[i] < 0.2f)
                     for (int k = 0; k < 4 && !lit; ++k)
                         if (inside(nx[k], ny[k]) && mats_[mat_[idx(nx[k], ny[k])]].igniter) lit = int(rnd(x, y, 7) & 255) < m.flammability;
                 if (lit) {
@@ -631,6 +713,7 @@ void CellWorld::tick() {
     if (phases & Level) levelLiquids();
     if (phases & Pressure) flowPressure();
     if (phases & Heat) conduct();
+    if (phases & Humidity) soak();
     if (phases & Electric) electric();
     if (phases & Matter) matter();
     ++tick_;
@@ -683,6 +766,7 @@ std::vector<uint8_t> CellWorld::save() const {
     for (uint16_t v : life_) { o.u8(uint8_t(v)); o.u8(uint8_t(v >> 8)); }
     for (float v : cur_) o.f32(v);
     for (double v : volt_) o.f64(v);
+    for (float v : moist_) o.f32(v);
     return o.b;
 }
 
@@ -691,7 +775,9 @@ bool CellWorld::load(const uint8_t* data, size_t size, std::string* error) {
     if (!data) return fail("no data");
     In in{data, size};
     if (in.u8() != 'D' || in.u8() != '3' || in.u8() != 'P' || in.u8() != 'C' || !in.ok) return fail("not a D3 Physics cell field");
-    if (in.u32() != kSaveVersion) return fail("unknown format version");
+    const uint32_t version = in.u32();
+    if (version != 1 && version != kSaveVersion) return fail("unknown format version");
+    const size_t perCell = version == 1 ? 27 : 31;
     const uint32_t w = in.u32(), h = in.u32();
     if (!in.ok || w == 0 || h == 0 || w > 16384 || h > 16384) return fail("bad field size");
     const uint64_t tick = in.u64(); const uint32_t ph = in.u32(); const bool dirtyCircuit = in.u8() != 0;
@@ -705,11 +791,11 @@ bool CellWorld::load(const uint8_t* data, size_t size, std::string* error) {
         in.at += len;
     }
     const size_t n = size_t(w) * size_t(h);
-    if (!in.ok || (size - in.at) / 27 < n || size - in.at != n * 27) return fail("the file is cut short or has extra bytes");
+    if (!in.ok || (size - in.at) / perCell < n || size - in.at != n * perCell) return fail("the file is cut short or has extra bytes");
     for (size_t i = 0; i < n; ++i) if (data[in.at + i] >= mats_.size()) return fail("a cell names an unknown material");
     // everything checked: nothing below can fail, so the world is never left half loaded
     w_ = int(w); h_ = int(h); params = pr; tick_ = long(tick); phases = ph & AllPhases; circuitDirty_ = dirtyCircuit;
-    mat_.resize(n); temp_.resize(n); amount_.resize(n); acc_.resize(n); life_.resize(n); cur_.resize(n); volt_.resize(n);
+    mat_.resize(n); temp_.resize(n); amount_.resize(n); acc_.resize(n); life_.resize(n); cur_.resize(n); volt_.resize(n); moist_.assign(n, 0.0f);
     scratch_.assign(n, 0.0f); stamp_.assign(n, 0); label_.assign(n, 0); labelNow_ = 0;
     for (size_t i = 0; i < n; ++i) mat_[i] = in.u8();
     for (size_t i = 0; i < n; ++i) temp_[i] = in.f32();
@@ -718,6 +804,7 @@ bool CellWorld::load(const uint8_t* data, size_t size, std::string* error) {
     for (size_t i = 0; i < n; ++i) { uint16_t lo = in.u8(); life_[i] = uint16_t(lo | uint16_t(in.u8()) << 8); }
     for (size_t i = 0; i < n; ++i) cur_[i] = in.f32();
     for (size_t i = 0; i < n; ++i) volt_[i] = in.f64();
+    if (version >= 2) for (size_t i = 0; i < n; ++i) moist_[i] = in.f32();
     dx0_ = 0; dy0_ = 0; dx1_ = w_ - 1; dy1_ = h_ - 1;  // the whole picture changed
     return true;
 }
@@ -752,6 +839,9 @@ double CellWorld::heatEnergy() const {
 uint64_t CellWorld::stateHash() const {
     StateHash h;
     for (size_t i = 0; i < mat_.size(); ++i) { h.u8(mat_[i]); h.f32(temp_[i]); h.f32(amount_[i]); h.f32(acc_[i]); h.u32(life_[i]); }
+    bool wet = false;
+    for (float v : moist_) if (v != 0) { wet = true; break; }
+    if (wet) for (float v : moist_) h.f32(v);  // a dry world hashes as it did before humidity existed
     h.u64(uint64_t(tick_));
     return h.value();
 }

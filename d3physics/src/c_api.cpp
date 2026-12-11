@@ -110,9 +110,9 @@ uint64_t d3p_cells_hash(const d3p_cells* c) { return c ? c->c.stateHash() : 0; }
 static bool okMat(const d3p_cells* c, int m) { return c && m >= 0 && m < c->c.materialCount(); }
 int d3p_cells_paint(d3p_cells* c, int m, int x, int y, int radius) { return okMat(c, m) ? c->c.paint(x, y, radius, m) : 0; }
 d3p_cell_probe d3p_cells_probe(const d3p_cells* c, int x, int y) {
-    d3p_cell_probe p{-1, 0.0f, 0.0f};
+    d3p_cell_probe p{-1, 0.0f, 0.0f, 0.0f};
     if (!okCell(c, x, y)) return p;
-    p.material = c->c.get(x, y); p.temperature_k = c->c.temperature(x, y); p.pressure_atm = c->c.pressure(x, y);
+    p.material = c->c.get(x, y); p.temperature_k = c->c.temperature(x, y); p.pressure_atm = c->c.pressure(x, y); p.humidity = c->c.humidity(x, y);
     return p;
 }
 d3p_cell_stats d3p_cells_stats(const d3p_cells* c) {
@@ -127,10 +127,13 @@ d3p_cell_stats d3p_cells_stats(const d3p_cells* c) {
 }
 void d3p_cells_step(d3p_cells* c, int ticks) { if (c) for (int i = 0; i < ticks; ++i) c->c.tick(); }
 void d3p_cells_set_phases(d3p_cells* c, unsigned flags) { if (c) c->c.phases = flags & cells::CellWorld::AllPhases; }
+void d3p_cells_set_threads(d3p_cells* c, int threads) { if (c) c->c.params.threads = threads < 0 ? 0 : threads; }
 int d3p_cells_width(const d3p_cells* c) { return c ? c->c.width() : 0; }
 int d3p_cells_height(const d3p_cells* c) { return c ? c->c.height() : 0; }
 const uint8_t* d3p_cells_materials(const d3p_cells* c) { return c ? c->c.materials() : nullptr; }
 const float* d3p_cells_temperatures(const d3p_cells* c) { return c ? c->c.temperatures() : nullptr; }
+const float* d3p_cells_humidities(const d3p_cells* c) { return c ? c->c.humidities() : nullptr; }
+void d3p_cells_set_humidity(d3p_cells* c, int x, int y, float h) { if (c) c->c.setHumidity(x, y, h); }
 int d3p_cells_take_dirty(d3p_cells* c, int* x0, int* y0, int* x1, int* y1) {
     int a, b, d, e;
     if (!c || !c->c.takeDirty(a, b, d, e)) return 0;

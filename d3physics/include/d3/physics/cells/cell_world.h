@@ -54,6 +54,9 @@ struct CellMaterial {
     int burnTo = -1;               // flame material: appears in the air next to a burning cell
     int burnTicks = 1;             // how many flames a cell feeds before it is used up
     int flammability = 0;          // chance per tick (of 255) to catch fire from a touching flame
+    // humidity: share of the cell's volume that pores can fill with water (0 = does not get wet)
+    float porosity = 0;
+    bool wets = false;             // a liquid that soaks into porous neighbours (water)
     bool igniter = false;          // a flame: sets fire to flammable neighbours
     bool oxidizer = false;         // air, oxygen: burning turns such a neighbour into flame
     float bornTemperature = 0;     // a cell that becomes this material is at least this hot (fire)
@@ -113,7 +116,13 @@ public:
     void fill(int x0, int y0, int x1, int y1, int material);  // inclusive rectangle
     float temperature(int x, int y) const { return temp_[idx(x, y)]; }
     void setTemperature(int x, int y, float t) { temp_[idx(x, y)] = t; }
-    float pressure(int x, int y) const;   // gas cells: amount * T / ambient, in "atmospheres"; others 0
+    float pressure(int x, int y) const;
+    // 0..1: how full the pores of the cell are with water (0 for materials that do not get wet)
+    float humidity(int x, int y) const { return moist_[idx(x, y)]; }
+    // gas: amount of gas; a wetting liquid: how much of one cell of it is left (it soaks away)
+    float amount(int x, int y) const { return amount_[idx(x, y)]; }
+    void setHumidity(int x, int y, float h);
+    const float* humidities() const { return moist_.data(); }   // gas cells: amount * T / ambient, in "atmospheres"; others 0
     float potential(int x, int y) const { return float(volt_[idx(x, y)]); }  // V
     float current(int x, int y) const { return cur_[idx(x, y)]; }            // A through the cell
 
@@ -127,12 +136,12 @@ public:
     // Save and load the whole field: binary, little-endian, with a format version. A loaded world
     // continues bit for bit like the saved one. Materials are not stored, only their names: load()
     // fails if this world's material table differs (size of the field may differ: it is resized).
-    static constexpr uint32_t kSaveVersion = 1;
+    static constexpr uint32_t kSaveVersion = 2;  // 2: humidity per cell (version 1 still loads, dry)
     std::vector<uint8_t> save() const;
     bool load(const uint8_t* data, size_t size, std::string* error = nullptr);
 
     // Which parts of a tick run (all by default).
-    enum Phase : uint32_t { Move = 1, Level = 2, Pressure = 4, Heat = 8, Electric = 16, Matter = 32, AllPhases = 63 };
+    enum Phase : uint32_t { Move = 1, Level = 2, Pressure = 4, Heat = 8, Electric = 16, Matter = 32, Humidity = 64, AllPhases = 127 };
     uint32_t phases = AllPhases;
 
     void tick();
@@ -156,6 +165,7 @@ private:
     void levelLiquids();
     void flowPressure();
     void conduct();
+    void soak();
     void electric();
     void matter();
 
@@ -164,7 +174,7 @@ private:
     std::vector<ContactRule> rules_;
     std::vector<int> ruleOf_;  // materialCount x materialCount -> rule index, -1 = none
     std::vector<uint8_t> mat_;
-    std::vector<float> temp_, amount_, cur_, scratch_, acc_, vflow_, zeroRow_;
+    std::vector<float> temp_, amount_, cur_, scratch_, acc_, vflow_, zeroRow_, moist_;
     std::vector<uint8_t> gas_, rowLive_, rowHit_, quiet_;  // flowPressure: gas mask, rows to visit, rows with flow
     std::vector<double> volt_;
     std::vector<uint16_t> life_;

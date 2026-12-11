@@ -49,7 +49,7 @@ uint64_t d3p_cells_hash(const d3p_cells* c);
 
 /* Brush: a disc of `radius` cells. Returns the number of cells set. */
 int d3p_cells_paint(d3p_cells* c, int material, int x, int y, int radius);
-typedef struct d3p_cell_probe { int material; float temperature_k; float pressure_atm; } d3p_cell_probe;
+typedef struct d3p_cell_probe { int material; float temperature_k; float pressure_atm; float humidity; } d3p_cell_probe;
 d3p_cell_probe d3p_cells_probe(const d3p_cells* c, int x, int y);  /* material -1 outside the world */
 typedef struct d3p_cell_stats {
     long long ticks;
@@ -59,13 +59,17 @@ typedef struct d3p_cell_stats {
 } d3p_cell_stats;
 d3p_cell_stats d3p_cells_stats(const d3p_cells* c);
 void d3p_cells_step(d3p_cells* c, int ticks);
-/* Bits: 1 movement, 2 liquid levels, 4 gas pressure, 8 heat, 16 electricity, 32 phase changes/burning/rules. */
+/* Bits: 1 movement, 2 liquid levels, 4 gas pressure, 8 heat, 16 electricity, 32 phase changes/burning/rules, 64 humidity. */
 void d3p_cells_set_phases(d3p_cells* c, unsigned flags);
+/* Threads for gas pressure and heat: 0 = all cores, 1 = one (default). The result is the same for any value. */
+void d3p_cells_set_threads(d3p_cells* c, int threads);
 int d3p_cells_width(const d3p_cells* c);
 int d3p_cells_height(const d3p_cells* c);
 /* Raw fields, width * height values, row y = 0 (the bottom) first. Valid until the world is destroyed. */
 const uint8_t* d3p_cells_materials(const d3p_cells* c);
 const float* d3p_cells_temperatures(const d3p_cells* c);
+const float* d3p_cells_humidities(const d3p_cells* c);  /* 0..1, how full the pores are */
+void d3p_cells_set_humidity(d3p_cells* c, int x, int y, float humidity);
 /* Rectangle (inclusive) of cells whose material changed since the last call. Returns 0 if none. */
 int d3p_cells_take_dirty(d3p_cells* c, int* x0, int* y0, int* x1, int* y1);
 /* Save / load the whole field (binary, little-endian, versioned; a loaded world continues bit for bit).

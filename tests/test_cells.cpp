@@ -231,7 +231,7 @@ int main() {
         uint64_t a = run(), b = run();
         std::printf("cell world hash: 0x%016" PRIx64 "\n", a);
         CHECK(a == b, "two runs differ");
-        const uint64_t golden = 0xaf17d85fc31e6152ULL;
+        const uint64_t golden = 0x10ed582e51096d6fULL;
         CHECK(a == golden, "cell world hash differs from golden");
         CellWorld w(8, 8); w.addStandardMaterials();
         PropertyRegistry reg;
@@ -274,7 +274,70 @@ int main() {
         CHECK(!other.load(file.data(), file.size(), &err), "a world without materials loaded a field");
         d3::StateHash fh; for (uint8_t v : file) fh.u8(v);
         std::printf("cell save hash: 0x%016" PRIx64 " (%zu bytes)\n", fh.value(), file.size());
-        CHECK(fh.value() == 0x74bf4309c606616fULL, "saved bytes differ from the recorded ones");
+        CHECK(fh.value() == 0x6f985a002117989fULL, "saved bytes differ from the recorded ones");
+    }
+    // Humidity: water soaks into sand and leaves the liquid (volume kept), wet sand holds a wall,
+    // wet wood does not catch fire, hot wet sand dries and cools by the heat of evaporation.
+    {
+        CellWorld w(40, 30); w.addStandardMaterials();
+        const int wall = w.findMaterial("wall"), sand = w.findMaterial("sand"), water = w.findMaterial("water");
+        w.fill(0, 0, 39, 0, wall); w.fill(1, 1, 20, 6, sand); w.fill(1, 7, 20, 9, water);
+        auto waterVolume = [&] {
+            double v = 0;
+            for (int y = 0; y < 30; ++y) for (int x = 0; x < 40; ++x) {
+                const auto& m = w.material(w.get(x, y));
+                if (m.wets) v += w.amount(x, y); else v += double(w.humidity(x, y)) * m.porosity;
+            }
+            return v;
+        };
+        const double v0 = waterVolume();
+        w.run(400);
+        const double v1 = waterVolume();
+        CHECK(w.humidity(10, 5) > 0.5f, "top of the sand under water is not wet (%g)", w.humidity(10, 5));
+        CHECK(std::fabs(v1 - v0) < 1e-3 * v0, "water volume %g -> %g (should be kept while nothing is hot)", v0, v1);
+        CHECK(w.material(w.get(10, 9)).wets == false || w.amount(10, 9) < 1.0f, "the water above gave nothing to the sand");
+
+        // a wall of wet sand keeps standing, dry sand slumps
+        auto standing = [&](float wet) {
+            CellWorld s(30, 20); s.addStandardMaterials();
+            s.phases = 0;
+            s.fill(0, 0, 29, 0, s.findMaterial("wall")); s.fill(10, 1, 11, 12, s.findMaterial("sand"));
+            for (int y = 1; y <= 12; ++y) for (int x = 10; x <= 11; ++x) s.setHumidity(x, y, wet);
+            s.phases = CellWorld::Move;
+            s.run(200);
+            int top = 0;
+            for (int y = 1; y < 20; ++y) if (s.get(10, y) == s.findMaterial("sand") || s.get(11, y) == s.findMaterial("sand")) top = y;
+            return top;
+        };
+        int wetTop = standing(0.8f), dryTop = standing(0.0f);
+        CHECK(wetTop == 12 && dryTop < 8, "wet sand column top %d (want 12), dry %d (want lower)", wetTop, dryTop);
+
+        // wet wood next to fire does not light, dry wood does
+        auto burns = [&](float wet) {
+            CellWorld f(20, 10); f.addStandardMaterials();
+            f.fill(2, 2, 15, 2, f.findMaterial("wood"));
+            for (int x = 2; x <= 15; ++x) f.setHumidity(x, 2, wet);
+            f.phases = CellWorld::Matter | CellWorld::Heat;
+            f.set(1, 2, f.findMaterial("fire"));
+            f.run(60);
+            int fires = 0;
+            for (int y = 0; y < 10; ++y) for (int x = 0; x < 20; ++x) fires += f.get(x, y) == f.findMaterial("fire");
+            return fires;
+        };
+        int wetFires = burns(0.9f), dryFires = burns(0.0f);
+        CHECK(dryFires > 3 && wetFires <= 1, "fire cells: dry wood %d, wet wood %d", dryFires, wetFires);
+
+        // hot wet sand dries; the cell pays the heat of evaporation (energy check within 2 %)
+        CellWorld d(8, 8); d.addStandardMaterials();
+        d.phases = CellWorld::Humidity;
+        d.set(4, 4, d.findMaterial("sand"), 600.0f); d.setHumidity(4, 4, 1.0f);
+        const auto& sm = d.material(d.findMaterial("sand"));
+        const double before = d.temperature(4, 4);
+        d.run(20);
+        const double dried = (1.0 - d.humidity(4, 4)) * sm.porosity;  // m^3 water per m^3 cell
+        const double expect = dried * 1000.0 * 2.26e6 / (sm.density * sm.heatCapacity);
+        CHECK(d.humidity(4, 4) < 0.99f && std::fabs((before - d.temperature(4, 4)) - expect) < 0.02 * expect,
+              "drying: humidity %g, cooled by %g K, expected %g K", d.humidity(4, 4), before - d.temperature(4, 4), expect);
     }
     return finish("cells");
 }
