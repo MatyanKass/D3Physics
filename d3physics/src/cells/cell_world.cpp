@@ -226,6 +226,44 @@ void CellWorld::fill(int x0, int y0, int x1, int y1, int material) {
         for (int x = x0; x <= x1; ++x) set(x, y, material);
 }
 
+bool CellWorld::displaceUp(int x, int y) {
+    if (!inside(x, y)) return false;
+    const size_t i = idx(x, y);
+    for (int yy = y + 1; yy < h_; ++yy) {
+        const size_t j = idx(x, yy);
+        if (!blocked_.empty() && blocked_[j]) continue;  // through the body itself
+        const State s = mats_[mat_[j]].state;
+        if (s == State::Gas) { swapCells(i, j); return true; }
+        if (s == State::Solid) return false;  // a roof: no way up in this column
+    }
+    return false;
+}
+
+bool CellWorld::displaceAside(int x, int y) {
+    if (!inside(x, y)) return false;
+    const size_t i = idx(x, y);
+    int best = -1, bestDist = 1 << 30;
+    for (int dir = -1; dir <= 1; dir += 2) {  // left first: a fixed order
+        int xx = x + dir;
+        while (inside(xx, y) && !blocked_.empty() && blocked_[idx(xx, y)]) xx += dir;
+        if (!inside(xx, y)) continue;
+        for (int yy = y; yy < h_; ++yy) {
+            const size_t j = idx(xx, yy);
+            if (!blocked_.empty() && blocked_[j]) break;
+            const State s = mats_[mat_[j]].state;
+            if (s == State::Gas) {
+                const int d = std::abs(xx - x) + (yy - y);
+                if (d < bestDist) { bestDist = d; best = int(j); }
+                break;
+            }
+            if (s == State::Solid || s == State::Powder) break;
+        }
+    }
+    if (best < 0) return displaceUp(x, y);
+    swapCells(i, size_t(best));
+    return true;
+}
+
 void CellWorld::setPressure(int x, int y, float atm) {
     if (!inside(x, y)) return;
     size_t i = idx(x, y);
@@ -266,8 +304,10 @@ void CellWorld::move() {
     const uint32_t now = uint32_t(tick_ + 1);
     const bool flip = (tick_ & 1) != 0;
     // can the cell at i (powder or liquid) take the place of the cell at j?
+    const uint8_t* blk = blocked_.empty() ? nullptr : blocked_.data();
     auto yields = [&](size_t i, size_t j) {
         if (stamp_[j] == now) return false;
+        if (blk && blk[j]) return false;
         const CellMaterial& a = mats_[mat_[i]];
         const CellMaterial& b = mats_[mat_[j]];
         if (b.state == State::Gas) return true;
@@ -278,6 +318,7 @@ void CellWorld::move() {
             int x = flip ? w_ - 1 - xi : xi;
             size_t i = idx(x, y);
             if (stamp_[i] == now) continue;
+            if (blk && blk[i]) continue;
             const CellMaterial& m = mats_[mat_[i]];
             if (m.state != State::Powder && m.state != State::Liquid) continue;
             if (y > 0 && yields(i, idx(x, y - 1))) { swapCells(i, idx(x, y - 1)); continue; }
@@ -311,6 +352,7 @@ void CellWorld::move() {
             size_t i = idx(x, y);
             const CellMaterial& m = mats_[mat_[i]];
             if (m.state != State::Gas) continue;
+            if (blk && (blk[i] || blk[idx(x, y + 1)])) continue;
             size_t up = idx(x, y + 1);
             const CellMaterial& u = mats_[mat_[up]];
             // a bubble rises through liquid, even one that was just pushed aside by the
@@ -343,14 +385,14 @@ void CellWorld::move() {
                 int bx = x + ((r & 16) ? 1 : -1);
                 if (bx >= 0 && bx < w_) {
                     size_t side = idx(bx, y);
-                    if (stamp_[side] != now && mats_[mat_[side]].state == State::Liquid) { swapCells(i, side); continue; }
+                    if (stamp_[side] != now && !(blk && blk[side]) && mats_[mat_[side]].state == State::Liquid) { swapCells(i, side); continue; }
                 }
             }
             if ((r & 7) != 0) continue;
             int nx = x + ((r & 8) ? 1 : -1);
             if (nx < 0 || nx >= w_) continue;
             size_t side = idx(nx, y);
-            if (stamp_[side] != now && mats_[mat_[side]].state == State::Gas && mat_[side] != mat_[i]) swapCells(i, side);
+            if (stamp_[side] != now && !(blk && blk[side]) && mats_[mat_[side]].state == State::Gas && mat_[side] != mat_[i]) swapCells(i, side);
         }
 }
 
@@ -388,7 +430,7 @@ void CellWorld::levelLiquids() {
             for (int moved = 0; moved < params.levelMoves && lo < hi; ++moved, ++lo, --hi) {
                 if (tops_[hi].first <= tops_[lo].first + 1) break;
                 size_t from = idx(tops_[hi].second, tops_[hi].first), to = idx(tops_[lo].second, tops_[lo].first + 1);
-                if (!lighter(to) || mat_[from] != liquid) continue;
+                if (!lighter(to) || mat_[from] != liquid || (!blocked_.empty() && blocked_[to])) continue;
                 swapCells(from, to);
             }
         }

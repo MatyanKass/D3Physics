@@ -1,6 +1,7 @@
 #include "d3/physics/cells/cell_bodies.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "d3/core/hash.h"
 
@@ -18,10 +19,57 @@ void CellBodies::update() {
             h.u8((s == State::Solid || s == State::Powder) ? 1 : 0);
         }
     if (terrain_ < 0 || h.value() != maskHash_) { maskHash_ = h.value(); rebuildTerrain(); }
+    if (mut_ && displace) displaceCells();
     applyLiquids();
 }
 
+// Mark the cells whose centres lie inside dynamic bodies as blocked and push their liquid and
+// powder out upwards. Done in body order, cells bottom to top: deterministic.
+void CellBodies::displaceCells() {
+    const float dx = c_.params.cellSize;
+    mut_->clearBlocked();
+    covered_.clear();
+    for (int s = 0; s < w_.shapeCount(); ++s) {
+        if (!w_.shapeAlive(s)) continue;
+        const int body = w_.shapeBody(s);
+        if (w_.bodyType(body) != d2::BodyType::Dynamic) continue;
+        Vec2 lo = w_.shapeLow(s) - origin_, hi = w_.shapeHigh(s) - origin_;
+        const int x0 = std::max(0, int(std::floor(lo.x / dx))), x1 = std::min(c_.width() - 1, int(std::floor(hi.x / dx)));
+        const int y0 = std::max(0, int(std::floor(lo.y / dx))), y1 = std::min(c_.height() - 1, int(std::floor(hi.y / dx)));
+        // half a cell of hysteresis: a cell is taken when its centre is inside the body and let go
+        // only when none of its four quarter points is; otherwise a body bobbing by a fraction of a
+        // cell would pump water up beside itself, one cell per bob
+        const size_t W = size_t(c_.width());
+        for (int y = y0 - 1; y <= y1 + 1; ++y)
+            for (int x = x0 - 1; x <= x1 + 1; ++x) {
+                if (!c_.inside(x, y)) continue;
+                const Vec2 centre = origin_ + Vec2{(float(x) + 0.5f) * dx, (float(y) + 0.5f) * dx};
+                bool take = w_.shapeContains(s, centre);
+                if (!take && prev_.size() == W * size_t(c_.height()) && prev_[size_t(y) * W + size_t(x)]) {
+                    const float q = 0.25f * dx;
+                    take = w_.shapeContains(s, centre + Vec2{-q, -q}) || w_.shapeContains(s, centre + Vec2{q, -q}) ||
+                           w_.shapeContains(s, centre + Vec2{-q, q}) || w_.shapeContains(s, centre + Vec2{q, q});
+                }
+                if (take && !c_.blocked(x, y)) {
+                    mut_->setBlocked(x, y);
+                    covered_.push_back({x, y});
+                }
+            }
+    }
+    std::sort(covered_.begin(), covered_.end(), [](const std::pair<int, int>& a, const std::pair<int, int>& b) {
+        return a.second != b.second ? a.second < b.second : a.first < b.first;
+    });
+    prev_.assign(size_t(c_.width()) * size_t(c_.height()), 0);
+    for (const auto& [x, y] : covered_) prev_[size_t(y) * size_t(c_.width()) + size_t(x)] = 1;
+    for (const auto& [x, y] : covered_) {
+        const State st = c_.material(c_.get(x, y)).state;
+        if (st == State::Liquid) mut_->displaceAside(x, y);
+        else if (st == State::Powder) mut_->displaceUp(x, y);
+    }
+}
+
 void CellBodies::removeTerrain() {
+    if (mut_) mut_->clearBlocked();
     if (terrain_ >= 0 && w_.isAlive(terrain_)) w_.destroyBody(terrain_);
     terrain_ = -1;
     boxes_ = 0;
@@ -85,6 +133,30 @@ void CellBodies::applyLiquids() {
                 if (!w_.shapeContains(s, p)) continue;
                 covered[size_t(body)] += 1;
                 const CellMaterial& m = c_.material(c_.get(x, y));
+                if (m.state == State::Gas && mut_ && displace) {
+                    // the water was pushed out of this cell: it is under water if the cells beside the body
+                    // in this row hold liquid (the waterline)
+                    // (only the sides count: liquid resting on top of a body pushes it down, it does not lift it)
+                    // Both sides must agree (a wall or the edge counts as agreeing): water that piles up
+                    // against one side for a moment must not lift the body.
+                    const CellMaterial* liq = nullptr;
+                    bool agree = true;
+                    for (int dir = -1; dir <= 1; dir += 2) {
+                        int xx = x + dir;
+                        while (c_.inside(xx, y) && c_.blocked(xx, y)) xx += dir;
+                        if (!c_.inside(xx, y)) continue;
+                        const CellMaterial& side = c_.material(c_.get(xx, y));
+                        if (side.state == State::Liquid) { if (!liq) liq = &side; }
+                        else if (side.state != State::Solid) agree = false;
+                    }
+                    if (!agree) liq = nullptr;
+                    if (liq) {
+                        sub_[size_t(body)] += 1;
+                        Vec2 force = g * (-liq->density * area) - w_.pointVelocity(body, p) * (fluidDrag * liq->density * area);
+                        w_.applyForce(body, force, p);
+                        continue;
+                    }
+                }
                 if (m.state == State::Gas && gasPush > 0) {
                     // force on this patch of the body = -grad(p) * area; neighbours that are not gas count as this cell's pressure
                     float p0 = c_.pressure(x, y);

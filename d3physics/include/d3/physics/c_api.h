@@ -99,8 +99,11 @@ d3p_material_info d3p_cells_material_info(const d3p_cells* c, int material);
 void d3p_cells_set_seed(d3p_cells* c, uint32_t seed);
 void d3p_cells_set_pressure(d3p_cells* c, int x, int y, float atm);  /* gas cells only */
 /* Bodies on and in the cells: solid and powder cells become static ground of `w`, liquids hold
-   bodies up. (ox, oy): world position of cell (0, 0). Call update before every d3p_world_step. */
-d3p_cell_bodies* d3p_cell_bodies_create(d3p_world* w, const d3p_cells* c, float ox, float oy);
+   bodies up, and bodies take their cells (water and sand are pushed out of them; switch off with
+   d3p_cell_bodies_set_displace). (ox, oy): world position of cell (0, 0). Call update after
+   d3p_cells_step and before every d3p_world_step. */
+d3p_cell_bodies* d3p_cell_bodies_create(d3p_world* w, d3p_cells* c, float ox, float oy);
+void d3p_cell_bodies_set_displace(d3p_cell_bodies* cb, int on);
 void d3p_cell_bodies_update(d3p_cell_bodies* cb);
 void d3p_cell_bodies_set_origin(d3p_cell_bodies* cb, float ox, float oy);
 void d3p_cell_bodies_set_enabled(d3p_cell_bodies* cb, int enabled);  /* 0: also takes the ground out */

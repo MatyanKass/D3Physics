@@ -54,7 +54,7 @@ int main() {
         cw.fill(0, 0, 79, 1, wall); cw.fill(0, 0, 1, 59, wall); cw.fill(78, 0, 79, 59, wall);
         cw.fill(2, 2, 77, 31, water);  // surface at y = 1.6 m
         d2::World w;
-        CellBodies link(w, cw);
+        CellBodies link(w, static_cast<const CellWorld&>(cw));  // read-only: cells are not pushed aside
         auto block = [&](float x, float density) {
             d2::BodyDef bd; bd.position = {x, 2.0f}; bd.fixedRotation = true;
             int b = w.createBody(bd);
@@ -71,6 +71,53 @@ int main() {
         CHECK(std::fabs(w.position(iron).y - 0.35f) < 0.02f, "iron block at y = %g, expected on the bottom at 0.35", w.position(iron).y);
         CHECK(std::fabs(link.submerged(wood) - 0.6f) < 0.1f && link.submerged(iron) == 1.0f, "submerged shares: wood %g, iron %g", link.submerged(wood), link.submerged(iron));
         CHECK(length(w.linearVelocity(wood)) < 0.02f, "the floating block still bobs at %g m/s", length(w.linearVelocity(wood)));
+    }
+    // 3b. The same with bodies taking their cells: the water level rises by the volume under
+    //     water, the blocks float at their draft below the new level, water does not stay inside them.
+    {
+        CellWorld cw(80, 60); cw.addStandardMaterials(); cw.params.cellSize = 0.05f;
+        int wall = cw.findMaterial("wall"), water = cw.findMaterial("water");
+        cw.fill(0, 0, 79, 1, wall); cw.fill(0, 0, 1, 59, wall); cw.fill(78, 0, 79, 59, wall);
+        cw.fill(2, 2, 77, 31, water);  // surface at y = 1.6 m, 3.8 m wide
+        d2::World w;
+        CellBodies link(w, cw);
+        auto block = [&](float x, float density) {
+            d2::BodyDef bd; bd.type = d2::BodyType::Dynamic; bd.position = {x, 2.0f}; bd.fixedRotation = true;
+            int b = w.createBody(bd);
+            d2::ShapeDef sd; sd.density = density;
+            w.addBox(b, 0.25f, 0.25f, sd);
+            return b;
+        };
+        int wood = block(1.0f, 600), iron = block(2.0f, 7870);
+        for (int i = 0; i < 1500; ++i) { cw.tick(); link.update(); w.step(kDt); }
+        int top = 0;
+        for (int y = 2; y < 60; ++y) if (cw.get(70, y) == water) top = y;
+        const float surface = float(top + 1) * 0.05f;
+        // displaced: wood 0.6 x 0.25 m^2 (0.15), iron 0.25 m^2 -> 0.40 m^2 over 3.8 m = +0.105 m
+        CHECK(std::fabs(surface - (1.6f + 0.105f)) < 0.06f, "water level %g m, expected about %g", surface, 1.6f + 0.105f);
+        float woodBottom = w.position(wood).y - 0.25f;
+        CHECK(std::fabs(link.submerged(wood) - 0.6f) < 0.1f, "wood submerged share %g, Archimedes says 0.6", link.submerged(wood));
+        CHECK(std::fabs(woodBottom - (surface - 0.3f)) < 0.06f, "wood bottom %g m, surface - draft = %g", woodBottom, surface - 0.3f);
+        CHECK(std::fabs(w.position(iron).y - 0.35f) < 0.03f, "iron at %g, expected on the bottom at 0.35", w.position(iron).y);
+        int inside = 0;
+        for (int y = 0; y < 60; ++y) for (int x = 0; x < 80; ++x) inside += cw.blocked(x, y) && cw.get(x, y) == water;
+        CHECK(inside == 0, "%d water cells left inside the blocks", inside);
+    }
+    // 3c. Sand poured onto a crate stays on it instead of falling through.
+    {
+        CellWorld cw(60, 60); cw.addStandardMaterials(); cw.params.cellSize = 0.05f;
+        int wall = cw.findMaterial("wall"), sand = cw.findMaterial("sand");
+        cw.fill(0, 0, 59, 1, wall);
+        d2::World w;
+        CellBodies link(w, cw);
+        d2::BodyDef bd; bd.type = d2::BodyType::Dynamic; bd.position = {1.5f, 0.35f};
+        int crate = w.createBody(bd); w.addBox(crate, 0.4f, 0.25f);
+        for (int i = 0; i < 60; ++i) { cw.tick(); link.update(); w.step(kDt); }
+        cw.fill(26, 30, 33, 34, sand);  // a lump of sand above the middle of the crate
+        for (int i = 0; i < 240; ++i) { cw.tick(); link.update(); w.step(kDt); }
+        int onTop = 0, under = 0;
+        for (int y = 0; y < 60; ++y) for (int x = 0; x < 60; ++x) if (cw.get(x, y) == sand) { if (y >= 12) ++onTop; else if (x >= 23 && x <= 36) ++under; }
+        CHECK(onTop > 20 && under == 0, "sand on the crate %d cells, under it %d", onTop, under);
     }
     // 4. Blast: compressed gas on the left of a block pushes it to the right; with equal
     //    pressure all around nothing moves.

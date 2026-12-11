@@ -117,7 +117,18 @@ public:
     float temperature(int x, int y) const { return temp_[idx(x, y)]; }
     void setTemperature(int x, int y, float t) { temp_[idx(x, y)] = t; }
     float pressure(int x, int y) const;
-    void setPressure(int x, int y, float atm);  // gas cells: sets the amount of gas for this pressure at the cell's temperature
+    void setPressure(int x, int y, float atm);
+    // Cells taken by rigid bodies (set by CellBodies): nothing moves into them, and what is in
+    // them does not move by itself. Empty mask (the default) changes nothing.
+    void clearBlocked() { blocked_.clear(); }
+    void setBlocked(int x, int y) { if (blocked_.empty()) blocked_.assign(mat_.size(), 0); if (inside(x, y)) blocked_[idx(x, y)] = 1; }
+    bool blocked(int x, int y) const { return !blocked_.empty() && inside(x, y) && blocked_[idx(x, y)]; }
+    // Push the content of (x, y) out of the way: it changes place with the first gas cell above
+    // that is not blocked (a body sinking into water raises the water). Returns false if none.
+    bool displaceUp(int x, int y);
+    // A liquid leaves a body sideways: along the row to the nearest side outside the blocked cells,
+    // then up that column to the surface (the level beside a sinking body rises). False if no room.
+    bool displaceAside(int x, int y);  // gas cells: sets the amount of gas for this pressure at the cell's temperature
     // 0..1: how full the pores of the cell are with water (0 for materials that do not get wet)
     float humidity(int x, int y) const { return moist_[idx(x, y)]; }
     // gas: amount of gas; a wetting liquid: how much of one cell of it is left (it soaks away)
@@ -185,6 +196,7 @@ private:
     std::vector<uint8_t> mat_;
     std::vector<float> temp_, amount_, cur_, scratch_, acc_, vflow_, zeroRow_, moist_;
     std::vector<int8_t> motion_;
+    std::vector<uint8_t> blocked_;
     std::vector<StateEvent> events_;
     int fx0_ = 0, fy0_ = 0, fx1_ = -1, fy1_ = -1;
     std::vector<uint8_t> gas_, rowLive_, rowHit_, quiet_;  // flowPressure: gas mask, rows to visit, rows with flow

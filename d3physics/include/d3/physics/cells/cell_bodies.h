@@ -8,8 +8,8 @@
 //   blast    - where gas pressure differs across a body, the body is pushed from the high
 //              side to the low side (force = pressure difference x area).
 //
-// Honest limits: bodies do not push cells aside - a body sinking into water does not
-// raise the water level, and a body cannot dig into sand; powders hold bodies like solid
+// Honest limits: a body pushes cells only straight up (a crate pressed sideways into sand
+// does not plough it), and only while it overlaps the cell centres; powders hold bodies like solid
 // ground; gas flows through a body's outline, so a body feels a blast passing by but
 // cannot hold a pressure difference like a piston; heat does not pass between cells and bodies.
 #pragma once
@@ -25,6 +25,12 @@ class CellBodies {
 public:
     // origin: world position of the lower-left corner of cell (0, 0).
     CellBodies(d2::World& world, const CellWorld& cellWorld, d2::Vec2 origin = {}) : w_(world), c_(cellWorld), origin_(origin) {}
+    // With a world it may change: bodies also push cells aside (displace = true by default).
+    CellBodies(d2::World& world, CellWorld& cellWorld, d2::Vec2 origin = {}) : w_(world), c_(cellWorld), mut_(&cellWorld), origin_(origin) {}
+    // Bodies take their cells: water and sand inside a body move up out of it (a sinking crate
+    // raises the water, sand piles on a crate instead of falling through it). Needs the
+    // non-const constructor.
+    bool displace = true;
 
     float fluidDrag = 3.0f;      // 1/s: how fast a liquid takes away the speed of what moves through it (tuned)
     float terrainFriction = 0.6f;
@@ -40,6 +46,7 @@ public:
     void setOrigin(d2::Vec2 origin) { origin_ = origin; maskHash_ = ~maskHash_; }  // rebuilt at the next update
     d2::Vec2 origin() const { return origin_; }
     int terrainBody() const { return terrain_; }
+    void removeBlocks() { if (mut_) mut_->clearBlocked(); prev_.clear(); }
 
     int terrainBoxes() const { return boxes_; }
     int rebuilds() const { return rebuilds_; }
@@ -52,10 +59,14 @@ private:
 
     d2::World& w_;
     const CellWorld& c_;
+    CellWorld* mut_ = nullptr;
+    void displaceCells();
     d2::Vec2 origin_;
     int terrain_ = -1, boxes_ = 0, rebuilds_ = 0;
     uint64_t maskHash_ = 0;
     std::vector<float> sub_;
+    std::vector<std::pair<int, int>> covered_;
+    std::vector<uint8_t> prev_;  // cells taken at the last update
 };
 
 }  // namespace d3::phys::cells
