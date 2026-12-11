@@ -199,12 +199,12 @@ const std::vector<PaletteItem>& palette() {
         cell("pump", "Насос", "Механизмы"); cell("conveyor", "Конвейер", "Механизмы");
         v.push_back({"sieve", "Сито", "Механизмы", "cell", "sieve", {"Жидкости и сыпучие", "Только жидкости", "Только сыпучие"}});
         cell("source", "Кран", "Механизмы"); cell("turbine", "Турбина", "Механизмы"); cell("cooler", "Охладитель", "Механизмы");
-        cell("sand", "Песок", "Сыпучие"); cell("earth", "Земля", "Сыпучие"); cell("coal", "Уголь", "Сыпучие"); cell("snow", "Снег", "Сыпучие");
+        cell("sand", "Песок", "Сыпучие"); cell("earth", "Земля", "Сыпучие"); cell("coal", "Уголь", "Сыпучие"); cell("snow", "Снег", "Сыпучие"); cell("rubble", "Щебень", "Сыпучие"); cell("glass shards", "Осколки стекла", "Сыпучие");
         cell("water", "Вода", "Жидкости"); cell("oil", "Масло", "Жидкости"); cell("petrol", "Бензин", "Жидкости");
         cell("crude oil", "Нефть", "Жидкости"); cell("acid", "Кислота", "Жидкости"); cell("liquid nitrogen", "Жидкий азот", "Жидкости");
         cell("lava", "Лава", "Жидкости");
         cell("steam", "Пар", "Газы"); cell("hydrogen", "Водород", "Газы"); cell("oxygen", "Кислород", "Газы");
-        cell("methane", "Метан", "Газы"); cell("nitrogen", "Азот", "Газы"); cell("smoke", "Дым", "Газы");
+        cell("methane", "Метан", "Газы"); cell("nitrogen", "Азот", "Газы"); cell("carbon dioxide", "Углекислый газ", "Газы"); cell("toxic smoke", "Ядовитый дым", "Газы"); cell("smoke", "Дым", "Газы");
         cell("fire", "Огонь", "Огонь"); cell("ice", "Лёд", "Жидкости");
         cell("uranium", "Уран", "Ядерное"); cell("graphite", "Графит", "Ядерное"); cell("control rod", "Регулирующий стержень", "Ядерное");
         return v;

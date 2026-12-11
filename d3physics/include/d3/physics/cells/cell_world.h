@@ -111,6 +111,14 @@ struct CellMaterial {
     int logic = 0;
     float laser = 0;               // W: a laser fires along its direction (8 ways) while a neighbour is live
     bool directional = false;      // keeps a direction (bits 0-2); its variant then lives in bits 4-7 (0..15)
+    // Realistic mode (CellParams::realistic): what breaks.
+    float strength = 0;            // atm: gas pressure difference across the cell it holds; more and it bursts (0 = never)
+    int breaksTo = -1;             // what a burst or cracked cell becomes (-1: air)
+    float shockAt = 0;             // K: a temperature difference to a neighbour this large cracks it (glass)
+    float burstAt = 0;             // K: thermal runaway (battery): above it the cell bursts into fire and gas
+    int burstGas = -1, burstGas2 = -1;  // gases it throws out around itself
+    float burstAmount = 6.0f;      // atm of those gases
+    float internalR = 0;           // ohm: a battery's own resistance; the current heats the battery
 };
 
 struct ContactRule {
@@ -134,6 +142,9 @@ struct CellParams {
     int heatEvery = 1, humidityEvery = 1, levelEvery = 1, gasEvery = 1;
     int threads = 1;             // for gas pressure and heat; 0 = all cores. The result is the same bit for bit for any value
     int electricEvery = 4;       // ticks between circuit solves
+    // Realistic mode: containers burst under pressure, glass cracks from heat shock, batteries overheat and
+    // burst. Off (simple mode): none of that. Melting, boiling and burning are on in both.
+    bool realistic = true;
     uint32_t seed = 1;
 };
 
@@ -294,6 +305,7 @@ private:
     void soak();
     void electric();
     void signals();
+    void burstCell(size_t i);
     void matter();
 
     int w_, h_;
@@ -312,7 +324,7 @@ private:
     std::vector<uint8_t> pumpSeen_;
     bool machinesDirty_ = true;
     void machines();
-    static bool isMachine(const CellMaterial& m) { return m.radiates > 0 || m.fission > 0 || m.carrier > 0 || m.turbine > 0 || m.holdAt > 0 || m.sieve || m.decay || m.explodeAt > 0 || m.source; }
+    static bool isMachine(const CellMaterial& m) { return m.radiates > 0 || m.fission > 0 || m.carrier > 0 || m.turbine > 0 || m.holdAt > 0 || m.sieve || m.decay || m.explodeAt > 0 || m.source || m.strength > 0 || m.shockAt > 0 || m.burstAt > 0; }
     static bool isElectric(const CellMaterial& m) { return m.resistivity > 0 || m.terminal == m.terminal || m.battery != 0; }
     void decays();
     void burst(size_t i);

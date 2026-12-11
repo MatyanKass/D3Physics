@@ -71,9 +71,10 @@ def ibeam():
 
 def plate(sym, num, fill='#ffffff', ink='#1a1a1a', extra=''):
     """A chemical element like a cell of the periodic table: number in the corner, big symbol."""
-    size = 44 if len(sym.replace('₂', '')) == 1 else 36
-    return (f'<rect x="12" y="12" width="76" height="76" rx="8" fill="{fill}" {SW}/>'
-            f'<text x="20" y="30" font-family="DejaVu Sans, sans-serif" font-weight="bold" font-size="14" fill="{ink}">{num}</text>'
+    n = len(sym.replace('₂', '').replace('₄', ''))
+    size = 44 if n == 1 else (36 if n == 2 else 28)
+    return (f'<rect x="12" y="12" width="76" height="76" rx="8" fill="{fill}" {SW}/>' +
+            (f'<text x="20" y="30" font-family="DejaVu Sans, sans-serif" font-weight="bold" font-size="14" fill="{ink}">{num}</text>' if num != '' else '') +
             f'<text x="50" y="72" font-family="DejaVu Sans, sans-serif" font-weight="bold" font-size="{size}" text-anchor="middle" fill="{ink}">{sym}</text>' + extra)
 
 ICONS = {
@@ -167,6 +168,12 @@ ICONS = {
     'bus reader': ('elec', ''.join(f'<path d="M8 {y} H30" stroke="#3a4a7a" stroke-width="3"/>' for y in range(40, 62, 5)) + '<path d="M30 38 L60 24 V76 L30 62 Z" fill="#c0a0ff" ' + SW + '/><path d="M60 50 H92" stroke="#5a5a64" stroke-width="8" stroke-linecap="round"/><path d="M92 50 H98" stroke="#e08a48" stroke-width="4"/><path d="M40 44 L48 50 L40 56" stroke="#1a1a1a" stroke-width="3" fill="none"/>'),
     'laser': ('elec', '<rect x="10" y="38" width="44" height="24" rx="4" fill="#6a6e76" ' + SW + '/><rect x="54" y="44" width="10" height="12" fill="#3a3a42" ' + SW + '/>'
                 '<path d="M64 50 H94" stroke="#ff3030" stroke-width="6" stroke-linecap="round"/><path d="M64 50 H94" stroke="#ffd0d0" stroke-width="2"/><circle cx="22" cy="50" r="5" fill="#ff3030"/>'),
+    'carbon dioxide': ('gas', plate('CO₂', '', '#b8c4b8')),
+    'toxic smoke': ('gas', '<circle cx="36" cy="58" r="18" fill="#8a9a40" ' + SW + '/><circle cx="60" cy="46" r="20" fill="#9aaa50" ' + SW + '/><circle cx="48" cy="30" r="13" fill="#aaba60" ' + SW + '/>'
+                '<path d="M50 52 L70 88 H30 Z" fill="#ffd21a" ' + SW + '/><path d="M50 62 V76 M50 80 V82" stroke="#1a1a1a" stroke-width="4" stroke-linecap="round"/>'),
+    'rubble': ('powder', '<path d="M14 84 L20 66 L34 62 L40 76 L30 86 Z" fill="#7a7068" ' + SW + '/><path d="M38 84 L44 58 L62 52 L70 70 L60 86 Z" fill="#8a8078" ' + SW + '/><path d="M64 86 L70 70 L84 68 L88 86 Z" fill="#6a625a" ' + SW + '/><path d="M30 50 L40 40 L52 46 L46 58 Z" fill="#9a9088" ' + SW + '/>'),
+    'glass shards': ('powder', '<path d="M16 80 L30 50 L40 82 Z" fill="#c8eaf4" ' + SW + '/><path d="M44 84 L56 40 L70 84 Z" fill="#b0dcea" ' + SW + '/><path d="M70 70 L84 56 L88 84 Z" fill="#c8eaf4" ' + SW + '/><path d="M52 56 L56 46" stroke="#ffffff" stroke-width="3"/>'),
+    'molten copper': ('hot', '<path d="M18 30 H66 L60 58 H24 Z" fill="#6a6e76" ' + SW + '/><path d="M66 34 L82 30" ' + SW + '/><path d="M58 52 Q70 60 66 86" stroke="#ff9050" stroke-width="9" fill="none" stroke-linecap="round"/><rect x="24" y="32" width="38" height="8" fill="#ff9050"/><text x="40" y="54" font-family="DejaVu Sans, sans-serif" font-weight="bold" font-size="13" text-anchor="middle" fill="#ffffff">Cu</text>'),
     # tools
     'physics-select': ('tool', '<rect x="16" y="20" width="56" height="50" fill="none" stroke="#ffffff" stroke-width="4" stroke-dasharray="8 5"/>'
                 '<rect x="28" y="34" width="30" height="24" fill="#c57a3a" ' + SW + '/><path d="M74 62 Q86 70 80 86" stroke="#ffd21a" stroke-width="5" fill="none" stroke-linecap="round"/><path d="M72 80 L80 88 L88 78" stroke="#ffd21a" stroke-width="5" fill="none" stroke-linecap="round"/>'),
@@ -200,7 +207,8 @@ NAMES_RU = {
     'tool-view': 'Режим просмотра', 'tool-heat': 'Нагреть', 'tool-cool': 'Охладить',
     'tool-probe': 'Термометр', 'tool-current': 'Ток',
     'gallium': 'Галлий', 'aluminium': 'Алюминий', 'nitrogen': 'Азот', 'liquid nitrogen': 'Жидкий азот',
-    'battery': 'Батарея', 'electromagnet': 'Электромагнит', 'physics-select': 'Физ. выделение', 'physics-edit': 'Свойства физики', 'hand': 'Рука',
+    'battery': 'Батарея', 'electromagnet': 'Электромагнит', 'carbon dioxide': 'Углекислый газ', 'toxic smoke': 'Ядовитый дым', 'rubble': 'Щебень', 'glass shards': 'Осколки стекла', 'molten copper': 'Жидкая медь',
+    'physics-select': 'Физ. выделение', 'physics-edit': 'Свойства физики', 'hand': 'Рука',
     'source': 'Кран', 'stone': 'Камень', 'lava': 'Лава', 'glass': 'Стекло', 'diamond': 'Алмаз', 'coal': 'Уголь',
     'wire': 'Провод', 'switch': 'Выключатель', 'lamp': 'Лампа', 'gate': 'Вентиль', 'bus': 'Шина',
     'bus writer': 'Кодировщик шины', 'bus reader': 'Декодер шины', 'laser': 'Лазер',

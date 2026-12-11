@@ -230,6 +230,31 @@ void CellWorld::addStandardMaterials() {
         CellMaterial laser = M("laser", State::Solid, 4000, 500, 30.0f, 0xFF7A2A2Au); laser.laser = 2.0e5f; laser.directional = true;
         for (CellMaterial* m : {&wire, &bus, &lamp, &sw, &gate, &wr, &rd, &laser}) addMaterial(*m);
     }
+    // realistic mode: copper melts, batteries overheat, containers burst, glass cracks
+    {
+        CellMaterial mcu = M("molten copper", State::Liquid, 8020, 530, 160.0f, 0xFFFF9050u); mcu.resistivity = 2.0e-7f; mcu.flow = 2; mcu.placeAt = 1400.0f;
+        const int iMCu = addMaterial(mcu);
+        mats_[size_t(iCopper)].hotAt = 1358.0f; mats_[size_t(iCopper)].hotTo = iMCu; mats_[size_t(iCopper)].latent = 2.05e5f;
+        mats_[size_t(iMCu)].coldAt = 1358.0f; mats_[size_t(iMCu)].coldTo = iCopper; mats_[size_t(iMCu)].coldLatent = 2.05e5f;
+        CellMaterial co2 = M("carbon dioxide", State::Gas, 1.98f, 840, 0.017f, 0xFF707A70u);
+        CellMaterial fumes = M("toxic smoke", State::Gas, 1.6f, 1000, 0.03f, 0xFF8A9A40u); fumes.life = 900; fumes.decayTo = iAir;
+        const int iCO2 = addMaterial(co2), iFumes = addMaterial(fumes);
+        CellMaterial rubble = M("rubble", State::Powder, 1700, 840, 0.6f, 0xFF7A7068u);
+        CellMaterial shards = M("glass shards", State::Powder, 1500, 840, 0.5f, 0xFFA8D0DCu);
+        const int iRubble = addMaterial(rubble), iShards = addMaterial(shards);
+        mats_[size_t(iShards)].hotAt = 1700.0f; mats_[size_t(iShards)].hotTo = iMGlass; mats_[size_t(iShards)].latent = 1.4e5f;
+        auto strong = [&](int m, float atm, int to) { mats_[size_t(m)].strength = atm; mats_[size_t(m)].breaksTo = to; };
+        strong(iGlass, 4.0f, iShards); strong(iWall, 15.0f, iRubble); strong(iStone, 20.0f, iRubble); strong(iWood, 6.0f, iAir);
+        strong(iIron, 80.0f, iAir); strong(iCopper, 50.0f, iAir); strong(iAl, 40.0f, iAir); strong(iIce, 3.0f, iAir);
+        mats_[size_t(iGlass)].shockAt = 250.0f;
+        // the battery: 12 V, 2 milliohm inside; a big heat capacity stands for the whole cell pack (tuned: a thick short
+        // circuit makes it burst in a few seconds, a heater wire warms it slowly)
+        const int iBat = findMaterial("battery");
+        CellMaterial& b = mats_[size_t(iBat)];
+        b.internalR = 2.0e-3f; b.heatCapacity = 5.0e5f;
+        b.burstAt = 420.0f; b.burstGas = iFumes; b.burstGas2 = iCO2; b.burstAmount = 6.0f; b.breaksTo = iFire;
+        mats_[size_t(findMaterial("wire"))].hotAt = 1358.0f; mats_[size_t(findMaterial("wire"))].hotTo = iMCu; mats_[size_t(findMaterial("wire"))].latent = 2.05e5f;
+    }
     // the tap
     CellMaterial tap = M("source", State::Solid, 7800, 450, 40.0f, 0xFF2A7AA0u); tap.source = true; tap.indestructible = true;
     addMaterial(tap);
@@ -239,7 +264,7 @@ void CellWorld::addStandardMaterials() {
                         {iStone, 10}, {iWall, 4}, {iCoal, 30}, {iParaffin, 30}, {iGa, 20}, {iLGa, 30}, {iAl, 25}, {iMAl, 30},
                         {iIce, 30}, {iSnow, 50}, {findMaterial("graphite"), 6}};
     for (const Eat& e : eats) {
-        ContactRule r; r.a = iAcid; r.b = e.m; r.outA = iAir; r.outB = iAir; r.chance = e.chance; r.heat = 4.0e7f;
+        ContactRule r; r.a = iAcid; r.b = e.m; r.outA = iAir; r.outB = iAir; r.chance = e.chance; r.heat = 3.0e5f;  // both cells become air: about +125 K of hot gas
         addRule(r);
     }
     (void)iPetrol; (void)iCrude; (void)iMethane; (void)iLParaffin; (void)iLN2; (void)iN2; (void)iLava; (void)iGlass;
@@ -518,7 +543,7 @@ float CellWorld::pressure(int x, int y) const {
 }
 
 void CellWorld::swapCells(size_t a, size_t b) {
-    if (isConductor(mats_[mat_[a]]) || isConductor(mats_[mat_[b]])) circuitDirty_ = true;
+    if (isElectric(mats_[mat_[a]]) || isElectric(mats_[mat_[b]])) circuitDirty_ = true;
     if (isMachine(mats_[mat_[a]]) || isMachine(mats_[mat_[b]])) machinesDirty_ = true;
     if (mat_[a] != mat_[b]) { dirty(a); dirty(b); }
     std::swap(mat_[a], mat_[b]);
@@ -528,6 +553,8 @@ void CellWorld::swapCells(size_t a, size_t b) {
     std::swap(acc_[a], acc_[b]);
     std::swap(moist_[a], moist_[b]);
     std::swap(aux_[a], aux_[b]); std::swap(carry_[a], carry_[b]); std::swap(carryTemp_[a], carryTemp_[b]); std::swap(carryAmt_[a], carryAmt_[b]);
+    std::swap(sig_[a], sig_[b]);
+    if (mats_[mat_[a]].logic || mats_[mat_[b]].logic || mats_[mat_[a]].laser > 0 || mats_[mat_[b]].laser > 0 || mats_[mat_[a]].battery != 0 || mats_[mat_[b]].battery != 0) signalDirty_ = true;
     if (inMove_) { wakeAround(a); wakeAround(b); }
     touch(a); touch(b);
     {   // what is now at a came from b and vice versa; moves in one tick add up
@@ -1273,6 +1300,27 @@ float CellWorld::neutronFactor(int x, int y) const {
 
 // Fission heat, pumps, turbines, coolers and sieves. The list of machine cells is rebuilt only
 // when a machine cell appears, moves or goes; cells are handled in index order (deterministic).
+// Thermal runaway: the cell becomes its breaksTo (fire) and throws its gases into the space around it.
+void CellWorld::burstCell(size_t i) {
+    const CellMaterial m = mats_[mat_[i]];
+    const int y = int(i / size_t(w_)), x = int(i - size_t(y) * size_t(w_));
+    become(i, m.breaksTo >= 0 ? m.breaksTo : 0);
+    int k = 0;
+    for (int dy = -2; dy <= 2; ++dy)
+        for (int dx = -2; dx <= 2; ++dx) {
+            if (!inside(x + dx, y + dy) || (dx == 0 && dy == 0)) continue;
+            const size_t j = idx(x + dx, y + dy);
+            if (mats_[mat_[j]].state != State::Gas || mats_[mat_[j]].decay) continue;
+            const int gas = (k++ & 1) ? (m.burstGas2 >= 0 ? m.burstGas2 : m.burstGas) : m.burstGas;
+            if (gas < 0) continue;
+            become(j, gas);
+            temp_[j] = std::max(temp_[j], 900.0f);
+            amount_[j] = m.burstAmount * params.ambient / temp_[j];
+            touch(j);
+        }
+    touch(i);
+}
+
 void CellWorld::machines() {
     if (machinesDirty_) {
         machineCells_.clear();
@@ -1295,6 +1343,38 @@ void CellWorld::machines() {
             if (f > 0) { temp_[i] += m.fission * f * params.dt / cellHeat(mat_[i]); touch(i); }
         }
         if (m.holdAt > 0 && temp_[i] != m.holdAt) { temp_[i] = m.holdAt; touch(i); }
+        if (params.realistic && (m.strength > 0 || m.shockAt > 0 || m.burstAt > 0)) {
+            if (m.burstAt > 0 && temp_[i] > m.burstAt) { burstCell(i); continue; }
+            if (m.strength > 0) {
+                // the highest gas pressure next to it pushes; a thicker wall (cells behind) holds more
+                int dir = -1; float top = 0;
+                for (int d = 0; d < 4; ++d) {
+                    const int nx = x + dxs[d], ny = y + dys[d];
+                    if (!inside(nx, ny) || mats_[mat_[idx(nx, ny)]].state != State::Gas) continue;
+                    const float pr = pressure(nx, ny);
+                    if (pr > top) { top = pr; dir = d; }
+                }
+                if (dir >= 0 && top - 1.0f > m.strength) {
+                    int thick = 1;
+                    while (thick < 4) {
+                        const int bx = x - dxs[dir] * thick, by = y - dys[dir] * thick;
+                        if (!inside(bx, by) || mats_[mat_[idx(bx, by)]].state == State::Gas || mats_[mat_[idx(bx, by)]].state == State::Liquid) break;
+                        ++thick;
+                    }
+                    if (top - 1.0f > m.strength * float(thick)) { become(i, m.breaksTo >= 0 ? m.breaksTo : 0); touch(i); continue; }
+                }
+            }
+            if (m.shockAt > 0) {
+                for (int d = 0; d < 4; ++d) {
+                    const int nx = x + dxs[d], ny = y + dys[d];
+                    if (!inside(nx, ny)) continue;
+                    const size_t j = idx(nx, ny);
+                    if (mats_[mat_[j]].state == State::Gas && amount_[j] < 0.5f) continue;  // thin gas carries no shock
+                    if (std::fabs(temp_[j] - temp_[i]) > m.shockAt && (rnd(x, y, 41) & 7) == 0) { become(i, m.breaksTo >= 0 ? m.breaksTo : 0); touch(i); break; }
+                }
+                if (mat_[i] != uint8_t(&m - mats_.data())) continue;
+            }
+        }
         if (m.source) {
             if (carry_[i] == 0) {  // learn the first material that touches it
                 for (int d = 0; d < 4; ++d) {
@@ -1366,7 +1446,7 @@ void CellWorld::electric() {
         else nodes_.push_back(int(i));
     }
     // one-cell batteries: a voltage source between the conductor in front (+) and the one behind (-)
-    struct Link { size_t plus, minus, cell; double emf; };
+    struct Link { size_t plus, minus, cell; double emf, g; };
     std::vector<Link> links;
     {
         const int dxs[4] = {0, 1, 0, -1}, dys[4] = {1, 0, -1, 0};
@@ -1379,7 +1459,7 @@ void CellWorld::electric() {
             if (!inside(px, py) || !inside(mx, my)) continue;
             const size_t a = idx(px, py), b = idx(mx, my);
             if (!isConductor(mats_[mat_[a]]) || !isConductor(mats_[mat_[b]])) continue;
-            links.push_back({a, b, i, double(m.battery)});
+            links.push_back({a, b, i, double(m.battery), 1.0 / double(m.internalR > 0 ? m.internalR : 1.0e-4f)});
         }
     }
     circuitDirty_ = false;
@@ -1390,7 +1470,6 @@ void CellWorld::electric() {
     const double dx = double(params.cellSize);
     auto res = [&](size_t i) { const CellMaterial& m = mats_[mat_[i]]; return double(m.resistivity > 0 ? m.resistivity : 1e-8f) / dx; };
     auto cond = [&](size_t a, size_t b) { return 2.0 / (res(a) + res(b)); };
-    const double gBat = 1.0e4;  // 1/(internal resistance 0.1 milliohm)
     auto known = [&](size_t i) { return isTerminal(mats_[mat_[i]]); };
     // a field with batteries but no fixed pole floats: a tiny leak to 0 V pins it down
     const double leak = anyTerminal ? 0.0 : 1.0e-6;
@@ -1419,6 +1498,7 @@ void CellWorld::electric() {
     }
     // link: g (V+ - V- - E) leaves the + cell and enters the - cell
     for (const Link& l : links) {
+        const double gBat = l.g;
         if (!known(l.plus)) { cgDiag_[l.plus] += gBat; cgR_[l.plus] += gBat * l.emf + (known(l.minus) ? gBat * volt_[l.minus] : 0.0); }
         if (!known(l.minus)) { cgDiag_[l.minus] += gBat; cgR_[l.minus] += -gBat * l.emf + (known(l.plus) ? gBat * volt_[l.plus] : 0.0); }
     }
@@ -1441,8 +1521,8 @@ void CellWorld::electric() {
             }
             for (const Link& l : links) {
                 const double pa = known(l.plus) ? 0.0 : cgP_[l.plus], pb = known(l.minus) ? 0.0 : cgP_[l.minus];
-                if (!known(l.plus)) cgAp_[l.plus] += gBat * (pa - pb);
-                if (!known(l.minus)) cgAp_[l.minus] += gBat * (pb - pa);
+                if (!known(l.plus)) cgAp_[l.plus] += l.g * (pa - pb);
+                if (!known(l.minus)) cgAp_[l.minus] += l.g * (pb - pa);
             }
             double pAp = 0;
             for (int ni : nodes_) pAp += cgP_[size_t(ni)] * cgAp_[size_t(ni)];
@@ -1476,9 +1556,11 @@ void CellWorld::electric() {
         if (!isTerminal(mats_[mat_[i]]) && power > 0) { temp_[i] += float(power * heatTime / (vol * double(cellHeat(mat_[i])))); touch(i); }
     }
     for (const Link& l : links) {  // the battery's own current; it also flows through its two pole cells
-        const double I = std::fabs(gBat * (volt_[l.plus] - volt_[l.minus] - l.emf));
+        const double I = std::fabs(l.g * (volt_[l.plus] - volt_[l.minus] - l.emf));
         cur_[l.cell] = float(I);
         cur_[l.plus] += float(0.5 * I); cur_[l.minus] += float(0.5 * I);
+        const double heat = I * I / l.g * heatTime;  // J in its own resistance
+        if (heat > 0) { temp_[l.cell] += float(heat / (vol * double(cellHeat(mat_[l.cell])))); touch(l.cell); }
     }
 }
 

@@ -233,7 +233,7 @@ int main() {
         uint64_t a = run(), b = run();
         std::printf("cell world hash: 0x%016" PRIx64 "\n", a);
         CHECK(a == b, "two runs differ");
-        const uint64_t golden = 0x5415000ea93133c2ULL;
+        const uint64_t golden = 0x923e8f935b73f0e2ULL;
         CHECK(a == golden, "cell world hash differs from golden");
         CellWorld w(8, 8); w.addStandardMaterials();
         PropertyRegistry reg;
@@ -276,7 +276,7 @@ int main() {
         CHECK(!other.load(file.data(), file.size(), &err), "a world without materials loaded a field");
         d3::StateHash fh; for (uint8_t v : file) fh.u8(v);
         std::printf("cell save hash: 0x%016" PRIx64 " (%zu bytes)\n", fh.value(), file.size());
-        CHECK(fh.value() == 0x52fa41103c1642c7ULL, "saved bytes differ from the recorded ones");
+        CHECK(fh.value() == 0x422f7e52b52d5e94ULL, "saved bytes differ from the recorded ones");
     }
     // Humidity: water soaks into sand and leaves the liquid (volume kept), wet sand holds a wall,
     // wet wood does not catch fire, hot wet sand dries and cools by the heat of evaporation.
@@ -532,10 +532,8 @@ int main() {
         {   // battery: + in front, - behind; turned so that it faces nothing, no current
             CellWorld w(16, 12); w.addStandardMaterials();
             int cu = w.findMaterial("copper"), ni = w.findMaterial("nichrome"), bat = w.findMaterial("battery");
-            w.set(5, 5, bat);  // faces right by default
-            w.fill(6, 5, 10, 5, cu); w.set(8, 5, ni); w.fill(4, 6, 10, 6, cu); w.set(4, 5, cu);
-            w.set(5, 6, w.findMaterial("wall"));  // keep the row under the battery from shorting it
-            w.fill(4, 6, 4, 6, cu); w.set(5, 6, cu);
+            w.set(5, 5, bat);  // faces right by default: + at (6, 5), - at (4, 5)
+            w.set(6, 5, cu); w.fill(7, 5, 9, 5, ni); w.set(10, 5, cu); w.fill(10, 3, 10, 4, cu); w.fill(4, 3, 10, 3, cu); w.set(4, 4, cu); w.set(4, 5, cu);
             w.run(8);
             const float on = w.current(8, 5);
             const float t0 = w.temperature(8, 5);
@@ -544,6 +542,15 @@ int main() {
             w.run(8);
             CHECK(w.current(8, 5) == 0.0f, "a battery facing nothing still drives %g A", double(w.current(8, 5)));
             CHECK(w.material(w.findMaterial("battery+")).hidden && !w.material(bat).hidden, "old poles are not hidden");
+            // a thick short circuit: the battery overheats and bursts into fire and gas (realistic mode); simple mode: it does not
+            for (int realistic = 0; realistic < 2; ++realistic) {
+                CellWorld s2(16, 12); s2.addStandardMaterials(); s2.params.realistic = realistic != 0;
+                s2.set(5, 5, bat); s2.set(6, 5, cu); s2.fill(6, 3, 6, 4, cu); s2.fill(4, 3, 6, 3, cu); s2.set(4, 4, cu); s2.set(4, 5, cu);
+                s2.run(600);
+                const bool burst = s2.count(bat) == 0 && (s2.count(s2.findMaterial("toxic smoke")) + s2.count(s2.findMaterial("carbon dioxide"))) > 0;
+                CHECK(burst == (realistic != 0), "short circuit, realistic %d: battery %s (%g K)", realistic, burst ? "burst" : "held",
+                      double(s2.count(bat) ? s2.temperature(5, 5) : 0.0f));
+            }
         }
         for (int kind = 0; kind < 3; ++kind) {  // sieve kinds: 0 liquids and powders, 1 liquids, 2 powders
             int through[2] = {0, 0};
@@ -598,6 +605,25 @@ int main() {
             }
             CHECK(ok, "palette broken");
         }
+    }
+    // Realistic mode: a sealed glass jar at 10 atm bursts, a steel one holds; copper melts.
+    {
+        auto jar = [](const char* wallName) {  // a sealed jar pumped to 10 atm
+            CellWorld w(20, 24); w.addStandardMaterials();
+            const int wl = w.findMaterial(wallName);
+            for (int x = 5; x <= 14; ++x) { w.set(x, 4, wl); w.set(x, 15, wl); }
+            for (int y = 4; y <= 15; ++y) { w.set(5, y, wl); w.set(14, y, wl); }
+            for (int y = 5; y <= 14; ++y) for (int x = 6; x <= 13; ++x) w.setPressure(x, y, 10.0f);
+            w.run(60);
+            int left = 0;
+            for (int x = 5; x <= 14; ++x) for (int y = 4; y <= 15; ++y) left += w.get(x, y) == wl;
+            return left;
+        };
+        const int glassTop = jar("glass"), ironTop = jar("iron");
+        CHECK(glassTop < 40 && ironTop == 40, "10 atm jar: %d of 40 glass cells left, %d of 40 steel", glassTop, ironTop);
+        CellWorld cu(8, 8); cu.addStandardMaterials();
+        cu.set(3, 3, cu.findMaterial("copper")); cu.setTemperature(3, 3, 2500.0f); cu.run(30);
+        CHECK(cu.get(3, 3) == cu.findMaterial("molten copper") || cu.count(cu.findMaterial("molten copper")) == 1, "copper does not melt");
     }
     // Signals: switch -> wire -> lamp, gates, a 16-channel bus (numpad to lamps), a laser, a clock that saves.
     {

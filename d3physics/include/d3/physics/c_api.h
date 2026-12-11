@@ -99,6 +99,10 @@ typedef struct d3p_material_info {
 } d3p_material_info;
 d3p_material_info d3p_cells_material_info(const d3p_cells* c, int material);
 void d3p_cells_set_seed(d3p_cells* c, uint32_t seed);
+/* 1 realistic (default): containers burst under pressure, glass cracks from heat shock, batteries overheat
+   and burst into fire and gas; 0 simple: none of that (melting, boiling, burning stay). */
+void d3p_cells_set_realistic(d3p_cells* c, int on);
+int d3p_cells_realistic(const d3p_cells* c);
 void d3p_cells_set_pressure(d3p_cells* c, int x, int y, float atm);  /* gas cells only */
 /* Bodies on and in the cells: solid and powder cells become static ground of `w`, liquids hold
    bodies up, and bodies take their cells (water and sand are pushed out of them; switch off with

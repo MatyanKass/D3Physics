@@ -54,7 +54,7 @@ public:
     // Electromagnets: every electromagnet cell with current pulls dynamic shapes whose ShapeDef.material
     // is a magnetic cell material (iron) towards itself: pull x magnet x amperes / (1 + (r / 4 cells)^2)
     // newtons, out to magnetRange cells, at most magnetMaxG times the body's weight in all. Tuned for play.
-    float magnetPull = 0.05f;
+    float magnetPull = 0.5f;
     int magnetRange = 32;
     float magnetMaxG = 30.0f;
     d2::Vec2 magnetForce(int body) const { return body < int(magF_.size()) ? magF_[size_t(body)] : d2::Vec2{}; }

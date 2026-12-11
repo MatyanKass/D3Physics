@@ -153,6 +153,11 @@ struct PixelPainter {
             else if (mat.source) set(Pat::Source, {0x2A7AA0, 0x184A60, 0x8AD0F0, 0});
             else if (mat.battery != 0) set(Pat::Battery, {0xE0C030, 0x806010, 0xE03030, 0x3048E0});
             else if (mat.magnet > 0) set(Pat::Magnet, {0x8A3A2A, 0x50201A, 0xC86A40, 0x9CA0A8});
+            else if (n == "molten copper") set(Pat::Molten, {0xFF9050, 0xC05020, 0xFFD0A0, 0xFFFFFF});
+            else if (n == "carbon dioxide") set(Pat::Oxygen, {0x707A70, 0x707A70, 0xA0AAA0, 0});
+            else if (n == "toxic smoke") set(Pat::Smoke, {0x8A9A40, 0x5A6A20, 0xB0C060, 0});
+            else if (n == "rubble") set(Pat::Stone, {0x7A7068, 0x4A443E, 0x9A9088, 0x6A625A});
+            else if (n == "glass shards") set(Pat::Glass, {0xA8D0DC, 0x7AAAB8, 0xF0FCFF, 0});
             else if (mat.logic == 1) set(Pat::Wire, {0x4A4A52, 0x34343A, 0xFFB040, 0});
             else if (mat.logic == 2) set(Pat::Bus, {0x2A3450, 0x1A2238, 0x7AB0FF, 0});
             else if (mat.logic == 3) set(Pat::Lamp, {0x6A6450, 0x4A4636, 0xFFF0A0, 0xFFFFE0});

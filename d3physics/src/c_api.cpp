@@ -176,6 +176,8 @@ d3p_material_info d3p_cells_material_info(const d3p_cells* c, int m) {
     return info;
 }
 void d3p_cells_set_seed(d3p_cells* c, uint32_t seed) { if (c) c->c.params.seed = seed; }
+void d3p_cells_set_realistic(d3p_cells* c, int on) { if (c) c->c.params.realistic = on != 0; }
+int d3p_cells_realistic(const d3p_cells* c) { return c && c->c.params.realistic ? 1 : 0; }
 void d3p_cells_set_pressure(d3p_cells* c, int x, int y, float atm) { if (c) c->c.setPressure(x, y, atm); }
 void d3p_cell_bodies_set_displace(d3p_cell_bodies* cb, int on) {
     if (!cb) return;
