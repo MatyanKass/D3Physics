@@ -378,6 +378,10 @@ int main() {
         bool same = true; int firstDiff = -1, slept = 0;
         for (int t = 0; t < 900 && same; ++t) {
             if (t % 50 == 0) { on.set(30 + t % 90, 98, on.findMaterial("water")); off.set(30 + t % 90, 98, off.findMaterial("water")); }  // rain
+            if (t == 500) { on.setTemperature(140, 10, 900.0f); off.setTemperature(140, 10, 900.0f); }  // a hot spot in a quiet corner
+            if (t == 600) { on.phases = off.phases = CellWorld::AllPhases & ~(CellWorld::Move | CellWorld::Heat); }
+            if (t == 603) { on.phases = off.phases = CellWorld::AllPhases; }
+            if (t == 700) { on.paint(100, 50, 4, on.findMaterial("sand")); off.paint(100, 50, 4, off.findMaterial("sand")); }
             on.tick(); off.tick();
             if (on.stateHash() != off.stateHash()) { same = false; firstDiff = t; }
             slept = std::max(slept, on.tileCount() - on.awakeTiles());

@@ -116,7 +116,7 @@ public:
     void set(int x, int y, int material, float temperature);
     void fill(int x0, int y0, int x1, int y1, int material);  // inclusive rectangle
     float temperature(int x, int y) const { return temp_[idx(x, y)]; }
-    void setTemperature(int x, int y, float t) { temp_[idx(x, y)] = t; }
+    void setTemperature(int x, int y, float t) { temp_[idx(x, y)] = t; touch(idx(x, y)); }
     float pressure(int x, int y) const;
     void setPressure(int x, int y, float atm);
     // Cells taken by rigid bodies (set by CellBodies): nothing moves into them, and what is in
@@ -203,7 +203,7 @@ private:
     // at random; tiles are woken at once when an awake cell writes into them
     static constexpr int kTile = 16;
     int tilesX_ = 0, tilesY_ = 0;
-    bool inMove_ = false;
+    bool inMove_ = false, moveSkipped_ = false;
     std::vector<uint8_t> awake_, restless_, changedTile_, snapMat_, snapBlk_;
     std::vector<float> snapTemp_, snapAmt_, porosityOf_;
     std::vector<uint8_t> zeroRowBytes_, wetsOf_;
@@ -214,6 +214,22 @@ private:
             for (int a = std::max(tx - 1, 0); a <= std::min(tx + 1, tilesX_ - 1); ++a) awake_[size_t(b * tilesX_ + a)] = 1;
     }
     void prepareSleep();
+    // every write to a cell marks its tile: phases that sleep need to know what changed this
+    // tick and the last one (see conduct)
+    std::vector<uint8_t> touchedNow_, touchedPrev_, heatHit_, heatHitPrev_, soakHit_, soakHitPrev_, presHit_, presHitPrev_, matterHit_, matterHitPrev_, matterAwake_, rowUsed_, rowWas_, maskA_, maskB_;
+    bool inMatter_ = false;
+    void phaseMasks(const std::vector<uint8_t>& hitPrev);  // maskA_: compute, maskB_: apply
+    void touch(size_t i) {
+        if (touchedNow_.empty()) return;
+        const int y = int(i / size_t(w_)), x = int(i - size_t(y) * size_t(w_));
+        const int tx = x / kTile, ty = y / kTile;
+        touchedNow_[size_t(ty * tilesX_ + tx)] = 1;
+        if (inMatter_)  // a write during matter(): cells after it in the scan may react to it this tick
+            for (int b = std::max(ty - 1, 0); b <= std::min(ty + 1, tilesY_ - 1); ++b)
+                for (int a = std::max(tx - 1, 0); a <= std::min(tx + 1, tilesX_ - 1); ++a) matterAwake_[size_t(b * tilesX_ + a)] = 1;
+    }
+    // out = tiles in `in` and their 8 neighbours
+    void dilate(const std::vector<uint8_t>& in, std::vector<uint8_t>& out) const;
 public:
     int awakeTiles() const;  // tiles processed by movement in the last tick (all, when sleep is off)
     int tileCount() const { return tilesX_ * tilesY_; }

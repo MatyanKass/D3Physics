@@ -129,7 +129,7 @@ void CellWorld::soak() {
     bool any = false;
     for (size_t m = 0; m < nm && !any; ++m) any = mats_[m].porosity > 0;
     if (!any) return;
-    std::fill(scratch_.begin(), scratch_.end(), 0.0f);  // change of water volume per cell, m^3 water per m^3 cell (heat leaves its own values here)
+    // scratch_ is zero here (every phase leaves it so): change of water volume per cell, m^3 water per m^3 cell
     const float rate = 0.02f;            // liquid into pores: share of the empty pores filled per tick (x4)
     const float drySpeed = 0.002f;       // per tick per 100 K above boiling, and in dry air at room temperature / 50
     porosityOf_.resize(nm); wetsOf_.resize(nm);
@@ -140,57 +140,79 @@ void CellWorld::soak() {
     // A pair exchanges water only if one side is a wetting liquid or holds water: dry porous
     // cells next to dry porous cells or to anything else move nothing (d = 0 exactly).
     auto active = [&](size_t i) { return wet[mat_[i]] || moist_[i] != 0.0f; };
-    for (int y = 0; y < h_; ++y)
-        for (int x = 0; x < w_; ++x) {
-            const size_t i = idx(x, y);
-            const float pi = porous(i);
-            const bool wi = wet[mat_[i]] != 0;
-            if (pi <= 0 && !wi) continue;
-            if (!active(i) && !(x + 1 < w_ && active(i + 1)) && !(y + 1 < h_ && active(i + size_t(w_)))) continue;
-            const int nx[2] = {x + 1, x}, ny[2] = {y, y + 1};
-            for (int k = 0; k < 2; ++k) {
-                if (!inside(nx[k], ny[k])) continue;
-                const size_t j = idx(nx[k], ny[k]);
-                const float pj = porous(j);
-                const bool wj = wet[mat_[j]] != 0;
-                if (pi > 0 && pj > 0) {  // pores to pores: even out how full they are
-                    const float d = 0.2f * (moist_[i] - moist_[j]) * std::min(pi, pj);  // <= 0.25: stable with 4 links
-                    scratch_[i] -= d; scratch_[j] += d;
-                } else if (pi > 0 && wj) {  // liquid into pores
-                    const float d = rate * 4.0f * (1.0f - moist_[i]) * pi;
-                    scratch_[i] += d; scratch_[j] -= d;
-                } else if (pj > 0 && wi) {
-                    const float d = rate * 4.0f * (1.0f - moist_[j]) * pj;
-                    scratch_[j] += d; scratch_[i] -= d;
+    // With sleep: only near tiles that changed or where water moved or dried last tick (see conduct).
+    const size_t nt = size_t(tilesX_) * size_t(tilesY_);
+    phaseMasks(soakHitPrev_);
+    if (soakHit_.size() != nt) soakHit_.assign(nt, 0);
+    const uint8_t* cmp = maskA_.data();
+    const uint8_t* app = maskB_.data();
+    const int tw = tilesX_;
+    for (int y = 0; y < h_; ++y) {
+        const int ty = y / kTile;
+        for (int tx = 0; tx < tw; ++tx) {
+            if (!cmp[size_t(ty * tw + tx)]) continue;
+            for (int x = tx * kTile; x < std::min((tx + 1) * kTile, w_); ++x) {
+                const size_t i = idx(x, y);
+                const float pi = porous(i);
+                const bool wi = wet[mat_[i]] != 0;
+                if (pi <= 0 && !wi) continue;
+                if (!active(i) && !(x + 1 < w_ && active(i + 1)) && !(y + 1 < h_ && active(i + size_t(w_)))) continue;
+                const int nx[2] = {x + 1, x}, ny[2] = {y, y + 1};
+                for (int k = 0; k < 2; ++k) {
+                    if (!inside(nx[k], ny[k])) continue;
+                    const size_t j = idx(nx[k], ny[k]);
+                    const float pj = porous(j);
+                    const bool wj = wet[mat_[j]] != 0;
+                    if (pi > 0 && pj > 0) {  // pores to pores: even out how full they are
+                        const float d = 0.2f * (moist_[i] - moist_[j]) * std::min(pi, pj);  // <= 0.25: stable with 4 links
+                        scratch_[i] -= d; scratch_[j] += d;
+                    } else if (pi > 0 && wj) {  // liquid into pores
+                        const float d = rate * 4.0f * (1.0f - moist_[i]) * pi;
+                        scratch_[i] += d; scratch_[j] -= d;
+                    } else if (pj > 0 && wi) {
+                        const float d = rate * 4.0f * (1.0f - moist_[j]) * pj;
+                        scratch_[j] += d; scratch_[i] -= d;
+                    }
                 }
             }
         }
-    const float boil = 373.15f, latent = 2.26e6f, rhoW = 1000.0f;
-    for (size_t i = 0; i < mat_.size(); ++i) {
-        if (scratch_[i] == 0.0f && moist_[i] == 0.0f) continue;  // dry and nothing came in: nothing to do
-        const CellMaterial& m = mats_[mat_[i]];
-        if (m.wets) {
-            if (scratch_[i] != 0) { amount_[i] += scratch_[i]; if (amount_[i] <= 0) become(i, 0); }
-            continue;
-        }
-        if (m.porosity <= 0) continue;
-        float water = moist_[i] * m.porosity + scratch_[i];  // m^3 of water per m^3 of cell
-        // drying: fast above boiling, slowly at the surface otherwise
-        float dry = 0;
-        if (temp_[i] > boil) dry = drySpeed * (temp_[i] - boil) / 100.0f * m.porosity;
-        else {
-            const int y = int(i / size_t(w_)), x = int(i % size_t(w_));
-            if (inside(x, y + 1) && mats_[mat_[idx(x, y + 1)]].state == State::Gas)
-                dry = drySpeed / 50.0f * std::max(temp_[i] - 273.15f, 0.0f) / 20.0f * m.porosity;
-        }
-        dry = std::min(dry, std::max(water, 0.0f));
-        if (dry > 0) {
-            water -= dry;
-            temp_[i] -= dry * rhoW * latent / cellHeat(mat_[i]);
-        }
-        moist_[i] = std::clamp(water / m.porosity, 0.0f, 1.0f);
     }
-    std::fill(scratch_.begin(), scratch_.end(), 0.0f);
+    const float boil = 373.15f, latent = 2.26e6f, rhoW = 1000.0f;
+    for (int y = 0; y < h_; ++y) {
+        const int ty = y / kTile;
+        for (int tx = 0; tx < tw; ++tx) {
+            if (!app[size_t(ty * tw + tx)]) continue;
+            for (int x = tx * kTile; x < std::min((tx + 1) * kTile, w_); ++x) {
+                const size_t i = idx(x, y);
+                if (scratch_[i] == 0.0f && moist_[i] == 0.0f) continue;  // dry and nothing came in: nothing to do
+                const float in = scratch_[i];
+                scratch_[i] = 0.0f;
+                const CellMaterial& m = mats_[mat_[i]];
+                if (m.wets) {
+                    if (in != 0) {
+                        amount_[i] += in; touch(i); soakHit_[size_t(ty * tw + tx)] = 1;
+                        if (amount_[i] <= 0) become(i, 0);
+                    }
+                    continue;
+                }
+                if (m.porosity <= 0) continue;
+                float water = moist_[i] * m.porosity + in;  // m^3 of water per m^3 of cell
+                // drying: fast above boiling, slowly at the surface otherwise
+                float dry = 0;
+                if (temp_[i] > boil) dry = drySpeed * (temp_[i] - boil) / 100.0f * m.porosity;
+                else if (inside(x, y + 1) && mats_[mat_[idx(x, y + 1)]].state == State::Gas)
+                    dry = drySpeed / 50.0f * std::max(temp_[i] - 273.15f, 0.0f) / 20.0f * m.porosity;
+                dry = std::min(dry, std::max(water, 0.0f));
+                if (dry > 0) {
+                    water -= dry;
+                    temp_[i] -= dry * rhoW * latent / cellHeat(mat_[i]);
+                }
+                const float before = moist_[i];
+                moist_[i] = std::clamp(water / m.porosity, 0.0f, 1.0f);
+                if (dry > 0 || moist_[i] != before) { touch(i); soakHit_[size_t(ty * tw + tx)] = 1; }
+            }
+        }
+    }
 }
 
 uint32_t CellWorld::rnd(int x, int y, uint32_t salt) const {
@@ -215,6 +237,7 @@ void CellWorld::become(size_t i, int material) {
     life_[i] = uint16_t(newM.life);
     acc_[i] = 0;
     if (temp_[i] < newM.bornTemperature) temp_[i] = newM.bornTemperature;
+    touch(i);
 }
 
 void CellWorld::set(int x, int y, int material) { set(x, y, material, params.ambient); }
@@ -225,6 +248,7 @@ void CellWorld::set(int x, int y, int material, float t) {
     if (mat_[i] != uint8_t(material)) dirty(i);
     mat_[i] = uint8_t(material);
     temp_[i] = std::max(t, mats_[size_t(material)].bornTemperature);
+    touch(i);
     moist_[i] = 0;
     amount_[i] = 1.0f;
     life_[i] = uint16_t(mats_[size_t(material)].life);
@@ -295,6 +319,7 @@ void CellWorld::swapCells(size_t a, size_t b) {
     std::swap(acc_[a], acc_[b]);
     std::swap(moist_[a], moist_[b]);
     if (inMove_) { wakeAround(a); wakeAround(b); }
+    touch(a); touch(b);
     {   // what is now at a came from b and vice versa; moves in one tick add up
         const int ya = int(a / size_t(w_)), xa = int(a - size_t(ya) * size_t(w_));
         const int yb = int(b / size_t(w_)), xb = int(b - size_t(yb) * size_t(w_));
@@ -322,7 +347,12 @@ void CellWorld::prepareSleep() {
     const bool fresh = snapMat_.size() != n || awake_.size() != nt;
     awake_.assign(nt, 1);
     if (!params.sleep) { restless_.assign(nt, 0); return; }
-    if (fresh) {
+    if (moveSkipped_) {
+        moveSkipped_ = false;
+        restless_.assign(nt, 0);
+        snapMat_.clear();  // take a new snapshot below
+    }
+    if (fresh || snapMat_.empty()) {
         snapMat_.assign(mat_.begin(), mat_.end()); snapTemp_.assign(temp_.begin(), temp_.end()); snapAmt_.assign(amount_.begin(), amount_.end());
         snapBlk_.assign(n, 0);
         restless_.assign(nt, 0);
@@ -357,8 +387,10 @@ void CellWorld::prepareSleep() {
     for (int ty = 0; ty < tilesY_; ++ty)
         for (int tx = 0; tx < tilesX_; ++tx) {
             bool on = restless_[size_t(ty * tilesX_ + tx)] != 0;
+            const bool wrote = touchedNow_.size() == nt;  // writes of the last tick (moisture, temperature...)
             for (int b = std::max(ty - 1, 0); b <= std::min(ty + 1, tilesY_ - 1) && !on; ++b)
-                for (int a = std::max(tx - 1, 0); a <= std::min(tx + 1, tilesX_ - 1) && !on; ++a) on = changedTile_[size_t(b * tilesX_ + a)] != 0;
+                for (int a = std::max(tx - 1, 0); a <= std::min(tx + 1, tilesX_ - 1) && !on; ++a)
+                    on = changedTile_[size_t(b * tilesX_ + a)] != 0 || (wrote && touchedNow_[size_t(b * tilesX_ + a)] != 0);
             awake_[size_t(ty * tilesX_ + tx)] = on;
         }
     std::fill(restless_.begin(), restless_.end(), 0);
@@ -373,7 +405,7 @@ int CellWorld::awakeTiles() const {
 void CellWorld::move() {
     const uint32_t now = uint32_t(tick_ + 1);
     const bool flip = (tick_ & 1) != 0;
-    prepareSleep();
+    if (awake_.size() != size_t(tilesX_) * size_t(tilesY_) || tilesX_ == 0) prepareSleep();  // move() called on its own
     inMove_ = params.sleep;
     const uint8_t* awake = awake_.data();
     const int tw = tilesX_;
@@ -530,13 +562,33 @@ void CellWorld::flowPressure() {
     const float k = std::min(params.pressureFlow, 0.25f);
     const size_t n = mat_.size();
     const size_t W = size_t(w_);
-    gas_.resize(n);
-    for (size_t i = 0; i < n; ++i) gas_[i] = mats_[mat_[i]].state == State::Gas;
-    rowLive_.assign(size_t(h_), 1);
+    // With sleep: only rows of tiles near a change or where gas flowed last tick start live
+    // (elsewhere every link is balanced, see conduct); rows join as the flow spreads, at most
+    // one row per pass, so only rows within `passes` of a live row are prepared.
+    const size_t nt = size_t(tilesX_) * size_t(tilesY_);
+    phaseMasks(presHitPrev_);
+    if (presHit_.size() != nt) presHit_.assign(nt, 0);
+    rowLive_.assign(size_t(h_), 0);
+    for (int y = 0; y < h_; ++y) {
+        const uint8_t* m = &maskA_[size_t((y / kTile) * tilesX_)];
+        for (int tx = 0; tx < tilesX_ && !rowLive_[size_t(y)]; ++tx) rowLive_[size_t(y)] = m[tx];
+    }
     rowHit_.assign(size_t(h_), 0);
-    vflow_.assign(n, 0.0f);
+    rowUsed_.assign(size_t(h_), 0);
+    {
+        const int reach = std::max(params.pressurePasses, 0) + 1;
+        int last = -(1 << 30);
+        for (int y = 0; y < h_; ++y) { if (rowLive_[size_t(y)]) last = y; if (y - last <= reach) rowUsed_[size_t(y)] = 1; }
+        last = 1 << 30;
+        for (int y = h_ - 1; y >= 0; --y) { if (rowLive_[size_t(y)]) last = y; if (last - y <= reach) rowUsed_[size_t(y)] = 1; }
+    }
+    gas_.resize(n);
+    if (vflow_.size() != n) vflow_.assign(n, 0.0f);  // zero outside a call, like scratch_
     zeroRow_.assign(W, 0.0f);
-    std::fill(scratch_.begin(), scratch_.end(), 0.0f);  // used as H
+    for (int y = 0; y < h_; ++y)
+        if (rowUsed_[size_t(y)])
+            for (size_t i = size_t(y) * W; i < size_t(y + 1) * W; ++i) gas_[i] = mats_[mat_[i]].state == State::Gas;
+    rowWas_.assign(size_t(h_), 0);  // live in the pass before: its H and V hold values
     float* H = scratch_.data();
     float* V = vflow_.data();
     const float* A = amount_.data();
@@ -552,8 +604,7 @@ void CellWorld::flowPressure() {
             float* v = V + row;
             if (!rowLive_[size_t(y)]) {
                 rowHit_[size_t(y)] = 0;
-                std::fill(h, h + W, 0.0f);
-                std::fill(v, v + W, 0.0f);
+                if (rowWas_[size_t(y)]) { std::fill(h, h + W, 0.0f); std::fill(v, v + W, 0.0f); }
                 continue;
             }
             int hit = 0;
@@ -592,20 +643,31 @@ void CellWorld::flowPressure() {
             const float* v = V + row;
             // y = 0 has no link from below: a row of zeros takes its place (0 + 0 == the 0 we start from)
             const float* vb = y > 0 ? V + row - W : zeroRow_.data();
-            {
-                float s = 0.0f;
-                s += vb[0];
-                s -= h[0];
-                s -= v[0];
-                am[0] += s;
-            }
-            for (size_t x = 1; x < W; ++x) {
-                float s = 0.0f;
-                s += vb[x];
-                s += h[x - 1];
-                s -= h[x];
-                s -= v[x];
-                am[x] += s;
+            const int ty = y / kTile;
+            for (int tx = 0; tx < tilesX_; ++tx) {
+                const size_t x0 = size_t(tx * kTile), x1 = std::min(size_t((tx + 1) * kTile), W);
+                int nz = 0;
+                size_t x = x0;
+                if (x == 0) {
+                    float s = 0.0f;
+                    s += vb[0];
+                    s -= h[0];
+                    s -= v[0];
+                    am[0] += s;
+                    nz |= int(s != 0.0f);
+                    x = 1;
+                }
+                for (; x < x1; ++x) {
+                    float s = 0.0f;
+                    s += vb[x];
+                    s += h[x - 1];
+                    s -= h[x];
+                    s -= v[x];
+                    am[x] += s;
+                    nz |= int(s != 0.0f);  // -0 counts as no change: x + -0 == x
+                }
+                // the tiles whose gas changed: woken for the next phases and the next tick
+                if (nz && !touchedNow_.empty()) { touchedNow_[size_t(ty * tilesX_ + tx)] = 1; presHit_[size_t(ty * tilesX_ + tx)] = 1; }
             }
         }
     };
@@ -615,14 +677,47 @@ void CellWorld::flowPressure() {
         for (int y = 0; y < h_; ++y) any = any || rowHit_[size_t(y)];
         if (!any) break;
         parallelFor(bands, threads, apply);
-        for (int y = 0; y < h_; ++y)
+        for (int y = 0; y < h_; ++y) {
+            rowWas_[size_t(y)] = rowWas_[size_t(y)] | rowLive_[size_t(y)];
             rowLive_[size_t(y)] = rowHit_[size_t(y)] || (y > 0 && rowHit_[size_t(y - 1)]) || (y + 1 < h_ && rowHit_[size_t(y + 1)]);
+        }
     }
-    std::fill(scratch_.begin(), scratch_.end(), 0.0f);
+    for (int y = 0; y < h_; ++y)  // leave H (scratch_) and V zero for the next user
+        if (rowWas_[size_t(y)] || rowLive_[size_t(y)]) {
+            std::fill(scratch_.begin() + std::ptrdiff_t(size_t(y) * W), scratch_.begin() + std::ptrdiff_t(size_t(y + 1) * W), 0.0f);
+            std::fill(vflow_.begin() + std::ptrdiff_t(size_t(y) * W), vflow_.begin() + std::ptrdiff_t(size_t(y + 1) * W), 0.0f);
+        }
 }
 
+void CellWorld::phaseMasks(const std::vector<uint8_t>& hitPrev) {
+    const size_t nt = size_t(tilesX_) * size_t(tilesY_);
+    if (params.sleep && changedTile_.size() == nt && hitPrev.size() == nt && touchedNow_.size() == nt && touchedPrev_.size() == nt) {
+        std::vector<uint8_t>& raw = maskB_;
+        raw.assign(nt, 0);
+        for (size_t t = 0; t < nt; ++t) raw[t] = changedTile_[t] | touchedPrev_[t] | touchedNow_[t] | hitPrev[t];
+        dilate(raw, maskA_);
+        dilate(maskA_, maskB_);
+    } else {
+        maskA_.assign(nt, 1); maskB_.assign(nt, 1);
+    }
+}
+
+void CellWorld::dilate(const std::vector<uint8_t>& in, std::vector<uint8_t>& out) const {
+    out.assign(in.size(), 0);
+    for (int ty = 0; ty < tilesY_; ++ty)
+        for (int tx = 0; tx < tilesX_; ++tx) {
+            if (!in[size_t(ty * tilesX_ + tx)]) continue;
+            for (int b = std::max(ty - 1, 0); b <= std::min(ty + 1, tilesY_ - 1); ++b)
+                for (int a = std::max(tx - 1, 0); a <= std::min(tx + 1, tilesX_ - 1); ++a) out[size_t(b * tilesX_ + a)] = 1;
+        }
+}
+
+// Heat flows over every link between neighbours from the old temperatures. With sleep on, a
+// tile is visited only near a tile that changed (material or temperature, since the last tick's
+// start or during this tick or the last one) or that had heat flowing last tick: elsewhere every
+// link carries exactly 0 and adds nothing, so the sums - built in the order of a full scan -
+// are the same bit for bit.
 void CellWorld::conduct() {
-    std::fill(scratch_.begin(), scratch_.end(), 0.0f);
     const float base = params.dt * params.heatSpeed / (params.cellSize * params.cellSize);
     // J/m^3 moved from b to a over one link
     auto flow = [&](size_t a, size_t b) {
@@ -637,34 +732,67 @@ void CellWorld::conduct() {
         if (f > cap) f = cap;
         return f * dT;
     };
+    const size_t nt = size_t(tilesX_) * size_t(tilesY_);
+    // compute: tiles whose cells own a link that may carry heat; apply: where sums may be non-zero
+    phaseMasks(heatHitPrev_);
+    if (heatHit_.size() != nt) heatHit_.assign(nt, 0);
+    const uint8_t* cmp = maskA_.data();
+    const uint8_t* app = maskB_.data();
+    uint8_t* hit = heatHit_.data();
     const int threads = params.threads <= 0 ? hardwareThreads() : params.threads;
-    const int bands = std::max(1, std::min(threads, h_ / 16));
-    // Bands of rows; sums are built in the order of a full scan (see flowPressure).
+    // bands of whole tile rows, so that a band marks only its own tiles
+    const int bands = std::max(1, std::min(threads, tilesY_));
+    const int tw = tilesX_;
+    auto rows = [&](int bi, int& y0, int& y1) { y0 = std::min(h_, (bi * tilesY_ / bands) * kTile); y1 = std::min(h_, ((bi + 1) * tilesY_ / bands) * kTile); };
     auto band = [&](int bi) {
-        const int y0 = bi * h_ / bands, y1 = (bi + 1) * h_ / bands;
-        if (y0 > 0) {
+        int y0, y1; rows(bi, y0, y1);
+        if (y0 > 0) {  // links from the row below the band into its first row (the cell up here takes its half)
             const size_t below = size_t(y0 - 1) * size_t(w_), row = size_t(y0) * size_t(w_);
-            for (int x = 0; x < w_; ++x) {
-                float e = flow(below + size_t(x), row + size_t(x));
-                if (e != 0.0f) scratch_[row + size_t(x)] -= e;
+            const int tyb = (y0 - 1) / kTile, ty = y0 / kTile;
+            for (int tx = 0; tx < tw; ++tx) {
+                if (!cmp[size_t(tyb * tw + tx)]) continue;
+                for (int x = tx * kTile; x < std::min((tx + 1) * kTile, w_); ++x) {
+                    float e = flow(below + size_t(x), row + size_t(x));
+                    if (e != 0.0f) { scratch_[row + size_t(x)] -= e; hit[size_t(ty * tw + tx)] = 1; }
+                }
             }
         }
         for (int y = y0; y < y1; ++y) {
             const size_t row = size_t(y) * size_t(w_);
             const bool shared = y + 1 == y1;
-            for (int x = 0; x < w_; ++x) {
-                const size_t a = row + size_t(x);
-                if (x + 1 < w_) { float e = flow(a, a + 1); if (e != 0.0f) { scratch_[a] += e; scratch_[a + 1] -= e; } }
-                if (y + 1 < h_) { float e = flow(a, a + size_t(w_)); if (e != 0.0f) { scratch_[a] += e; if (!shared) scratch_[a + size_t(w_)] -= e; } }
+            const int ty = y / kTile;
+            for (int tx = 0; tx < tw; ++tx) {
+                if (!cmp[size_t(ty * tw + tx)]) continue;
+                uint8_t any = 0;
+                for (int x = tx * kTile; x < std::min((tx + 1) * kTile, w_); ++x) {
+                    const size_t a = row + size_t(x);
+                    if (x + 1 < w_) { float e = flow(a, a + 1); if (e != 0.0f) { scratch_[a] += e; scratch_[a + 1] -= e; any = 1; } }
+                    if (y + 1 < h_) { float e = flow(a, a + size_t(w_)); if (e != 0.0f) { scratch_[a] += e; if (!shared) scratch_[a + size_t(w_)] -= e; any = 1; } }
+                }
+                if (any) {  // the link may reach the next tile to the right or above: mark those of this band too
+                    hit[size_t(ty * tw + tx)] = 1;
+                    if (tx + 1 < tw) hit[size_t(ty * tw + tx + 1)] = 1;
+                    if (!shared && (y + 1) / kTile != ty && (y + 1) < h_) hit[size_t((ty + 1) * tw + tx)] = 1;
+                }
             }
         }
-        // a band's rows are complete once it and the band below have run: apply after the join
     };
     parallelFor(bands, threads, band);
     parallelFor(bands, threads, [&](int bi) {
-        const size_t i0 = size_t(bi * h_ / bands) * size_t(w_), i1 = size_t((bi + 1) * h_ / bands) * size_t(w_);
-        for (size_t i = i0; i < i1; ++i)
-            if (scratch_[i] != 0) temp_[i] += scratch_[i] / cellHeat(mat_[i]);
+        int y0, y1; rows(bi, y0, y1);
+        for (int y = y0; y < y1; ++y) {
+            const int ty = y / kTile;
+            const size_t row = size_t(y) * size_t(w_);
+            for (int tx = 0; tx < tw; ++tx) {
+                if (!app[size_t(ty * tw + tx)]) continue;
+                for (size_t i = row + size_t(tx * kTile); i < row + size_t(std::min((tx + 1) * kTile, w_)); ++i)
+                    if (scratch_[i] != 0) {
+                        temp_[i] += scratch_[i] / cellHeat(mat_[i]);
+                        scratch_[i] = 0.0f;
+                        touchedNow_.empty() ? void() : void(touchedNow_[size_t(ty * tw + tx)] = 1);
+                    }
+            }
+        }
     });
 }
 
@@ -759,7 +887,7 @@ void CellWorld::electric() {
             power += 0.5 * g * dv * dv;  // each link's heat is shared by its two cells
         });
         cur_[i] = float(0.5 * flow);
-        if (!isTerminal(mats_[mat_[i]]) && power > 0) temp_[i] += float(power * heatTime / (vol * double(cellHeat(mat_[i]))));
+        if (!isTerminal(mats_[mat_[i]]) && power > 0) { temp_[i] += float(power * heatTime / (vol * double(cellHeat(mat_[i])))); touch(i); }
     }
 }
 
@@ -776,15 +904,29 @@ void CellWorld::matter() {
         for (size_t o = 0; o < nm && calm; ++o) calm = ruleOf_[m * nm + o] < 0 && ruleOf_[o * nm + m] < 0;
         quiet_[m] = calm;
     }
+    // With sleep: only tiles near a change, or where something happened or could happen at
+    // random last tick (a flame's countdown, a cell at a phase change, a chance to catch fire or to
+    // react) are visited; a tile written to during the pass wakes with its neighbours at once.
+    const size_t nt = size_t(tilesX_) * size_t(tilesY_);
+    phaseMasks(matterHitPrev_);
+    matterAwake_ = maskA_;
+    if (matterHit_.size() != nt) matterHit_.assign(nt, 0);
+    inMatter_ = params.sleep;
+    const int tw = tilesX_;
     for (int y = 0; y < h_; ++y)
         for (int x = 0; x < w_; ++x) {
+            const size_t tile = size_t((y / kTile) * tw + x / kTile);
+            if (!matterAwake_[tile]) { x = std::min((x / kTile + 1) * kTile, w_) - 1; continue; }
             size_t i = idx(x, y);
             if (quiet_[mat_[i]]) continue;
+            uint8_t& hit = matterHit_[tile];
             {
                 const CellMaterial& m = mats_[mat_[i]];
                 if (m.life > 0) {
+                    hit = 1;
                     if (life_[i] == 0) { become(i, m.decayTo >= 0 ? m.decayTo : 0); continue; }
                     --life_[i];
+                    touch(i);
                 }
             }
             // phase changes with a latent-heat plateau: the cell waits at the transition
@@ -792,14 +934,18 @@ void CellWorld::matter() {
             {
                 const CellMaterial& m = mats_[mat_[i]];
                 if (m.hotTo >= 0 && temp_[i] > m.hotAt) {
+                    hit = 1;
                     if (acc_[i] < 0) acc_[i] = 0;
                     acc_[i] += (temp_[i] - m.hotAt) * m.heatCapacity;
                     temp_[i] = m.hotAt;
+                    touch(i);
                     if (acc_[i] >= m.latent) { become(i, m.hotTo); continue; }
                 } else if (m.coldTo >= 0 && temp_[i] < m.coldAt) {
+                    hit = 1;
                     if (acc_[i] > 0) acc_[i] = 0;
                     acc_[i] += (temp_[i] - m.coldAt) * m.heatCapacity;
                     temp_[i] = m.coldAt;
+                    touch(i);
                     if (-acc_[i] >= m.coldLatent) { become(i, m.coldTo); continue; }
                 }
             }
@@ -810,8 +956,9 @@ void CellWorld::matter() {
                 const int nx[4] = {x, x + 1, x, x - 1}, ny[4] = {y + 1, y, y - 1, y};
                 if (!lit && m.burnTo >= 0 && m.flammability > 0 && moist_[i] < 0.2f)
                     for (int k = 0; k < 4 && !lit; ++k)
-                        if (inside(nx[k], ny[k]) && mats_[mat_[idx(nx[k], ny[k])]].igniter) lit = int(rnd(x, y, 7) & 255) < m.flammability;
+                        if (inside(nx[k], ny[k]) && mats_[mat_[idx(nx[k], ny[k])]].igniter) { hit = 1; lit = int(rnd(x, y, 7) & 255) < m.flammability; }
                 if (lit) {
+                    hit = 1;
                     bool burnt = false;
                     // air is looked for in all 8 neighbours: the flame that lit the cell usually sits on a side
                     const int ox[8] = {x, x + 1, x, x - 1, x + 1, x + 1, x - 1, x - 1}, oy[8] = {y + 1, y, y - 1, y, y + 1, y - 1, y - 1, y + 1};
@@ -823,6 +970,7 @@ void CellWorld::matter() {
                         float hot = m.igniteAt + 100.0f;  // margin so that conduction does not put it out at once
                         become(j, flame);                       // the air next to the fuel becomes flame
                         if (temp_[i] < hot) temp_[i] = hot;     // a burning cell stays lit while it has air
+                        touch(i);
                         if (int(++life_[i]) >= uses) become(i, flame);  // fuel used up
                         burnt = true;
                         break;
@@ -841,6 +989,7 @@ void CellWorld::matter() {
                 if (r < 0) continue;
                 const ContactRule& rule = rules_[size_t(r)];
                 if (std::max(temp_[a], temp_[b]) < rule.minTemperature) continue;
+                hit = 1;
                 if (rule.chance < 255 && int(rnd(x, y, 3 + uint32_t(k)) & 255) >= rule.chance) continue;
                 if (rule.outA >= 0) become(a, rule.outA);
                 if (rule.outB >= 0) become(b, rule.outB);
@@ -848,19 +997,44 @@ void CellWorld::matter() {
                     float ca = cellHeat(mat_[a]), cb = cellHeat(mat_[b]);
                     float dT = rule.heat / (ca + cb);
                     temp_[a] += dT; temp_[b] += dT;
+                    touch(a); touch(b);
                 }
             }
         }
+    inMatter_ = false;
 }
 
 void CellWorld::tick() {
     std::fill(motion_.begin(), motion_.end(), int8_t(0));
     events_.clear();
+    prepareSleep();
+    {
+        const size_t nt = size_t(tilesX_) * size_t(tilesY_);
+        if (touchedNow_.size() != nt) { touchedNow_.assign(nt, 1); touchedPrev_.assign(nt, 1); heatHit_.assign(nt, 1); }
+        touchedPrev_.swap(touchedNow_);
+        std::fill(touchedNow_.begin(), touchedNow_.end(), 0);
+        heatHitPrev_.swap(heatHit_);
+        heatHit_.assign(nt, 0);
+        if (soakHit_.size() != nt) soakHit_.assign(nt, 1);
+        if (presHit_.size() != nt) presHit_.assign(nt, 1);
+        presHitPrev_.swap(presHit_);
+        presHit_.assign(nt, 0);
+        if (matterHit_.size() != nt) matterHit_.assign(nt, 1);
+        matterHitPrev_.swap(matterHit_);
+        matterHit_.assign(nt, 0);
+        soakHitPrev_.swap(soakHit_);
+        soakHit_.assign(nt, 0);
+    }
     if (phases & Move) move();
+    else moveSkipped_ = true;  // nothing was tried: next time every tile must be tried again
     if (phases & Level) levelLiquids();
     if (phases & Pressure) flowPressure();
+    else std::fill(presHit_.begin(), presHit_.end(), 1);
     if (phases & Heat) conduct();
+    else std::fill(heatHit_.begin(), heatHit_.end(), 1);  // nothing was computed: next time compute everywhere
     if (phases & Humidity) soak();
+    else std::fill(soakHit_.begin(), soakHit_.end(), 1);
+    if (!(phases & Matter)) std::fill(matterHit_.begin(), matterHit_.end(), 1);
     if (phases & Electric) electric();
     if (phases & Matter) matter();
     ++tick_;
@@ -954,6 +1128,7 @@ bool CellWorld::load(const uint8_t* data, size_t size, std::string* error) {
     for (size_t i = 0; i < n; ++i) volt_[i] = in.f64();
     if (version >= 2) for (size_t i = 0; i < n; ++i) moist_[i] = in.f32();
     dx0_ = 0; dy0_ = 0; dx1_ = w_ - 1; dy1_ = h_ - 1;  // the whole picture changed
+    snapMat_.clear(); touchedNow_.clear(); awake_.clear();  // sleep starts over: everything awake
     return true;
 }
 
