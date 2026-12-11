@@ -117,6 +117,7 @@ public:
     float temperature(int x, int y) const { return temp_[idx(x, y)]; }
     void setTemperature(int x, int y, float t) { temp_[idx(x, y)] = t; }
     float pressure(int x, int y) const;
+    void setPressure(int x, int y, float atm);  // gas cells: sets the amount of gas for this pressure at the cell's temperature
     // 0..1: how full the pores of the cell are with water (0 for materials that do not get wet)
     float humidity(int x, int y) const { return moist_[idx(x, y)]; }
     // gas: amount of gas; a wetting liquid: how much of one cell of it is left (it soaks away)
@@ -149,7 +150,7 @@ public:
     bool load(const uint8_t* data, size_t size, std::string* error = nullptr);
 
     // Which parts of a tick run (all by default).
-    enum Phase : uint32_t { Move = 1, Level = 2, Pressure = 4, Heat = 8, Electric = 16, Matter = 32, Humidity = 64, AllPhases = 127 };
+    enum Phase : uint32_t { Move = 1, Level = 2, Pressure = 4, Heat = 8, Electric = 16, Matter = 32, Humidity = 64, Rules = 128, AllPhases = 255 };  // Rules: contact rules (reactions) apart from phase changes and burning
     uint32_t phases = AllPhases;
 
     void tick();

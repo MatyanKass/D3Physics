@@ -52,6 +52,10 @@ public:
     // A rope of `segments` links from a point of bodyA to a point of bodyB (world points).
     // Adds a rope joint to the World that carries the load. Returns the first particle.
     int tether(World& world, int bodyA, Vec2 worldA, int bodyB, Vec2 worldB, int segments, float ropeMass);
+    // Unglue a particle from its body. If it is an end of a tether, the rope joint that carried
+    // the load is removed from `world` too (pass the same World), so the rope hangs free.
+    void detach(int particle, World* world = nullptr);
+    bool attached(int particle) const { return attachOf_[size_t(particle)] >= 0; }
 
     // helpers; each returns the index of its first particle
     int makeRope(Vec2 from, Vec2 to, int segments, float totalMass, float compliance = 0.0f, bool pinFirst = true);
@@ -89,6 +93,8 @@ private:
     std::vector<Distance> dist_;
     std::vector<Area> area_;
     std::vector<Attach> attach_;
+    struct Tether { int first, last, joint; };
+    std::vector<Tether> tethers_;
     std::vector<Vec2> scratch_;
 };
 

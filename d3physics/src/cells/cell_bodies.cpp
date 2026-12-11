@@ -9,6 +9,7 @@ namespace d3::phys::cells {
 using d2::Vec2;
 
 void CellBodies::update() {
+    if (!enabled) return;
     // has the set of supporting cells changed?
     StateHash h;
     for (int y = 0; y < c_.height(); ++y)
@@ -18,6 +19,12 @@ void CellBodies::update() {
         }
     if (terrain_ < 0 || h.value() != maskHash_) { maskHash_ = h.value(); rebuildTerrain(); }
     applyLiquids();
+}
+
+void CellBodies::removeTerrain() {
+    if (terrain_ >= 0 && w_.isAlive(terrain_)) w_.destroyBody(terrain_);
+    terrain_ = -1;
+    boxes_ = 0;
 }
 
 void CellBodies::rebuildTerrain() {

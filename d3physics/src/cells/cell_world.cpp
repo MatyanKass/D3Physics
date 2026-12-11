@@ -226,6 +226,13 @@ void CellWorld::fill(int x0, int y0, int x1, int y1, int material) {
         for (int x = x0; x <= x1; ++x) set(x, y, material);
 }
 
+void CellWorld::setPressure(int x, int y, float atm) {
+    if (!inside(x, y)) return;
+    size_t i = idx(x, y);
+    if (mats_[mat_[i]].state != State::Gas || atm < 0) return;
+    amount_[i] = atm * params.ambient / temp_[i];
+}
+
 float CellWorld::pressure(int x, int y) const {
     size_t i = idx(x, y);
     return mats_[mat_[i]].state == State::Gas ? amount_[i] * temp_[i] / params.ambient : 0.0f;
@@ -701,7 +708,7 @@ void CellWorld::matter() {
                 }
             }
             // contact rules with the right and the upper neighbour (each pair once)
-            for (int k = 0; k < 2; ++k) {
+            for (int k = 0; k < 2 && (phases & Rules); ++k) {
                 int nx = k == 0 ? x + 1 : x, ny = k == 0 ? y : y + 1;
                 if (!inside(nx, ny)) continue;
                 size_t j = idx(nx, ny);

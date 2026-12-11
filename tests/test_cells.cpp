@@ -274,7 +274,7 @@ int main() {
         CHECK(!other.load(file.data(), file.size(), &err), "a world without materials loaded a field");
         d3::StateHash fh; for (uint8_t v : file) fh.u8(v);
         std::printf("cell save hash: 0x%016" PRIx64 " (%zu bytes)\n", fh.value(), file.size());
-        CHECK(fh.value() == 0x6f985a002117989fULL, "saved bytes differ from the recorded ones");
+        CHECK(fh.value() == 0x2ecea0561b79001fULL, "saved bytes differ from the recorded ones");
     }
     // Humidity: water soaks into sand and leaves the liquid (volume kept), wet sand holds a wall,
     // wet wood does not catch fire, hot wet sand dries and cools by the heat of evaporation.
@@ -338,6 +338,27 @@ int main() {
         const double expect = dried * 1000.0 * 2.26e6 / (sm.density * sm.heatCapacity);
         CHECK(d.humidity(4, 4) < 0.99f && std::fabs((before - d.temperature(4, 4)) - expect) < 0.02 * expect,
               "drying: humidity %g, cooled by %g K, expected %g K", d.humidity(4, 4), before - d.temperature(4, 4), expect);
+    }
+    // setPressure, and contact rules switched off on their own (phase changes still run)
+    {
+        CellWorld w(10, 10); w.addStandardMaterials();
+        w.setPressure(5, 5, 2.0f);
+        CHECK(std::fabs(w.pressure(5, 5) - 2.0f) < 1e-5f, "pressure set to 2 atm reads %g", w.pressure(5, 5));
+        w.set(3, 3, w.findMaterial("wall")); w.setPressure(3, 3, 5.0f);
+        CHECK(w.pressure(3, 3) == 0.0f, "a wall got a pressure");
+        auto react = [](uint32_t phases) {
+            CellWorld r(10, 4); r.addStandardMaterials();
+            const int a = r.findMaterial("iron"), b = r.findMaterial("copper"), out = r.findMaterial("wall");
+            ContactRule rule; rule.a = a; rule.b = b; rule.outA = out; rule.outB = out;
+            r.addRule(rule);
+            r.set(4, 1, a); r.set(5, 1, b);
+            r.phases = phases;
+            r.run(1);
+            return r.get(4, 1) == out;
+        };
+        const bool on = react(CellWorld::AllPhases), off = react(CellWorld::AllPhases & ~CellWorld::Rules);
+        const uint64_t before = on ? 1 : 0, left = off ? 0 : 1;
+        CHECK(before > 0 && left > 0, "contact rule: with Rules %d (want 1), without %d (want 0)", int(on), int(off));
     }
     return finish("cells");
 }

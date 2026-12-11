@@ -40,8 +40,19 @@ int Particles::tether(World& world, int bodyA, Vec2 worldA, int bodyB, Vec2 worl
     const Rot qa = makeRot(world.angle(bodyA)), qb = makeRot(world.angle(bodyB));
     attach(first, bodyA, invRotate(qa, worldA - world.position(bodyA)));
     attach(first + segments, bodyB, invRotate(qb, worldB - world.position(bodyB)));
-    world.createDistanceJoint(bodyA, bodyB, worldA, worldB, length(worldB - worldA), true);
+    int joint = world.createDistanceJoint(bodyA, bodyB, worldA, worldB, length(worldB - worldA), true);
+    tethers_.push_back({first, first + segments, joint});
     return first;
+}
+
+void Particles::detach(int particle, World* world) {
+    if (particle < 0 || particle >= count()) return;
+    attachOf_[size_t(particle)] = -1;  // the entry in attach_ stays, unused
+    for (Tether& t : tethers_) {
+        if (t.joint < 0 || (t.first != particle && t.last != particle)) continue;
+        if (world) world->destroyJoint(t.joint);
+        t.joint = -1;
+    }
 }
 
 int Particles::makeRope(Vec2 from, Vec2 to, int segments, float totalMass, float compliance, bool pinFirst) {

@@ -1,6 +1,7 @@
 #include <cstring>
 #include "d3/physics/c_api.h"
 
+#include "d3/physics/cells/cell_bodies.h"
 #include "d3/physics/cells/cell_world.h"
 #include "d3/physics/d2/world.h"
 #include "d3/physics/view.h"
@@ -9,6 +10,7 @@ using namespace d3::phys;
 
 struct d3p_world { d2::World w; };
 struct d3p_cells { cells::CellWorld c; d3p_cells(int w, int h) : c(w, h) {} };
+struct d3p_cell_bodies { cells::CellBodies b; d3p_cell_bodies(d2::World& w, const cells::CellWorld& c, d2::Vec2 o) : b(w, c, o) {} };
 
 extern "C" {
 
@@ -171,6 +173,20 @@ d3p_material_info d3p_cells_material_info(const d3p_cells* c, int m) {
     info.porosity = mat.porosity;
     return info;
 }
+void d3p_cells_set_seed(d3p_cells* c, uint32_t seed) { if (c) c->c.params.seed = seed; }
+void d3p_cells_set_pressure(d3p_cells* c, int x, int y, float atm) { if (c) c->c.setPressure(x, y, atm); }
+d3p_cell_bodies* d3p_cell_bodies_create(d3p_world* w, const d3p_cells* c, float ox, float oy) {
+    return w && c ? new d3p_cell_bodies(w->w, c->c, {ox, oy}) : nullptr;
+}
+void d3p_cell_bodies_update(d3p_cell_bodies* cb) { if (cb) cb->b.update(); }
+void d3p_cell_bodies_set_origin(d3p_cell_bodies* cb, float ox, float oy) { if (cb) cb->b.setOrigin({ox, oy}); }
+void d3p_cell_bodies_set_enabled(d3p_cell_bodies* cb, int on) {
+    if (!cb) return;
+    cb->b.enabled = on != 0;
+    if (!on) cb->b.removeTerrain();
+}
+float d3p_cell_bodies_submerged(const d3p_cell_bodies* cb, int body) { return cb ? cb->b.submerged(body) : 0.0f; }
+void d3p_cell_bodies_destroy(d3p_cell_bodies* cb) { if (cb) { cb->b.removeTerrain(); delete cb; } }
 int d3p_cells_material_count(const d3p_cells* c) { return c ? c->c.materialCount() : 0; }
 uint32_t d3p_cells_material_color(const d3p_cells* c, int m) { return okMat(c, m) ? c->c.material(m).color : 0; }
 const char* d3p_cells_material_name(const d3p_cells* c, int m) { return okMat(c, m) ? c->c.material(m).name.c_str() : ""; }

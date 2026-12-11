@@ -3,6 +3,7 @@
 
 #include "check.h"
 #include "d3/physics/cells/cell_bodies.h"
+#include "d3/physics/d2/particles.h"
 
 using namespace d3;
 using namespace d3::phys;
@@ -93,6 +94,50 @@ int main() {
         float bound = 4.0f * 101325.0f * 0.5f * 2.0f / w.mass(block);
         CHECK(peak > 1.0f && peak < bound, "blast pushed the block to %g m/s (must be between 1 and %g)", peak, bound);
         CHECK(w.position(block).x > 2.2f, "block did not move away from the blast: x = %g", w.position(block).x);
+    }
+    // Taking the ground out keeps everything else in the World: a crate hanging on a rope joint
+    // from a fixed post stays hung; a crate resting on the ground falls; moving the origin moves the ground.
+    {
+        CellWorld cw(40, 30); cw.addStandardMaterials(); cw.params.cellSize = 0.05f;
+        cw.fill(0, 0, 39, 1, cw.findMaterial("wall"));
+        d2::World w;
+        CellBodies link(w, cw);
+        d2::BodyDef pd; pd.type = d2::BodyType::Static; pd.position = {1.5f, 1.4f};
+        int post = w.createBody(pd); w.addBox(post, 0.05f, 0.05f);
+        d2::BodyDef bd; bd.type = d2::BodyType::Dynamic; bd.position = {1.5f, 0.9f};
+        int hung = w.createBody(bd); w.addBox(hung, 0.1f, 0.1f);
+        int rope = w.createDistanceJoint(hung, post, {1.5f, 1.0f}, {1.5f, 1.35f}, 0.35f, true);
+        bd.position = {0.5f, 0.3f};
+        int resting = w.createBody(bd); w.addBox(resting, 0.1f, 0.1f);
+        for (int i = 0; i < 120; ++i) { link.update(); w.step(kDt); }
+        const int ground = link.terrainBody();
+        link.enabled = false;
+        link.removeTerrain();
+        for (int i = 0; i < 60; ++i) { link.update(); w.step(kDt); }
+        CHECK(!w.isAlive(ground) && link.terrainBody() < 0, "ground still in the World");
+        CHECK(std::fabs(w.position(hung).y - 0.9f) < 0.03f && w.position(resting).y < -0.5f, "after removing the ground: hung y %g (want 0.9), resting y %g (want fallen)", w.position(hung).y, w.position(resting).y);
+        (void)rope;
+        link.enabled = true;
+        link.setOrigin({0.0f, -3.0f});
+        bd.position = {1.0f, -2.0f};
+        int crate = w.createBody(bd); w.addBox(crate, 0.1f, 0.1f);
+        for (int i = 0; i < 120; ++i) { link.update(); w.step(kDt); }
+        CHECK(std::fabs(w.position(crate).y - (-3.0f + 0.1f + 0.1f)) < 0.02f, "crate on the moved ground at y %g, want %g", w.position(crate).y, -2.8f);
+    }
+    // A rope (particles) tethered to a crate lets it go after detach().
+    {
+        d2::World w;
+        d2::BodyDef pd; pd.type = d2::BodyType::Static; pd.position = {0, 3};
+        int post = w.createBody(pd); w.addBox(post, 0.05f, 0.05f);
+        d2::BodyDef bd; bd.type = d2::BodyType::Dynamic; bd.position = {0, 2};
+        int crate = w.createBody(bd); w.addBox(crate, 0.1f, 0.1f);
+        d2::Particles p;
+        int first = p.tether(w, post, {0, 2.95f}, crate, {0, 2.1f}, 8, 0.05f);
+        for (int i = 0; i < 60; ++i) { p.step(kDt, &w); w.step(kDt); }
+        float held = w.position(crate).y;
+        p.detach(first + 8, &w);
+        for (int i = 0; i < 60; ++i) { p.step(kDt, &w); w.step(kDt); }
+        CHECK(held > 1.9f && w.position(crate).y < held - 3.0f && !p.attached(first + 8) && p.attached(first), "detach: crate held at %g, then at %g", held, w.position(crate).y);
     }
     return finish("cell_bodies");
 }

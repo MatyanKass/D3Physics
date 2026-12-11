@@ -14,6 +14,7 @@ extern "C" {
 
 typedef struct d3p_world d3p_world;
 typedef struct d3p_cells d3p_cells;
+typedef struct d3p_cell_bodies d3p_cell_bodies;
 
 /* ---- 2D rigid bodies ---- */
 d3p_world* d3p_world_create(float gravity_x, float gravity_y);
@@ -59,7 +60,7 @@ typedef struct d3p_cell_stats {
 } d3p_cell_stats;
 d3p_cell_stats d3p_cells_stats(const d3p_cells* c);
 void d3p_cells_step(d3p_cells* c, int ticks);
-/* Bits: 1 movement, 2 liquid levels, 4 gas pressure, 8 heat, 16 electricity, 32 phase changes/burning/rules, 64 humidity. */
+/* Bits: 1 movement, 2 liquid levels, 4 gas pressure, 8 heat, 16 electricity, 32 phase changes/burning, 64 humidity, 128 contact rules (reactions). */
 void d3p_cells_set_phases(d3p_cells* c, unsigned flags);
 /* Threads for gas pressure and heat: 0 = all cores, 1 = one (default). The result is the same for any value. */
 void d3p_cells_set_threads(d3p_cells* c, int threads);
@@ -95,6 +96,16 @@ typedef struct d3p_material_info {
     float porosity;         /* gets darker when wet */
 } d3p_material_info;
 d3p_material_info d3p_cells_material_info(const d3p_cells* c, int material);
+void d3p_cells_set_seed(d3p_cells* c, uint32_t seed);
+void d3p_cells_set_pressure(d3p_cells* c, int x, int y, float atm);  /* gas cells only */
+/* Bodies on and in the cells: solid and powder cells become static ground of `w`, liquids hold
+   bodies up. (ox, oy): world position of cell (0, 0). Call update before every d3p_world_step. */
+d3p_cell_bodies* d3p_cell_bodies_create(d3p_world* w, const d3p_cells* c, float ox, float oy);
+void d3p_cell_bodies_update(d3p_cell_bodies* cb);
+void d3p_cell_bodies_set_origin(d3p_cell_bodies* cb, float ox, float oy);
+void d3p_cell_bodies_set_enabled(d3p_cell_bodies* cb, int enabled);  /* 0: also takes the ground out */
+float d3p_cell_bodies_submerged(const d3p_cell_bodies* cb, int body);  /* 0..1 */
+void d3p_cell_bodies_destroy(d3p_cell_bodies* cb);                     /* takes the ground out of the world */
 /* Palette. */
 int d3p_cells_material_count(const d3p_cells* c);
 uint32_t d3p_cells_material_color(const d3p_cells* c, int material);  /* 0xAARRGGBB */

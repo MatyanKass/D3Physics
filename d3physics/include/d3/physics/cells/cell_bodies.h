@@ -33,6 +33,13 @@ public:
     // Call once per frame before world.step(): rebuilds the terrain if cells changed and
     // applies the forces of liquids.
     void update();
+    // Take the terrain out of the rigid World (bodies that rested on it wake and fall); nothing
+    // else in the World changes. The next update() builds it again unless enabled is false.
+    void removeTerrain();
+    bool enabled = true;  // false: update() does nothing (and leaves no terrain behind once removed)
+    void setOrigin(d2::Vec2 origin) { origin_ = origin; maskHash_ = ~maskHash_; }  // rebuilt at the next update
+    d2::Vec2 origin() const { return origin_; }
+    int terrainBody() const { return terrain_; }
 
     int terrainBoxes() const { return boxes_; }
     int rebuilds() const { return rebuilds_; }
