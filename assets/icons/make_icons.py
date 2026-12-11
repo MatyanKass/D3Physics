@@ -51,17 +51,29 @@ def bricks(fill, mortar, star=False):
         b = ('<path d="M50 6 L58 30 L84 24 L66 44 L90 58 L64 60 L70 86 L50 70 L30 86 L36 60 L10 58 L34 44 L16 24 L42 30 Z" fill="#ffb64d"/>' + b)
     return b
 
+
+def ibeam():
+    """A steel I-beam: its I-shaped end towards us, the beam going back up and to the right."""
+    I = [(14, 46), (50, 46), (50, 54), (36, 54), (36, 76), (50, 76), (50, 84), (14, 84), (14, 76), (28, 76), (28, 54), (14, 54)]
+    dx, dy = 34, -30
+    pts = lambda pp, ox=0, oy=0: ' '.join(f'{x+ox},{y+oy}' for x, y in pp)
+    out = f'<polygon points="{pts(I, dx, dy)}" fill="#7d848f" {SW}/>'
+    # faces seen from above-right: top of the upper flange, right ends of the flanges, right side of the web
+    # far to near: the lower flange and the web first, the upper flange over them
+    faces = [((36, 76), (50, 76)), ((50, 76), (50, 84)), ((36, 54), (36, 76)), ((50, 46), (50, 54)), ((14, 46), (50, 46))]
+    shades = ['#dfe3e8', '#a3aab5', '#b6bcc6', '#a3aab5', '#e9edf2']
+    for (a, b), col in zip(faces, shades):
+        quad = [a, b, (b[0] + dx, b[1] + dy), (a[0] + dx, a[1] + dy)]
+        out += f'<polygon points="{pts(quad)}" fill="{col}" {SW}/>'
+    out += f'<polygon points="{pts(I)}" fill="#c9ced6" {SW}/>'
+    out += '<path d="M18 50 H46" stroke="#f4f6f8" stroke-width="3" stroke-linecap="round"/>'
+    return out
+
 ICONS = {
     # solids
     'wall': ('solid', bricks('#9a9a9a', K)),
     'wall-strong': ('solid', bricks('#6a6a6a', K, star=True)),
-    'iron': ('solid', '<path d="M14 66 L58 30 L86 30 L42 66 Z" fill="#dfe3e8" ' + SW + '/>'
-                      '<path d="M14 66 L42 66 L42 74 L14 74 Z" fill="#9aa1ac" ' + SW + '/>'
-                      '<path d="M42 66 L86 30 L86 38 L42 74 Z" fill="#b8bec8" ' + SW + '/>'
-                      '<path d="M26 66 L30 62 L30 46 L26 50 Z" fill="#7a818c"/>'
-                      '<path d="M24 54 L68 18 L96 18 L52 54 Z" fill="#eef1f4" ' + SW + '/>'
-                      '<path d="M24 54 L52 54 L52 60 L24 60 Z" fill="#9aa1ac" ' + SW + '/>'
-                      '<path d="M52 54 L96 18 L96 24 L52 60 Z" fill="#c4cad2" ' + SW + '/>'),
+    'iron': ('solid', ibeam()),
     'copper': ('elec', '<ellipse cx="50" cy="66" rx="30" ry="12" fill="#c8743a" ' + SW + '/><ellipse cx="50" cy="56" rx="30" ry="12" fill="#e08a48" ' + SW + '/><ellipse cx="50" cy="46" rx="30" ry="12" fill="#f0a060" ' + SW + '/><ellipse cx="50" cy="46" rx="10" ry="4" fill="#5a3010"/>'),
     'nichrome': ('elec', '<path d="M14 50 ' + ' '.join(f'Q{20+i*12} {30 if i%2==0 else 70} {26+i*12} 50' for i in range(6)) + '" fill="none" stroke="#ff7a20" stroke-width="7" stroke-linecap="round"/><path d="M14 50 ' + ' '.join(f'Q{20+i*12} {30 if i%2==0 else 70} {26+i*12} 50' for i in range(6)) + '" fill="none" stroke="#1a1a1a" stroke-width="2"/>'),
     'graphite': ('nuclear', '<rect x="22" y="22" width="56" height="56" rx="4" fill="#3a3a42" ' + SW + '/><path d="M22 50 H78 M50 22 V78" stroke="#16161a" stroke-width="3"/><path d="M28 30 L40 30" stroke="#8a8c96" stroke-width="4" stroke-linecap="round"/>'),

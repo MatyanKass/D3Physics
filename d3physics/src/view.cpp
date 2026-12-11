@@ -40,9 +40,15 @@ Image renderCells(const CellWorld& w, int scale, CellMode mode) {
             switch (mode) {
                 case CellMode::Material: c = cellColor(w, x, y); break;
                 case CellMode::Temperature: c = heatColor(w.temperature(x, y), w.params.ambient); break;
+                case CellMode::Radiation: {
+                    const float r = w.radiation(x, y);
+                    const Color dark = shade(fromArgb(w.material(w.get(x, y)).color), 0.2f);
+                    c = r <= 0.01f ? dark : mix(mix(dark, Color{60, 255, 60, 255}, std::min(r, 1.0f)), Color{255, 255, 200, 255}, std::clamp(r - 1.0f, 0.0f, 1.0f));
+                    break;
+                }
                 case CellMode::Pressure: {
-                    if (w.material(w.get(x, y)).state != State::Gas) { c = {40, 40, 40, 255}; break; }
-                    float p = w.pressure(x, y);
+                    if (w.material(w.get(x, y)).state == State::Solid) { c = {40, 40, 40, 255}; break; }
+                    float p = w.pressureAt(x, y);
                     c = p >= 1 ? mix(Color{0, 140, 0, 255}, Color{255, 255, 255, 255}, std::min(p - 1.0f, 1.0f)) : mix(Color{0, 140, 0, 255}, Color{0, 0, 200, 255}, std::min(1.0f - p, 1.0f));
                     break;
                 }

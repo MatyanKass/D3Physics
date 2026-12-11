@@ -84,6 +84,9 @@ struct CellMaterial {
     bool decay = false;
     float explodeAt = 0;           // K, 0 = never
     bool stopsDecay = false;       // absorbs decay without being destroyed (control rod, wall)
+    // radiation (for the radiation view, probes and sensors; it does not harm anything yet)
+    float radiates = 0;            // source strength (uranium 1, corium 2, decay 4)
+    float shields = 0.15f;         // share of radiation a cell of it takes away (air 0.02, water 0.35, wall 0.5, lead-like 0.9)
 };
 
 struct ContactRule {
@@ -139,6 +142,12 @@ public:
     void setTemperature(int x, int y, float t) { temp_[idx(x, y)] = t; touch(idx(x, y)); }
     float pressure(int x, int y) const;
     void setPressure(int x, int y, float atm);
+    // Pressure for the view and probes, atm: gas as above; in liquids and powders the weight of
+    // what lies above (1 atm on the surface + density * g * depth); solids 0.
+    float pressureAt(int x, int y) const;
+    // Radiation level 0..: sources (uranium, corium, decay) spread outwards and fade, more in
+    // shielding materials; recomputed every 4th tick while there are sources.
+    float radiation(int x, int y) const { return rad_.empty() ? 0.0f : rad_[idx(x, y)]; }
     // Cells taken by rigid bodies (set by CellBodies): nothing moves into them, and what is in
     // them does not move by itself. Empty mask (the default) changes nothing.
     void clearBlocked() { blocked_.clear(); }
@@ -245,13 +254,15 @@ private:
     std::vector<float> temp_, amount_, cur_, scratch_, acc_, vflow_, zeroRow_, moist_;
     std::vector<int8_t> motion_;
     std::vector<uint8_t> blocked_;
+    std::vector<float> rad_;
+    void radiate();
     std::array<float, 16> control_{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
     double energy_ = 0, power_ = 0;
     std::vector<int> machineCells_, pumpQueue_;
     std::vector<uint8_t> pumpSeen_;
     bool machinesDirty_ = true;
     void machines();
-    static bool isMachine(const CellMaterial& m) { return m.fission > 0 || m.carrier > 0 || m.turbine > 0 || m.holdAt > 0 || m.sieve || m.decay || m.explodeAt > 0; }
+    static bool isMachine(const CellMaterial& m) { return m.radiates > 0 || m.fission > 0 || m.carrier > 0 || m.turbine > 0 || m.holdAt > 0 || m.sieve || m.decay || m.explodeAt > 0; }
     void decays();
     void burst(size_t i);
     int decayCount_ = 0;

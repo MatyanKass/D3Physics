@@ -129,6 +129,8 @@ void CellWorld::addStandardMaterials() {
     CellMaterial corium = M("corium", State::Liquid, 8000, 500, 5.0f, 0xFFFF6020u); corium.fission = 1.5e8f; corium.flow = 1;
     corium.explodeAt = 3000.0f;
     CellMaterial decay = M("decay", State::Gas, 0.1f, 1000, 0.02f, 0xFFFF2020u); decay.decay = true;
+    uranium.radiates = 1.0f; corium.radiates = 2.0f; decay.radiates = 4.0f;
+    graphite.shields = 0.25f; rod.shields = 0.8f;
     uranium.explodeAt = 3000.0f;
     rod.stopsDecay = true;
     const int iU = addMaterial(uranium);
@@ -138,6 +140,10 @@ void CellWorld::addStandardMaterials() {
     const int iCorium = addMaterial(corium);
     addMaterial(decay);
     mats_[size_t(iWall)].stopsDecay = true;
+    mats_[size_t(iWall)].shields = 0.5f;
+    mats_[size_t(iWater)].shields = 0.35f; mats_[size_t(iIce)].shields = 0.35f;
+    mats_[size_t(iIron)].shields = 0.6f;
+    for (CellMaterial& m : mats_) if (m.state == State::Gas && !m.decay) m.shields = 0.02f;
     mats_[size_t(iU)].hotTo = iCorium; mats_[size_t(iU)].latent = 5.0e4f;
     mats_[size_t(iCorium)].coldAt = 1405.0f; mats_[size_t(iCorium)].coldTo = iU; mats_[size_t(iCorium)].coldLatent = 5.0e4f;
 }
@@ -329,6 +335,55 @@ bool CellWorld::displaceAside(int x, int y) {
     if (best < 0) return displaceUp(x, y);
     swapCells(i, size_t(best));
     return true;
+}
+
+float CellWorld::pressureAt(int x, int y) const {
+    if (!inside(x, y)) return 0.0f;
+    const CellMaterial& m = mats_[mat_[idx(x, y)]];
+    if (m.state == State::Gas) return pressure(x, y);
+    if (m.state == State::Solid) return 0.0f;
+    // weight of the column of liquid and powder above, up to the first gas or solid
+    double p = 0.0;
+    int yy = y;
+    for (; yy < h_; ++yy) {
+        const CellMaterial& o = mats_[mat_[idx(x, yy)]];
+        if (o.state == State::Gas || o.state == State::Solid) break;
+        p += double(o.density) * 9.81 * double(params.cellSize);
+    }
+    const float top = yy < h_ && mats_[mat_[idx(x, yy)]].state == State::Gas ? pressure(x, yy) : 1.0f;
+    return top + float(p / 101325.0);
+}
+
+// Radiation: two sweeps of "strongest neighbour times what passes this cell" (a chamfer
+// transform: forward, then backward), with the sources added in. Deterministic and O(cells).
+void CellWorld::radiate() {
+    bool any = false;
+    for (int ci : machineCells_) if (mats_[mat_[size_t(ci)]].radiates > 0) { any = true; break; }
+    if (!any) { if (!rad_.empty()) rad_.clear(); return; }
+    rad_.assign(mat_.size(), 0.0f);
+    for (int ci : machineCells_) { const CellMaterial& m = mats_[mat_[size_t(ci)]]; if (m.radiates > 0) rad_[size_t(ci)] = m.radiates; }
+    auto pass = [&](size_t i, size_t j, float fall) {  // j's light reaching i
+        const float keep = (1.0f - mats_[mat_[i]].shields) * fall;
+        const float v = rad_[j] * keep;
+        if (v > rad_[i]) rad_[i] = v;
+    };
+    const float d1 = 0.92f, d2 = 0.89f;  // fading per straight / diagonal step
+    for (int y = 0; y < h_; ++y)
+        for (int x = 0; x < w_; ++x) {
+            const size_t i = idx(x, y);
+            if (x > 0) pass(i, i - 1, d1);
+            if (y > 0) pass(i, i - size_t(w_), d1);
+            if (x > 0 && y > 0) pass(i, i - size_t(w_) - 1, d2);
+            if (x + 1 < w_ && y > 0) pass(i, i - size_t(w_) + 1, d2);
+        }
+    for (int y = h_ - 1; y >= 0; --y)
+        for (int x = w_ - 1; x >= 0; --x) {
+            const size_t i = idx(x, y);
+            if (x + 1 < w_) pass(i, i + 1, d1);
+            if (y + 1 < h_) pass(i, i + size_t(w_), d1);
+            if (x + 1 < w_ && y + 1 < h_) pass(i, i + size_t(w_) + 1, d2);
+            if (x > 0 && y + 1 < h_) pass(i, i + size_t(w_) - 1, d2);
+        }
 }
 
 void CellWorld::setPressure(int x, int y, float atm) {
@@ -1396,6 +1451,7 @@ void CellWorld::tick() {
     else keep(soakHit_, soakHitPrev_);
     if (!(phases & Matter)) std::fill(matterHit_.begin(), matterHit_.end(), 1);
     if (phases & Machines) machines();
+    if ((tick_ & 3) == 0) radiate();
     if (phases & Electric) electric();
     if (phases & Matter) matter();
     ++tick_;

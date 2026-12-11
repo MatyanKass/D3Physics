@@ -15,7 +15,8 @@ namespace d3::phys::view {
 enum class CellMode {
     Material,     // every cell in the colour of its material; hot cells glow
     Temperature,  // heat map: blue (cold) - black (ambient) - red - yellow (hot)
-    Pressure,     // gas pressure: green = 1 atm, towards white above, towards blue below
+    Pressure,     // pressure (gas; liquids and powders: the weight above): green = 1 atm, white above, blue below
+    Radiation,    // radiation level: dark (none) - green - pale yellow (strong)
     Current,      // electric current: black = none, yellow = the strongest in the picture
 };
 
