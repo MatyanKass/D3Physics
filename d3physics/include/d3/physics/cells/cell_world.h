@@ -84,6 +84,7 @@ struct CellParams {
     float pressureFlow = 0.2f;   // share of a pressure difference evened out per pass (<= 0.25)
     int pressurePasses = 8;      // passes per tick: pressure travels this many cells per tick
     int levelMoves = 64;         // liquid cells per connected body moved per tick to even out levels
+    bool sleep = true;           // movement skips 16x16 tiles where nothing can move (the result is the same bit for bit)
     int threads = 1;             // for gas pressure and heat; 0 = all cores. The result is the same bit for bit for any value
     int electricEvery = 4;       // ticks between circuit solves
     uint32_t seed = 1;
@@ -197,6 +198,26 @@ private:
     std::vector<float> temp_, amount_, cur_, scratch_, acc_, vflow_, zeroRow_, moist_;
     std::vector<int8_t> motion_;
     std::vector<uint8_t> blocked_;
+    // tile sleep for move(): 16x16 tiles; a tile is processed if it or a neighbour changed since
+    // the last tick (material, temperature, gas amount, blocked), or if it holds gas that may mix
+    // at random; tiles are woken at once when an awake cell writes into them
+    static constexpr int kTile = 16;
+    int tilesX_ = 0, tilesY_ = 0;
+    bool inMove_ = false;
+    std::vector<uint8_t> awake_, restless_, changedTile_, snapMat_, snapBlk_;
+    std::vector<float> snapTemp_, snapAmt_, porosityOf_;
+    std::vector<uint8_t> zeroRowBytes_, wetsOf_;
+    void wakeAround(size_t i) {
+        const int y = int(i / size_t(w_)), x = int(i - size_t(y) * size_t(w_));
+        const int tx = x / kTile, ty = y / kTile;
+        for (int b = std::max(ty - 1, 0); b <= std::min(ty + 1, tilesY_ - 1); ++b)
+            for (int a = std::max(tx - 1, 0); a <= std::min(tx + 1, tilesX_ - 1); ++a) awake_[size_t(b * tilesX_ + a)] = 1;
+    }
+    void prepareSleep();
+public:
+    int awakeTiles() const;  // tiles processed by movement in the last tick (all, when sleep is off)
+    int tileCount() const { return tilesX_ * tilesY_; }
+private:
     std::vector<StateEvent> events_;
     int fx0_ = 0, fy0_ = 0, fx1_ = -1, fy1_ = -1;
     std::vector<uint8_t> gas_, rowLive_, rowHit_, quiet_;  // flowPressure: gas mask, rows to visit, rows with flow

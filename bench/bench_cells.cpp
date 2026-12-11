@@ -40,5 +40,16 @@ int main(int argc, char** argv) {
         run("512x288, sand + water falling, plank burning", w, 300);
         run("512x288, the same scene later", w, 300);
     }
+    {
+        CellWorld w(1024, 1024); w.addStandardMaterials(); w.params.threads = threads;
+        w.fill(0, 0, 1023, 0, w.findMaterial("wall"));
+        w.fill(1, 1, 1022, 614, w.findMaterial("sand"));  // 60 % settled sand
+        w.run(30);
+        run("1024x1024, 60% settled sand", w, 100);
+        w.fill(500, 900, 540, 940, w.findMaterial("water"));
+        run("1024x1024, the same + a lump of water falling", w, 100);
+        w.params.sleep = false;
+        run("1024x1024, the same, sleep off", w, 100);
+    }
     return 0;
 }

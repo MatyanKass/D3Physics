@@ -129,22 +129,30 @@ void CellWorld::soak() {
     bool any = false;
     for (size_t m = 0; m < nm && !any; ++m) any = mats_[m].porosity > 0;
     if (!any) return;
-    scratch_.assign(mat_.size(), 0.0f);  // change of water volume per cell, m^3 water per m^3 cell
+    std::fill(scratch_.begin(), scratch_.end(), 0.0f);  // change of water volume per cell, m^3 water per m^3 cell (heat leaves its own values here)
     const float rate = 0.02f;            // liquid into pores: share of the empty pores filled per tick (x4)
     const float drySpeed = 0.002f;       // per tick per 100 K above boiling, and in dry air at room temperature / 50
-    auto porous = [&](size_t i) { return mats_[mat_[i]].porosity; };
+    porosityOf_.resize(nm); wetsOf_.resize(nm);
+    for (size_t m = 0; m < nm; ++m) { porosityOf_[m] = mats_[m].porosity; wetsOf_[m] = mats_[m].wets; }
+    const float* por = porosityOf_.data();
+    const uint8_t* wet = wetsOf_.data();
+    auto porous = [&](size_t i) { return por[mat_[i]]; };
+    // A pair exchanges water only if one side is a wetting liquid or holds water: dry porous
+    // cells next to dry porous cells or to anything else move nothing (d = 0 exactly).
+    auto active = [&](size_t i) { return wet[mat_[i]] || moist_[i] != 0.0f; };
     for (int y = 0; y < h_; ++y)
         for (int x = 0; x < w_; ++x) {
             const size_t i = idx(x, y);
             const float pi = porous(i);
-            const bool wi = mats_[mat_[i]].wets;
+            const bool wi = wet[mat_[i]] != 0;
             if (pi <= 0 && !wi) continue;
+            if (!active(i) && !(x + 1 < w_ && active(i + 1)) && !(y + 1 < h_ && active(i + size_t(w_)))) continue;
             const int nx[2] = {x + 1, x}, ny[2] = {y, y + 1};
             for (int k = 0; k < 2; ++k) {
                 if (!inside(nx[k], ny[k])) continue;
                 const size_t j = idx(nx[k], ny[k]);
                 const float pj = porous(j);
-                const bool wj = mats_[mat_[j]].wets;
+                const bool wj = wet[mat_[j]] != 0;
                 if (pi > 0 && pj > 0) {  // pores to pores: even out how full they are
                     const float d = 0.2f * (moist_[i] - moist_[j]) * std::min(pi, pj);  // <= 0.25: stable with 4 links
                     scratch_[i] -= d; scratch_[j] += d;
@@ -159,6 +167,7 @@ void CellWorld::soak() {
         }
     const float boil = 373.15f, latent = 2.26e6f, rhoW = 1000.0f;
     for (size_t i = 0; i < mat_.size(); ++i) {
+        if (scratch_[i] == 0.0f && moist_[i] == 0.0f) continue;  // dry and nothing came in: nothing to do
         const CellMaterial& m = mats_[mat_[i]];
         if (m.wets) {
             if (scratch_[i] != 0) { amount_[i] += scratch_[i]; if (amount_[i] <= 0) become(i, 0); }
@@ -285,6 +294,7 @@ void CellWorld::swapCells(size_t a, size_t b) {
     std::swap(life_[a], life_[b]);
     std::swap(acc_[a], acc_[b]);
     std::swap(moist_[a], moist_[b]);
+    if (inMove_) { wakeAround(a); wakeAround(b); }
     {   // what is now at a came from b and vice versa; moves in one tick add up
         const int ya = int(a / size_t(w_)), xa = int(a - size_t(ya) * size_t(w_));
         const int yb = int(b / size_t(w_)), xb = int(b - size_t(yb) * size_t(w_));
@@ -300,9 +310,76 @@ void CellWorld::swapCells(size_t a, size_t b) {
 
 // ---------------------------------------------------------------- movement
 
+// Which tiles move() must visit. A powder or liquid cell that could not move last tick, with
+// the same cells around it, cannot move now (it tries every direction; the random number only
+// picks which to try first); a gas cell's outcome is fixed by its neighbours except where it may
+// mix with a different gas or slip under a ceiling at random (those tiles stay "restless").
+// Comparing each tile with its state at the last tick tells what changed; changes reach at most
+// `flow` (< 16) cells, so a changed tile wakes its 8 neighbours too.
+void CellWorld::prepareSleep() {
+    tilesX_ = (w_ + kTile - 1) / kTile; tilesY_ = (h_ + kTile - 1) / kTile;
+    const size_t nt = size_t(tilesX_) * size_t(tilesY_), n = mat_.size();
+    const bool fresh = snapMat_.size() != n || awake_.size() != nt;
+    awake_.assign(nt, 1);
+    if (!params.sleep) { restless_.assign(nt, 0); return; }
+    if (fresh) {
+        snapMat_.assign(mat_.begin(), mat_.end()); snapTemp_.assign(temp_.begin(), temp_.end()); snapAmt_.assign(amount_.begin(), amount_.end());
+        snapBlk_.assign(n, 0);
+        restless_.assign(nt, 0);
+        return;  // all awake
+    }
+    changedTile_.assign(nt, 0);
+    if (zeroRowBytes_.size() != size_t(w_)) zeroRowBytes_.assign(size_t(w_), 0);
+    const uint8_t* blk = blocked_.empty() ? nullptr : blocked_.data();
+    for (int y = 0; y < h_; ++y) {
+        const size_t row = size_t(y) * size_t(w_), W = size_t(w_);
+        const int ty = y / kTile;
+        // most rows of a quiet field are unchanged: one compare per array for the whole row first
+        if (std::memcmp(&mat_[row], &snapMat_[row], W) == 0 && std::memcmp(&temp_[row], &snapTemp_[row], W * sizeof(float)) == 0 &&
+            std::memcmp(&amount_[row], &snapAmt_[row], W * sizeof(float)) == 0 &&
+            (blk ? std::memcmp(blk + row, &snapBlk_[row], W) == 0 : std::memcmp(&snapBlk_[row], &zeroRowBytes_[0], W) == 0))
+            continue;
+        for (int tx = 0; tx < tilesX_; ++tx) {
+            const size_t a = row + size_t(tx * kTile), b = row + size_t(std::min((tx + 1) * kTile, w_));
+            bool diff = std::memcmp(&mat_[a], &snapMat_[a], b - a) != 0 || std::memcmp(&temp_[a], &snapTemp_[a], (b - a) * sizeof(float)) != 0 ||
+                        std::memcmp(&amount_[a], &snapAmt_[a], (b - a) * sizeof(float)) != 0;
+            if (blk) diff = diff || std::memcmp(blk + a, &snapBlk_[a], b - a) != 0;
+            else for (size_t i = a; i < b && !diff; ++i) diff = snapBlk_[i] != 0;
+            if (diff) {
+                changedTile_[size_t(ty * tilesX_ + tx)] = 1;
+                std::memcpy(&snapMat_[a], &mat_[a], b - a);
+                std::memcpy(&snapTemp_[a], &temp_[a], (b - a) * sizeof(float));
+                std::memcpy(&snapAmt_[a], &amount_[a], (b - a) * sizeof(float));
+                if (blk) std::memcpy(&snapBlk_[a], blk + a, b - a); else std::memset(&snapBlk_[a], 0, b - a);
+            }
+        }
+    }
+    for (int ty = 0; ty < tilesY_; ++ty)
+        for (int tx = 0; tx < tilesX_; ++tx) {
+            bool on = restless_[size_t(ty * tilesX_ + tx)] != 0;
+            for (int b = std::max(ty - 1, 0); b <= std::min(ty + 1, tilesY_ - 1) && !on; ++b)
+                for (int a = std::max(tx - 1, 0); a <= std::min(tx + 1, tilesX_ - 1) && !on; ++a) on = changedTile_[size_t(b * tilesX_ + a)] != 0;
+            awake_[size_t(ty * tilesX_ + tx)] = on;
+        }
+    std::fill(restless_.begin(), restless_.end(), 0);
+}
+
+int CellWorld::awakeTiles() const {
+    int n = 0;
+    for (uint8_t a : awake_) n += a;
+    return n;
+}
+
 void CellWorld::move() {
     const uint32_t now = uint32_t(tick_ + 1);
     const bool flip = (tick_ & 1) != 0;
+    prepareSleep();
+    inMove_ = params.sleep;
+    const uint8_t* awake = awake_.data();
+    const int tw = tilesX_;
+    auto asleep = [&](int x, int y) { return !awake[size_t((y / kTile) * tw + x / kTile)]; };
+    // value of xi that makes the loop's ++xi land on the first cell past x's tile in scan order
+    auto skipTile = [&](int x) { return flip ? w_ - 1 - (x / kTile) * kTile : std::min((x / kTile + 1) * kTile, w_) - 1; };
     // can the cell at i (powder or liquid) take the place of the cell at j?
     const uint8_t* blk = blocked_.empty() ? nullptr : blocked_.data();
     auto yields = [&](size_t i, size_t j) {
@@ -316,6 +393,7 @@ void CellWorld::move() {
     for (int y = 0; y < h_; ++y)
         for (int xi = 0; xi < w_; ++xi) {
             int x = flip ? w_ - 1 - xi : xi;
+            if (asleep(x, y)) { xi = skipTile(x); continue; }  // the rest of this tile's span in the row
             size_t i = idx(x, y);
             if (stamp_[i] == now) continue;
             if (blk && blk[i]) continue;
@@ -349,6 +427,7 @@ void CellWorld::move() {
     for (int y = h_ - 2; y >= 0; --y)
         for (int xi = 0; xi < w_; ++xi) {
             int x = flip ? w_ - 1 - xi : xi;
+            if (asleep(x, y)) { xi = skipTile(x); continue; }  // the rest of this tile's span in the row
             size_t i = idx(x, y);
             const CellMaterial& m = mats_[mat_[i]];
             if (m.state != State::Gas) continue;
@@ -377,6 +456,7 @@ void CellWorld::move() {
                     possible = (covered && st == State::Liquid) || (st == State::Gas && mat_[s] != mat_[i]);
                 }
                 if (!possible) continue;
+                restless_[size_t((y / kTile) * tw + x / kTile)] = 1;  // may act at random later: keep visiting
             }
             uint32_t r = rnd(x, y, 2);
             // a bubble under a ceiling slides sideways through the liquid until it finds a way up;
@@ -394,6 +474,7 @@ void CellWorld::move() {
             size_t side = idx(nx, y);
             if (stamp_[side] != now && !(blk && blk[side]) && mats_[mat_[side]].state == State::Gas && mat_[side] != mat_[i]) swapCells(i, side);
         }
+    inMove_ = false;
 }
 
 // Communicating vessels. A cell automaton has no pressure inside a liquid, so water would

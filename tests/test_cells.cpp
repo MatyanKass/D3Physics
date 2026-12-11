@@ -360,5 +360,33 @@ int main() {
         const uint64_t before = on ? 1 : 0, left = off ? 0 : 1;
         CHECK(before > 0 && left > 0, "contact rule: with Rules %d (want 1), without %d (want 0)", int(on), int(off));
     }
+    // Tile sleep changes nothing: the same scenes with sleep on and off agree on every tick
+    // (sand, water, oil, fire, two gases mixing, steam, a battery circuit, drops of rain).
+    {
+        auto scene = [](bool sleep) {
+            CellWorld w(150, 100); w.addStandardMaterials(); w.params.sleep = sleep; w.params.heatSpeed = 20;
+            auto M = [&](const char* n) { return w.findMaterial(n); };
+            w.fill(0, 0, 149, 0, M("wall")); w.fill(0, 0, 0, 99, M("wall")); w.fill(149, 0, 149, 99, M("wall"));
+            w.fill(5, 1, 60, 20, M("sand")); w.fill(70, 1, 120, 15, M("water")); w.fill(80, 16, 110, 18, M("oil"));
+            w.fill(10, 50, 40, 52, M("wood")); w.set(10, 53, M("fire"));
+            w.fill(125, 60, 145, 80, M("hydrogen")); w.fill(125, 81, 145, 95, M("oxygen"));
+            w.fill(60, 60, 64, 64, M("ice")); for (int y = 60; y <= 64; ++y) for (int x = 60; x <= 64; ++x) w.setTemperature(x, y, 500.0f);
+            w.fill(20, 80, 40, 80, M("copper")); w.set(19, 80, M("battery+")); w.set(41, 80, M("battery-"));
+            return w;
+        };
+        CellWorld on = scene(true), off = scene(false);
+        bool same = true; int firstDiff = -1, slept = 0;
+        for (int t = 0; t < 900 && same; ++t) {
+            if (t % 50 == 0) { on.set(30 + t % 90, 98, on.findMaterial("water")); off.set(30 + t % 90, 98, off.findMaterial("water")); }  // rain
+            on.tick(); off.tick();
+            if (on.stateHash() != off.stateHash()) { same = false; firstDiff = t; }
+            slept = std::max(slept, on.tileCount() - on.awakeTiles());
+        }
+        CHECK(same, "sleep changed the result at tick %d", firstDiff);
+        CHECK(slept > 0, "no tile ever slept (%d tiles)", on.tileCount());
+        CellWorld calm(64, 64); calm.addStandardMaterials(); calm.fill(0, 0, 63, 20, calm.findMaterial("sand"));
+        calm.run(200);
+        CHECK(calm.awakeTiles() == 0, "a settled sand bed keeps %d tiles awake", calm.awakeTiles());
+    }
     return finish("cells");
 }
