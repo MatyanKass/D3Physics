@@ -123,7 +123,12 @@ public:
     }
     bool savePng(const std::string& path) const {
         std::vector<uint8_t> bytes = encodePng();
+#ifdef _MSC_VER
+        std::FILE* f = nullptr;
+        if (fopen_s(&f, path.c_str(), "wb") != 0) f = nullptr;
+#else
         std::FILE* f = std::fopen(path.c_str(), "wb");
+#endif
         if (!f) return false;
         bool ok = std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
         return std::fclose(f) == 0 && ok;

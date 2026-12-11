@@ -249,6 +249,12 @@ int main() {
             return w;
         };
         CellWorld a = scene();
+        {   // any number of threads gives the same bits
+            CellWorld t1 = scene(), t3 = scene(), tAll = scene();
+            t3.params.threads = 3; tAll.params.threads = 0;
+            t1.run(400); t3.run(400); tAll.run(400);
+            CHECK(t1.stateHash() == t3.stateHash() && t1.stateHash() == tAll.stateHash() && t1.save() == t3.save(), "threads change the result");
+        }
         a.run(137);
         std::vector<uint8_t> file = a.save();
         CellWorld b(8, 8); b.addStandardMaterials();

@@ -128,7 +128,12 @@ std::vector<uint8_t> encodeWav(const std::vector<float>& samples, int rate) {
 
 bool writeWav(const std::string& path, const std::vector<float>& samples, int rate) {
     std::vector<uint8_t> bytes = encodeWav(samples, rate);
+#ifdef _MSC_VER
+    std::FILE* f = nullptr;
+    if (fopen_s(&f, path.c_str(), "wb") != 0) f = nullptr;
+#else
     std::FILE* f = std::fopen(path.c_str(), "wb");
+#endif
     if (!f) return false;
     bool ok = std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
     return std::fclose(f) == 0 && ok;

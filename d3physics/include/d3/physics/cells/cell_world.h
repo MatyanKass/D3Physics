@@ -81,6 +81,7 @@ struct CellParams {
     float pressureFlow = 0.2f;   // share of a pressure difference evened out per pass (<= 0.25)
     int pressurePasses = 8;      // passes per tick: pressure travels this many cells per tick
     int levelMoves = 64;         // liquid cells per connected body moved per tick to even out levels
+    int threads = 1;             // for gas pressure and heat; 0 = all cores. The result is the same bit for bit for any value
     int electricEvery = 4;       // ticks between circuit solves
     uint32_t seed = 1;
 };

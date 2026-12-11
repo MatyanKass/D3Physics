@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "d3/core/parallel.h"
+
 #include "d3/core/hash.h"
 
 namespace d3::phys::cells {
@@ -288,31 +290,54 @@ void CellWorld::flowPressure() {
     rowLive_.assign(size_t(h_), 1);
     rowHit_.assign(size_t(h_), 0);
     std::fill(scratch_.begin(), scratch_.end(), 0.0f);
-    for (int pass = 0; pass < params.pressurePasses; ++pass) {
-        bool any = false;
-        for (int y = 0; y < h_; ++y) {
+    const int threads = params.threads <= 0 ? hardwareThreads() : params.threads;
+    const int bands = std::max(1, std::min(threads, h_ / 16));
+    // One link: what moves from a to b (0 if balanced or not gas on both sides).
+    auto flow = [&](size_t a, size_t b, bool& hit) {
+        const float pa = amount_[a] * temp_[a], pb = amount_[b] * temp_[b];
+        if (pa == pb) return 0.0f;
+        hit = true;
+        return k * (pa - pb) / (temp_[a] + temp_[b]);
+    };
+    // Rows y0..y1-1. A cell's sum is built in the order of a full scan: from below, from the left,
+    // to the right, up. The first row takes "from below" itself (the band below must not write here),
+    // the last row keeps only its own half of the upward links.
+    auto band = [&](int bi) {
+        const int y0 = bi * h_ / bands, y1 = (bi + 1) * h_ / bands;
+        if (y0 > 0 && rowLive_[size_t(y0 - 1)]) {
+            const size_t below = size_t(y0 - 1) * size_t(w_), row = size_t(y0) * size_t(w_);
+            bool ignore = false;
+            for (int x = 0; x < w_; ++x)
+                if (gas_[below + size_t(x)] && gas_[row + size_t(x)]) {
+                    float d = flow(below + size_t(x), row + size_t(x), ignore);
+                    if (d != 0.0f) scratch_[row + size_t(x)] += d;
+                }
+        }
+        for (int y = y0; y < y1; ++y) {
             rowHit_[size_t(y)] = 0;
             if (!rowLive_[size_t(y)]) continue;
             const size_t row = size_t(y) * size_t(w_);
+            const bool shared = y + 1 == y1;  // the row above belongs to the next band
             bool hit = false;
             for (int x = 0; x < w_; ++x) {
                 const size_t a = row + size_t(x);
                 if (!gas_[a]) continue;
-                const float pa = amount_[a] * temp_[a];
                 if (x + 1 < w_ && gas_[a + 1]) {
-                    const size_t b = a + 1;
-                    const float pb = amount_[b] * temp_[b];
-                    if (pa != pb) { float d = k * (pa - pb) / (temp_[a] + temp_[b]); scratch_[a] -= d; scratch_[b] += d; hit = true; }
+                    float d = flow(a, a + 1, hit);
+                    if (d != 0.0f) { scratch_[a] -= d; scratch_[a + 1] += d; }
                 }
                 if (y + 1 < h_ && gas_[a + size_t(w_)]) {
-                    const size_t b = a + size_t(w_);
-                    const float pb = amount_[b] * temp_[b];
-                    if (pa != pb) { float d = k * (pa - pb) / (temp_[a] + temp_[b]); scratch_[a] -= d; scratch_[b] += d; hit = true; }
+                    float d = flow(a, a + size_t(w_), hit);
+                    if (d != 0.0f) { scratch_[a] -= d; if (!shared) scratch_[a + size_t(w_)] += d; }
                 }
             }
             rowHit_[size_t(y)] = hit;
-            any = any || hit;
         }
+    };
+    for (int pass = 0; pass < params.pressurePasses; ++pass) {
+        parallelFor(bands, threads, band);
+        bool any = false;
+        for (int y = 0; y < h_; ++y) any = any || rowHit_[size_t(y)];
         if (!any) return;
         // apply: a row's links touch that row and the one above it
         for (int y = 0; y < h_; ++y) {
@@ -329,27 +354,48 @@ void CellWorld::flowPressure() {
 void CellWorld::conduct() {
     std::fill(scratch_.begin(), scratch_.end(), 0.0f);
     const float base = params.dt * params.heatSpeed / (params.cellSize * params.cellSize);
-    auto link = [&](size_t a, size_t b) {
+    // J/m^3 moved from b to a over one link
+    auto flow = [&](size_t a, size_t b) {
         float dT = temp_[b] - temp_[a];
-        if (dT == 0) return;
+        if (dT == 0) return 0.0f;
         const CellMaterial& ma = mats_[mat_[a]];
         const CellMaterial& mb = mats_[mat_[b]];
         float ks = ma.conductivity + mb.conductivity;
-        if (ks <= 0) return;
+        if (ks <= 0) return 0.0f;
         float f = base * 2.0f * ma.conductivity * mb.conductivity / ks;  // harmonic mean: the worse conductor decides
         float cap = 0.2f * std::min(ma.density * ma.heatCapacity, mb.density * mb.heatCapacity);  // stability of the explicit step
         if (f > cap) f = cap;
-        float e = f * dT;  // J/m^3 moved from b to a
-        scratch_[a] += e; scratch_[b] -= e;
+        return f * dT;
     };
-    for (int y = 0; y < h_; ++y)
-        for (int x = 0; x < w_; ++x) {
-            size_t i = idx(x, y);
-            if (x + 1 < w_) link(i, i + 1);
-            if (y + 1 < h_) link(i, i + size_t(w_));
+    const int threads = params.threads <= 0 ? hardwareThreads() : params.threads;
+    const int bands = std::max(1, std::min(threads, h_ / 16));
+    // Bands of rows; sums are built in the order of a full scan (see flowPressure).
+    auto band = [&](int bi) {
+        const int y0 = bi * h_ / bands, y1 = (bi + 1) * h_ / bands;
+        if (y0 > 0) {
+            const size_t below = size_t(y0 - 1) * size_t(w_), row = size_t(y0) * size_t(w_);
+            for (int x = 0; x < w_; ++x) {
+                float e = flow(below + size_t(x), row + size_t(x));
+                if (e != 0.0f) scratch_[row + size_t(x)] -= e;
+            }
         }
-    for (size_t i = 0; i < temp_.size(); ++i)
-        if (scratch_[i] != 0) temp_[i] += scratch_[i] / cellHeat(mat_[i]);
+        for (int y = y0; y < y1; ++y) {
+            const size_t row = size_t(y) * size_t(w_);
+            const bool shared = y + 1 == y1;
+            for (int x = 0; x < w_; ++x) {
+                const size_t a = row + size_t(x);
+                if (x + 1 < w_) { float e = flow(a, a + 1); if (e != 0.0f) { scratch_[a] += e; scratch_[a + 1] -= e; } }
+                if (y + 1 < h_) { float e = flow(a, a + size_t(w_)); if (e != 0.0f) { scratch_[a] += e; if (!shared) scratch_[a + size_t(w_)] -= e; } }
+            }
+        }
+        // a band's rows are complete once it and the band below have run: apply after the join
+    };
+    parallelFor(bands, threads, band);
+    parallelFor(bands, threads, [&](int bi) {
+        const size_t i0 = size_t(bi * h_ / bands) * size_t(w_), i1 = size_t((bi + 1) * h_ / bands) * size_t(w_);
+        for (size_t i = i0; i < i1; ++i)
+            if (scratch_[i] != 0) temp_[i] += scratch_[i] / cellHeat(mat_[i]);
+    });
 }
 
 // ---------------------------------------------------------------- electricity

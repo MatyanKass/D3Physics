@@ -1,3 +1,4 @@
+#include <cstdlib>
 // Benchmark B12 of the plan for rea-box: a 512 x 288 cell world, ms per tick.
 #include <algorithm>
 #include <chrono>
@@ -22,13 +23,16 @@ static void run(const char* name, CellWorld& w, int ticks) {
     std::printf("%-44s mean %.2f ms  median %.2f ms  p99 %.2f ms\n", name, sum / double(ms.size()), ms[ms.size() / 2], ms[ms.size() * 99 / 100]);
 }
 
-int main() {
+// Usage: d3p_bench_cells [threads]   (0 = all cores, default 1)
+int main(int argc, char** argv) {
+    const int threads = argc > 1 ? std::atoi(argv[1]) : 1;
+    std::printf("threads: %d\n", threads);
     {
-        CellWorld w(512, 288); w.addStandardMaterials();
+        CellWorld w(512, 288); w.addStandardMaterials(); w.params.threads = threads;
         run("512x288, only still air", w, 200);
     }
     {
-        CellWorld w(512, 288); w.addStandardMaterials();
+        CellWorld w(512, 288); w.addStandardMaterials(); w.params.threads = threads;
         int wall = w.findMaterial("wall"), sand = w.findMaterial("sand"), water = w.findMaterial("water"), wood = w.findMaterial("wood"), fire = w.findMaterial("fire");
         w.fill(0, 0, 511, 0, wall); w.fill(0, 0, 0, 287, wall); w.fill(511, 0, 511, 287, wall);
         w.fill(40, 150, 200, 250, sand); w.fill(260, 120, 470, 240, water); w.fill(100, 40, 400, 44, wood); w.fill(100, 39, 140, 39, fire);

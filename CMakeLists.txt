@@ -55,7 +55,9 @@ if(NOT TARGET d3core)
 endif()
 
 if(NOT TARGET d3physics)
+  find_package(Threads REQUIRED)
   add_library(d3physics STATIC
+    d3core/src/parallel.cpp
     d3physics/src/water.cpp
     d3physics/src/d2/world.cpp
     d3physics/src/d2/light.cpp
@@ -71,6 +73,7 @@ if(NOT TARGET d3physics)
     d3physics/src/cells/cell_io.cpp
     d3physics/src/view.cpp
     d3physics/src/c_api.cpp)
+  target_link_libraries(d3physics PUBLIC Threads::Threads)
   target_include_directories(d3physics PUBLIC d3physics/include)
   target_link_libraries(d3physics PUBLIC d3core)
   d3_determinism(d3physics)
