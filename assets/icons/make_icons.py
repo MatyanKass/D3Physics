@@ -133,10 +133,6 @@ ICONS = {
                 + ''.join(f'<line x1="14" y1="{y}" x2="34" y2="{y+4}" stroke="#c8743a" stroke-width="4"/>' for y in range(22, 56, 7))
                 + '<rect x="14" y="10" width="20" height="10" fill="#d03030" ' + SW + '/><rect x="66" y="10" width="20" height="10" fill="#3048e0" ' + SW + '/>'
                 '<path d="M42 30 L36 26 M58 30 L64 26 M50 28 V20" stroke="#ffd21a" stroke-width="4" stroke-linecap="round"/>'),
-    'crate-iron': ('solid', '<path d="M18 38 L50 24 L82 38 L82 72 L50 86 L18 72 Z" fill="#9ca0a8" ' + SW + '/><path d="M18 38 L50 52 L82 38 M50 52 V86" ' + SW + ' fill="none"/>'
-                + ''.join(f'<circle cx="{x}" cy="{y}" r="2.5" fill="#4a4e56"/>' for x, y in [(24, 46), (44, 56), (24, 66), (44, 76), (56, 56), (76, 46), (56, 76), (76, 66)])),
-    'crate-wood': ('burn', '<path d="M18 38 L50 24 L82 38 L82 72 L50 86 L18 72 Z" fill="#c57a3a" ' + SW + '/><path d="M18 38 L50 52 L82 38 M50 52 V86" ' + SW + ' fill="none"/>'
-                '<path d="M20 44 L48 74 M52 74 L80 44" stroke="#7a3a10" stroke-width="4"/>'),
     'source': ('machine', '<rect x="8" y="22" width="18" height="22" fill="#8a8f96" ' + SW + '/><path d="M26 28 H62 Q74 28 74 40 V50" fill="none" stroke="#c9ced6" stroke-width="12"/>'
                 '<path d="M26 28 H62 Q74 28 74 40 V50" fill="none" stroke="#1a1a1a" stroke-width="2"/><rect x="40" y="12" width="12" height="12" fill="#d03030" ' + SW + '/><rect x="32" y="8" width="28" height="6" rx="3" fill="#d03030" ' + SW + '/>'
                 + drop(74, 72, 0.5, '#2a8cff')),
@@ -158,7 +154,7 @@ ICONS = {
                 '<path d="M50 14 C62 26 62 40 50 46 C38 40 38 26 50 14 Z" fill="#3a8aff" ' + SW + '/><path d="M50 26 C56 32 56 40 50 44 C44 40 44 32 50 26Z" fill="#c8e8ff"/><text x="50" y="78" font-family="DejaVu Sans, sans-serif" font-weight="bold" font-size="13" text-anchor="middle" fill="#ffffff">CH₄</text>'),
     'paraffin': ('burn', '<rect x="36" y="40" width="28" height="46" rx="3" fill="#f8f2dc" ' + SW + '/><path d="M36 46 Q42 54 44 46 Q48 58 52 46" fill="#f8f2dc" stroke="#1a1a1a" stroke-width="2"/><path d="M50 40 V32" ' + SW + '/>' + flame(50, 24, 0.45)),
     # signals
-    'wire': ('elec', '<path d="M10 70 Q30 70 40 50 T70 30 H90" fill="none" stroke="#2a3420" stroke-width="12" stroke-linecap="round"/><path d="M10 70 Q30 70 40 50 T70 30 H90" fill="none" stroke="#9aff5a" stroke-width="5" stroke-linecap="round"/>'),
+    'wire': ('elec', '<path d="M10 70 Q30 70 40 50 T70 30 H90" fill="none" stroke="#2a2a30" stroke-width="14" stroke-linecap="round"/><path d="M10 70 Q30 70 40 50 T70 30 H90" fill="none" stroke="#5a5a64" stroke-width="9" stroke-linecap="round"/><path d="M4 70 H12 M88 30 H96" stroke="#e08a48" stroke-width="5" stroke-linecap="round"/>'),
     'switch': ('elec', '<rect x="18" y="58" width="64" height="18" rx="4" fill="#606870" ' + SW + '/><circle cx="30" cy="58" r="6" fill="#1a1a1a"/><circle cx="72" cy="58" r="6" fill="#1a1a1a"/>'
                 '<path d="M30 58 L68 32" stroke="#e05050" stroke-width="7" stroke-linecap="round"/><circle cx="68" cy="32" r="6" fill="#e05050" ' + SW + '/>'),
     'lamp': ('elec', '<path d="M50 14 A24 24 0 0 1 64 58 V66 H36 V58 A24 24 0 0 1 50 14 Z" fill="#ffe860" ' + SW + '/><rect x="36" y="66" width="28" height="16" rx="3" fill="#9ca0a8" ' + SW + '/>'
@@ -167,13 +163,17 @@ ICONS = {
                 '<text x="46" y="58" font-family="DejaVu Sans, sans-serif" font-weight="bold" font-size="20" text-anchor="middle" fill="#1a1a1a">И</text>'),
     'bus': ('elec', ''.join(f'<path d="M8 {y} H92" stroke="{c}" stroke-width="4"/>' for y, c in zip(range(26, 78, 7), ['#e05050', '#e0a030', '#e0e040', '#50c050', '#40a0e0', '#6060e0', '#c060e0', '#e0e0e0']))
                 + '<rect x="6" y="20" width="88" height="56" rx="6" fill="none" ' + SW + '/><text x="50" y="94" font-family="DejaVu Sans, sans-serif" font-weight="bold" font-size="14" text-anchor="middle" fill="#1a1a1a">16</text>'),
-    'bus writer': ('elec', '<path d="M8 50 H40" stroke="#9aff5a" stroke-width="7" stroke-linecap="round"/><path d="M40 24 L70 38 V62 L40 76 Z" fill="#a0c0ff" ' + SW + '/>'
-                + ''.join(f'<path d="M70 {y} H92" stroke="#3a4a7a" stroke-width="3"/>' for y in range(40, 62, 5))),
-    'bus reader': ('elec', ''.join(f'<path d="M8 {y} H30" stroke="#3a4a7a" stroke-width="3"/>' for y in range(40, 62, 5))
-                + '<path d="M30 38 L60 24 V76 L30 62 Z" fill="#c0a0ff" ' + SW + '/><path d="M60 50 H92" stroke="#9aff5a" stroke-width="7" stroke-linecap="round"/>'),
+    'bus writer': ('elec', '<path d="M8 50 H40" stroke="#5a5a64" stroke-width="8" stroke-linecap="round"/><path d="M2 50 H8" stroke="#e08a48" stroke-width="4"/><path d="M40 24 L70 38 V62 L40 76 Z" fill="#a0c0ff" ' + SW + '/>' + ''.join(f'<path d="M70 {y} H92" stroke="#3a4a7a" stroke-width="3"/>' for y in range(40, 62, 5)) + '<path d="M50 44 L58 50 L50 56" stroke="#1a1a1a" stroke-width="3" fill="none"/>'),
+    'bus reader': ('elec', ''.join(f'<path d="M8 {y} H30" stroke="#3a4a7a" stroke-width="3"/>' for y in range(40, 62, 5)) + '<path d="M30 38 L60 24 V76 L30 62 Z" fill="#c0a0ff" ' + SW + '/><path d="M60 50 H92" stroke="#5a5a64" stroke-width="8" stroke-linecap="round"/><path d="M92 50 H98" stroke="#e08a48" stroke-width="4"/><path d="M40 44 L48 50 L40 56" stroke="#1a1a1a" stroke-width="3" fill="none"/>'),
     'laser': ('elec', '<rect x="10" y="38" width="44" height="24" rx="4" fill="#6a6e76" ' + SW + '/><rect x="54" y="44" width="10" height="12" fill="#3a3a42" ' + SW + '/>'
                 '<path d="M64 50 H94" stroke="#ff3030" stroke-width="6" stroke-linecap="round"/><path d="M64 50 H94" stroke="#ffd0d0" stroke-width="2"/><circle cx="22" cy="50" r="5" fill="#ff3030"/>'),
     # tools
+    'physics-select': ('tool', '<rect x="16" y="20" width="56" height="50" fill="none" stroke="#ffffff" stroke-width="4" stroke-dasharray="8 5"/>'
+                '<rect x="28" y="34" width="30" height="24" fill="#c57a3a" ' + SW + '/><path d="M74 62 Q86 70 80 86" stroke="#ffd21a" stroke-width="5" fill="none" stroke-linecap="round"/><path d="M72 80 L80 88 L88 78" stroke="#ffd21a" stroke-width="5" fill="none" stroke-linecap="round"/>'),
+    'physics-edit': ('tool', '<rect x="22" y="30" width="34" height="34" fill="#9ca0a8" ' + SW + ' transform="rotate(-25 39 47)"/>'
+                '<path d="M66 22 A22 22 0 1 1 30 78" stroke="#ffffff" stroke-width="5" fill="none"/><path d="M22 72 L30 80 L40 72" stroke="#ffffff" stroke-width="5" fill="none" stroke-linecap="round"/>'
+                '<text x="74" y="90" font-family="DejaVu Sans, sans-serif" font-weight="bold" font-size="16" text-anchor="middle" fill="#ffd21a">45°</text>'),
+    'hand': ('tool', '<path d="M34 86 L26 60 Q24 52 30 52 L36 64 V26 Q36 20 41 20 Q46 20 46 26 V52 V22 Q46 16 51 16 Q56 16 56 22 V52 V26 Q56 20 61 20 Q66 20 66 26 V54 V36 Q66 30 71 30 Q76 30 76 36 V64 Q76 80 64 86 Z" fill="#f2c8a0" ' + SW + '/>'),
     'tool-erase': ('tool', '<path d="M24 62 L56 30 L78 52 L50 80 L34 80 Z" fill="#2a2e34" ' + SW + '/><path d="M24 62 L40 46 L62 68 L50 80 L34 80 Z" fill="#ffffff" ' + SW + '/><line x1="22" y1="86" x2="80" y2="86" stroke="#2a2e34" stroke-width="3"/>'),
     'tool-pause': ('tool', '<rect x="30" y="24" width="14" height="52" rx="7" fill="#ffffff" ' + SW + '/><rect x="56" y="24" width="14" height="52" rx="7" fill="#ffffff" ' + SW + '/>'),
     'tool-save': ('tool', '<rect x="20" y="18" width="60" height="64" rx="4" fill="#2a3a6a" ' + SW + '/><rect x="32" y="18" width="34" height="18" fill="#c9ced6" ' + SW + '/><rect x="28" y="50" width="44" height="28" fill="#ffffff" ' + SW + '/>'),
@@ -200,10 +200,10 @@ NAMES_RU = {
     'tool-view': 'Режим просмотра', 'tool-heat': 'Нагреть', 'tool-cool': 'Охладить',
     'tool-probe': 'Термометр', 'tool-current': 'Ток',
     'gallium': 'Галлий', 'aluminium': 'Алюминий', 'nitrogen': 'Азот', 'liquid nitrogen': 'Жидкий азот',
-    'battery': 'Батарея', 'electromagnet': 'Электромагнит', 'crate-iron': 'Стальной куб', 'crate-wood': 'Деревянный ящик',
+    'battery': 'Батарея', 'electromagnet': 'Электромагнит', 'physics-select': 'Физ. выделение', 'physics-edit': 'Свойства физики', 'hand': 'Рука',
     'source': 'Кран', 'stone': 'Камень', 'lava': 'Лава', 'glass': 'Стекло', 'diamond': 'Алмаз', 'coal': 'Уголь',
     'wire': 'Провод', 'switch': 'Выключатель', 'lamp': 'Лампа', 'gate': 'Вентиль', 'bus': 'Шина',
-    'bus writer': 'Шифратор', 'bus reader': 'Дешифратор', 'laser': 'Лазер',
+    'bus writer': 'Кодировщик шины', 'bus reader': 'Декодер шины', 'laser': 'Лазер',
     'snow': 'Снег', 'petrol': 'Бензин', 'crude oil': 'Нефть', 'acid': 'Кислота', 'methane': 'Метан', 'paraffin': 'Парафин',
 }
 

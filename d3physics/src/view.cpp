@@ -153,11 +153,11 @@ struct PixelPainter {
             else if (mat.source) set(Pat::Source, {0x2A7AA0, 0x184A60, 0x8AD0F0, 0});
             else if (mat.battery != 0) set(Pat::Battery, {0xE0C030, 0x806010, 0xE03030, 0x3048E0});
             else if (mat.magnet > 0) set(Pat::Magnet, {0x8A3A2A, 0x50201A, 0xC86A40, 0x9CA0A8});
-            else if (mat.logic == 1) set(Pat::Wire, {0x3A4A2A, 0x2A3420, 0x9AFF5A, 0});
+            else if (mat.logic == 1) set(Pat::Wire, {0x4A4A52, 0x34343A, 0xFFB040, 0});
             else if (mat.logic == 2) set(Pat::Bus, {0x2A3450, 0x1A2238, 0x7AB0FF, 0});
             else if (mat.logic == 3) set(Pat::Lamp, {0x6A6450, 0x4A4636, 0xFFF0A0, 0xFFFFE0});
             else if (mat.logic == 4) set(Pat::Switch, {0x606870, 0x3A4048, 0x50E050, 0xE05050});
-            else if (mat.logic == 5) set(Pat::Gate, {0x2E4A3C, 0x1A2E24, 0x8AFFB0, 0});
+            else if (mat.logic == 5) set(Pat::Gate, {0x2E3A4A, 0x1A2430, 0xFFC860, 0});
             else if (mat.logic == 6 || mat.logic == 7) set(Pat::BusPort, {0x40507A, 0x283050, 0xA0C0FF, 0});
             else if (mat.laser > 0) set(Pat::Laser, {0x6A2020, 0x401010, 0xFF4040, 0});
             if (p == Pat::Grain) {  // materials added by the game: grain on their own colour
@@ -451,6 +451,39 @@ Image renderCellsPixel(const CellWorld& w, const PixelStyle& style, long frame) 
         }
     }
     return img;
+}
+
+void drawPieces(Image& img, const CellWorld& w, const cells::CellBodies& b, const PixelStyle& style, int highlight) {
+    const int s = std::max(1, style.scale);
+    const float dx = w.params.cellSize;
+    const d2::Vec2 o = b.origin();
+    for (int id = 0; id < b.pieceCount(); ++id) {
+        if (!b.pieceAlive(id)) continue;
+        // each cell: a square of s x s screen pixels around its centre, turned with the body (sampled)
+        const d2::Vec2 c00 = b.pieceCellCenter(id, 0, 0), c10 = b.pieceCellCenter(id, 1, 0), c01 = b.pieceCellCenter(id, 0, 1);
+        const d2::Vec2 ux = (c10 - c00) * (1.0f / dx), uy = (c01 - c00) * (1.0f / dx);  // unit axes of the piece
+        for (int cy = 0; cy < b.pieceHeight(id); ++cy)
+            for (int cx = 0; cx < b.pieceWidth(id); ++cx) {
+                const int m = b.pieceMaterial(id, cx, cy);
+                if (m < 0) continue;
+                const uint32_t hsh = uint32_t(cx * 73856093) ^ uint32_t(cy * 19349663) ^ uint32_t(id * 83492791);
+                Color col = shade(fromArgb(w.material(m).color | 0xFF000000u), 0.9f + 0.2f * float(hsh % 100) / 100.0f);
+                const bool edge = (highlight == id) && (cx == 0 || cy == 0 || cx == b.pieceWidth(id) - 1 || cy == b.pieceHeight(id) - 1 ||
+                                  b.pieceMaterial(id, cx - 1, cy) < 0 || b.pieceMaterial(id, cx + 1, cy) < 0 ||
+                                  b.pieceMaterial(id, cx, cy - 1) < 0 || b.pieceMaterial(id, cx, cy + 1) < 0);
+                if (edge) col = Color{255, 220, 60, 255};
+                const d2::Vec2 c = b.pieceCellCenter(id, cx, cy) - o;
+                const float px = c.x / dx * float(s), py = float(w.height() * s) - c.y / dx * float(s);
+                const int r = s;  // look a little wider than the cell and keep only what is inside it
+                for (int yy = int(py) - r; yy <= int(py) + r; ++yy)
+                    for (int xx = int(px) - r; xx <= int(px) + r; ++xx) {
+                        if (xx < 0 || yy < 0 || xx >= img.width() || yy >= img.height()) continue;
+                        const float ox = (float(xx) + 0.5f - px) / float(s), oy = (py - float(yy) - 0.5f) / float(s);  // in cells, y up
+                        const float lx = ox * ux.x + oy * ux.y, ly = ox * uy.x + oy * uy.y;
+                        if (std::fabs(lx) <= 0.5f && std::fabs(ly) <= 0.5f) img.set(xx, yy, col);
+                    }
+            }
+    }
 }
 
 namespace {

@@ -22,6 +22,185 @@ void CellBodies::update() {
     if (mut_ && displace) displaceCells();
     applyLiquids();
     applyMagnets();
+    applyHand();
+}
+
+int CellBodies::makePiece(int x0, int y0, int x1, int y1, const uint8_t* mask) {
+    if (!mut_) return -1;
+    if (x0 > x1) std::swap(x0, x1);
+    if (y0 > y1) std::swap(y0, y1);
+    const int mw = x1 - x0 + 1;
+    x0 = std::max(x0, 0); y0 = std::max(y0, 0); x1 = std::min(x1, c_.width() - 1); y1 = std::min(y1, c_.height() - 1);
+    auto take = [&](int x, int y) {
+        if (mask && !mask[size_t(y - y0) * size_t(mw) + size_t(x - x0)]) return false;
+        const CellMaterial& m = c_.material(c_.get(x, y));
+        return (m.state == State::Solid || m.state == State::Powder) && !m.indestructible;
+    };
+    int bx0 = 1 << 30, by0 = 1 << 30, bx1 = -1, by1 = -1;
+    for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x)
+            if (take(x, y)) { bx0 = std::min(bx0, x); bx1 = std::max(bx1, x); by0 = std::min(by0, y); by1 = std::max(by1, y); }
+    if (bx1 < 0) return -1;
+    Piece p;
+    p.w = bx1 - bx0 + 1; p.h = by1 - by0 + 1;
+    p.mat.assign(size_t(p.w) * size_t(p.h), -1);
+    p.temp.assign(p.mat.size(), c_.params.ambient);
+    const float dx = c_.params.cellSize;
+    double mx = 0, my = 0, mass = 0;
+    for (int y = by0; y <= by1; ++y)
+        for (int x = bx0; x <= bx1; ++x) {
+            if (!take(x, y)) continue;
+            const size_t k = size_t(y - by0) * size_t(p.w) + size_t(x - bx0);
+            p.mat[k] = int16_t(c_.get(x, y));
+            p.temp[k] = c_.temperature(x, y);
+            const double rho = c_.material(p.mat[k]).density;
+            mx += rho * (double(x) + 0.5); my += rho * (double(y) + 0.5); mass += rho;
+        }
+    for (int y = by0; y <= by1; ++y)
+        for (int x = bx0; x <= bx1; ++x)
+            if (p.mat[size_t(y - by0) * size_t(p.w) + size_t(x - bx0)] >= 0) mut_->set(x, y, 0, c_.params.ambient);
+    // the body's origin at the centre of mass; cell (0, 0) relative to it
+    const Vec2 com{float(mx / mass) * dx, float(my / mass) * dx};
+    p.local = Vec2{float(bx0) * dx, float(by0) * dx} - com;
+    pieces_.push_back(p);
+    const int id = int(pieces_.size()) - 1;
+    buildPieceBody(id, origin_ + com, 0.0f, Vec2{}, 0.0f);
+    maskHash_ = ~maskHash_;  // the ground changed
+    return id;
+}
+
+void CellBodies::buildPieceBody(int id, Vec2 position, float angle, Vec2 velocity, float spin) {
+    Piece& p = pieces_[size_t(id)];
+    if (p.body >= 0) w_.destroyBody(p.body);
+    d2::BodyDef bd;
+    bd.type = p.props.fixed ? d2::BodyType::Static : d2::BodyType::Dynamic;
+    bd.position = position; bd.angle = angle;
+    bd.linearVelocity = velocity; bd.angularVelocity = spin;
+    bd.gravityScale = p.props.gravityScale;
+    p.body = w_.createBody(bd);
+    const float dx = c_.params.cellSize;
+    // boxes: horizontal runs of one material, merged upwards while the run above matches
+    struct Run { int x0, x1, y0, y1, m; };
+    std::vector<Run> open, next, done;
+    for (int y = 0; y < p.h; ++y) {
+        next.clear();
+        for (int x = 0; x < p.w;) {
+            const int m = p.mat[size_t(y) * size_t(p.w) + size_t(x)];
+            if (m < 0) { ++x; continue; }
+            const int x0 = x;
+            while (x < p.w && p.mat[size_t(y) * size_t(p.w) + size_t(x)] == m) ++x;
+            next.push_back({x0, x - 1, y, y, m});
+        }
+        for (const Run& o : open) {
+            bool grown = false;
+            for (Run& n : next)
+                if (n.x0 == o.x0 && n.x1 == o.x1 && n.m == o.m && n.y0 == y) { n.y0 = o.y0; grown = true; break; }
+            if (!grown) done.push_back(o);
+        }
+        open = next;
+    }
+    for (const Run& o : open) done.push_back(o);
+    for (const Run& r : done) {
+        d2::ShapeDef sd;
+        sd.density = c_.material(r.m).density * p.props.densityScale;
+        sd.friction = p.props.friction; sd.restitution = p.props.bounce;
+        sd.material = r.m;
+        const float hx = 0.5f * dx * float(r.x1 - r.x0 + 1), hy = 0.5f * dx * float(r.y1 - r.y0 + 1);
+        w_.addBox(p.body, hx, hy, sd, p.local + Vec2{dx * float(r.x0) + hx, dx * float(r.y0) + hy});
+    }
+}
+
+bool CellBodies::releasePiece(int id) {
+    if (!pieceAlive(id) || !mut_) return false;
+    Piece& p = pieces_[size_t(id)];
+    for (int y = 0; y < p.h; ++y)
+        for (int x = 0; x < p.w; ++x) {
+            const size_t k = size_t(y) * size_t(p.w) + size_t(x);
+            if (p.mat[k] < 0) continue;
+            const Vec2 c = pieceCellCenter(id, x, y) - origin_;
+            const int cx = int(std::floor(c.x / c_.params.cellSize)), cy = int(std::floor(c.y / c_.params.cellSize));
+            if (!c_.inside(cx, cy) || c_.material(c_.get(cx, cy)).state != State::Gas) continue;
+            mut_->set(cx, cy, p.mat[k], p.temp[k]);
+        }
+    if (handPiece_ == id) handPiece_ = -1;
+    w_.destroyBody(p.body);
+    p.body = -1;
+    maskHash_ = ~maskHash_;
+    return true;
+}
+
+int CellBodies::pieceAt(Vec2 worldPoint) const {
+    const int s = w_.overlapPoint(worldPoint);
+    if (s < 0) return -1;
+    const int body = w_.shapeBody(s);
+    for (size_t i = 0; i < pieces_.size(); ++i) if (pieces_[i].body == body) return int(i);
+    return -1;
+}
+
+void CellBodies::setPieceProps(int id, const PieceProps& props) {
+    if (!pieceAlive(id)) return;
+    const int b = pieces_[size_t(id)].body;
+    const Vec2 pos = w_.position(b), v = w_.linearVelocity(b);
+    const float a = w_.angle(b), spin = w_.angularVelocity(b);
+    pieces_[size_t(id)].props = props;
+    buildPieceBody(id, pos, a, props.fixed ? Vec2{} : v, props.fixed ? 0.0f : spin);
+}
+
+void CellBodies::setPiecePose(int id, Vec2 position, float angle) {
+    if (!pieceAlive(id)) return;
+    const int b = pieces_[size_t(id)].body;
+    w_.setTransform(b, position, angle);
+    if (w_.bodyType(b) == d2::BodyType::Dynamic) { w_.setLinearVelocity(b, Vec2{}); w_.setAngularVelocity(b, 0.0f); w_.wake(b); }
+}
+
+int CellBodies::pieceMaterial(int id, int cx, int cy) const {
+    if (!pieceAlive(id)) return -1;
+    const Piece& p = pieces_[size_t(id)];
+    if (cx < 0 || cy < 0 || cx >= p.w || cy >= p.h) return -1;
+    return p.mat[size_t(cy) * size_t(p.w) + size_t(cx)];
+}
+float CellBodies::pieceTemperature(int id, int cx, int cy) const {
+    if (pieceMaterial(id, cx, cy) < 0) return 0.0f;
+    const Piece& p = pieces_[size_t(id)];
+    return p.temp[size_t(cy) * size_t(p.w) + size_t(cx)];
+}
+Vec2 CellBodies::pieceCellCenter(int id, int cx, int cy) const {
+    if (!pieceAlive(id)) return Vec2{};
+    const Piece& p = pieces_[size_t(id)];
+    const float dx = c_.params.cellSize;
+    return w_.worldPoint(p.body, p.local + Vec2{(float(cx) + 0.5f) * dx, (float(cy) + 0.5f) * dx});
+}
+
+bool CellBodies::grab(Vec2 worldPoint) {
+    const int id = pieceAt(worldPoint);
+    if (id < 0) return false;
+    handPiece_ = id;
+    const int b = pieces_[size_t(id)].body;
+    // the grabbed point in body coordinates
+    const float a = w_.angle(b), ca = std::cos(a), sa = std::sin(a);
+    const Vec2 d = worldPoint - w_.position(b);
+    handLocal_ = Vec2{ca * d.x + sa * d.y, -sa * d.x + ca * d.y};
+    handTarget_ = worldPoint;
+    w_.wake(b);
+    return true;
+}
+
+void CellBodies::applyHand() {
+    if (!pieceAlive(handPiece_)) { handPiece_ = -1; return; }
+    const int b = pieces_[size_t(handPiece_)].body;
+    if (w_.bodyType(b) != d2::BodyType::Dynamic) return;
+    const Vec2 at = w_.worldPoint(b, handLocal_);
+    const Vec2 v = w_.pointVelocity(b, at);
+    const float m = w_.mass(b), k = handStiffness, c = 2.0f * std::sqrt(handStiffness);
+    Vec2 f = (handTarget_ - at) * (m * k) - v * (m * c);
+    // hold its own weight too, so it hangs where the finger is
+    f = f - w_.gravity() * (m * pieces_[size_t(handPiece_)].props.gravityScale);
+    const float g = std::sqrt(w_.gravity().x * w_.gravity().x + w_.gravity().y * w_.gravity().y);
+    const float cap = handMaxG * m * (g > 0 ? g : 9.81f);
+    const float len = std::sqrt(f.x * f.x + f.y * f.y);
+    if (len > cap) f = f * (cap / len);
+    w_.applyForce(b, f, at);
+    w_.wake(b);
 }
 
 int CellBodies::addCrate(int x, int y, int wCells, int hCells, int material) {
@@ -97,7 +276,11 @@ void CellBodies::displaceCells() {
     for (int s = 0; s < w_.shapeCount(); ++s) {
         if (!w_.shapeAlive(s)) continue;
         const int body = w_.shapeBody(s);
-        if (w_.bodyType(body) != d2::BodyType::Dynamic) continue;
+        if (w_.bodyType(body) != d2::BodyType::Dynamic) {  // a fixed piece holds its place in the field too
+            bool piece = false;
+            for (const Piece& p : pieces_) if (p.body == body) { piece = true; break; }
+            if (!piece) continue;
+        }
         Vec2 lo = w_.shapeLow(s) - origin_, hi = w_.shapeHigh(s) - origin_;
         const int x0 = std::max(0, int(std::floor(lo.x / dx))), x1 = std::min(c_.width() - 1, int(std::floor(hi.x / dx)));
         const int y0 = std::max(0, int(std::floor(lo.y / dx))), y1 = std::min(c_.height() - 1, int(std::floor(hi.y / dx)));

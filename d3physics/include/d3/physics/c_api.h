@@ -155,6 +155,23 @@ int d3p_cells_lit(const d3p_cells* c, int x, int y);
 void d3p_cells_set_switch(d3p_cells* c, int x, int y, int on);
 int d3p_cells_switch_on(const d3p_cells* c, int x, int y);
 int d3p_cells_beams(const d3p_cells* c, int* out, int capacity);
+/* Physical objects made of drawn cells (tools: physics selection, physics properties, hand).
+   make_piece takes the solid and powder cells in the rectangle out of the field (returns -1 if none);
+   release puts them back where the object is. Props: fixed (0/1), friction, bounce, density_scale,
+   gravity_scale. Pose: world position of the body and angle in radians (pause the game while editing).
+   Drawing: size in cells, material per cell (-1 empty), world centre of a cell. */
+int d3p_cell_bodies_make_piece(d3p_cell_bodies* cb, int x0, int y0, int x1, int y1);
+int d3p_cell_bodies_release_piece(d3p_cell_bodies* cb, int piece);
+int d3p_cell_bodies_piece_at(const d3p_cell_bodies* cb, float wx, float wy);
+int d3p_cell_bodies_piece_body(const d3p_cell_bodies* cb, int piece);
+void d3p_cell_bodies_set_piece_props(d3p_cell_bodies* cb, int piece, int fixed, float friction, float bounce, float density_scale, float gravity_scale);
+void d3p_cell_bodies_set_piece_pose(d3p_cell_bodies* cb, int piece, float wx, float wy, float angle);
+int d3p_cell_bodies_piece_size(const d3p_cell_bodies* cb, int piece, int* w, int* h);
+int d3p_cell_bodies_piece_material(const d3p_cell_bodies* cb, int piece, int cx, int cy);
+void d3p_cell_bodies_piece_cell_center(const d3p_cell_bodies* cb, int piece, int cx, int cy, float* wx, float* wy);
+int d3p_cell_bodies_grab(d3p_cell_bodies* cb, float wx, float wy);   /* hand: 1 if a piece was under the finger */
+void d3p_cell_bodies_drag_to(d3p_cell_bodies* cb, float wx, float wy);
+void d3p_cell_bodies_let_go(d3p_cell_bodies* cb);
 /* A physical crate of cells (iron is pulled by electromagnets); returns the body. */
 int d3p_cell_bodies_add_crate(d3p_cell_bodies* cb, int x, int y, int w, int h, int material);
 

@@ -5,6 +5,7 @@
 #include <string>
 
 #include "d3/core/image.h"
+#include "d3/physics/cells/cell_bodies.h"
 #include "d3/physics/cells/cell_world.h"
 #include "d3/physics/d2/light.h"
 #include "d3/physics/d2/particles.h"
@@ -41,6 +42,9 @@ struct PixelStyle {
     int depth = 0;              // 2D+: screen pixels of thickness drawn up and to the right of solid cells (0 = flat)
 };
 Image renderCellsPixel(const cells::CellWorld& w, const PixelStyle& style = {}, long frame = -1);
+// Pieces (physical objects made of cells) over a picture from renderCellsPixel with the same scale:
+// every cell turned with its body; `highlight` >= 0 outlines that piece (the edit tool's selection).
+void drawPieces(Image& img, const cells::CellWorld& w, const cells::CellBodies& b, const PixelStyle& style = {}, int highlight = -1);
 // The same, one cell = one RGBA pixel (bytes R, G, B, A; rows top to bottom), for uploading as
 // a texture: out must hold width * height * 4 bytes. Draw it scaled with nearest filtering.
 void writeCellsRGBA(const cells::CellWorld& w, uint8_t* out, const PixelStyle& style = {}, long frame = -1);

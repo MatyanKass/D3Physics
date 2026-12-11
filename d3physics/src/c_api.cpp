@@ -252,6 +252,32 @@ int d3p_cells_beams(const d3p_cells* c, int* out, int capacity) {
     }
     return int(b.size());
 }
+int d3p_cell_bodies_make_piece(d3p_cell_bodies* cb, int x0, int y0, int x1, int y1) { return cb ? cb->b.makePiece(x0, y0, x1, y1) : -1; }
+int d3p_cell_bodies_release_piece(d3p_cell_bodies* cb, int p) { return cb && cb->b.releasePiece(p) ? 1 : 0; }
+int d3p_cell_bodies_piece_at(const d3p_cell_bodies* cb, float x, float y) { return cb ? cb->b.pieceAt({x, y}) : -1; }
+int d3p_cell_bodies_piece_body(const d3p_cell_bodies* cb, int p) { return cb ? cb->b.pieceBody(p) : -1; }
+void d3p_cell_bodies_set_piece_props(d3p_cell_bodies* cb, int p, int fixed, float friction, float bounce, float densityScale, float gravityScale) {
+    if (!cb) return;
+    cells::CellBodies::PieceProps pr;
+    pr.fixed = fixed != 0; pr.friction = friction; pr.bounce = bounce; pr.densityScale = densityScale; pr.gravityScale = gravityScale;
+    cb->b.setPieceProps(p, pr);
+}
+void d3p_cell_bodies_set_piece_pose(d3p_cell_bodies* cb, int p, float x, float y, float a) { if (cb) cb->b.setPiecePose(p, {x, y}, a); }
+int d3p_cell_bodies_piece_size(const d3p_cell_bodies* cb, int p, int* w, int* h) {
+    if (!cb || !cb->b.pieceAlive(p)) return 0;
+    if (w) *w = cb->b.pieceWidth(p);
+    if (h) *h = cb->b.pieceHeight(p);
+    return 1;
+}
+int d3p_cell_bodies_piece_material(const d3p_cell_bodies* cb, int p, int cx, int cy) { return cb ? cb->b.pieceMaterial(p, cx, cy) : -1; }
+void d3p_cell_bodies_piece_cell_center(const d3p_cell_bodies* cb, int p, int cx, int cy, float* x, float* y) {
+    const d2::Vec2 c = cb ? cb->b.pieceCellCenter(p, cx, cy) : d2::Vec2{};
+    if (x) *x = c.x;
+    if (y) *y = c.y;
+}
+int d3p_cell_bodies_grab(d3p_cell_bodies* cb, float x, float y) { return cb && cb->b.grab({x, y}) ? 1 : 0; }
+void d3p_cell_bodies_drag_to(d3p_cell_bodies* cb, float x, float y) { if (cb) cb->b.dragTo({x, y}); }
+void d3p_cell_bodies_let_go(d3p_cell_bodies* cb) { if (cb) cb->b.letGo(); }
 int d3p_cell_bodies_add_crate(d3p_cell_bodies* cb, int x, int y, int w, int h, int m) { return cb ? cb->b.addCrate(x, y, w, h, m) : -1; }
 
 }  // extern "C"

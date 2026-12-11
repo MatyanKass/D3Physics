@@ -592,6 +592,7 @@ int main() {
             bool ok = pal.size() > 30 && pal[0].material == "iron" && pal[1].material == "copper";
             for (const auto& it : pal) {
                 const int m = w.findMaterial(it.material);
+                if (it.kind == "tool") continue;
                 if (m < 0 || w.material(m).hidden) { ok = false; std::printf("palette: %s -> %s missing\n", it.id.c_str(), it.material.c_str()); }
                 if (!it.variantsRu.empty() && it.variantsRu.size() != w.material(m).variants.size()) ok = false;
             }

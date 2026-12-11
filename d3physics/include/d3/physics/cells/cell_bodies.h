@@ -59,6 +59,42 @@ public:
     float magnetMaxG = 30.0f;
     d2::Vec2 magnetForce(int body) const { return body < int(magF_.size()) ? magF_[size_t(body)] : d2::Vec2{}; }
 
+    // ---- pieces: drawn cells turned into a physical object (the rea-box "physics selection" tool)
+    // makePiece takes the solid and powder cells in the rectangle (or where mask[(y - y0) * w + (x - x0)] != 0)
+    // out of the field and makes one rigid body of them, as heavy as their materials; returns the
+    // piece id or -1 if there was nothing to take. releasePiece puts its cells back into the field
+    // where the body is now (cells that would land on something else are lost).
+    struct PieceProps {
+        bool fixed = false;        // does not move (still pushes and holds things)
+        float friction = 0.6f, bounce = 0.0f;
+        float densityScale = 1.0f; // x the density of its materials
+        float gravityScale = 1.0f;
+    };
+    int makePiece(int x0, int y0, int x1, int y1, const uint8_t* mask = nullptr);
+    bool releasePiece(int piece);
+    int pieceCount() const { return int(pieces_.size()); }
+    bool pieceAlive(int piece) const { return piece >= 0 && piece < int(pieces_.size()) && pieces_[size_t(piece)].body >= 0; }
+    int pieceBody(int piece) const { return pieceAlive(piece) ? pieces_[size_t(piece)].body : -1; }
+    int pieceAt(d2::Vec2 worldPoint) const;  // -1 if none
+    PieceProps pieceProps(int piece) const { return pieceAlive(piece) ? pieces_[size_t(piece)].props : PieceProps{}; }
+    void setPieceProps(int piece, const PieceProps& p);  // rebuilds the body where it is, keeping its speed
+    // move and turn (the edit tool: the game pauses, the player sets a place and an angle, e.g. 45 or 90 degrees)
+    void setPiecePose(int piece, d2::Vec2 position, float angle);
+    // drawing: w x h cells, material per cell (-1 empty) and temperature, cell (0, 0) lower-left;
+    // cellCenter gives the world centre of a cell as the body is now
+    int pieceWidth(int piece) const { return pieceAlive(piece) ? pieces_[size_t(piece)].w : 0; }
+    int pieceHeight(int piece) const { return pieceAlive(piece) ? pieces_[size_t(piece)].h : 0; }
+    int pieceMaterial(int piece, int cx, int cy) const;
+    float pieceTemperature(int piece, int cx, int cy) const;
+    d2::Vec2 pieceCellCenter(int piece, int cx, int cy) const;
+    // the hand tool: hold a piece at a point and pull it towards where the finger is, in real time
+    bool grab(d2::Vec2 worldPoint);       // true if a piece is under the point
+    void dragTo(d2::Vec2 worldPoint) { handTarget_ = worldPoint; }
+    void letGo() { handPiece_ = -1; }
+    int heldPiece() const { return handPiece_; }
+    float handStiffness = 120.0f;         // 1/s^2: how hard the hand pulls (tuned for play)
+    float handMaxG = 40.0f;               // at most this many times the piece's weight
+
     int terrainBoxes() const { return boxes_; }
     int rebuilds() const { return rebuilds_; }
     // Share of the body's area that is under liquid, 0..1 (from the last update).
@@ -68,6 +104,8 @@ private:
     void rebuildTerrain();
     void applyLiquids();
     void applyMagnets();
+    void applyHand();
+    void buildPieceBody(int piece, d2::Vec2 position, float angle, d2::Vec2 velocity, float spin);
 
     d2::World& w_;
     const CellWorld& c_;
@@ -78,6 +116,16 @@ private:
     uint64_t maskHash_ = 0;
     std::vector<float> sub_;
     std::vector<d2::Vec2> magF_;
+    struct Piece {
+        int body = -1, w = 0, h = 0;
+        std::vector<int16_t> mat;    // -1 empty
+        std::vector<float> temp;
+        d2::Vec2 local;              // body coordinates of the lower-left corner of cell (0, 0)
+        PieceProps props;
+    };
+    std::vector<Piece> pieces_;
+    int handPiece_ = -1;
+    d2::Vec2 handLocal_, handTarget_;
     std::vector<int> magnets_;
     std::vector<std::pair<int, int>> covered_;
     std::vector<uint8_t> prev_;  // cells taken at the last update

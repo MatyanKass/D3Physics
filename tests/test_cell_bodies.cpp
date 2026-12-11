@@ -210,5 +210,42 @@ int main() {
         CHECK(upIron > 0.3f && std::fabs(upWood) < 0.02f && std::fabs(upOff) < 0.02f && f >= 0.0f,
               "electromagnet: iron rose %g m (pull %g N), wood %g m, switched off %g m", double(upIron), double(f), double(upWood), double(upOff));
     }
+    // Pieces: a drawn block becomes one physical object, falls, turns, is held by the hand, goes back into cells.
+    {
+        CellWorld cw(80, 60); cw.addStandardMaterials(); cw.params.cellSize = 0.05f;
+        int wall = cw.findMaterial("wall"), iron = cw.findMaterial("iron"), wood = cw.findMaterial("wood");
+        cw.fill(0, 0, 79, 1, wall);
+        cw.fill(30, 30, 39, 34, wood); cw.fill(30, 35, 39, 36, iron);   // a wooden box with a steel lid
+        d2::World w;
+        CellBodies link(w, cw);
+        const int id = link.makePiece(28, 28, 42, 40);
+        CHECK(id >= 0 && cw.count(wood) == 0 && cw.count(iron) == 0 && link.pieceWidth(id) == 10 && link.pieceHeight(id) == 7,
+              "piece: id %d, %d wood cells left in the field, %d x %d", id, cw.count(wood), link.pieceWidth(id), link.pieceHeight(id));
+        const float m = w.mass(link.pieceBody(id));
+        const float expect = (50 * 600.0f + 20 * 7870.0f) * 0.05f * 0.05f;
+        CHECK(std::fabs(m - expect) < 0.01f * expect, "piece mass %g, expected %g", double(m), double(expect));
+        for (int i = 0; i < 180; ++i) { cw.tick(); link.update(); w.step(kDt); }
+        const float rest = w.position(link.pieceBody(id)).y;
+        CHECK(rest < 0.4f && link.pieceAt(link.pieceCellCenter(id, 5, 3)) == id, "piece fell to y = %g", double(rest));
+        // edit: turn it by 90 degrees in the air and fix it there
+        link.setPiecePose(id, {2.0f, 2.0f}, 1.5707963f);
+        CellBodies::PieceProps pr = link.pieceProps(id); pr.fixed = true;
+        link.setPieceProps(id, pr);
+        for (int i = 0; i < 60; ++i) { cw.tick(); link.update(); w.step(kDt); }
+        const d2::Vec2 c00 = link.pieceCellCenter(id, 0, 0);
+        CHECK(std::fabs(w.position(link.pieceBody(id)).y - 2.0f) < 1e-4f && std::fabs(w.angle(link.pieceBody(id)) - 1.5707963f) < 1e-4f,
+              "a fixed piece moved to y %g, angle %g", double(w.position(link.pieceBody(id)).y), double(w.angle(link.pieceBody(id))));
+        // the hand: let it go free, grab it and lift it
+        pr.fixed = false; link.setPieceProps(id, pr);
+        CHECK(link.grab(c00), "grab missed the piece");
+        link.dragTo({2.5f, 2.6f});
+        for (int i = 0; i < 180; ++i) { cw.tick(); link.update(); w.step(kDt); }
+        const d2::Vec2 held = link.pieceCellCenter(id, 0, 0);
+        CHECK(std::fabs(held.x - 2.5f) < 0.1f && std::fabs(held.y - 2.6f) < 0.1f, "held point at %g %g, wanted 2.5 2.6", double(held.x), double(held.y));
+        link.letGo();
+        for (int i = 0; i < 240; ++i) { cw.tick(); link.update(); w.step(kDt); }
+        CHECK(link.releasePiece(id) && cw.count(wood) + cw.count(iron) >= 60 && !link.pieceAlive(id),
+              "released: %d wood and %d iron cells back", cw.count(wood), cw.count(iron));
+    }
     return finish("cell_bodies");
 }

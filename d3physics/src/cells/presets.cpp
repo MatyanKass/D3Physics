@@ -179,8 +179,11 @@ const std::vector<PaletteItem>& palette() {
         cell("iron", "Сталь", "Основа"); cell("copper", "Медь", "Основа"); cell("wall", "Кирпич", "Основа");
         cell("strong wall", "Неуязвимый кирпич", "Основа"); cell("glass", "Стекло", "Основа"); cell("wood", "Дерево", "Основа");
         cell("stone", "Камень", "Основа"); cell("diamond", "Алмаз", "Основа"); cell("paraffin", "Парафин", "Основа");
-        v.push_back({"crate-iron", "Стальной куб", "Тела", "crate", "iron", {}});
-        v.push_back({"crate-wood", "Деревянный ящик", "Тела", "crate", "wood", {}});
+        // physics tools (kind "tool"): select drawn cells and make them one physical object; edit an object
+        // (the game pauses: properties, place, angle 45/90 or any); the hand drags objects in real time
+        v.push_back({"physics-select", "Физическое выделение", "Физика", "tool", "", {}});
+        v.push_back({"physics-edit", "Свойства физики", "Физика", "tool", "", {}});
+        v.push_back({"hand", "Рука", "Физика", "tool", "", {}});
         cell("battery", "Батарея", "Электрика"); cell("wire", "Провод", "Электрика"); cell("switch", "Выключатель", "Электрика");
         cell("lamp", "Лампа", "Электрика");
         v.push_back({"gate", "Логический вентиль", "Электрика", "cell", "gate", {"И", "ИЛИ", "НЕ", "Искл. ИЛИ", "И-НЕ", "ИЛИ-НЕ"}});
@@ -188,8 +191,8 @@ const std::vector<PaletteItem>& palette() {
         {
             std::vector<std::string> ch;
             for (int k = 0; k < 16; ++k) ch.push_back("Канал " + std::to_string(k));
-            v.push_back({"bus writer", "Шифратор (провод → шина)", "Электрика", "cell", "bus writer", ch});
-            v.push_back({"bus reader", "Дешифратор (шина → провод)", "Электрика", "cell", "bus reader", ch});
+            v.push_back({"bus writer", "Кодировщик шины", "Электрика", "cell", "bus writer", ch});
+            v.push_back({"bus reader", "Декодер шины", "Электрика", "cell", "bus reader", ch});
         }
         cell("laser", "Лазер", "Электрика"); cell("electromagnet", "Электромагнит", "Электрика");
         cell("nichrome", "Нихром", "Электрика"); cell("aluminium", "Алюминий", "Электрика"); cell("gallium", "Галлий", "Электрика");
