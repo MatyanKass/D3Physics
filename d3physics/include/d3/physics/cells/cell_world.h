@@ -164,8 +164,8 @@ private:
     std::vector<ContactRule> rules_;
     std::vector<int> ruleOf_;  // materialCount x materialCount -> rule index, -1 = none
     std::vector<uint8_t> mat_;
-    std::vector<float> temp_, amount_, cur_, scratch_, acc_;
-    std::vector<uint8_t> gas_, rowLive_, rowHit_;  // flowPressure: gas mask, rows to visit, rows with flow
+    std::vector<float> temp_, amount_, cur_, scratch_, acc_, vflow_, zeroRow_;
+    std::vector<uint8_t> gas_, rowLive_, rowHit_, quiet_;  // flowPressure: gas mask, rows to visit, rows with flow
     std::vector<double> volt_;
     std::vector<uint16_t> life_;
     std::vector<uint32_t> stamp_;

@@ -214,9 +214,23 @@ void CellWorld::move() {
             // refilled from the sides before the liquid above can drop into it)
             if (u.state == State::Liquid && stamp_[up] != now) { swapCells(i, up); continue; }
             if (stamp_[i] == now) continue;
-            if (u.state == State::Gas && stamp_[up] != now) {
+            if (u.state == State::Gas && stamp_[up] != now && mat_[up] == mat_[i] && amount_[up] == amount_[i] && temp_[up] == temp_[i]) {
+                // same gas in the same state above: the density test below cannot swap; fall through
+            } else if (u.state == State::Gas && stamp_[up] != now) {
                 float mine = m.density * amount_[i] * amb / temp_[i], theirs = u.density * amount_[up] * amb / temp_[up];
                 if (mine * 1.02f < theirs) { swapCells(i, up); continue; }
+            }
+            {   // nothing below can happen without a liquid beside a covered cell or a different gas beside:
+                // skip the hash (it has no side effects, so the result is the same bit for bit)
+                const bool covered = u.state != State::Gas && u.state != State::Liquid;
+                bool possible = false;
+                for (int sx = x - 1; sx <= x + 1 && !possible; sx += 2) {
+                    if (sx < 0 || sx >= w_) continue;
+                    const size_t s = idx(sx, y);
+                    const State st = mats_[mat_[s]].state;
+                    possible = (covered && st == State::Liquid) || (st == State::Gas && mat_[s] != mat_[i]);
+                }
+                if (!possible) continue;
             }
             uint32_t r = rnd(x, y, 2);
             // a bubble under a ceiling slides sideways through the liquid until it finds a way up;
@@ -279,76 +293,105 @@ void CellWorld::levelLiquids() {
 // ---------------------------------------------------------------- pressure, heat
 
 void CellWorld::flowPressure() {
-    // Pressure flows between neighbouring gas cells. Only rows near a pressure difference are
-    // visited: a row whose links were all balanced, with balanced neighbours, stays balanced in
-    // the next pass. Links are visited in the same order as a full scan and balanced links add
-    // nothing, so the result is bit for bit that of the full scan, only faster.
+    // Pressure flows between neighbouring gas cells. Per pass: the flow over every horizontal
+    // link (H) and every upward link (V) is computed from the old amounts, then each cell takes
+    // ((0 + from below) + from the left) - to the right - upwards: the order in which a plain scan
+    // over the cells adds them up, so the result is the same bit for bit as that scan. Links between
+    // equal pressures or with a non-gas end carry +0 or -0, which changes no sum (s + -0 == s, and
+    // +0 + -0 == +0); written without branches so the compiler vectorises it. Rows whose links were all balanced,
+    // with balanced neighbours, stay balanced and are not visited. Both steps run in bands of rows.
     const float k = std::min(params.pressureFlow, 0.25f);
     const size_t n = mat_.size();
+    const size_t W = size_t(w_);
     gas_.resize(n);
     for (size_t i = 0; i < n; ++i) gas_[i] = mats_[mat_[i]].state == State::Gas;
     rowLive_.assign(size_t(h_), 1);
     rowHit_.assign(size_t(h_), 0);
-    std::fill(scratch_.begin(), scratch_.end(), 0.0f);
+    vflow_.assign(n, 0.0f);
+    zeroRow_.assign(W, 0.0f);
+    std::fill(scratch_.begin(), scratch_.end(), 0.0f);  // used as H
+    float* H = scratch_.data();
+    float* V = vflow_.data();
+    const float* A = amount_.data();
+    const float* T = temp_.data();
+    const uint8_t* G = gas_.data();
     const int threads = params.threads <= 0 ? hardwareThreads() : params.threads;
     const int bands = std::max(1, std::min(threads, h_ / 16));
-    // One link: what moves from a to b (0 if balanced or not gas on both sides).
-    auto flow = [&](size_t a, size_t b, bool& hit) {
-        const float pa = amount_[a] * temp_[a], pb = amount_[b] * temp_[b];
-        if (pa == pb) return 0.0f;
-        hit = true;
-        return k * (pa - pb) / (temp_[a] + temp_[b]);
-    };
-    // Rows y0..y1-1. A cell's sum is built in the order of a full scan: from below, from the left,
-    // to the right, up. The first row takes "from below" itself (the band below must not write here),
-    // the last row keeps only its own half of the upward links.
-    auto band = [&](int bi) {
+    auto links = [&](int bi) {
         const int y0 = bi * h_ / bands, y1 = (bi + 1) * h_ / bands;
-        if (y0 > 0 && rowLive_[size_t(y0 - 1)]) {
-            const size_t below = size_t(y0 - 1) * size_t(w_), row = size_t(y0) * size_t(w_);
-            bool ignore = false;
-            for (int x = 0; x < w_; ++x)
-                if (gas_[below + size_t(x)] && gas_[row + size_t(x)]) {
-                    float d = flow(below + size_t(x), row + size_t(x), ignore);
-                    if (d != 0.0f) scratch_[row + size_t(x)] += d;
-                }
-        }
         for (int y = y0; y < y1; ++y) {
-            rowHit_[size_t(y)] = 0;
-            if (!rowLive_[size_t(y)]) continue;
-            const size_t row = size_t(y) * size_t(w_);
-            const bool shared = y + 1 == y1;  // the row above belongs to the next band
-            bool hit = false;
-            for (int x = 0; x < w_; ++x) {
-                const size_t a = row + size_t(x);
-                if (!gas_[a]) continue;
-                if (x + 1 < w_ && gas_[a + 1]) {
-                    float d = flow(a, a + 1, hit);
-                    if (d != 0.0f) { scratch_[a] -= d; scratch_[a + 1] += d; }
-                }
-                if (y + 1 < h_ && gas_[a + size_t(w_)]) {
-                    float d = flow(a, a + size_t(w_), hit);
-                    if (d != 0.0f) { scratch_[a] -= d; if (!shared) scratch_[a + size_t(w_)] += d; }
-                }
+            const size_t row = size_t(y) * W;
+            float* h = H + row;
+            float* v = V + row;
+            if (!rowLive_[size_t(y)]) {
+                rowHit_[size_t(y)] = 0;
+                std::fill(h, h + W, 0.0f);
+                std::fill(v, v + W, 0.0f);
+                continue;
             }
-            rowHit_[size_t(y)] = hit;
+            int hit = 0;
+            const float* a = A + row; const float* t = T + row; const uint8_t* g = G + row;
+            for (size_t x = 0; x + 1 < W; ++x) {
+                const float pa = a[x] * t[x], pb = a[x + 1] * t[x + 1];
+                const int both = int(g[x] & g[x + 1]);
+                const float d = k * (pa - pb) / (t[x] + t[x + 1]);  // temperatures are > 0: finite
+                h[x] = d * float(both);  // not gas on both sides: +-0, which no sum notices
+                hit |= both & int(pa != pb);
+            }
+            h[W - 1] = 0.0f;
+            if (y + 1 < h_) {
+                const float* au = a + W; const float* tu = t + W; const uint8_t* gu = g + W;
+                for (size_t x = 0; x < W; ++x) {
+                    const float pa = a[x] * t[x], pb = au[x] * tu[x];
+                    const int both = int(g[x] & gu[x]);
+                    const float d = k * (pa - pb) / (t[x] + tu[x]);
+                    v[x] = d * float(both);
+                    hit |= both & int(pa != pb);
+                }
+            } else {
+                std::fill(v, v + W, 0.0f);
+            }
+            rowHit_[size_t(y)] = uint8_t(hit != 0);
+        }
+    };
+    auto apply = [&](int bi) {
+        const int y0 = bi * h_ / bands, y1 = (bi + 1) * h_ / bands;
+        for (int y = y0; y < y1; ++y) {
+            const bool touched = rowHit_[size_t(y)] || (y > 0 && rowHit_[size_t(y - 1)]);
+            if (!touched) continue;
+            const size_t row = size_t(y) * W;
+            float* am = amount_.data() + row;
+            const float* h = H + row;
+            const float* v = V + row;
+            // y = 0 has no link from below: a row of zeros takes its place (0 + 0 == the 0 we start from)
+            const float* vb = y > 0 ? V + row - W : zeroRow_.data();
+            {
+                float s = 0.0f;
+                s += vb[0];
+                s -= h[0];
+                s -= v[0];
+                am[0] += s;
+            }
+            for (size_t x = 1; x < W; ++x) {
+                float s = 0.0f;
+                s += vb[x];
+                s += h[x - 1];
+                s -= h[x];
+                s -= v[x];
+                am[x] += s;
+            }
         }
     };
     for (int pass = 0; pass < params.pressurePasses; ++pass) {
-        parallelFor(bands, threads, band);
+        parallelFor(bands, threads, links);
         bool any = false;
         for (int y = 0; y < h_; ++y) any = any || rowHit_[size_t(y)];
-        if (!any) return;
-        // apply: a row's links touch that row and the one above it
-        for (int y = 0; y < h_; ++y) {
-            const bool touched = rowHit_[size_t(y)] || (y > 0 && rowHit_[size_t(y - 1)]);
-            if (!touched) continue;
-            const size_t row = size_t(y) * size_t(w_);
-            for (int x = 0; x < w_; ++x) { amount_[row + size_t(x)] += scratch_[row + size_t(x)]; scratch_[row + size_t(x)] = 0.0f; }
-        }
+        if (!any) break;
+        parallelFor(bands, threads, apply);
         for (int y = 0; y < h_; ++y)
             rowLive_[size_t(y)] = rowHit_[size_t(y)] || (y > 0 && rowHit_[size_t(y - 1)]) || (y + 1 < h_ && rowHit_[size_t(y + 1)]);
     }
+    std::fill(scratch_.begin(), scratch_.end(), 0.0f);
 }
 
 void CellWorld::conduct() {
@@ -497,9 +540,19 @@ void CellWorld::electric() {
 
 void CellWorld::matter() {
     const size_t nm = mats_.size();
+    // quiet materials: no life time, no phase change, no burning, in no contact rule; a quiet
+    // cell does nothing here and every rule pair it is in needs its own material, so it is skipped
+    quiet_.assign(nm, 0);
+    for (size_t m = 0; m < nm; ++m) {
+        const CellMaterial& q = mats_[m];
+        bool calm = q.life <= 0 && q.hotTo < 0 && q.coldTo < 0 && q.burnTo < 0;
+        for (size_t o = 0; o < nm && calm; ++o) calm = ruleOf_[m * nm + o] < 0 && ruleOf_[o * nm + m] < 0;
+        quiet_[m] = calm;
+    }
     for (int y = 0; y < h_; ++y)
         for (int x = 0; x < w_; ++x) {
             size_t i = idx(x, y);
+            if (quiet_[mat_[i]]) continue;
             {
                 const CellMaterial& m = mats_[mat_[i]];
                 if (m.life > 0) {
