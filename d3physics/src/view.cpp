@@ -72,7 +72,7 @@ inline float unit(uint32_t h) { return float(h & 0xffffu) / 65535.0f; }  // 0..1
 enum class Pat : uint8_t {
     Plain, Air, Brick, Sand, Earth, Water, Ice, Steam, Smoke, Oil, Wood, Fire, Steel, Molten, Copper,
     Nichrome, BatPlus, BatMinus, Hydrogen, Oxygen, Uranium, Graphite, Rod, Sieve, PumpU, PumpR, PumpD, PumpL,
-    Turbine, Cooler, Corium, Grain
+    Turbine, Cooler, Corium, Decay, Grain
 };
 struct Pal { uint32_t a, b, c, d; };
 
@@ -123,6 +123,7 @@ struct PixelPainter {
             else if (mat.turbine > 0) set(Pat::Turbine, {0xC0A040, 0x6A5820, 0xFFE890, 0});
             else if (mat.holdAt > 0) set(Pat::Cooler, {0x70C8E8, 0x4090B0, 0xC8F0FF, 0xFFFFFF});
             else if (n == "corium") set(Pat::Corium, {0xFF6020, 0xA02810, 0x80FF40, 0xFFE060});
+            else if (mat.decay) set(Pat::Decay, {0xFF2020, 0x601010, 0xFFA0A0, 0});
             if (p == Pat::Grain) {  // materials added by the game: grain on their own colour
                 Color base = fromArgb(mat.color);
                 auto pack = [](Color k) { return (uint32_t(k.r) << 16) | (uint32_t(k.g) << 8) | k.b; };
@@ -276,6 +277,10 @@ struct PixelPainter {
             case Pat::Corium: {
                 if ((mixHash(hx, hy, f / 2) % 40) == 0) return C;
                 return (mixHash(hx / 2, hy / 2, f / 3) & 1) ? A : B;
+            }
+            case Pat::Decay: {  // each generation darker
+                const int gen = (w.direction(x, y) >= 0 ? 0 : 0) + w.decayGeneration(x, y);
+                return gen == 0 ? C : shade(A, 1.0f - 0.15f * float(gen));
             }
             case Pat::Grain: case Pat::Plain: break;
         }

@@ -78,6 +78,12 @@ struct CellMaterial {
     int carrier = 0;
     float turbine = 0;             // efficiency 0..1: steam touching it turns to water, the heat becomes energy
     float holdAt = 0;              // K: the cell keeps this temperature (cooler); 0 = off
+    // decay (the uranium blast of sand:box): a "decay" cell flies straight on; hitting a cell it
+    // destroys it and splits into two that fly 45 degrees apart, one generation older: darker and
+    // shorter-lived. Fuel hit by it, or hotter than explodeAt, bursts into decay itself.
+    bool decay = false;
+    float explodeAt = 0;           // K, 0 = never
+    bool stopsDecay = false;       // absorbs decay without being destroyed (control rod, wall)
 };
 
 struct ContactRule {
@@ -164,6 +170,7 @@ public:
     int direction(int x, int y) const { return inside(x, y) ? (aux_[idx(x, y)] & 7) : 0; }
     // Speed of a carrier: moves every (slow + 1) ticks, slow 0..15 (0 = one cell per tick).
     void setSlowness(int x, int y, int slow) { if (inside(x, y)) aux_[idx(x, y)] = uint8_t((aux_[idx(x, y)] & 0x0F) | ((slow & 15) << 4)); }
+    int decayGeneration(int x, int y) const { return inside(x, y) ? (aux_[idx(x, y)] >> 4) & 7 : 0; }
     int carried(int x, int y) const { return inside(x, y) ? int(carry_[idx(x, y)]) - 1 : -1; }  // material inside a carrier, -1 none
     // Paint a straight stroke of `radius`; directional materials face along the stroke (the
     // dominant axis), so a drag right lays pumps facing right, then a drag up turns the corner.
@@ -244,7 +251,15 @@ private:
     std::vector<uint8_t> pumpSeen_;
     bool machinesDirty_ = true;
     void machines();
-    static bool isMachine(const CellMaterial& m) { return m.fission > 0 || m.carrier > 0 || m.turbine > 0 || m.holdAt > 0 || m.sieve; }
+    static bool isMachine(const CellMaterial& m) { return m.fission > 0 || m.carrier > 0 || m.turbine > 0 || m.holdAt > 0 || m.sieve || m.decay || m.explodeAt > 0; }
+    void decays();
+    void burst(size_t i);
+    int decayCount_ = 0;
+public:
+    int decayParticles() const { return decayCount_; }   // decay cells after the last tick
+    static constexpr int kMaxDecay = 20000;               // no more splitting above this many
+    static constexpr int kDecayGenerations = 5;
+private:
     void carriers();
     bool carrierMove(size_t i, int depth);
     std::vector<uint8_t> aux_;        // per cell: bits 0-2 direction (0 up, 1 right, 2 down, 3 left; 8 ways for lasers), bits 4-7 speed

@@ -127,11 +127,17 @@ void CellWorld::addStandardMaterials() {
     CellMaterial turbine = M("turbine", State::Solid, 7800, 450, 40.0f, 0xFFC0A040u); turbine.turbine = 0.35f;
     CellMaterial cooler = M("cooler", State::Solid, 2700, 900, 200.0f, 0xFF70C8E8u); cooler.holdAt = 290.0f;
     CellMaterial corium = M("corium", State::Liquid, 8000, 500, 5.0f, 0xFFFF6020u); corium.fission = 1.5e8f; corium.flow = 1;
+    corium.explodeAt = 3000.0f;
+    CellMaterial decay = M("decay", State::Gas, 0.1f, 1000, 0.02f, 0xFFFF2020u); decay.decay = true;
+    uranium.explodeAt = 3000.0f;
+    rod.stopsDecay = true;
     const int iU = addMaterial(uranium);
     addMaterial(graphite); addMaterial(rod); addMaterial(sieve);
     addMaterial(pump); addMaterial(conveyor);
     addMaterial(turbine); addMaterial(cooler);
     const int iCorium = addMaterial(corium);
+    addMaterial(decay);
+    mats_[size_t(iWall)].stopsDecay = true;
     mats_[size_t(iU)].hotTo = iCorium; mats_[size_t(iU)].latent = 5.0e4f;
     mats_[size_t(iCorium)].coldAt = 1405.0f; mats_[size_t(iCorium)].coldTo = iU; mats_[size_t(iCorium)].coldLatent = 5.0e4f;
 }
@@ -258,6 +264,7 @@ void CellWorld::become(size_t i, int material) {
     mat_[i] = uint8_t(material);
     if (newM.porosity <= 0) moist_[i] = 0;
     if (newM.carrier == 0) carry_[i] = 0;
+    if (newM.carrier == 0 && !newM.decay) aux_[i] = 0;
     life_[i] = uint16_t(newM.life);
     acc_[i] = 0;
     if (temp_[i] < newM.bornTemperature) temp_[i] = newM.bornTemperature;
@@ -833,6 +840,94 @@ void CellWorld::conduct() {
 
 // ---------------------------------------------------------------- machines
 
+// ---- decay: directions 0..7 from up clockwise (8 ways); aux_ bits 0-2 direction, 4-6 generation
+namespace {
+const int kD8x[8] = {0, 1, 1, 1, 0, -1, -1, -1}, kD8y[8] = {1, 1, 0, -1, -1, -1, 0, 1};
+int decayLife(int gen) { int l = 45; for (int g = 0; g < gen; ++g) l = l * 6 / 10; return std::max(l, 3); }
+}  // namespace
+
+// A cell of fuel bursts: it and the cells around it (all but walls, rods and carriers) become decay
+// of generation 0 flying outwards; fuel next to it is brought to its bursting point.
+void CellWorld::burst(size_t i) {
+    const int dc = findMaterial("decay");
+    if (dc < 0) return;
+    const int y = int(i / size_t(w_)), x = int(i - size_t(y) * size_t(w_));
+    const uint32_t now = uint32_t(tick_ + 1);
+    for (int d = 0; d < 8; ++d) {
+        const int nx = x + kD8x[d], ny = y + kD8y[d];
+        if (!inside(nx, ny) || decayCount_ >= kMaxDecay) continue;
+        const size_t j = idx(nx, ny);
+        const CellMaterial& o = mats_[mat_[j]];
+        if (o.decay || o.stopsDecay || o.carrier > 0) continue;
+        if (o.explodeAt > 0) { temp_[j] = std::max(temp_[j], o.explodeAt); touch(j); continue; }  // bursts next tick
+        become(j, dc);
+        aux_[j] = uint8_t(d);
+        life_[j] = uint16_t(decayLife(0));
+        temp_[j] = 2000.0f;
+        carryDone_[j] = now;  // flies from the next tick
+        ++decayCount_;
+    }
+    become(i, dc);
+    aux_[i] = uint8_t(rnd(x, y, 31) & 7);
+    life_[i] = uint16_t(decayLife(0));
+    temp_[i] = 2000.0f;
+    carryDone_[i] = now;
+    touch(i);
+}
+
+void CellWorld::decays() {
+    const uint32_t now = uint32_t(tick_ + 1);
+    const int air = 0, dc = findMaterial("decay");
+    // fuel that got too hot bursts
+    for (size_t k = 0; k < machineCells_.size(); ++k) {
+        const size_t i = size_t(machineCells_[k]);
+        const CellMaterial& m = mats_[mat_[i]];
+        if (m.explodeAt > 0 && temp_[i] >= m.explodeAt) burst(i);
+    }
+    int alive = 0;
+    for (size_t k = 0; k < machineCells_.size(); ++k) {
+        const size_t i = size_t(machineCells_[k]);
+        if (!mats_[mat_[i]].decay || carryDone_[i] == now) { if (mats_[mat_[i]].decay) ++alive; continue; }
+        int dir = aux_[i] & 7, gen = (aux_[i] >> 4) & 7;
+        if (life_[i] == 0) { become(i, air); continue; }
+        --life_[i];
+        const int y = int(i / size_t(w_)), x = int(i - size_t(y) * size_t(w_));
+        const int nx = x + kD8x[dir], ny = y + kD8y[dir];
+        if (!inside(nx, ny)) { become(i, air); continue; }
+        const size_t j = idx(nx, ny);
+        const CellMaterial& t = mats_[mat_[j]];
+        if (t.decay) { ++alive; continue; }             // another particle in the way: wait
+        if (t.state == State::Gas) {                     // fly on
+            swapCells(i, j);
+            carryDone_[j] = now;
+            ++alive;
+            continue;
+        }
+        if (t.stopsDecay || t.carrier > 0) { become(i, air); continue; }  // absorbed
+        if (t.wets) {                                    // water stops it and takes its heat
+            temp_[j] += 50.0f; touch(j);
+            become(i, air);
+            continue;
+        }
+        if (t.explodeAt > 0) { burst(j); become(i, air); continue; }       // chain reaction
+        // hit: the cell is destroyed and the particle splits in two, 45 degrees apart
+        if (gen >= kDecayGenerations || decayCount_ >= kMaxDecay) { become(j, air); become(i, air); continue; }
+        ++gen;
+        become(j, dc);
+        aux_[j] = uint8_t(((dir + 7) & 7) | (gen << 4));
+        life_[j] = uint16_t(decayLife(gen));
+        temp_[j] = temp_[i];
+        carryDone_[j] = now;
+        aux_[i] = uint8_t(((dir + 1) & 7) | (gen << 4));
+        life_[i] = uint16_t(decayLife(gen));
+        carryDone_[i] = now;
+        ++decayCount_;
+        alive += 2;
+        touch(i); touch(j);
+    }
+    decayCount_ = alive;
+}
+
 int CellWorld::paintStroke(int x0, int y0, int x1, int y1, int radius, int material) {
     if (material < 0 || material >= materialCount()) return 0;
     const int dx = x1 - x0, dy = y1 - y0;
@@ -1012,6 +1107,7 @@ void CellWorld::machines() {
         machinesDirty_ = false;
     }
     power_ = 0;
+    decays();
     carriers();
     const float vol = params.cellSize * params.cellSize;  // m^3 per metre of depth
     const int dxs[4] = {0, 1, 0, -1}, dys[4] = {1, 0, -1, 0};

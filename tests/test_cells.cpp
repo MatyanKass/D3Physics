@@ -276,7 +276,7 @@ int main() {
         CHECK(!other.load(file.data(), file.size(), &err), "a world without materials loaded a field");
         d3::StateHash fh; for (uint8_t v : file) fh.u8(v);
         std::printf("cell save hash: 0x%016" PRIx64 " (%zu bytes)\n", fh.value(), file.size());
-        CHECK(fh.value() == 0x100611880f44a39cULL, "saved bytes differ from the recorded ones");
+        CHECK(fh.value() == 0x595bc7ac6949dbd0ULL, "saved bytes differ from the recorded ones");
     }
     // Humidity: water soaks into sand and leaves the liquid (volume kept), wet sand holds a wall,
     // wet wood does not catch fire, hot wet sand dries and cools by the heat of evaporation.
@@ -499,6 +499,33 @@ int main() {
             CHECK(std::get<0>(a) == std::get<0>(b), "optimization %d does not repeat itself", level);
             CHECK(std::get<1>(a) > 150 && std::get<2>(a) > 200, "optimization %d: sand down %d, water down %d", level, std::get<1>(a), std::get<2>(a));
         }
+    }
+    // Decay: overheated uranium bursts; the particles eat through sand, split, darken and die out;
+    // walls and control rods stop them; the number of particles stays bounded; it repeats itself.
+    {
+        auto blast = [](uint64_t& hash, int& peak, int& sandLeft, int& sandBefore) {
+            CellWorld w(96, 64); w.addStandardMaterials();
+            const int sand = w.findMaterial("sand"), u = w.findMaterial("uranium");
+            w.fill(0, 0, 95, 63, w.findMaterial("wall"));
+            w.fill(1, 1, 94, 62, 0);
+            w.fill(20, 1, 75, 30, sand);
+            w.fill(46, 31, 49, 34, u);
+            for (int y = 31; y <= 34; ++y) for (int x = 46; x <= 49; ++x) w.setTemperature(x, y, 3100.0f);
+            w.phases = CellWorld::AllPhases & ~CellWorld::Move;  // the sand holds still: only the blast changes it
+            sandBefore = 0; for (int y = 0; y < 64; ++y) for (int x = 0; x < 96; ++x) sandBefore += w.get(x, y) == sand;
+            peak = 0;
+            for (int t = 0; t < 200; ++t) { w.tick(); peak = std::max(peak, w.decayParticles()); }
+            sandLeft = 0; for (int y = 0; y < 64; ++y) for (int x = 0; x < 96; ++x) sandLeft += w.get(x, y) == sand;
+            int walls = 0; for (int x = 0; x < 96; ++x) walls += w.get(x, 0) == w.findMaterial("wall") && w.get(x, 63) == w.findMaterial("wall");
+            hash = w.stateHash() ^ uint64_t(walls);
+            return w.decayParticles();
+        };
+        uint64_t h1, h2; int peak, left, before, peak2, left2, before2;
+        const int end = blast(h1, peak, left, before);
+        blast(h2, peak2, left2, before2);
+        CHECK(peak > 20 && peak <= CellWorld::kMaxDecay && end == 0, "decay: peak %d particles, %d left at the end", peak, end);
+        CHECK(left < before - 50, "decay ate only %d of %d sand cells", before - left, before);
+        CHECK(h1 == h2, "the blast does not repeat itself");
     }
     return finish("cells");
 }
