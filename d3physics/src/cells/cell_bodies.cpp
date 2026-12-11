@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include "d3/core/hash.h"
 #include "d3/physics/d2/math2.h"
@@ -161,6 +162,97 @@ void CellBodies::destroyPiece(int id) {
     if (handPiece_ == id) handPiece_ = -1;
     w_.destroyBody(pieces_[size_t(id)].body);
     pieces_[size_t(id)].body = -1;
+}
+
+namespace {
+struct PW {
+    std::vector<uint8_t> b;
+    void u8(uint8_t v) { b.push_back(v); }
+    void u32(uint32_t v) { for (int i = 0; i < 4; ++i) b.push_back(uint8_t(v >> (8 * i))); }
+    void f32(float v) { uint32_t u; std::memcpy(&u, &v, 4); u32(u); }
+};
+struct PR {
+    const uint8_t* d; size_t n, at = 0; bool ok = true;
+    bool need(size_t k) { if (at + k > n) ok = false; return ok; }
+    uint8_t u8() { return need(1) ? d[at++] : 0; }
+    uint32_t u32() { if (!need(4)) return 0; uint32_t v = 0; for (int i = 0; i < 4; ++i) v |= uint32_t(d[at + size_t(i)]) << (8 * i); at += 4; return v; }
+    float f32() { uint32_t u = u32(); float v; std::memcpy(&v, &u, 4); return v; }
+};
+}  // namespace
+
+std::vector<uint8_t> CellBodies::savePieces() const {
+    PW o;
+    o.u8('D'); o.u8('3'); o.u8('P'); o.u8('B'); o.u32(1);
+    o.u32(uint32_t(c_.materialCount()));
+    for (int m = 0; m < c_.materialCount(); ++m) { const std::string& nm = c_.material(m).name; o.u32(uint32_t(nm.size())); for (char ch : nm) o.u8(uint8_t(ch)); }
+    o.u32(uint32_t(pieces_.size()));
+    for (size_t i = 0; i < pieces_.size(); ++i) {
+        const Piece& p = pieces_[i];
+        const bool alive = pieceAlive(int(i));
+        o.u8(alive ? 1 : 0);
+        if (!alive) continue;
+        o.u32(uint32_t(p.w)); o.u32(uint32_t(p.h));
+        for (size_t k = 0; k < p.mat.size(); ++k) { o.u8(uint8_t(p.mat[k] < 0 ? 255 : p.mat[k])); o.f32(p.temp[k]); }
+        o.f32(p.local.x); o.f32(p.local.y);
+        o.u8(p.props.fixed ? 1 : 0); o.f32(p.props.friction); o.f32(p.props.bounce); o.f32(p.props.densityScale); o.f32(p.props.gravityScale);
+        const Vec2 pos = w_.position(p.body), v = w_.linearVelocity(p.body);
+        o.f32(pos.x); o.f32(pos.y); o.f32(w_.angle(p.body)); o.f32(v.x); o.f32(v.y); o.f32(w_.angularVelocity(p.body));
+    }
+    return o.b;
+}
+
+bool CellBodies::loadPieces(const uint8_t* data, size_t size, std::string* error) {
+    auto fail = [&](const char* why) { if (error) *error = why; return false; };
+    if (!data) return fail("no data");
+    PR in{data, size};
+    if (in.u8() != 'D' || in.u8() != '3' || in.u8() != 'P' || in.u8() != 'B' || !in.ok) return fail("not a D3 Physics piece file");
+    if (in.u32() != 1) return fail("unknown format version");
+    const uint32_t nm = in.u32();
+    if (!in.ok || nm == 0 || nm > 255) return fail("bad material table");
+    std::vector<int> remap(nm);
+    for (uint32_t k = 0; k < nm; ++k) {
+        const uint32_t len = in.u32();
+        if (!in.ok || len > 256 || !in.need(len)) return fail("bad material table");
+        remap[k] = c_.findMaterial(std::string(reinterpret_cast<const char*>(data + in.at), len));
+        in.at += len;
+        if (remap[k] < 0) return fail("the material table differs");
+    }
+    const uint32_t count = in.u32();
+    if (!in.ok || count > 100000) return fail("bad piece count");
+    struct Loaded { Piece p; bool alive; Vec2 pos, v; float a, w; };
+    std::vector<Loaded> got(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        Loaded& L = got[i];
+        L.alive = in.u8() != 0;
+        if (!L.alive) continue;
+        const uint32_t w = in.u32(), h = in.u32();
+        if (!in.ok || w == 0 || h == 0 || w > 4096 || h > 4096 || !in.need(size_t(w) * h * 5)) return fail("bad piece size");
+        L.p.w = int(w); L.p.h = int(h);
+        L.p.mat.resize(size_t(w) * h); L.p.temp.resize(L.p.mat.size());
+        for (size_t k = 0; k < L.p.mat.size(); ++k) {
+            const uint8_t m = in.u8();
+            if (m != 255 && m >= nm) return fail("a piece names an unknown material");
+            L.p.mat[k] = m == 255 ? int16_t(-1) : int16_t(remap[m]);
+            L.p.temp[k] = in.f32();
+        }
+        L.p.local = {in.f32(), in.f32()};
+        L.p.props.fixed = in.u8() != 0; L.p.props.friction = in.f32(); L.p.props.bounce = in.f32();
+        L.p.props.densityScale = in.f32(); L.p.props.gravityScale = in.f32();
+        L.pos = {in.f32(), in.f32()}; L.a = in.f32(); L.v = {in.f32(), in.f32()}; L.w = in.f32();
+    }
+    if (!in.ok || in.at != size) return fail("the file is cut short or has extra bytes");
+    // everything read: replace the pieces
+    for (size_t i = 0; i < pieces_.size(); ++i) if (pieceAlive(int(i))) w_.destroyBody(pieces_[i].body);
+    pieces_.assign(count, Piece{});
+    handPiece_ = -1;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!got[i].alive) continue;
+        pieces_[i] = got[i].p;
+        pieces_[i].body = -1;
+        buildPieceBody(int(i), got[i].pos, got[i].a, got[i].p.props.fixed ? Vec2{} : got[i].v, got[i].p.props.fixed ? 0.0f : got[i].w);
+    }
+    maskHash_ = ~maskHash_;
+    return true;
 }
 
 int CellBodies::pieceOfBody(int body) const {

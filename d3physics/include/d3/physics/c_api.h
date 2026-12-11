@@ -167,7 +167,10 @@ int d3p_cells_beams(const d3p_cells* c, int* out, int capacity);
    Drawing: size in cells, material per cell (-1 empty), world centre of a cell. */
 int d3p_cell_bodies_make_piece(d3p_cell_bodies* cb, int x0, int y0, int x1, int y1);
 int d3p_cell_bodies_release_piece(d3p_cell_bodies* cb, int piece);
-void d3p_cell_bodies_destroy_piece(d3p_cell_bodies* cb, int piece);   /* the object and its cells are gone; never destroy a piece body with d3p_body_destroy */
+void d3p_cell_bodies_destroy_piece(d3p_cell_bodies* cb, int piece);
+/* Save the pieces next to d3p_cells_save (same size convention); load replaces them, 1 on success. */
+size_t d3p_cell_bodies_save_pieces(const d3p_cell_bodies* cb, uint8_t* out, size_t capacity);
+int d3p_cell_bodies_load_pieces(d3p_cell_bodies* cb, const uint8_t* data, size_t size);   /* the object and its cells are gone; never destroy a piece body with d3p_body_destroy */
 int d3p_cell_bodies_piece_at(const d3p_cell_bodies* cb, float wx, float wy);
 int d3p_cell_bodies_piece_body(const d3p_cell_bodies* cb, int piece);
 void d3p_cell_bodies_set_piece_props(d3p_cell_bodies* cb, int piece, int fixed, float friction, float bounce, float density_scale, float gravity_scale);

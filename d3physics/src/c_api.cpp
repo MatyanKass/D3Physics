@@ -262,6 +262,13 @@ int d3p_cells_beams(const d3p_cells* c, int* out, int capacity) {
 int d3p_cell_bodies_make_piece(d3p_cell_bodies* cb, int x0, int y0, int x1, int y1) { return cb ? cb->b.makePiece(x0, y0, x1, y1) : -1; }
 int d3p_cell_bodies_release_piece(d3p_cell_bodies* cb, int p) { return cb && cb->b.releasePiece(p) ? 1 : 0; }
 void d3p_cell_bodies_destroy_piece(d3p_cell_bodies* cb, int p) { if (cb) cb->b.destroyPiece(p); }
+size_t d3p_cell_bodies_save_pieces(const d3p_cell_bodies* cb, uint8_t* out, size_t capacity) {
+    if (!cb) return 0;
+    std::vector<uint8_t> b = cb->b.savePieces();
+    if (out && capacity >= b.size()) std::memcpy(out, b.data(), b.size());
+    return b.size();
+}
+int d3p_cell_bodies_load_pieces(d3p_cell_bodies* cb, const uint8_t* data, size_t size) { return cb && cb->b.loadPieces(data, size) ? 1 : 0; }
 int d3p_cell_bodies_piece_at(const d3p_cell_bodies* cb, float x, float y) { return cb ? cb->b.pieceAt({x, y}) : -1; }
 int d3p_cell_bodies_piece_body(const d3p_cell_bodies* cb, int p) { return cb ? cb->b.pieceBody(p) : -1; }
 void d3p_cell_bodies_set_piece_props(d3p_cell_bodies* cb, int p, int fixed, float friction, float bounce, float densityScale, float gravityScale) {

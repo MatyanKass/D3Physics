@@ -268,5 +268,24 @@ int main() {
         CHECK(!link.pieceAlive(p2) && !link.releasePiece(p2) && w.isAlive(other), "a stale piece id touched another body");
         CHECK(link.submerged(-1) == 0.0f && link.magnetForce(-1).x == 0.0f, "-1 ids");
     }
+    // Pieces are saved and loaded: same cells, place, angle; a cut file changes nothing.
+    {
+        CellWorld cw(80, 60); cw.addStandardMaterials(); cw.params.cellSize = 0.05f;
+        cw.fill(0, 0, 79, 1, cw.findMaterial("wall")); cw.fill(30, 30, 35, 33, cw.findMaterial("iron"));
+        d2::World w;
+        CellBodies link(w, cw);
+        const int id = link.makePiece(30, 30, 35, 33);
+        link.setPiecePose(id, {2.0f, 2.0f}, 0.5f);
+        std::vector<uint8_t> file = link.savePieces();
+        d2::World w2;
+        CellBodies link2(w2, cw);
+        std::vector<uint8_t> cut(file.begin(), file.end() - 3);
+        CHECK(!link2.loadPieces(cut.data(), cut.size()) && link2.pieceCount() == 0, "a cut piece file was accepted");
+        CHECK(link2.loadPieces(file.data(), file.size()) && link2.pieceAlive(id) && link2.pieceMaterial(id, 2, 2) == cw.findMaterial("iron"),
+              "pieces did not load");
+        const d2::Vec2 a = link.pieceCellCenter(id, 3, 1), b = link2.pieceCellCenter(id, 3, 1);
+        CHECK(std::fabs(a.x - b.x) < 1e-5f && std::fabs(a.y - b.y) < 1e-5f && std::fabs(w.mass(link.pieceBody(id)) - w2.mass(link2.pieceBody(id))) < 1e-3f,
+              "loaded piece at %g %g, saved at %g %g", double(b.x), double(b.y), double(a.x), double(a.y));
+    }
     return finish("cell_bodies");
 }

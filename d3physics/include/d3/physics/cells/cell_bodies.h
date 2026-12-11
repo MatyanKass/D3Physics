@@ -14,6 +14,7 @@
 // cannot hold a pressure difference like a piston; heat does not pass between cells and bodies.
 #pragma once
 
+#include <string>
 #include <vector>
 
 #include "d3/physics/cells/cell_world.h"
@@ -80,6 +81,11 @@ public:
         return p.body >= 0 && w_.isAlive(p.body) && w_.bodyGeneration(p.body) == p.gen;
     }
     void destroyPiece(int piece);  // removes the object and its cells
+    // Save / load the pieces (cells, temperatures, properties, place, angle, speed), to keep next to
+    // CellWorld::save. Materials are matched by name. Loading replaces the current pieces; piece ids
+    // stay the same. On failure nothing changes.
+    std::vector<uint8_t> savePieces() const;
+    bool loadPieces(const uint8_t* data, size_t size, std::string* error = nullptr);
     // Destroy the CellBodies before the World and the CellWorld it holds; do not destroy piece bodies
     // directly (use destroyPiece or releasePiece).
     int pieceBody(int piece) const { return pieceAlive(piece) ? pieces_[size_t(piece)].body : -1; }
