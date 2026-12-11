@@ -67,6 +67,73 @@ void buildReactor(CellWorld& w) {
     w.setControl(0, 1.0f);
 }
 
+// A pipe along a path of cells (each step one cell up, down, left or right, given as corners):
+// its inside becomes `fluid` (or air), its walls `wall` where there is air and no vessel inside.
+struct Rect { int x0, y0, x1, y1; bool has(int x, int y) const { return x >= x0 && x <= x1 && y >= y0 && y <= y1; } };
+void pipe(CellWorld& w, const std::vector<std::pair<int, int>>& corners, const char* wall, const char* fluid,
+          const std::vector<Rect>& keep) {
+    std::vector<std::pair<int, int>> cells;
+    for (size_t k = 0; k + 1 < corners.size(); ++k) {
+        int x = corners[k].first, y = corners[k].second;
+        const int tx = corners[k + 1].first, ty = corners[k + 1].second;
+        while (true) {
+            cells.push_back({x, y});
+            if (x == tx && y == ty) break;
+            x += (tx > x) - (tx < x);
+            y += (ty > y) - (ty < y);
+        }
+    }
+    const int air = w.findMaterial("air"), wl = w.findMaterial(wall), fl = w.findMaterial(fluid);
+    auto inPipe = [&](int x, int y) { for (auto& c : cells) if (c.first == x && c.second == y) return true; return false; };
+    auto kept = [&](int x, int y) { for (const Rect& r : keep) if (r.has(x, y)) return true; return false; };
+    for (auto& c : cells)
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+                const int x = c.first + dx, y = c.second + dy;
+                if (!w.inside(x, y) || inPipe(x, y) || kept(x, y)) continue;
+                if (w.get(x, y) == air) w.set(x, y, wl);
+            }
+    for (auto& c : cells) w.set(c.first, c.second, fl);
+}
+
+// The small plant players build in sand:box (as the owner described it): a water tank, a
+// steel vessel with a uranium rod in a steel casing near its bottom (1-2 cells from the walls,
+// 4-5 cells of water above), two pump lines feeding water into it from the left and from the
+// right, a sieve over the water, a small steam chamber above it, a pump taking the steam to a
+// condenser, and a pump lifting the water back into the tank. No turbines: the bare cooling loop.
+void buildSmallReactor(CellWorld& w) {
+    Pen p{w};
+    const int W = w.width(), H = w.height();  // 80 x 48
+    p.box(0, 0, W - 1, H - 1, "wall");
+    const Rect tank{5, 7, 16, 18}, vessel{31, 7, 37, 26}, cond{57, 21, 71, 37};
+    const std::vector<Rect> inside = {tank, vessel, cond};
+    // water tank (12 x 12 inside)
+    p.box(4, 6, 17, 19, "iron");
+    p.fill(5, 7, 16, 16, "water");
+    // steel vessel, 7 wide inside: water, the rod in its casing near the bottom, sieve, steam chamber
+    p.box(30, 6, 38, 27, "iron");
+    p.fill(31, 7, 37, 18, "water");
+    p.fill(33, 8, 35, 13, "iron");
+    p.fill(34, 9, 34, 12, "uranium");
+    p.fill(31, 19, 37, 19, "sieve");
+    // condenser with cold plates
+    p.box(56, 20, 72, 38, "iron");
+    p.fill(58, 27, 70, 27, "cooler"); p.fill(58, 33, 70, 33, "cooler"); p.fill(71, 22, 71, 36, "cooler");
+    // feed line 1: tank -> vessel, left side
+    pipe(w, {{16, 9}, {31, 9}}, "iron", "water", inside);
+    p.fill(23, 9, 23, 9, "pump right");
+    // feed line 2: down from the tank floor, under the vessel, up into its right side
+    pipe(w, {{10, 7}, {10, 3}, {42, 3}, {42, 10}, {37, 10}}, "iron", "water", inside);
+    p.fill(22, 3, 22, 3, "pump right");
+    p.fill(42, 6, 42, 6, "pump up");
+    // steam line: top of the chamber -> condenser
+    pipe(w, {{37, 25}, {57, 25}}, "iron", "air", inside);
+    p.fill(46, 25, 46, 25, "pump right");
+    // return line: condenser floor -> up and over -> down into the tank
+    pipe(w, {{57, 21}, {48, 21}, {48, 31}, {11, 31}, {11, 18}}, "iron", "air", inside);
+    p.fill(52, 21, 52, 21, "pump left");
+}
+
 const std::vector<Preset> kPresets = {
     {"reactor", "Реактор", "Reactor",
      "Кипящий реактор: насос подаёт воду из бака снизу, уран между графитом греет её, сито держит воду и пропускает пар, "
@@ -75,6 +142,13 @@ const std::vector<Preset> kPresets = {
      "holds the water and lets the steam up, steam drives the turbines and cools in the condenser above the tank. "
      "Control rods: channel 0.",
      192, 112, 0.02f, 200.0f, &buildReactor},
+    {"small-reactor", "Малый реактор", "Small reactor",
+     "Как в sand:box: бак, стальной корпус с урановым стержнем в стальной оболочке у самого дна, две линии насосов "
+     "подают воду слева и справа, сито над водой, паровая камера, насос гонит пар в конденсатор, насос возвращает воду в бак.",
+     "As in sand:box: a tank, a steel vessel with a uranium rod in a steel casing near its bottom, two pump lines feed "
+     "water from the left and the right, a sieve over the water, a steam chamber, a pump drives the steam to a condenser, "
+     "a pump returns the water to the tank.",
+     80, 48, 0.02f, 200.0f, &buildSmallReactor},
 };
 
 }  // namespace

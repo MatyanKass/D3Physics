@@ -424,5 +424,16 @@ int main() {
             CHECK(std::abs(f1 - f0) < f0 / 50, "water and steam cells %d -> %d", f0, f1);
         }
     }
+    // The small plant: the water in the vessel comes to the boil and the loop keeps its water.
+    {
+        CellWorld w(80, 48); w.addStandardMaterials();
+        CHECK(d3::phys::cells::buildPreset("small-reactor", w), "small reactor preset did not build");
+        const int water = w.findMaterial("water"), steam = w.findMaterial("steam");
+        auto fluid = [&] { int n = 0; for (int y = 0; y < 48; ++y) for (int x = 0; x < 80; ++x) n += w.get(x, y) == water || w.get(x, y) == steam; return n; };
+        const int f0 = fluid();
+        w.run(1800);
+        CHECK(w.temperature(34, 17) > 370.0f && w.temperature(34, 10) > 450.0f, "small reactor: water at %g K, rod at %g K", w.temperature(34, 17), w.temperature(34, 10));
+        CHECK(std::abs(fluid() - f0) <= f0 / 20, "small reactor: water and steam %d -> %d cells", f0, fluid());
+    }
     return finish("cells");
 }
