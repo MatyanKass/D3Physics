@@ -58,11 +58,22 @@ if(NOT TARGET d3physics)
   find_package(Threads REQUIRED)
   add_library(d3physics STATIC
     d3core/src/parallel.cpp
+    d3core/src/jobs.cpp
     d3physics/src/water.cpp
     d3physics/src/d2/world.cpp
     d3physics/src/d2/light.cpp
     d3physics/src/d2/particles.cpp
     d3physics/src/d2/wind.cpp
+    d3physics/src/d3/hull.cpp
+    d3physics/src/d3/mesh.cpp
+    d3physics/src/d3/gjk.cpp
+    d3physics/src/d3/tree.cpp
+    d3physics/src/d3/collide.cpp
+    d3physics/src/d3/contacts.cpp
+    d3physics/src/d3/solver.cpp
+    d3physics/src/d3/joints.cpp
+    d3physics/src/d3/body.cpp
+    d3physics/src/d3/query.cpp
     d3physics/src/d3/world.cpp
     d3physics/src/sound.cpp
     d3physics/src/chem.cpp
@@ -84,11 +95,17 @@ endif()
 # ---- Tests ------------------------------------------------------------------------
 if(D3PHYSICS_BUILD_TESTS)
   enable_testing()
-  foreach(T detmath registry water determinism world2d world2d_more particles wind world3d light sound chem elec controller cells cell_bodies cell_io view c_api integration)
+  foreach(T detmath registry water determinism world2d world2d_more particles wind collide3d world3d light sound chem elec controller cells cell_bodies cell_io view c_api integration)
     add_executable(d3p_test_${T} tests/test_${T}.cpp)
     target_link_libraries(d3p_test_${T} PRIVATE d3physics)
     d3_warnings(d3p_test_${T})
-    add_test(NAME ${T} COMMAND d3p_test_${T})
+    if(T STREQUAL "water")  # the slow one: its parts run side by side
+      foreach(PART RANGE 1 8)
+        add_test(NAME water_${PART} COMMAND d3p_test_water ${PART})
+      endforeach()
+    else()
+      add_test(NAME ${T} COMMAND d3p_test_${T})
+    endif()
   endforeach()
 endif()
 

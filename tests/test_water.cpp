@@ -12,10 +12,12 @@ using namespace d3::phys;
 
 #include "check.h"
 
-int main() {
+// Every part runs alone too: `d3p_test_water 7` (ctest does that, the parts then run side by side).
+int main(int argc, char** argv) {
+    auto on = [&](int part) { return argc < 2 || std::atoi(argv[1]) == part; };
     WaterTankDesc d;
     // 1. Rest stays at rest.
-    {
+    if (on(1)) {
         WaterTank t; t.init(d);
         float v0 = t.volume();
         for (int i = 0; i < 300; ++i) t.step(1 / 60.0f, vec3(0, -9.81f, 0));
@@ -23,7 +25,7 @@ int main() {
         CHECK(t.kineticEnergy() < 1e-12f, "motion at rest: %g", t.kineticEnergy());
     }
     // 2. Constant tilt settles to the hydrostatic slope dh/dx = ax / g.
-    {
+    if (on(2)) {
         WaterTank t; t.init(d);
         float v0 = t.volume();
         vec3 g(1.0f, -9.76f, 0.0f);
@@ -35,7 +37,7 @@ int main() {
         CHECK(std::fabs(t.volume() - v0) / v0 < 1e-4f, "volume changed by %g", (t.volume() - v0) / v0);
     }
     // 3. Violent shaking, free fall, slamming: finite, non-negative, volume kept.
-    {
+    if (on(3)) {
         WaterTank t; t.init(d);
         float v0 = t.volume();
         Rng r(7);
@@ -60,7 +62,7 @@ int main() {
         CHECK(t.kineticEnergy() < 1e-7f, "does not settle: %g", t.kineticEnergy());
     }
     // 4. Sloshing period of the first mode: T = 2L / sqrt(g h) for shallow water.
-    {
+    if (on(4)) {
         WaterTank t; t.init(d);
         for (int i = 0; i < 30; ++i) t.step(1 / 240.0f, vec3(0.8f, -9.81f, 0));
         float prev = 0; int crossings = 0; float tFirst = 0, tLast = 0;
@@ -75,7 +77,7 @@ int main() {
         CHECK(std::fabs(T - expect) / expect < 0.12f, "slosh period %g s, expected about %g s", T, expect);
     }
     // 5. A hard tilt dries half the bottom; back on the level the water must spread evenly again.
-    {
+    if (on(5)) {
         WaterTank t; t.init(d);
         for (int i = 0; i < 60 * 4; ++i) t.step(1 / 60.0f, vec3(7.0f, -7.0f, 0));
         for (int i = 0; i < 60 * 40; ++i) t.step(1 / 60.0f, vec3(0, -9.81f, 0));
@@ -84,7 +86,7 @@ int main() {
         CHECK(hi - lo < 0.002f, "water stays uneven on the level: %g..%g m", lo, hi);
     }
     // 6. Toss: gravity reversed for a moment throws the water up as droplets, all of it comes back.
-    {
+    if (on(6)) {
         WaterTank t; t.init(d);
         float v0 = t.volume();
         size_t most = 0;
@@ -96,7 +98,7 @@ int main() {
         CHECK(std::fabs(t.volume() - v0) / v0 < 1e-3f, "volume changed by %g after landing", (t.volume() - v0) / v0);
     }
     // 7. Long run: 10 000 steps of gentle rocking, volume kept to float precision.
-    {
+    if (on(7)) {
         WaterTank t; t.init(d);
         float v0 = t.volume();
         for (int i = 0; i < 10000; ++i) {
@@ -108,7 +110,7 @@ int main() {
     }
     // 8. Lag is reported, not hidden: with a tiny sub-step cap violent input falls behind
     //    by exactly the time that was not simulated.
-    {
+    if (on(8)) {
         WaterTankDesc dl = d;
         dl.maxSubsteps = 2;
         WaterTank t; t.init(dl);

@@ -4,6 +4,7 @@
 //       Every platform and compiler runs this same test, so if Windows x64, Linux x64 and
 //       arm64 all pass, they are bit-identical to each other.
 #include <cinttypes>
+#include <thread>
 #include <vector>
 
 #include "check.h"
@@ -27,7 +28,10 @@ static std::vector<uint64_t> run(int steps) {
 
 int main() {
     const int steps = 1200;
-    std::vector<uint64_t> a = run(steps), b = run(steps);
+    std::vector<uint64_t> a, b;
+    std::thread other([&] { b = run(steps); });
+    a = run(steps);
+    other.join();
     int firstDiff = -1;
     for (int i = 0; i < steps && firstDiff < 0; ++i)
         if (a[size_t(i)] != b[size_t(i)]) firstDiff = i;
