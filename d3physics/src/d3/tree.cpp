@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "d3/core/jobs.h"
+
 namespace d3::phys::dim3 {
 
 int BoxTree::newNode() {
@@ -80,7 +82,7 @@ void BoxTree::link(int32_t leaf) {
         break;
     }
     ++count_;
-    if (depth > kMaxDepth) rebuild();  // boxes added in sorted order along a line make a chain
+    if (depth > kMaxDepth) rebuild(nullptr);  // boxes added in sorted order along a line make a chain
 }
 
 int BoxTree::insert(const Aabb& box, int32_t user) {
@@ -152,63 +154,169 @@ void BoxTree::clear() {
     count_ = wear_ = 0;
 }
 
-int32_t BoxTree::build(int32_t* ids, int n, int32_t parent, Aabb& box, int depth) {
-    if (n == 1) { box = leaves_[size_t(ids[0])].box; leaves_[size_t(ids[0])].parent = parent; return ~ids[0]; }
-    int mid = n / 2;
-    if (n > 2) {
-        Vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
-        for (int i = 0; i < n; ++i) { const Vec3 c = center(leaves_[size_t(ids[i])].box); lo = vmin(lo, c); hi = vmax(hi, c); }
-        const Vec3 d = hi - lo;
-        const int axis = d.x >= d.y && d.x >= d.z ? 0 : (d.y >= d.z ? 1 : 2);
-        const float size = get(d, axis), from = get(lo, axis);
-        constexpr int kBins = 12;
-        if (size > 0 && depth < kMaxDepth / 2) {
-            Aabb bb[kBins];
-            int cnt[kBins] = {};
-            const float k = float(kBins) * 0.9999f / size;
-            auto bin = [&](int32_t id) { const int b = int((get(center(leaves_[size_t(id)].box), axis) - from) * k); return b < 0 ? 0 : (b >= kBins ? kBins - 1 : b); };
-            for (int i = 0; i < n; ++i) { const int b = bin(ids[i]); ++cnt[b]; bb[b] = unite(bb[b], leaves_[size_t(ids[i])].box); }
-            float right[kBins];
-            Aabb acc;
-            int c = 0;
-            for (int b = kBins - 1; b > 0; --b) { acc = unite(acc, bb[b]); c += cnt[b]; right[b] = c ? halfArea(acc) * float(c) : 0; }
-            acc = {}; c = 0;
-            float best = 1e38f;
-            int split = -1;
-            for (int b = 0; b + 1 < kBins; ++b) {
-                acc = unite(acc, bb[b]); c += cnt[b];
-                if (c == 0 || c == n) continue;
-                const float s = halfArea(acc) * float(c) + right[b + 1];
-                if (s < best) { best = s; split = b; }
-            }
-            if (split >= 0) {
-                int i = 0, j = n - 1;  // partition in place
-                while (i <= j) { if (bin(ids[i]) <= split) ++i; else { std::swap(ids[i], ids[j]); --j; } }
-                mid = i;
-            }
-        }
+// ---------------------------------------------------------------- building from scratch
+//
+// Top down with the surface area heuristic. The boxes are copied into one array that is sorted
+// in place, so every pass runs straight through memory; a range of n boxes always makes n - 1
+// nodes, so the place of every subtree is known beforehand and the ranges can be built on
+// several threads with the same result as on one.
+
+namespace {
+using namespace simd;
+struct Box4 {
+    F4 lo = splat(1e30f), hi = splat(-1e30f);
+    D3_INLINE void add(F4 l, F4 h) { lo = min(lo, l); hi = max(hi, h); }
+    D3_INLINE void add(const Box4& o) { add(o.lo, o.hi); }
+    D3_INLINE float area() const {
+        alignas(16) float d[4];
+        store(d, hi - lo);
+        return d[0] * d[1] + d[1] * d[2] + d[2] * d[0];
     }
-    const int32_t id = newNode();
-    nodes_[size_t(id)].parent = parent;
-    Aabb b0, b1;
-    const int32_t c0 = build(ids, mid, id, b0, depth + 1);
-    const int32_t c1 = build(ids + mid, n - mid, id, b1, depth + 1);
-    Node& nd = nodes_[size_t(id)];
-    nd.child[0] = c0; nd.child[1] = c1;
-    setBox(nd, 0, b0); setBox(nd, 1, b1);
-    box = unite(b0, b1);
-    return id;
+};
+D3_INLINE Aabb toAabb(const Box4& b) {
+    alignas(16) float l[4], h[4];
+    store(l, b.lo); store(h, b.hi);
+    return {{l[0], l[1], l[2]}, {h[0], h[1], h[2]}};
+}
+}  // namespace
+
+// Splits the items of a range into two parts, writes them to `out` and returns the size of the
+// first one. No branch depends on the data here: on random boxes that is what costs the time.
+int BoxTree::split(const Item* it, Item* out, int n, int depth) {
+    auto copy = [&](int from, int to) { store(out[to].lo, load(it[from].lo)); store(out[to].hi, load(it[from].hi)); };
+    Box4 c;  // of the doubled centres
+    for (int i = 0; i < n; ++i) { const F4 m = load(it[i].lo) + load(it[i].hi); c.add(m, m); }
+    alignas(16) float from[4], size[4];
+    store(from, c.lo);
+    store(size, c.hi - c.lo);
+    const int axis = size[0] >= size[1] && size[0] >= size[2] ? 0 : (size[1] >= size[2] ? 1 : 2);
+    if (!(size[axis] > 0) || depth >= kMaxDepth / 2) { for (int i = 0; i < n; ++i) copy(i, i); return n / 2; }
+    if (n <= 4) {  // few: sort them and try every cut
+        float key[4];
+        int order[4] = {0, 1, 2, 3};
+        for (int i = 0; i < n; ++i) key[i] = it[i].lo[axis] + it[i].hi[axis];
+        for (int i = 1; i < n; ++i)
+            for (int k = i; k > 0 && key[order[k]] < key[order[k - 1]]; --k) std::swap(order[k], order[k - 1]);
+        for (int i = 0; i < n; ++i) copy(order[i], i);
+        float right[4];
+        Box4 acc;
+        for (int i = n - 1; i > 0; --i) { acc.add(load(out[i].lo), load(out[i].hi)); right[i] = acc.area() * float(n - i); }
+        acc = {};
+        float best = 1e38f;
+        int cut = 1;
+        for (int i = 1; i < n; ++i) {
+            acc.add(load(out[i - 1].lo), load(out[i - 1].hi));
+            const float s = acc.area() * float(i) + right[i];
+            if (s < best) { best = s; cut = i; }
+        }
+        return cut;
+    }
+    constexpr int kMost = 12;
+    const int bins = n < 24 ? 5 : (n < 200 ? 8 : kMost);
+    Box4 box[kMost];
+    int count[kMost] = {};
+    const float k = float(bins) * 0.9999f / size[axis], start = from[axis];
+    auto bin = [&](const Item& x) { const int b = int((x.lo[axis] + x.hi[axis] - start) * k); return b >= bins ? bins - 1 : b; };
+    for (int i = 0; i < n; ++i) { const int b = bin(it[i]); ++count[b]; box[b].add(load(it[i].lo), load(it[i].hi)); }
+    float right[kMost];
+    Box4 acc;
+    int sum = 0;
+    for (int b = bins - 1; b > 0; --b) { acc.add(box[b]); sum += count[b]; right[b] = sum ? acc.area() * float(sum) : 0; }
+    acc = {}; sum = 0;
+    float best = 1e38f;
+    int cut = -1;
+    for (int b = 0; b + 1 < bins; ++b) {
+        acc.add(box[b]); sum += count[b];
+        if (sum == 0 || sum == n) continue;
+        const float s = acc.area() * float(sum) + right[b + 1];
+        if (s < best) { best = s; cut = b; }
+    }
+    if (cut < 0) { for (int i = 0; i < n; ++i) copy(i, i); return n / 2; }
+    int left = 0;
+    for (int i = 0; i < n; ++i) {  // the first part grows from the front, the second from the back
+        const int second = bin(it[i]) > cut;
+        copy(i, left + second * (n - 1 - i));
+        left += 1 - second;
+    }
+    return left;
 }
 
-void BoxTree::rebuild() {
+// Builds a range completely; returns its box. `other` is as large as `it` and gets overwritten.
+Aabb BoxTree::build(Item* it, Item* other, int n, int32_t node, int32_t parent, int depth) {
+    Node& nd = nodes_[size_t(node)];
+    nd.parent = parent;
+    int cut = 1;
+    if (n > 2) { cut = split(it, other, n, depth); std::swap(it, other); }
+    const int part[2] = {cut, n - cut};
+    const int32_t at[2] = {node + 1, node + cut};  // the first part makes cut - 1 nodes
+    Aabb box[2];
+    for (int k = 0; k < 2; ++k) {
+        const int first = k ? cut : 0;
+        if (part[k] == 1) {
+            const Item& p = it[first];
+            const int32_t leaf = int32_t(p.lo[3]);
+            box[k] = {{p.lo[0], p.lo[1], p.lo[2]}, {p.hi[0], p.hi[1], p.hi[2]}};
+            leaves_[size_t(leaf)].parent = node;
+            nd.child[k] = ~leaf;
+        } else {
+            nd.child[k] = at[k];
+            box[k] = build(it + first, other + first, part[k], at[k], node, depth + 1);
+        }
+        setBox(nd, k, box[k]);
+    }
+    return unite(box[0], box[1]);
+}
+
+void BoxTree::rebuild(Jobs* jobs) {
     wear_ = 0;
     if (count_ < 3) return;
-    order_.clear();
-    for (size_t i = 0; i < leaves_.size(); ++i) if (leaves_[i].parent >= 0) order_.push_back(int32_t(i));
-    nodes_.clear();
+    const int n = count_;
+    items_.resize(size_t(n) * 2);
+    Item* it = items_.data();
+    size_t at = 0;
+    for (size_t i = 0; i < leaves_.size(); ++i) {
+        const Leaf& l = leaves_[i];
+        if (l.parent >= 0) it[at++] = {{l.box.lo.x, l.box.lo.y, l.box.lo.z, float(i)}, {l.box.hi.x, l.box.hi.y, l.box.hi.z, 0}};
+    }
     freeNodes_.clear();
-    Aabb box;
-    build(order_.data(), int(order_.size()), -1, box, 0);  // the first node made is the root, number 0
+    nodes_.resize(size_t(n) - 1);
+    if (!jobs || jobs->threads() == 1 || n < 1024) { build(it, it + n, n, 0, -1, 0); return; }
+
+    // cut the top by hand, then every thread takes finished ranges
+    ranges_.clear();
+    ranges_.push_back({0, n, 0, -1, 0, 0, 0});
+    size_t inner = 0;  // the ranges before this one became nodes
+    for (size_t r = 0; r < ranges_.size() && ranges_.size() < 48; ++r) {
+        const Range x = ranges_[r];
+        if (x.count < 256) break;  // later ones are not larger by much: they go to the threads
+        const int cut = split(it + x.first + (x.half ? n : 0), it + x.first + (x.half ? 0 : n), x.count, x.depth);
+        nodes_[size_t(x.node)].parent = x.parent;
+        if (x.parent >= 0) nodes_[size_t(x.parent)].child[x.side] = x.node;
+        ranges_.push_back({x.first, cut, x.node + 1, x.node, 0, x.depth + 1, !x.half});
+        ranges_.push_back({x.first + cut, x.count - cut, x.node + cut, x.node, 1, x.depth + 1, !x.half});
+        inner = r + 1;
+    }
+    const int parts = int(ranges_.size() - inner);
+    boxes_.resize(ranges_.size());
+    jobs->chunks(parts, 1, [&](int k, int, int, int) {
+        const Range& x = ranges_[inner + size_t(k)];
+        Item* p = it + x.first + (x.half ? n : 0);
+        Item* q = it + x.first + (x.half ? 0 : n);
+        if (x.count == 1) {
+            const int32_t leaf = int32_t(p->lo[3]);
+            leaves_[size_t(leaf)].parent = x.parent;
+            nodes_[size_t(x.parent)].child[x.side] = ~leaf;
+            boxes_[inner + size_t(k)] = leaves_[size_t(leaf)].box;
+        } else {
+            nodes_[size_t(x.parent)].child[x.side] = x.node;
+            boxes_[inner + size_t(k)] = build(p, q, x.count, x.node, x.parent, x.depth);
+        }
+    });
+    for (size_t r = ranges_.size(); r-- > 1;) {  // boxes of the top, from below
+        const Range& x = ranges_[r];
+        if (r < inner) boxes_[r] = nodeBox(nodes_[size_t(x.node)]);
+        setBox(nodes_[size_t(x.parent)], x.side, boxes_[r]);
+    }
 }
 
 bool BoxTree::check() const {

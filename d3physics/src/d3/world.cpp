@@ -18,6 +18,8 @@ inline Vec3 capped(Vec3 v, float most) {
     const float l2 = lengthSq(v);
     return l2 > most * most ? v * (most / std::sqrt(l2)) : v;
 }
+constexpr float kAhead = 4;          // steps
+constexpr int kRenew = 2;           // a new tree when 1/kRenew of the boxes left their place
 constexpr float kMostTurn = 2.0e4f;  // rad/s, only to keep numbers finite
 }  // namespace
 
@@ -85,7 +87,7 @@ void World::Data::prepareBodies(float dt, float h) {
 void World::Data::addVelocities(bool first) {
     using namespace simd;
     const M4 keep = set(1, 1, 1, 0) > zero();
-    runner().range(int(awakeBodies.size()), 512, [&](int b, int e, int) {
+    runner().range(int(awakeBodies.size()), 2048, [&](int b, int e, int) {
         for (int k = b + 1; k <= e; ++k) {
             BodyState& s = state[size_t(k)];
             BodyDrive& d = drive[size_t(k)];
@@ -107,7 +109,7 @@ void World::Data::addPositions(float h) {
             if (b.lockLinear) put(state[k + 1].v, without(v3(state[k + 1].v), b.lockLinear));
         }
     const F4 hh = splat(h);
-    runner().range(int(awakeBodies.size()), 512, [&](int b, int e, int) {
+    runner().range(int(awakeBodies.size()), 2048, [&](int b, int e, int) {
         for (int k = b + 1; k <= e; ++k) {
             BodyState& s = state[size_t(k)];
             store(s.dp, load(s.dp) + load(s.v) * hh);
@@ -177,7 +179,12 @@ void World::Data::finishBodies(float dt) {
             if (s.leaf < 0) continue;
             const Aabb box = shapeBox(s, b);
             if (contains(s.fat, box)) continue;
+            // a box longer in the direction of the motion lasts for several steps
+            const float size = 0.5f * maxf(box.hi.x - box.lo.x, maxf(box.hi.y - box.lo.y, box.hi.z - box.lo.z));
+            const Vec3 ahead = capped(b.v * (kAhead * dt), size + 2 * s.margin);
             s.fat = grown(box, s.margin);
+            s.fat.lo += vmin(ahead, {});
+            s.fat.hi += vmax(ahead, {});
             out.push_back(i);
         }
     };
@@ -227,15 +234,19 @@ void World::Data::finishBodies(float dt) {
     });
     int count = 0;
     for (int c = 0; c < chunks; ++c) { count += int(listChunks[size_t(c)].size()); stats.swept += sweptIn[size_t(c)]; }
-    // many boxes moved: a new tree is cheaper than moving them one by one, and it is a better one
-    const bool renew = count > 64 && count * 2 > moving.count();
+    // Many boxes moved: a new tree is cheaper than moving them one by one, and it is a better one.
+    // In between, a box that left its place only widens its branch.
+    const bool many = count > 64 && count * 16 > moving.count();
+    const bool renew = many ? (moving.wear() + count) * kRenew > moving.count() : moving.wear() > 3 * moving.count() + 64;
     for (int c = 0; c < chunks; ++c)
         for (int32_t i : listChunks[size_t(c)]) {
             const Shape& s = shapes[size_t(i)];
-            if (renew) moving.enlarge(s.leaf, s.fat); else moving.move(s.leaf, s.fat);
+            if (renew) moving.prepare(s.leaf, s.fat);
+            else if (many) moving.enlarge(s.leaf, s.fat);
+            else moving.move(s.leaf, s.fat);
             queueShape(i);
         }
-    if (renew || moving.wear() > 3 * moving.count() + 64) moving.rebuild();
+    if (renew) moving.rebuild(&runner());
 
     // second pass for what may hit something that moves; one after another, in order
     for (int c = 0; c < chunks; ++c)
@@ -269,7 +280,7 @@ void World::Data::step(float dt) {
 
     syncGround();
     tidy();
-    if (still.wear() > still.count() / 4 + 32) still.rebuild();
+    if (still.wear() > still.count() / 4 + 32) still.rebuild(&runner());
     updatePairs();
     const auto t1 = Clock::now();
     collideAll();

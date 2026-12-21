@@ -5,6 +5,11 @@
 
 #include <functional>
 
+// D3_NO_THREADS: no threads at all (WebAssembly in a plain web page has none).
+#if defined(__wasm__) && !defined(_REENTRANT) && !defined(D3_NO_THREADS)
+#define D3_NO_THREADS 1
+#endif
+
 namespace d3 {
 
 int hardwareThreads();  // at least 1

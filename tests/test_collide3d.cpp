@@ -67,9 +67,9 @@ static float outside(const Convex& c, Vec3 p) {
     return length(p - Vec3{0, clampf(p.y, -c.half.y, c.half.y), 0}) - c.radius;
 }
 
-int main() {
+static void run(uint64_t seed) {
     const float margin = 0.02f;
-    Rng r(77);
+    Rng r(seed);
     // 1. Every pair of types, touching and overlapping by up to 10 cm.
     for (int ta = 0; ta < 4; ++ta)
         for (int tb = 0; tb < 4; ++tb) {
@@ -114,7 +114,7 @@ int main() {
                 }
                 for (int i = 0; i < m.count; ++i) {
                     const float oa = outside(a, m.pts[i].p), ob = outside(b, applyInv(x, m.pts[i].p + m.n * m.pts[i].s));
-                    if (oa > 1e-3f || ob > (m.pts[i].s < 0 ? 1e-3f : margin)) { if (getenv("V")) std::printf("point %s-%s off %g %g s %g id %x\n", kName[ta], kName[tb], oa, ob, m.pts[i].s, m.pts[i].id); ++badPoint; worstPoint = maxf(worstPoint, maxf(oa, ob)); }
+                    if (oa > 1e-3f || ob > 1e-3f) { if (getenv("V")) std::printf("point %s-%s off %g %g s %g id %x\n", kName[ta], kName[tb], oa, ob, m.pts[i].s, m.pts[i].id); ++badPoint; worstPoint = maxf(worstPoint, maxf(oa, ob)); }
                 }
                 // with the cache warm the answer is the same contact
                 collide(a, b, x, margin, cache, m2);
@@ -179,5 +179,12 @@ int main() {
         }
         CHECK(lost == 0 && bad == 0 && seam == 0, "facets: %d lost, %d wrong depths, %d tripped over the seam of a flat floor", lost, bad, seam);
     }
+}
+
+int main(int argc, char** argv) {
+    // The seeds behind 77 once found contacts that were lost or beside the bodies. A number on the
+    // command line runs that seed alone.
+    if (argc > 1) run(uint64_t(std::atoi(argv[1])));
+    else for (uint64_t seed : {77, 2, 3, 5, 10, 17, 22, 33}) run(seed);
     return finish("collide3d");
 }

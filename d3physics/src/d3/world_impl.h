@@ -224,6 +224,7 @@ struct World::Data {
     std::vector<Joint> joints;
     std::vector<int32_t> freeJoints;
     std::vector<int32_t> awakeBodies, awakeContacts;
+    std::vector<int32_t> liveContacts;                // of this step: touching now or until now
     std::vector<int32_t> deadBodies, deadContacts;    // freed, but maybe still listed above: reusable after tidy()
     bool untidy = false;                              // the two lists contain dead entries or are out of order
     std::vector<int32_t> planes;                      // shapes without bounds
@@ -256,6 +257,8 @@ struct World::Data {
     std::vector<int32_t> parent, list, list2, fastBodies;
     std::vector<uint8_t> marks;
     std::vector<std::vector<int32_t>> listChunks, fastChunks;
+    struct ContactChunk { std::vector<int32_t> gone, wake, live; int full = 0; };
+    std::vector<ContactChunk> contactChunks;
     std::vector<JointWork> jointWork, jointSorted;    // by colour
     std::vector<int32_t> jointColor;                  // where each colour starts
 

@@ -1,12 +1,23 @@
 #include "d3/core/parallel.h"
 
+#if !defined(D3_NO_THREADS)
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
 #include <vector>
+#endif
 
 namespace d3 {
+
+#if defined(D3_NO_THREADS)
+
+int hardwareThreads() { return 1; }
+void parallelFor(int count, int, const std::function<void(int)>& job) {
+    for (int i = 0; i < count; ++i) job(i);
+}
+
+#else
 
 int hardwareThreads() {
     unsigned n = std::thread::hardware_concurrency();
@@ -81,5 +92,7 @@ void parallelFor(int count, int threads, const std::function<void(int)>& job) {
     static Pool pool;
     pool.run(count, threads, job);
 }
+
+#endif
 
 }  // namespace d3

@@ -13,6 +13,27 @@ namespace {
 // better by this much: switching back and forth would make a resting body tremble.
 constexpr float kAxisTol = 0.002f;
 
+// A face that is nearly as good as an edge is preferred, but then its polygon may miss the place
+// where the bodies really touch. Then the points found are too shallow, or there are none.
+bool misses(const LocalPoint* p, int count, float depth) {
+    for (int i = 0; i < count; ++i) if (p[i].s <= depth + kAxisTol) return false;
+    return count == 0 || depth < 0;
+}
+// Bodies that are still apart and show each other corners or edges: the two nearest points.
+// false: they are so close that the direction between the points says nothing.
+bool nearest(const ConvexPoints& a, const ConvexPoints& b, const Transform& x, float margin, LocalManifold& out) {
+    const DistanceOut d = convexDistance(a, b, x);
+    out.count = 0;
+    out.gap = d.distance;
+    if (!(d.distance > 1e-5f)) return false;
+    if (d.distance > margin) return true;
+    out.gap = 0;
+    out.n = d.normal;
+    out.count = 1;
+    out.pts[0] = {d.pointA, d.distance, 0x20000000u};
+    return true;
+}
+
 struct Mat { float m[3][3]; };  // m[i][j] = dot(axis i of A, axis j of B)
 
 // ---------------------------------------------------------------- clipping
@@ -54,7 +75,7 @@ int clipPlane(const Vert3* in, int n, Vec3 normal, float d, uint8_t label, Vert3
 
 // ---------------------------------------------------------------- box against box
 
-void boxFace(Vec3 e, Vec3 f, const Mat& r, Vec3 t, int axis, float margin, LocalManifold& out, bool bIsRef) {
+void boxFace(Vec3 e, Vec3 f, const Mat& r, Vec3 t, int axis, float margin, LocalManifold& out, bool bIsRef, bool corner = false) {
     // Reference face: axis of the box e; r[i][j] = dot(axis i of e, axis j of f); t: centre of f seen from e.
     const float sign = get(t, axis) < 0 ? -1.0f : 1.0f;
     const int ui = axis == 2 ? 0 : axis + 1, vi = axis == 0 ? 2 : axis - 1;  // cross(u, v) = +axis
@@ -81,7 +102,7 @@ void boxFace(Vec3 e, Vec3 f, const Mat& r, Vec3 t, int axis, float margin, Local
     LocalPoint pts[16];
     int m = 0;
     setAt(out.n, axis, sign); setAt(out.n, ui, 0); setAt(out.n, vi, 0);
-    if (n == 0) {  // the faces miss each other sideways: the deepest corner stands in for them
+    if (corner) {  // the faces miss each other sideways: the deepest corner stands in for them
         const float c1 = sign * D[1] > 0 ? -1.0f : 1.0f, c2 = sign * D[2] > 0 ? -1.0f : 1.0f;
         p[0] = {U[0] + c1 * U[1] + c2 * U[2], V[0] + c1 * V[1] + c2 * V[2], sign * (D[0] + c1 * D[1] + c2 * D[2]) - he, 63};
         n = p[0].d < 0 ? 1 : 0;
@@ -120,11 +141,12 @@ void boxBox(Vec3 a, Vec3 b, const Transform& x, float margin, uint32_t& cache, L
         const float s = old < 4 ? faceA(int(old) - 1) : (old < 7 ? faceB(int(old) - 4) : edge(int(old - 7) / 3, int(old - 7) % 3));
         if (s > margin) { out.gap = s; return; }  // the axis that kept them apart last time still does
     }
-    float best = -1e30f, bestPure = -1e30f;
-    uint32_t code = 0;
+    float best = -1e30f, bestPure = -1e30f, faces = -1e30f, edges = -1e30f;
+    uint32_t code = 0, edgeCode = 0;
     auto consider = [&](float s, uint32_t c, float handicap) {
         const float v = s - handicap + (c == old ? kAxisTol : 0.0f);
         if (v > best) { best = v; bestPure = s; code = c; }
+        if (c < 7) faces = maxf(faces, s); else if (s > edges) { edges = s; edgeCode = c; }
     };
     for (int i = 0; i < 3; ++i) { const float s = faceA(i); if (s > margin) { cache = uint32_t(i) + 1; out.gap = s; return; } consider(s, uint32_t(i) + 1, 0); }
     for (int j = 0; j < 3; ++j) { const float s = faceB(j); if (s > margin) { cache = uint32_t(j) + 4; out.gap = s; return; } consider(s, uint32_t(j) + 4, 0.25f * kAxisTol); }
@@ -134,16 +156,32 @@ void boxBox(Vec3 a, Vec3 b, const Transform& x, float margin, uint32_t& cache, L
             if (s > margin) { cache = uint32_t(7 + i * 3 + j); out.gap = s; return; }
             consider(s, uint32_t(7 + i * 3 + j), kAxisTol);
         }
-    cache = code;
-    if (code < 4) { boxFace(a, b, r, t, int(code) - 1, margin, out, false); return; }
+    auto apart = [&] {  // the lines of two edges may be closest beyond their ends
+        Vec3 ca[8], cb[8];
+        Convex A, B;
+        A.type = B.type = ShapeType::Box;
+        A.half = a; B.half = b;
+        return nearest(pointsOf(A, ca), pointsOf(B, cb), x, margin, out);
+    };
     if (code < 7) {
-        Mat rt;
-        for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) rt.m[i][j] = r.m[j][i];
-        boxFace(b, a, rt, -tb, int(code) - 4, margin, out, true);
-        out.n = -mul(R, out.n);
-        for (int k = 0; k < out.count; ++k) out.pts[k].p = mul(R, out.pts[k].p) + t;
-        return;
+        auto face = [&](bool corner) {
+            if (code < 4) { boxFace(a, b, r, t, int(code) - 1, margin, out, false, corner); return; }
+            Mat rt;
+            for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) rt.m[i][j] = r.m[j][i];
+            boxFace(b, a, rt, -tb, int(code) - 4, margin, out, true, corner);
+            out.n = -mul(R, out.n);
+            for (int k = 0; k < out.count; ++k) out.pts[k].p = mul(R, out.pts[k].p) + t;
+        };
+        cache = code;
+        face(false);
+        if (!misses(out.pts, out.count, maxf(faces, edges))) return;
+        if (maxf(faces, edges) > 0 && apart()) return;
+        if (edges < faces - 1e-4f) { if (!out.count) face(true); return; }
+        code = edgeCode;
+        bestPure = edges;
     }
+    cache = code;
+    if (bestPure > 0 && apart()) return;
     // two edges cross
     const int i = int(code - 7) / 3, j = int(code - 7) % 3;
     const Vec3 dA{float(i == 0), float(i == 1), float(i == 2)}, dB = j == 0 ? R.cx : (j == 1 ? R.cy : R.cz);
@@ -158,6 +196,7 @@ void boxBox(Vec3 a, Vec3 b, const Transform& x, float margin, uint32_t& cache, L
     const Vec3 qb = mul(R, pb) + t, d = qb - pa;
     const float c = r.m[i][j], along = (dot(d, dA) - c * dot(d, dB)) / (1.0f - c * c);
     out.n = n;
+    out.gap = 0;
     out.count = 1;
     out.pts[0].p = pa + dA * clampf(along, -get(a, i), get(a, i));
     out.pts[0].s = bestPure;
@@ -347,16 +386,31 @@ void hullHull(const HullView& a, const HullView& b, const Transform& x, float ma
     const EdgeHit e = edgeQuery(a, b, R, cb.v, middle(a), margin);
     if (e.s > margin) { cache = 0; out.gap = e.s; return; }
     const float prefA = old > 0 && old <= 1000 ? kAxisTol : 0, prefB = old > 1000 ? kAxisTol : 0;
-    if (e.a >= 0 && e.s > maxf(sa, sb) + kAxisTol) {
+    const float faces = maxf(sa, sb), depth = maxf(faces, e.s);
+    auto crossing = [&] {
         const HullEdge& ea = a.edges[e.a];
         const HullEdge& eb = b.edges[e.b];
         const Vec3 p = a.verts[ea.v0], q = cb.v[eb.v0];
         cache = 0;
         out.n = e.n;
+        out.gap = 0;
         out.count = 1;
         out.pts[0] = {lineLine(p, a.verts[ea.v1] - p, q, cb.v[eb.v1] - q), e.s, 0x40000000u | uint32_t(e.a) << 8 | uint32_t(e.b)};
+    };
+    auto apart = [&] { return nearest({a.verts, a.vertCount, 0}, {b.verts, b.vertCount, 0}, x, margin, out); };
+    if (e.a >= 0 && e.s > faces + kAxisTol) {
+        cache = 0;
+        if (!(e.s > 0 && apart())) crossing();  // the lines of two edges may be closest beyond their ends
         return;
     }
+    // true: the polygon was no good and something better is in `out`
+    auto better = [&](const LocalPoint* p, int m) {
+        if (!misses(p, m, depth)) return false;
+        if (depth > 0 && apart()) return true;
+        if (e.a >= 0 && e.s >= faces - 1e-4f) crossing();
+        else return false;
+        return true;
+    };
     Vert3 poly[Hull::kMaxVerts];
     Vec3 corners[Hull::kMaxVerts];
     LocalPoint pts[Hull::kMaxVerts * 2 + 8];
@@ -364,8 +418,9 @@ void hullHull(const HullView& a, const HullView& b, const Transform& x, float ma
         const Vec3 n = a.normals[fa];
         const int inc = incidentFace(b, mul(Rt, n), lowestCorner(cb.v, cb.n, n));
         int m = clipToFace(poly, facePoly(b, inc, cb.v, poly), corners, faceCorners(a, fa, corners), n, a.offsets[fa], margin, pts);
-        if (!m) m = deepestCorner(cb.v, cb.n, n, a.offsets[fa], pts);
         cache = uint32_t(fa) + 1;
+        if (better(pts, m)) return;
+        if (!m) m = deepestCorner(cb.v, cb.n, n, a.offsets[fa], pts);
         out.n = n;
         for (int i = 0; i < m; ++i) { pts[i].p -= n * pts[i].s; pts[i].id |= uint32_t(fa + 1) << 16; }
         out.count = m > 4 ? reducePoints(pts, m, n) : m;
@@ -373,8 +428,9 @@ void hullHull(const HullView& a, const HullView& b, const Transform& x, float ma
         const Vec3 n = b.normals[fb];
         const int inc = incidentFace(a, mul(R, n), lowestCorner(ca.v, ca.n, n));
         int m = clipToFace(poly, facePoly(a, inc, ca.v, poly), corners, faceCorners(b, fb, corners), n, b.offsets[fb], margin, pts);
-        if (!m) m = deepestCorner(ca.v, ca.n, n, b.offsets[fb], pts);
         cache = uint32_t(fb) + 1001;
+        if (better(pts, m)) return;
+        if (!m) m = deepestCorner(ca.v, ca.n, n, b.offsets[fb], pts);
         out.count = m > 4 ? reducePoints(pts, m, n) : m;
         out.n = -mul(R, n);
         for (int i = 0; i < out.count; ++i) { pts[i].p = mul(R, pts[i].p) + x.p; pts[i].id |= uint32_t(fb + 1) << 16 | 0x80000000u; }
@@ -435,8 +491,10 @@ void capsuleCapsule(float ha, float ra, float hb, float rb, const Transform& x, 
             for (int k = 0; k < 2; ++k) {
                 const float y = k ? hi : lo;
                 const Vec3 b = p2 + (q2 - p2) * ((y - p2.y) / (q2.y - p2.y));
-                const float s = dot(n, b - Vec3{0, y, 0}) - ra - rb;
-                if (s <= margin) out.pts[out.count++] = {Vec3{0, y, 0} + n * ra, s, uint32_t(k) + 2};
+                // each end like a ball on a ball: crossed a little, they are not opposite each other
+                const Vec3 c{0, y, 0}, d = b - c;
+                const float l2 = length(d), s = (dot(n, d) < 0 ? -l2 : l2) - ra - rb;
+                if (s <= margin) out.pts[out.count++] = {c + (l2 > 1e-6f ? d * ((dot(n, d) < 0 ? -ra : ra) / l2) : n * ra), s, uint32_t(k) + 2};
             }
             if (out.count) return;
         }
@@ -725,14 +783,21 @@ void hullFacet(const HullView& h, Vec3 center, const Facet& f, float margin, Loc
     LocalPoint pts[Hull::kMaxVerts * 2 + 8];
     Vert3 poly[Hull::kMaxVerts];
     Vec3 corners[Hull::kMaxVerts];
-    const bool useEdge = eh >= 0 && se > maxf(sf, sh) + kAxisTol && !leansOverFlat(f, e, -en);
-    if (useEdge) {
+    const bool edgeFree = eh >= 0 && !leansOverFlat(f, e, -en);
+    auto crossing = [&] {
         const HullEdge& he = h.edges[eh];
         const Vec3 p = h.verts[he.v0], q = f.v[ef];
-        out.n = en; out.count = 1;
+        out.n = en; out.gap = 0; out.count = 1;
         out.pts[0] = {lineLine(p, h.verts[he.v1] - p, q, f.v[ef + 1 < f.count ? ef + 1 : 0] - q), se, id | 0x8000u | uint32_t(eh) << 2 | uint32_t(ef)};
-        return;
-    }
+    };
+    const float depth = maxf(maxf(sf, sh), se);
+    auto apart = [&] {
+        if (!nearest({h.verts, h.vertCount, 0}, {f.v, f.count, 0}, {}, margin, out)) return false;
+        if (out.count && (dot(out.n, f.n) >= 0 || leansOverFlat(f, e, -out.n))) out.count = 0;
+        if (out.count) out.pts[0].id = id | 0x7FFFu;
+        return true;
+    };
+    if (edgeFree && se > maxf(sf, sh) + kAxisTol) { if (!(se > 0 && apart())) crossing(); return; }
     int m = 0;
     if (sh > sf + kAxisTol && !leansOverFlat(f, e, -h.normals[face])) {
         for (int i = 0; i < f.count; ++i) poly[i] = {f.v[i], uint8_t(i)};
@@ -745,6 +810,10 @@ void hullFacet(const HullView& h, Vec3 center, const Facet& f, float margin, Loc
         m = clipToFace(poly, facePoly(h, inc, h.verts, poly), f.v, f.count, f.n, d, margin, pts);
         out.n = -f.n;
         for (int i = 0; i < m; ++i) pts[i].id = id ^ pts[i].id ^ 0x4000u;
+    }
+    if (misses(pts, m, depth)) {
+        if (depth > 0 && apart()) return;
+        if (edgeFree && se >= maxf(sf, sh) - 1e-4f) { crossing(); return; }
     }
     out.count = m > 4 ? reducePoints(pts, m, out.n) : m;
     for (int i = 0; i < out.count; ++i) out.pts[i] = pts[i];
@@ -784,7 +853,7 @@ int reducePoints(LocalPoint* pts, int count, Vec3 n) {
     bool have = false;
     float top = 1e30f;
     for (int i = 0; i < m; ++i) { have = have || keep[i] == deepest; top = minf(top, pts[keep[i]].s); }
-    if (!have && pts[deepest].s < top - 0.5f * kAxisTol) {
+    if (!have && pts[deepest].s < top - 0.25f * kAxisTol) {
         if (m < 4) keep[m++] = deepest;
         else {  // instead of its nearest neighbour
             int at = 0;

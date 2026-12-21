@@ -6,7 +6,7 @@
 //
 // Leaves have stable numbers. insert/remove/move keep the tree good enough; rebuild() makes it
 // good again from scratch when much has moved (cheaper than moving everything one by one).
-// Everything is serial and deterministic; queries are const and may run on many threads.
+// Changes are serial (rebuild() may use threads inside); queries are const and may run on many.
 #pragma once
 
 #include <cstdint>
@@ -14,6 +14,8 @@
 
 #include "d3/core/simd.h"
 #include "d3/physics/d3/math3.h"
+
+namespace d3 { class Jobs; }
 
 namespace d3::phys::dim3 {
 
@@ -24,9 +26,11 @@ public:
     int insert(const Aabb& box, int32_t user);
     void remove(int leaf);
     void move(int leaf, const Aabb& box);
-    // Only grows the boxes on the way up: quick, but the tree gets worse. Follow with rebuild().
+    // Only grows the boxes on the way up: quick, but the tree gets worse until the next rebuild().
     void enlarge(int leaf, const Aabb& box);
-    void rebuild();
+    // Only notes the box; nothing may be asked before rebuild(). Different leaves: from any thread.
+    void prepare(int leaf, const Aabb& box) { leaves_[size_t(leaf)].box = box; }
+    void rebuild(Jobs* jobs = nullptr);  // the result does not depend on the number of threads
     void clear();
 
     int count() const { return count_; }
@@ -34,7 +38,7 @@ public:
     const Aabb& box(int leaf) const { return leaves_[size_t(leaf)].box; }
     // Work done by single insertions and enlargements since the last rebuild.
     int wear() const { return wear_; }
-    size_t bytes() const { return nodes_.capacity() * sizeof(Node) + leaves_.capacity() * sizeof(Leaf); }
+    size_t bytes() const { return nodes_.capacity() * sizeof(Node) + leaves_.capacity() * sizeof(Leaf) + items_.capacity() * sizeof(Item); }
     bool check() const;  // structure is consistent (tests)
     float cost() const;  // sum of areas over the root area (tests, statistics)
 
@@ -148,11 +152,17 @@ private:
     void setChild(int32_t node, int k, int32_t child, const Aabb& b);
     void refitUp(int32_t node);
     void link(int32_t leaf);
-    int32_t build(int32_t* ids, int n, int32_t parent, Aabb& box, int depth);
+    struct alignas(16) Item { float lo[4], hi[4]; };  // while building: lo[3] is the number of the leaf
+    struct Range { int32_t first, count, node, parent, side, depth; bool half; };  // half: which half of items_ it is in
+    static int split(const Item* items, Item* out, int n, int depth);
+    Aabb build(Item* items, Item* other, int n, int32_t node, int32_t parent, int depth);
 
     std::vector<Node> nodes_;   // nodes_[0] is the root (when there is at least one leaf)
     std::vector<Leaf> leaves_;
-    std::vector<int32_t> freeNodes_, freeLeaves_, order_;
+    std::vector<int32_t> freeNodes_, freeLeaves_;
+    std::vector<Item> items_;
+    std::vector<Range> ranges_;
+    std::vector<Aabb> boxes_;
     int count_ = 0, wear_ = 0;
 };
 

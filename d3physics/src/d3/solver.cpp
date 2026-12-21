@@ -239,13 +239,14 @@ void ContactSolver::runPart(int color, int begin, int end, Op&& op) {
 
 template <class Op>
 void ContactSolver::run(Jobs& jobs, Op&& op) {
-    constexpr int kGrain = 12;
+    constexpr int kLeast = 16;  // blocks worth handing over
     for (int c = 0; c < kColors; ++c) {
         int n = 0;
         for (const Span& r : table_[c]) n += r.count;
         if (!n) continue;
-        if (jobs.threads() == 1 || n < 2 * kGrain || c == kSerial0 || c == kSerial1) runPart(c, 0, n, op);
-        else jobs.range(n, kGrain, [&](int b, int e, int) { runPart(c, b, e, op); });
+        const int grain = std::max(kLeast, n / (jobs.threads() * 3) + 1);
+        if (jobs.threads() == 1 || n < 2 * kLeast || c == kSerial0 || c == kSerial1) runPart(c, 0, n, op);
+        else jobs.range(n, grain, [&](int b, int e, int) { runPart(c, b, e, op); });
     }
 }
 
@@ -486,7 +487,7 @@ void ContactSolver::build(World::Data& d, float h) {
         return free ? lowestBit(free) : 63;
     };
     overflow_ = 0;
-    for (int32_t ci : d.awakeContacts) {
+    for (int32_t ci : d.liveContacts) {
         const Contact& c = d.contacts[size_t(ci)];
         if (!(c.flags & kTouching) || (c.flags & kSensor)) continue;
         const Body& A = d.bodies[size_t(c.bodyA)];

@@ -408,36 +408,67 @@ void World::Data::updateContact(Contact& c) {
 
 void World::Data::collideAll() {
     const int n = int(awakeContacts.size());
-    runner().chunks(n, 40, [&](int, int b, int e, int) {
-        for (int i = b; i < e; ++i) updateContact(contacts[size_t(awakeContacts[size_t(i)])]);
+    // Each piece of the list notes what is out of the ordinary, so that nobody has to look at all
+    // contacts once more on one thread.
+    constexpr int kGrain = 64;
+    const int chunks = (n + kGrain - 1) / kGrain;
+    if (int(contactChunks.size()) < chunks) contactChunks.resize(size_t(chunks));
+    runner().chunks(n, kGrain, [&](int chunk, int b, int e, int) {
+        ContactChunk& o = contactChunks[size_t(chunk)];
+        o.gone.clear(); o.wake.clear(); o.live.clear();
+        o.full = 0;
+        for (int i = b; i < e; ++i) {
+            const int ci = awakeContacts[size_t(i)];
+            Contact& c = contacts[size_t(ci)];
+            updateContact(c);
+            if (c.flags & kGone) { o.gone.push_back(ci); continue; }
+            o.full += (c.flags & kFull) != 0;
+            if (c.flags & (kTouching | kPressed)) o.live.push_back(ci);
+            if (!(c.flags & kTouching) || (c.flags & kSensor)) continue;
+            const Body& A = bodies[size_t(c.bodyA)];
+            const Body& B = bodies[size_t(c.bodyB)];
+            if (A.type == BodyType::Dynamic && A.awake < 0) o.wake.push_back(c.bodyA);
+            if (B.type == BodyType::Dynamic && B.awake < 0) o.wake.push_back(c.bodyB);
+        }
     });
-    size_t keep = 0;
     list.clear();
-    int full = 0;
-    for (int i = 0; i < n; ++i) {
-        const int ci = awakeContacts[size_t(i)];
-        Contact& c = contacts[size_t(ci)];
-        if (c.flags & kGone) { destroyContact(ci, false); continue; }
-        awakeContacts[keep++] = ci;
-        full += (c.flags & kFull) != 0;
-        if (!(c.flags & kTouching) || (c.flags & kSensor)) continue;
-        const Body& A = bodies[size_t(c.bodyA)];
-        const Body& B = bodies[size_t(c.bodyB)];
-        if (A.type == BodyType::Dynamic && A.awake < 0) list.push_back(c.bodyA);
-        if (B.type == BodyType::Dynamic && B.awake < 0) list.push_back(c.bodyB);
+    liveContacts.clear();
+    int full = 0, gone = 0;
+    for (int k = 0; k < chunks; ++k) {
+        const ContactChunk& o = contactChunks[size_t(k)];
+        full += o.full;
+        gone += int(o.gone.size());
+        list.insert(list.end(), o.wake.begin(), o.wake.end());
+        liveContacts.insert(liveContacts.end(), o.live.begin(), o.live.end());
     }
-    awakeContacts.resize(keep);
+    if (gone) {
+        size_t keep = 0;
+        for (int k = 0; k < chunks; ++k) {
+            const ContactChunk& o = contactChunks[size_t(k)];
+            size_t next = 0;
+            for (int i = k * kGrain; i < std::min(n, (k + 1) * kGrain); ++i) {
+                const int ci = awakeContacts[size_t(i)];
+                if (next < o.gone.size() && o.gone[next] == ci) { ++next; destroyContact(ci, false); continue; }
+                awakeContacts[keep++] = ci;
+            }
+        }
+        awakeContacts.resize(keep);
+    }
     // the dead ones are out of the list now
     freeContacts.insert(freeContacts.end(), deadContacts.begin(), deadContacts.end());
     deadContacts.clear();
     stats.fullCollisions = full;
+    const size_t before = awakeContacts.size();
     for (int32_t b : list) wakeBody(b);  // appends the contacts of the woken island
+    for (size_t i = before; i < awakeContacts.size(); ++i)
+        if (contacts[size_t(awakeContacts[i])].flags & (kTouching | kPressed)) liveContacts.push_back(awakeContacts[i]);
+    if (awakeContacts.size() > before) std::sort(liveContacts.begin(), liveContacts.end());  // the order of awakeContacts after tidy()
 }
 
 void World::Data::contactEvents() {
     touching = 0;
     const float hitSpeed = params->hitSpeed;
-    for (int32_t ci : awakeContacts) {
+    for (int32_t ci : liveContacts) {
         Contact& c = contacts[size_t(ci)];
         bool pressed = false;
         float total = c.m.total;
