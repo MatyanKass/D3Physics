@@ -150,9 +150,18 @@ struct ParticleMatter::Data {
     Floats tmpF;
     std::vector<int32_t> tmpI;
     std::vector<int32_t> fastBodies;
-    struct Held { int32_t body; Vec3 force, torque; bool now; };
+    struct Held {                  // a body: what the matter did to it
+        int32_t body, slot;
+        Vec3 force, torque;        // mean over the step, N, N*m
+        Vec3 push, spin;           // the same of the last sub-step
+        Vec3 left;                 // velocity it was left with
+        Vec3 pull;                 // m/s^2, what everything else does to it: gravity, but also the floor it lies on
+        bool now;
+    };
+    std::vector<int32_t> heldOf;   // by slot of the body, -1
     std::vector<Held> held;        // bodies touched in the last step
     float h = 0, bodyReach = 0;
+    float stepDt = 0;              // s, of the whole step
     float sinceStep = 0;           // s, from the start of the step to this sub-step
     // lost: what the pairs of a particle must carry for the missing ones behind walls
     // Calibrated once on the lattice, where a particle has no error and pressure passes evenly:

@@ -75,9 +75,9 @@ void ParticleMatter::Data::resize(int count) {
     const size_t c = size_t(count) + 8;
     auto grow = [&](Floats& v, float far) { if (v.size() < c) v.resize(c + c / 4, far); for (int k = 0; k < 4; ++k) v[size_t(count + k)] = far; };
     for (Floats* v : {&x, &y, &z}) grow(*v, 1e8f);
-    for (Floats* v : {&vx, &vy, &vz, &lam, &bears, &stirred, &dense, &w}) grow(*v, 0);
+    for (Floats* v : {&vx, &vy, &vz, &lam, &bears, &stirred, &dense, &lost, &w}) grow(*v, 0);
     if (solids) { grow(calm, 0); for (Floats& v : shear) grow(v, 0); }
-    for (Floats* v : {&ox, &oy, &oz, &px, &py, &pz, &diag, &err, &lost, &last, &qx, &qy, &qz, &evenX, &evenY, &evenZ, &up}) grow(*v, 0);
+    for (Floats* v : {&ox, &oy, &oz, &px, &py, &pz, &diag, &err, &last, &qx, &qy, &qz, &evenX, &evenY, &evenZ, &up}) grow(*v, 0);
     if (solids) { for (Floats* v : {&firm, &shearGain, &dx, &dy, &dz, &made, &rawX, &rawY, &rawZ, &gone}) grow(*v, 0); for (Floats& v : L) grow(v, 0); for (Floats& v : T) grow(v, 0); if (heavy.size() < c) heavy.resize(c + c / 4); }
     if (mat.size() < c) {
         const size_t to = c + c / 4;
@@ -97,7 +97,7 @@ int ParticleMatter::Data::put(Vec3 at, Vec3 v, int matter) {
     resize(n + 1);
     const size_t i = size_t(n - 1);
     x[i] = at.x; y[i] = at.y; z[i] = at.z; vx[i] = v.x; vy[i] = v.y; vz[i] = v.z;
-    lam[i] = 0; bears[i] = carry; stirred[i] = 0; dense[i] = 1;
+    lam[i] = 0; bears[i] = carry; stirred[i] = 0; dense[i] = 1; lost[i] = 0;
     if (solids) { calm[i] = 0; firm[i] = 0; for (Floats& f : shear) f[i] = 0; }
     mat[i] = uint8_t(matter); still[i] = 0; id[i] = slot; born[i] = births++; asleep[i] = 0;
     where[size_t(slot)] = int32_t(i);
@@ -121,7 +121,7 @@ void ParticleMatter::Data::erase(std::vector<uint8_t>& dead) {
             continue;
         }
         if (t != i) {
-            x[t] = x[i]; y[t] = y[i]; z[t] = z[i]; vx[t] = vx[i]; vy[t] = vy[i]; vz[t] = vz[i]; lam[t] = lam[i]; bears[t] = bears[i]; stirred[t] = stirred[i]; dense[t] = dense[i];
+            x[t] = x[i]; y[t] = y[i]; z[t] = z[i]; vx[t] = vx[i]; vy[t] = vy[i]; vz[t] = vz[i]; lam[t] = lam[i]; bears[t] = bears[i]; stirred[t] = stirred[i]; dense[t] = dense[i]; lost[t] = lost[i];
             if (solids) { calm[t] = calm[i]; firm[t] = firm[i]; for (Floats& f : shear) f[t] = f[i]; }
             mat[t] = mat[i]; still[t] = still[i]; id[t] = id[i]; born[t] = born[i]; asleep[t] = asleep[i];
             where[size_t(id[t])] = to;
@@ -198,7 +198,7 @@ void ParticleMatter::Data::sort() {
             for (; j > 0 && keys[size_t(j - 1)] == keys[size_t(i)] && x[size_t(order[size_t(j - 1)])] > at; --j) order[size_t(j)] = order[size_t(j - 1)];
             order[size_t(j)] = o;
         }
-        for (Floats* v : {&x, &y, &z, &vx, &vy, &vz, &lam, &bears, &stirred, &dense}) permute(*v, tmpF, order, n);
+        for (Floats* v : {&x, &y, &z, &vx, &vy, &vz, &lam, &bears, &stirred, &dense, &this->lost}) permute(*v, tmpF, order, n);
         if (solids) { permute(calm, tmpF, order, n); permute(firm, tmpF, order, n); for (Floats& v : shear) permute(v, tmpF, order, n); }
         permute(id, tmpI, order, n);
         // the small ones share a scratch
@@ -418,9 +418,21 @@ void ParticleMatter::step(float dt, World* world) {
     const float quality = unit(params.quality);
     ParticleStats& st = d.stats;
     if (!d.solids) for (const Matter& m : d.matters) if (m.solid() && !d.solids) { d.solids = true; d.resize(d.n); }  // changed through a property
+    d.stepDt = dt;
     d.flow(dt);
     st.msSort = st.msLists = st.msWalls = st.msSolve = 0;
     st.contacts = 0;
+    if (params.sleeping && d.n > 0 && st.awake == 0 && d.steps > 0 && d.cells.size() > 1 && d.cells.back().start == d.n &&
+        std::all_of(d.still.begin(), d.still.begin() + d.n, [](uint16_t s) { return s >= kStill; })) {
+        // Everything sleeps: just look for bodies that disturb it. What they touch moves from the next step on.
+        d.sinceStep = 0;
+        d.findWalls(world ? &world->data() : nullptr, dt);
+        d.held.clear();
+        ++d.steps;
+        st.particles = d.n; st.substeps = 0; st.iterations = 0; st.maxSpeed = 0;
+        st.msWalls = st.msTotal = msSince(t0);
+        return;
+    }
     float top = 0;
     for (int i = 0; i < d.n; ++i) top = maxf(top, d.vx[size_t(i)] * d.vx[size_t(i)] + d.vy[size_t(i)] * d.vy[size_t(i)] + d.vz[size_t(i)] * d.vz[size_t(i)]);
     top = std::sqrt(top);
@@ -560,7 +572,7 @@ size_t ParticleMatter::memoryBytes() const {
     add(d.touchCount); add(d.asleep); add(d.keys); add(d.keys2); add(d.order); add(d.order2); add(d.cells); add(d.rows); add(d.cellFlags); add(d.partnerOf); add(d.tmpI);
     for (const Chunk& c : d.chunks) { b += sizeof c; add(c.touches); add(c.sums); add(c.shapes); add(c.placed); }
     for (const Slab& q : d.slabs) { b += sizeof q; add(q.near); add(q.c); add(q.out); add(q.sums); add(q.scan); add(q.candidates); }
-    add(d.touches); add(d.heavy);
+    add(d.touches); add(d.heavy); add(d.held); add(d.heldOf);
     return b;
 }
 uint64_t ParticleMatter::stateHash() const {

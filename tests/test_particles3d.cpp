@@ -264,7 +264,7 @@ static uint64_t scene(int threads, int steps) {
 static void determinism() {
     const uint64_t one = scene(1, 60);
     std::printf("particles hash 0x%016llx\n", (unsigned long long)one);
-    CHECK(one == 0xc450e581653df6feULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
+    CHECK(one == 0x714ee487fd3e2fe9ULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
     CHECK(one == scene(2, 60) && one == scene(4, 60), "threads change the result");
     // a snapshot goes on like the original
     World w; tank(w, 0.4f, 0.4f, 1);

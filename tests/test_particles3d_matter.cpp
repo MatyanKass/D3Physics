@@ -141,8 +141,32 @@ static void rest() {
     CHECK(topOf(p) > 0.7 && topOf(p) < 0.95, "level %.2f", topOf(p));
 }
 
+// A still pool sleeps soon, walls and edges too; then a step costs nothing. A falling ball wakes it, and it calms again.
+static void asleep() {
+    World w; w.params.groundPlane = true;
+    BodyDef b; b.type = BodyType::Static;
+    for (int k = -1; k <= 1; k += 2) { b.position = {k * 0.95, 1, 0}; w.addBox(b, {0.25f, 1, 1.5f}); b.position = {0, 1, k * 0.95}; w.addBox(b, {1.5f, 1, 0.25f}); }
+    ParticleDesc d; d.spacing = 0.07f;
+    ParticleMatter p(d);
+    p.addBox({-0.7, 0, -0.7}, {0.7, 0.6, 0.7}, p.addMatter(Matter::water()));
+    auto calm = [&] { int i = 0; for (; i < 900 && (i < 60 || p.stats().awake); ++i) { p.step(kDt, &w); w.step(kDt); } return double(i) / 60; };
+    const double first = calm();
+    CHECK(p.stats().awake == 0 && first < 10, "%d of %d awake after %.1f s", p.stats().awake, p.count(), first);
+    p.step(kDt, &w);
+    const uint64_t before = p.stateHash();
+    for (int i = 0; i < 100; ++i) p.step(kDt, &w);
+    CHECK(p.stats().substeps == 0 && p.stateHash() == before, "something moves in its sleep");
+    BodyDef ball; ball.position = {0, 1.5, 0}; ball.density = 2000;
+    const int id = w.addSphere(ball, 0.15f);
+    int most = 0;
+    for (int i = 0; i < 60; ++i) { p.step(kDt, &w); w.step(kDt); most = std::max(most, p.stats().awake); }
+    CHECK(most > p.count() / 4 && w.position(id).y < 0.6, "the ball woke %d particles, it is at %.2f m", most, w.position(id).y);
+    const double again = calm();
+    CHECK(p.stats().awake == 0, "%d awake %.1f s after the ball", p.stats().awake, again);
+}
+
 int main(int argc, char** argv) {
-    struct { const char* name; void (*f)(); } all[] = {{"friction", friction}, {"heap", heap}, {"viscous", viscous}, {"solids", solids}, {"rest", rest}};
+    struct { const char* name; void (*f)(); } all[] = {{"friction", friction}, {"heap", heap}, {"viscous", viscous}, {"solids", solids}, {"rest", rest}, {"asleep", asleep}};
     for (auto& t : all) if (argc < 2 || !std::strcmp(argv[1], t.name)) t.f();
     return finish("particles3d_matter");
 }
