@@ -1,0 +1,420 @@
+// D3 Physics 3D: what an Environment is made of. Internal; the public side is environment.h.
+//
+// Space is cut into bricks of 8^3 cells. A brick has pages (512 floats) for every field it needs.
+// Fields that are carried by the air exist twice: `cur` and `nxt`; a pass reads cur of the brick
+// and its neighbours, writes its own nxt and all bricks swap afterwards. So bricks can be worked on
+// in any order and on any thread. A missing neighbour is replaced by pages of ordinary air.
+//
+// Faces: u of cell (x, y, z) lies between it and (x - 1, y, z). The upper faces of a brick belong
+// to its upper neighbour; where that is missing they are kept in the page kEdge.
+#pragma once
+
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <vector>
+
+#include "d3/core/hash.h"
+#include "d3/core/jobs.h"
+#include "d3/core/simd.h"
+#include "d3/physics/d3/environment.h"
+
+namespace d3::phys::dim3 {
+
+constexpr int kSide = 8, kCells = 512, kRows = 64;
+constexpr double kGasR = chem::kGasConstant, kT0 = chem::kStandardT;
+constexpr float kQuantum = 1.0f / 32768.0f;  // mol/m^3
+constexpr int kMaxChannels = 24;
+
+inline int cellOf(int x, int y, int z) { return x + 8 * (y + 8 * z); }
+
+// Fields. The first kDouble of them exist as cur and nxt, so do the channels.
+enum Field : int { kU, kV, kW, kEdge, kE, kG, kFlame, kDouble, kT = kDouble, kPE, kLift, kP, kHeat, kOpenX, kOpenY, kOpenZ, kOpenHi, kFixed };
+// kE     internal energy above 298.15 K, J/m^3            kG  E + p + T0 * sum(cv n): the same on both
+// kPE    n R T - ambient pressure, Pa                         sides of a border between hot and cold air
+// kLift  (rho_a - rho) * 1.5 / (rho + rho_a / 2)          kP  overpressure found by the solver
+// kFlame 1: burns now, below 1: how far the flame has come
+// kHeat  W/m^3 of burning                                 kOpen*  open share of the faces; absent = 1
+constexpr int kFields = kFixed + kMaxChannels;
+inline int channelField(int c) { return kFixed + c; }
+
+struct alignas(64) Page { float f[kCells]; };
+
+class PagePool {
+public:
+    PagePool() = default;
+    PagePool(const PagePool& o) : free_(o.free_), used_(o.used_) {
+        for (const auto& c : o.chunks_) { chunks_.push_back(std::make_unique<Page[]>(kChunk)); std::memcpy(chunks_.back().get(), c.get(), sizeof(Page) * kChunk); }
+    }
+    PagePool& operator=(const PagePool& o) { if (this != &o) { PagePool t(o); chunks_.swap(t.chunks_); free_.swap(t.free_); used_ = t.used_; } return *this; }
+    float* at(int i) { return chunks_[size_t(i / kChunk)][size_t(i % kChunk)].f; }
+    const float* at(int i) const { return chunks_[size_t(i / kChunk)][size_t(i % kChunk)].f; }
+    int take(float value = 0) {  // serial code only
+        int i;
+        if (!free_.empty()) { i = free_.back(); free_.pop_back(); }
+        else { if (used_ == int(chunks_.size()) * kChunk) chunks_.push_back(std::make_unique<Page[]>(kChunk)); i = used_++; }
+        float* f = at(i);
+        for (int k = 0; k < kCells; ++k) f[k] = value;
+        return i;
+    }
+    void give(int& i) { if (i >= 0) free_.push_back(i); i = -1; }
+    size_t bytes() const { return chunks_.size() * kChunk * sizeof(Page) + free_.capacity() * sizeof(int); }
+private:
+    static constexpr int kChunk = 32;
+    std::vector<std::unique_ptr<Page[]>> chunks_;
+    std::vector<int> free_;
+    int used_ = 0;
+};
+
+// The pressure of a brick, prepared for the solver. Cells are split like a chess board: colour c
+// holds the cells with (x + y + z) even or odd, four per row, so that a row of one colour is one
+// SIMD register. p has a ghost cell at both ends of a row.
+struct alignas(16) Pressure {
+    float p[2][kRows][8];
+    float rhs[2][kRows][4], inv[2][kRows][4];
+    float p1[16][8], r1[16][4], inv1[16][4], c1[6][16][4], s1[16][4];  // 4^3 cells
+    float p2[8], r2[8], inv2[8], c2[6][8];                 // 2^3
+    float p3, r3, inv3, c3[6];                             // the whole brick
+};
+struct alignas(16) FineLinks { float a[6][2][kRows][4]; };  // -x +x -y +y -z +z, open share
+
+struct Material {
+    EnvMaterial def;
+    double C = 1e6;                 // J/(m^3 K), solid
+    double liquidC = 1e6, latent = 0;  // J/(m^3 K), J/m^3
+    double h0 = 0, h1 = 0;          // enthalpy where melting starts and ends, J/m^3 above T0
+    float k = 1, liquidK = 1;
+    std::vector<int> parts;         // substances
+    std::vector<double> amount;     // mol/m^3 of a fresh cell
+    std::vector<int> reactions;     // of the chemistry
+    int water = -1;                 // index in parts, or -1
+    double fuel = 0;                // kg/m^3 of fresh combustible parts
+    std::vector<uint8_t> isFuel;    // by part
+};
+
+struct Solid {                      // of one brick
+    uint8_t mat[kCells];
+    uint8_t face[3][kCells];        // lower faces: 255 = open, 0 = a wall thinner than a cell
+    uint8_t faceHi[3][64];
+    uint64_t own[8] = {};           // cells that come from the World
+    uint64_t wall[3][8] = {}, wallHi[3] = {};  // faces crossed by thin static bodies
+    double H[kCells];               // J/m^3 above T0 in the state that is stable there
+    float T[kCells];
+    float wet[kCells];              // mol of water per m^3 of cell on the surface (whole quanta)
+    std::vector<double> amount;     // parts x cells, mol/m^3, whole quanta
+    int parts = 0;
+    int count = 0;                  // solid cells
+    int reactive = 0;               // cells whose material has reactions or water on it
+    bool authored = false, world = false;  // world: was read from the World
+    bool warm = false;
+};
+
+struct Brick {
+    int32_t cx = 0, cy = 0, cz = 0;
+    bool used = false, air = false, indoor = false, keep = false, burning = false;
+    int32_t nb[27];                 // brick or -1; [13] is itself. Only with air = true elsewhere: see airAt
+    int32_t cur[kFields], nxt[kDouble + kMaxChannels];
+    int32_t solid = -1, links = -1;
+    uint32_t channels = 0;          // that have pages
+    uint32_t present = 0, strong = 0;  // that are not zero everywhere; that are more than a trace
+    float calm = 0;                 // s
+    float outflow = 0;              // largest sum of outgoing Courant numbers per second
+    float speed = 0, sideSpeed[6] = {}, side[6] = {}, dev = 0;  // disturbance in units of the wake limits
+    float smooth = 1, throttle = 1; // of the transport
+    float heat = 0, peak = 0;       // W; largest overpressure of the last tick
+    uint64_t rows = 0;              // rows whose derived fields must be made again
+    int32_t reacting = 0, steps = 0;
+    float glow = 0; Vec3 glowAt;    // W of hot solids; sum of power times cell
+    int32_t fade = 0;
+    float lastPeak = 0;
+    float radiant = 0;              // W, left the brick as radiation
+    bool read = false;              // the World was asked about walls here
+    double out[kMaxChannels] = {}, outE = 0;  // left through missing neighbours in this pass, per m^3 of a cell
+};
+inline int& nxtOf(Brick& b, int field) { return b.nxt[field < kDouble ? field : field - kFixed + kDouble]; }
+
+struct Channel {
+    int substance = -1;
+    float a = 0, b = 0;             // cv = a + b (T - T0), J/(mol K)
+    float mass = 0;                 // kg/mol
+    float gas = 1;                  // 0: dust
+    float ambient = 0;              // mol/m^3
+    float foreign = 0;              // weight in the wake test
+    double cp = 0, slope = 0, hf = 0;
+    double u0 = 0;                  // energy of formation at constant volume, J/mol
+    double sensible(double T) const { return chem::sensible(cp, slope, T); }
+    // What a mole brings along when it enters the grid at temperature T: enthalpy, on the scale of kE.
+    double carried(double T) const { return sensible(T) + (gas > 0 ? kGasR * kT0 : 0.0); }
+};
+
+struct GasReaction {                // all parties are channels
+    int id = -1;
+    std::vector<std::pair<int, int>> in, out;  // channel, count
+    std::vector<std::pair<int, float>> orders;
+    float du = 0;                   // J/mol at constant volume, negative = heat
+    float ignition = 0, time = 0, speed = 0;
+    int fuel = -1, oxygen = -1;     // position in `in`
+    std::vector<float> table;       // rate constant by temperature, see env_react.cpp
+    float activation = 0;           // K
+};
+
+struct SolidReaction {
+    int id = -1;
+    std::vector<std::pair<int, int>> gasIn, gasOut;  // channels
+    std::vector<std::pair<int, int>> solidIn, solidOut;  // substances
+    bool surface = false;
+    std::vector<float> table;       // rate constant, 200 .. 4200 K by 1 K
+};
+
+struct Door { DVec3 lo, hi; float open = 1; };
+struct Wake { DVec3 p; Vec3 v; float area = 0; };
+struct Blast { DVec3 p; double joules = 0; float radius = 0, time = 0; float mass = 0; };
+struct BodyHeat {
+    int body = -1;
+    uint8_t mat = 0;
+    float area = 0, volume = 0, extent = 0;
+    double H = 0;                   // J/m^3 of the layer
+    float T = 293.15f, wet = 0, thickness = 0;
+    bool burning = false, melted = false, burnedOut = false;
+    std::vector<double> amount;     // mol/m^3 of the layer
+};
+// A piece of solid while it is worked on: a cell or a body.
+struct Lump {
+    const Material* m = nullptr;
+    double* amount = nullptr;       // of part k: amount[k * stride], mol per m^3 of the lump
+    int stride = 1;
+    double H = 0;                   // J per m^3 of the lump
+    float T = 0, wet = 0;           // wet: mol per m^3 of an air cell
+    float depth = 0;                // m
+    double scale = 1;               // volume of the lump / volume of an air cell
+    double gasMade = 0, burned = 0; // mol, J per m^3 of an air cell
+    float glow = 0;                 // W
+};
+struct Exit { int brick = -1, cell = 0; Vec3 normal; DVec3 at; };  // an air cell that touches it
+struct BodyWind { int body = -1; float shelter = 1; };
+
+struct Environment::Data {
+    EnvParams* params = nullptr;
+    Jobs* jobs = nullptr;
+    chem::Chemistry chem;
+    float h = 0.25f;
+
+    // chemistry seen from the grid
+    std::vector<Channel> channels;
+    std::vector<GasReaction> reactions;
+    std::vector<SolidReaction> solidReactions;
+    int cN2 = -1, cO2 = -1, cH2O = -1, cSoot = -1, cCO2 = -1, cH2 = -1, waterId = -1;
+    uint32_t fuelMask = 0;
+
+    // bricks
+    PagePool pool;
+    std::vector<Brick> bricks;
+    std::vector<int> freeBricks;
+    std::vector<Pressure> pressure;     // by brick slot
+    std::vector<FineLinks> fineLinks;
+    std::vector<int> freeLinks;
+    std::vector<Solid> solids;
+    std::vector<int> freeSolids;
+    std::vector<int> active;            // with air, sorted by place
+    std::vector<int> solidList;         // with solids, sorted by place
+    std::vector<int> even, odd;         // colours of `active`
+    struct Slot { uint64_t key; int32_t brick; int32_t used; };
+    std::vector<Slot> table;            // place -> brick
+    int tableCount = 0;
+    bool listsDirty = true, ambientDirty = true, linksDirty = true;
+    int ambientPage[kFields];
+    int zeroPage = -1;
+    EnvParams ambientFor;               // what the ambient pages were made for
+    float ambientT = 293.15f, ambientRho = 1.2f, ambientP = 101325;  // as the kernels compute them
+    double ambientE = 0;                // J/m^3
+    Vec3 ambientWind;
+
+    // the tick
+    int stage = 0, stages = 1;
+    float tickDt = 0;
+    double time = 0;
+    uint64_t ticks = 0, calls = 0;
+    float quality = 1;
+    int cycles = 1, substepLimit = 3, heatSplit = 1, brickBudget = 512;
+    bool secondOrder = true;
+    int heatTurn = 0;
+
+    // things
+    std::vector<Material> materials;    // [0] unused
+    uint8_t worldMaterial[256] = {};
+    std::vector<EnvSource> sources;
+    std::vector<int> sourceChannel;     // -2: removed, -1: no gas
+    std::vector<double> sourceCarry;    // gas not yet released, mol
+    std::vector<Door> doors;
+    std::vector<std::pair<DVec3, DVec3>> keeps;
+    std::vector<Wake> wakes, wakesNext;
+    std::vector<Blast> blasts;
+    std::vector<BodyHeat> bodyHeat;
+    std::vector<BodyWind> bodyWind;     // by slot of the World
+    size_t shelterTurn = 0;
+    RadiantFn radiant = nullptr;
+    void* radiantUser = nullptr;
+
+    std::vector<EnvEvent> events;
+    std::vector<EnvEmitter> emitters, bright;
+    EnvStats stats;
+    // the ledger, kept in doubles; amounts are whole quanta
+    std::vector<double> ventedMoles, addedMoles;  // by substance
+    double ventedEnergy = 0, addedEnergy = 0, radiatedEnergy = 0;  // J, thermal
+    std::vector<int> scratch, scratch2;
+    std::vector<double> norms;
+    struct Wish { float value; int x, y, z; };
+    std::vector<Wish> wishList;
+
+    // ---- small helpers
+    template <class F> void each(const std::vector<int>& list, F&& fn, int grain = 2) {
+        const int n = int(list.size());
+        auto body = [&](int, int b, int e, int) { for (int i = b; i < e; ++i) fn(list[size_t(i)]); };
+        if (jobs && jobs->threads() > 1) jobs->chunks(n, grain, body); else body(0, 0, n, 0);
+    }
+    double cellVolume() const { return double(h) * double(h) * double(h); }
+    Brick& at(int i) { return bricks[size_t(i)]; }
+    const Brick& at(int i) const { return bricks[size_t(i)]; }
+    float* cur(Brick& b, int f) { return pool.at(b.cur[f]); }
+    float* nxt(Brick& b, int f) { return pool.at(nxtOf(b, f)); }
+    // The field as brick `n` has it, or ordinary air as seen by `viewer`.
+    const float* see(const Brick& viewer, int n, int f) const {
+        if (n >= 0 && bricks[size_t(n)].air) {
+            const int p = bricks[size_t(n)].cur[f];
+            return pool.at(p >= 0 ? p : zeroPage);
+        }
+        return pool.at(viewer.indoor && f <= kW ? zeroPage : ambientPage[f]);
+    }
+    bool airAt(int n) const { return n >= 0 && bricks[size_t(n)].air; }
+    DVec3 origin(const Brick& b) const { return {double(b.cx) * 8 * double(h), double(b.cy) * 8 * double(h), double(b.cz) * 8 * double(h)}; }
+    DVec3 centre(const Brick& b, int cell) const {
+        const double hh = double(h);
+        return {(b.cx * 8.0 + (cell & 7) + 0.5) * hh, (b.cy * 8.0 + ((cell >> 3) & 7) + 0.5) * hh, (b.cz * 8.0 + (cell >> 6) + 0.5) * hh};
+    }
+    // Cell coordinates of a point; false if it is absurdly far away or not a number.
+    bool locate(const DVec3& p, int64_t c[3]) const;
+    int find(int cx, int cy, int cz) const;     // brick or -1
+    int findAir(const DVec3& p, int& cell) const;
+    int findAny(const DVec3& p, int& cell) const;
+
+    // ---- env_core.cpp: bricks and their life
+    void setup(const EnvParams& p);
+    void makeAmbient();
+    int makeBrick(int cx, int cy, int cz);      // finds or makes
+    void dropBrick(int i);
+    bool wakeAir(int cx, int cy, int cz, World* world);  // false: no room
+    void calmAir(int i);                        // removes the air
+    void rebuildLists();
+    void addChannel(Brick& b, int c);
+    void ensureChannels();                      // so that everything can flow where it wants
+    void life(float dt, World* world);
+    void tune();                                // quality -> numbers
+    void runStage(int s, float dt, World* world);
+    template <class F> void cellsIn(const DVec3& p, float radius, bool wake, F&& fn);  // fn(brick, cell) for open cells
+    void ledgerIn(int channel, double molesPerCell);
+    void applySources(float dt);
+    double release(const DVec3& p, float radius, int channel, double moles, float temperature);
+    bool openCell(const Brick& b, int cell) const { return b.solid < 0 || solids[size_t(b.solid)].mat[cell] == 0; }
+
+    // ---- env_flow.cpp
+    void derive(Brick& b, uint64_t rows, bool fromNext);  // T, PE, G, lift from E and the channels
+    void refreshRows();                         // for all rows marked in Brick::rows
+    void moveAir(float dt);                     // advection of velocity and lift
+    void solvePressure(float dt);
+    void carry(float dt);                       // transport of gases and energy
+    void makeLinks();                           // open shares and coarse operators
+    void measureSpeed(float dt);
+
+    // ---- env_react.cpp
+    void prepareReactions();
+    void burn(float dt);
+
+    // ---- env_solid.cpp
+    int newSolid(Brick& b);
+    void setCell(Brick& b, int cell, uint8_t material, float temperature);
+    double heatAir(Brick& b, int cell, double joulesPerM3);
+    void exchange(Lump& l, const SolidReaction& r, const Exit& x, double extent);
+    void react(Lump& l, const Exit* exits, int n, double face, float dt);
+    float rateAt(const SolidReaction& r, float T) const;
+    void enterBody(const BodyHeat& b, int sign);
+    double solidTemperature(const Material& m, double H) const;
+    double solidEnthalpy(const Material& m, double T) const;
+    double meltedShare(const Material& m, double H) const;
+    void heatSolids(float dt);
+    void warmBodies(float dt, World* world);
+    float radiantAt(const DVec3& p, Vec3 n) const;
+    int makeMaterial(const EnvMaterial& m);
+    void gatherEmitters();
+    void push(EnvEvent::Kind k, const DVec3& p, float strength, float energy, uint8_t material, int body = -1);
+
+    // ---- env_world.cpp
+    void readWorld(Brick& b, const World& world);
+    void refreshFaces(Brick& b);                // face shares from thin walls and doors
+    void touchDoor(const Door& d);
+    void measureBody(BodyHeat& b, const World& world) const;
+    size_t sleeperTurn = 0;
+    void airToBodies(World& world, float dt);
+    void bodiesToAir(World& world, float dt);
+    void moveBlasts(World* world, float dt);
+    Vec3 freeWind(const DVec3& p) const;
+    float shelter(const DVec3& p, const World& world, int ignore) const;
+    AirSample sample(const DVec3& p) const;
+};
+
+// Splits two registers of a row into even and odd places and back.
+namespace simd_ext {
+using namespace d3::simd;
+D3_INLINE void unzip(F4 a, F4 b, F4& even, F4& odd) {
+#if D3_SIMD_SSE2
+    even.v = _mm_shuffle_ps(a.v, b.v, 0x88); odd.v = _mm_shuffle_ps(a.v, b.v, 0xDD);
+#elif D3_SIMD_NEON
+    even.v = vuzp1q_f32(a.v, b.v); odd.v = vuzp2q_f32(a.v, b.v);
+#elif D3_SIMD_WASM
+    even.v = wasm_i32x4_shuffle(a.v, b.v, 0, 2, 4, 6); odd.v = wasm_i32x4_shuffle(a.v, b.v, 1, 3, 5, 7);
+#else
+    const F4 x = a, y = b;
+    for (int k = 0; k < 2; ++k) { even.v.f[k] = x.v.f[2 * k]; even.v.f[k + 2] = y.v.f[2 * k]; odd.v.f[k] = x.v.f[2 * k + 1]; odd.v.f[k + 2] = y.v.f[2 * k + 1]; }
+#endif
+}
+D3_INLINE void zip(F4 even, F4 odd, F4& a, F4& b) {
+#if D3_SIMD_SSE2
+    a.v = _mm_unpacklo_ps(even.v, odd.v); b.v = _mm_unpackhi_ps(even.v, odd.v);
+#elif D3_SIMD_NEON
+    a.v = vzip1q_f32(even.v, odd.v); b.v = vzip2q_f32(even.v, odd.v);
+#elif D3_SIMD_WASM
+    a.v = wasm_i32x4_shuffle(even.v, odd.v, 0, 4, 1, 5); b.v = wasm_i32x4_shuffle(even.v, odd.v, 2, 6, 3, 7);
+#else
+    const F4 x = even, y = odd;
+    for (int k = 0; k < 2; ++k) { a.v.f[2 * k] = x.v.f[k]; a.v.f[2 * k + 1] = y.v.f[k]; b.v.f[2 * k] = x.v.f[k + 2]; b.v.f[2 * k + 1] = y.v.f[k + 2]; }
+#endif
+}
+}  // namespace simd_ext
+
+// Rounds to whole quanta: exact in IEEE arithmetic for |x| < 128.
+D3_INLINE float quantized(float x) { return (x + 384.0f) - 384.0f; }
+inline double maxd(double a, double b) { return a > b ? a : b; }
+inline double wholeQuanta(double x) { return std::floor(x * 32768.0 + 0.5) / 32768.0; }
+
+// The cell of the point itself and all whose centre is within the radius; wakes the air there if asked to.
+template <class F> void Environment::Data::cellsIn(const DVec3& p, float radius, bool wake, F&& fn) {
+    int64_t c[3];
+    if (!locate(p, c)) return;
+    radius = std::isfinite(radius) && radius > 0 ? minf(radius, 40 * h) : 0;
+    const int reach = int(std::ceil(radius / h));
+    const double hh = double(h), r2 = double(radius) * double(radius);
+    for (int64_t z = c[2] - reach; z <= c[2] + reach; ++z)
+        for (int64_t y = c[1] - reach; y <= c[1] + reach; ++y)
+            for (int64_t x = c[0] - reach; x <= c[0] + reach; ++x) {
+                const double dx = (double(x) + 0.5) * hh - p.x, dy = (double(y) + 0.5) * hh - p.y, dz = (double(z) + 0.5) * hh - p.z;
+                const bool middle = x == c[0] && y == c[1] && z == c[2];
+                if (!middle && dx * dx + dy * dy + dz * dz > r2) continue;
+                const int bx = int(x >> 3), by = int(y >> 3), bz = int(z >> 3);
+                int b = find(bx, by, bz);
+                if (wake && !airAt(b)) { wakeAir(bx, by, bz, nullptr); b = find(bx, by, bz); }
+                if (b >= 0) fn(b, cellOf(int(x & 7), int(y & 7), int(z & 7)));
+            }
+}
+
+}  // namespace d3::phys::dim3
