@@ -233,6 +233,7 @@ bool Fracture::Data::adopt(int body, const BreakableDef& given, const std::vecto
         o.solver.clear();
         o.solvedForce.clear();
     }
+    else if (o.anchored && !o.bonds.empty()) o.phase = Object::Rebuild;  // may be too weak: look at the first step
     objects[size_t(i)] = std::move(o);
     index(i);
     return true;
@@ -487,14 +488,14 @@ uint64_t Fracture::stateHash() const {
     StateHash h;
     auto vec = [&](Vec3 v) { h.f32(v.x); h.f32(v.y); h.f32(v.z); };
     const Data& d = *d_;
-    h.u64(d.cutsEver);
+    h.u64(d.cutsEver); h.u64(d.steps);
     h.i32(d.debris);
     h.u64(d.queue.size());
     for (const Object& o : d.objects) {
         h.u8(o.alive ? 1 : 0);
         if (!o.alive) continue;
         h.i32(o.body);
-        h.f32(o.age);
+        h.f32(o.age); h.f32(o.restTime); h.f32(o.slowTime);
         h.u8(uint8_t(o.phase)); h.u8(o.anchored ? 1 : 0);
         for (const Piece& p : o.pieces) {
             h.i32(p.shape); h.i32(p.source); h.f32(p.volume); h.f32(p.damage);

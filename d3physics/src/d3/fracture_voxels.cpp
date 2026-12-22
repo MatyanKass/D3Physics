@@ -9,7 +9,8 @@ namespace d3::phys::dim3 {
 namespace {
 
 struct Cells {
-    const VoxelGrid& g;
+    struct Size { int nx, ny, nz; } g;
+    explicit Cells(const VoxelGrid& v) : g{v.nx, v.ny, v.nz} {}  // by value: the grid itself may be copied on the way
     size_t id(int x, int y, int z) const { return size_t(x) + size_t(g.nx) * (size_t(y) + size_t(g.ny) * size_t(z)); }
     void xyz(size_t i, int& x, int& y, int& z) const { x = int(i % size_t(g.nx)); y = int(i / size_t(g.nx) % size_t(g.ny)); z = int(i / (size_t(g.nx) * size_t(g.ny))); }
     template <class F> void around(size_t i, F&& f) const {
@@ -48,13 +49,13 @@ Fracture::Carve Fracture::carveVoxels(int shape, const DVec3& center, float radi
                 const uint8_t kind = world.voxels(shape)->at(x, y, z);
                 if (!kind || lengthSq(m - c) > r2) continue;
                 world.setVoxel(shape, x, y, z, 0);
-                removed.push_back(Cells{*g}.id(x, y, z));
+                removed.push_back(Cells(*g).id(x, y, z));
                 ++out.removed;
                 ++out.byMaterial[kind];
             }
     if (removed.empty()) return out;
     g = world.voxels(shape);  // setVoxel may have made a copy
-    const Cells cells{*g};
+    const Cells cells(*g);
 
     // Is every neighbour of the hole still connected with the lowest layer? Searches start from all of
     // them at once and go on in turns; when two meet they become one, and when only one is left that has

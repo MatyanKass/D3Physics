@@ -93,6 +93,7 @@ struct Object {
     DVec3 restAt;                      // where a piece of debris was at the last look, see settle()
     Quat restTurn;
     float restTime = 0;                // s since then
+    float slowTime = 0;                // s that it has been crawling on something
     // stress
     enum Phase : uint8_t { Quiet, Rebuild, Solve } phase = Quiet;
     std::vector<StressSolver> solver;  // none or one
@@ -135,6 +136,8 @@ struct Fracture::Data {
     uint64_t steps = 0, cutsEver = 0;
     int32_t share = 1;                 // blows of this step still to come: they divide the piece budget
     int32_t settled = 0;               // pieces of debris that lie still but are awake
+    std::vector<Vec3> pushes, twists;  // scratch of loads()
+    std::vector<uint64_t> struck;
     std::vector<Blow> later;           // of this step: no pieces left for them
     int32_t sources = 0;
     int32_t debris = 0;

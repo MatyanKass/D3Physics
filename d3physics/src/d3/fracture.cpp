@@ -13,6 +13,12 @@ namespace {
 constexpr int kMostCells = 4096;
 constexpr size_t kMostWaiting = 2048;
 inline double cube(double v) { return v * v * v; }
+// How far a point is outside, measured along the face that it is furthest in front of; < 0: inside.
+float overshoot(const Hull& h, Vec3 p) {
+    float most = -1e30f;
+    for (int f = 0; f < h.faceCount(); ++f) most = maxf(most, dot(h.normals[size_t(f)], p) - h.offsets[size_t(f)]);
+    return most;
+}
 inline V place(const Transform& t, V v) { return toV(t.p) + turnV(t.q, v); }
 }  // namespace
 
@@ -131,14 +137,15 @@ void Fracture::Data::work() {
     }
     later.clear();
     share = int32_t(todo.size());
-    for (size_t g = 0; g < head.size(); ++g) {
-        Commit c;
+    // first all the blows, then the new bodies: a blow may give an impulse back to a body that is about
+    // to fall apart itself
+    std::vector<Commit> commits(head.size());
+    for (size_t g = 0; g < head.size(); ++g)
         for (int32_t i = head[g]; i >= 0; i = next[size_t(i)]) {
-            strike(objects[size_t(owner[g])], todo[size_t(i)], c);
+            strike(objects[size_t(owner[g])], todo[size_t(i)], commits[g]);
             share = std::max(1, share - 1);
         }
-        if (c.changed) commit(owner[g], c);
-    }
+    for (size_t g = 0; g < head.size(); ++g) if (commits[g].changed) commit(owner[g], commits[g]);
     queue.insert(queue.end(), later.begin(), later.end());
     later.clear();
 }
@@ -203,7 +210,7 @@ Fracture::Data::Meeting Fracture::Data::meet(const Blow& b) const {
 // would give way. Some of it is taken back, as much as the energy that is left allows. Equal and
 // opposite at one point, so both momenta stay what they were.
 void Fracture::Data::giveBack(const Blow& b, double energy) {
-    if (!b.fresh || b.ahead || !(energy > 0) || !(b.impulse > 0)) return;
+    if (!b.fresh || b.ahead || (b.other >= 0 && !world->alive(b.other)) || !(energy > 0) || !(b.impulse > 0)) return;
     const Meeting m = meet(b);
     if (!(m.k > 0)) return;
     const double q = std::min((std::sqrt(m.closing * m.closing + 2 * m.k * energy) - m.closing) / m.k, double(b.impulse));
@@ -268,12 +275,14 @@ void Fracture::Data::lookAhead(float dt) {
     std::stable_sort(found.begin(), found.end(), [](const Coming& a, const Coming& b) { return a.fraction != b.fraction ? a.fraction < b.fraction : (a.blow.body != b.blow.body ? a.blow.body < b.blow.body : a.blow.shape < b.blow.shape); });
     share = int32_t(found.size());
     std::vector<int32_t> done;
+    std::vector<Commit> commits;
     std::vector<int> movers, made;
     for (size_t i = 0; i < found.size(); ++i) {  // structure by structure, so that each is rebuilt once
         const int object = int(find(found[i].blow.body) ? find(found[i].blow.body) - objects.data() : -1);
         if (object < 0 || std::find(done.begin(), done.end(), object) != done.end()) continue;
         done.push_back(object);
-        Commit c;
+        commits.push_back({});
+        Commit& c = commits.back();
         const int body = found[i].blow.body;
         for (size_t k = i; k < found.size(); ++k) {
             Blow& b = found[k].blow;
@@ -287,9 +296,11 @@ void Fracture::Data::lookAhead(float dt) {
             }
             share = std::max(1, share - 1);
         }
-        if (!c.changed) continue;
+    }
+    for (size_t i = 0; i < done.size(); ++i) {
+        if (!commits[i].changed) continue;
         std::vector<int> some;
-        commit(object, c, &some);
+        commit(done[i], commits[i], &some);
         made.insert(made.end(), some.begin(), some.end());
     }
     queue.insert(queue.end(), later.begin(), later.end());
@@ -620,6 +631,7 @@ bool Fracture::Data::cutPiece(Object& o, int i, const Blow& b, const Look& look,
     }
     // new glue: between the slices, and between them and the old neighbours
     const size_t old = o.bonds.size();
+    std::vector<uint8_t> again(old, 0);
     for (size_t s = first; s < o.pieces.size(); ++s) {
         const Piece& ps = o.pieces[s];
         for (size_t t = first; t < s; ++t) {
@@ -654,9 +666,26 @@ bool Fracture::Data::cutPiece(Object& o, int i, const Blow& b, const Look& look,
             k.a = int32_t(s); k.b = other;
             k.material = was.material; k.strength = was.strength; k.stiff = was.stiff; k.health = was.health;
             o.bonds.push_back(k);
+            again[n] = 1;
         }
     }
-    for (size_t n = 0; n < old; ++n) if (o.bonds[n].a == i || o.bonds[n].b == i) o.bonds[n].broken = true;
+    for (size_t n = 0; n < old; ++n) {
+        Bond was = o.bonds[n];
+        if (was.a != i && was.b != i) continue;
+        o.bonds[n].broken = true;
+        if (was.broken || again[n] || first == o.pieces.size()) continue;
+        // glue without a common face goes over to the slice next to it, if the hole has left one
+        const Vec3 at = was.at;
+        size_t best = first;
+        float near = 1e30f;
+        for (size_t s = first; s < o.pieces.size(); ++s) {
+            const float gap = overshoot(*o.pieces[s].hull, applyInv(o.pieces[s].pose, at));
+            if (gap < near) { near = gap; best = s; }
+        }
+        if (near > maxf(2 * o.gap, 0.3f * det::cbrt(p.volume)) && !whole) continue;
+        (was.a == i ? was.a : was.b) = int32_t(best);
+        o.bonds.push_back(was);
+    }
     o.pieces[size_t(i)].dead = true;
     ++stats.cuts;
     stats.cells += int(made.size());
@@ -835,7 +864,7 @@ void Fracture::Data::commit(int object, Commit& c, std::vector<int>* out) {
         for (int32_t e = w.bodies[size_t(slot)].contacts; e >= 0;) { Contact& k = w.contacts[size_t(e >> 1)]; k.flags &= ~uint32_t(kKnown); e = (e & 1) ? k.nextB : k.nextA; }
         w.updateMass(slot);
         if (tail != last) w.refreshBoxes(slot, last >= 0 ? w.shapes[size_t(last)].next : -1);
-        if (c.reshaped) { Body& b = w.bodies[size_t(slot)]; b.w = mul(turnedDiagonal(b.R, b.invI), spin); }
+        if (c.reshaped) { Body& b = w.bodies[size_t(slot)]; b.v = was.v; b.w = mul(turnedDiagonal(b.R, b.invI), spin); }
         index(object);
         if (loosened) {
             o.anchored = false;
@@ -843,6 +872,7 @@ void Fracture::Data::commit(int object, Commit& c, std::vector<int>* out) {
             world->setBodyType(body, BodyType::Dynamic);
         }
         o.phase = (o.anchored || o.phase != Object::Quiet) && params->stress && !o.bonds.empty() ? Object::Rebuild : Object::Quiet;
+        if (o.phase == Object::Quiet) { o.solver.clear(); o.from.clear(); }  // it does not fit any more
     }
     std::vector<int> made;
     // dust first: it has no body
@@ -888,10 +918,13 @@ void Fracture::Data::commit(int object, Commit& c, std::vector<int>* out) {
             in[0] += k * (r.y * r.y + r.z * r.z); in[1] += k * (r.x * r.x + r.z * r.z); in[2] += k * (r.x * r.x + r.y * r.y);
             in[3] -= k * r.x * r.y; in[4] -= k * r.x * r.z; in[5] -= k * r.y * r.z;
         }
+        // pieces in one line cannot turn about it: a hair of inertia keeps the matrix invertible
+        const double hair = 1e-9 * (in[0] + in[1] + in[2]);
+        for (int i = 0; i < 3; ++i) in[i] += hair;
         const double a = in[1] * in[2] - in[5] * in[5], bb = in[4] * in[5] - in[3] * in[2], cc = in[3] * in[5] - in[4] * in[1];
-        const double det = in[0] * a + in[3] * bb + in[4] * cc, tr = in[0] + in[1] + in[2];
+        const double det = in[0] * a + in[3] * bb + in[4] * cc;
         V om;
-        if (det > 1e-9 * tr * tr * tr)
+        if (det > 0)
             om = V{a * turn.x + bb * turn.y + cc * turn.z, bb * turn.x + (in[0] * in[2] - in[4] * in[4]) * turn.y + (in[3] * in[4] - in[0] * in[5]) * turn.z,
                    cc * turn.x + (in[3] * in[4] - in[0] * in[5]) * turn.y + (in[0] * in[1] - in[3] * in[3]) * turn.z} * (1 / det);
         double quad = 0, lin = 0;
@@ -921,27 +954,44 @@ void Fracture::Data::commit(int object, Commit& c, std::vector<int>* out) {
 
 // ---------------------------------------------------------------- debris
 
-// Splinters are smaller than what the contact solver was tuned for (its slack is 5 mm): lying on a
-// corner they may rock by a hair for ever, and one of them keeps its whole heap awake. So debris that
-// has not gone anywhere for half a second counts as still.
+// Splinters are smaller than what the contact solver was tuned for (its slack is 5 mm): lying on their
+// corners some rock, turn or creep by a hair for ever, and one of them keeps its whole heap awake. So
+// slow debris that touches something is braked (crumbs do not roll well), and what has not gone
+// anywhere for half a second, or was slow for three seconds, counts as still.
 void Fracture::Data::settle(Object& o, float dt) {
     World::Data& w = world->data();
     Body& b = w.bodies[size_t(slotOf(o.body))];
-    if (b.awake < 0 || b.type != BodyType::Dynamic) { o.restTime = 0; return; }
+    if (b.awake < 0 || b.type != BodyType::Dynamic) { o.restTime = o.slowTime = 0; return; }
     if (params->maxSpin >= 0 && lengthSq(b.w) > params->maxSpin * params->maxSpin) b.w = normalize(b.w) * params->maxSpin;
     if (o.restTime <= 0) { o.restAt = b.x; o.restTurn = b.q; }
     o.restTime += dt;
-    const float far = world->params.linearSlop;
+    const float far = 2 * world->params.linearSlop, slow = 0.2f, enough = maxf(world->params.timeToSleep, 2 * dt);
     const Quat d = conj(o.restTurn) * b.q;
     const float turn = 2 * std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);  // rad, for small ones
-    if (lengthSq(between(o.restAt, b.x)) > far * far || turn * b.outer > 2 * far || turn > 0.2f) { o.restTime = 0; return; }
-    if (o.restTime < maxf(world->params.timeToSleep, 2 * dt)) return;
+    if (lengthSq(between(o.restAt, b.x)) > far * far || turn * b.outer > 2 * far || turn > 0.5f) o.restTime = 0;
+    if (lengthSq(b.v) > slow * slow || lengthSq(b.w) * b.outer * b.outer > slow * slow) o.slowTime = 0;
+    o.slowTime += dt;
+    if (o.restTime < enough && o.slowTime <= dt) return;
     bool touches = false;
-    for (int32_t e = b.contacts; e >= 0 && !touches;) { const Contact& c = w.contacts[size_t(e >> 1)]; touches = (c.flags & kTouching) && !(c.flags & kSensor); e = (e & 1) ? c.nextB : c.nextA; }
-    if (!touches) return;  // the top of a flight
-    b.v = b.w = {};
-    b.sleepTime = maxf(b.sleepTime, world->params.timeToSleep);
-    ++settled;
+    for (int32_t e = b.contacts; e >= 0;) {
+        const Contact& c = w.contacts[size_t(e >> 1)];
+        const bool isB = e & 1;
+        e = isB ? c.nextB : c.nextA;
+        if (!(c.flags & kTouching) || (c.flags & kSensor)) continue;
+        const Body& x = w.bodies[size_t(isB ? c.bodyA : c.bodyB)];
+        if ((x.type == BodyType::Kinematic && x.awake >= 0) || lengthSq(w.shapes[size_t(isB ? c.shapeA : c.shapeB)].surfaceVelocity) > 0) { o.slowTime = 0; return; }  // it is carried
+        touches = true;
+    }
+    if (!touches) { o.slowTime = 0; return; }  // the top of a flight
+    if (o.restTime >= enough || o.slowTime >= 6 * enough) {
+        b.v = b.w = {};
+        b.sleepTime = maxf(b.sleepTime, world->params.timeToSleep);
+        ++settled;
+    } else {
+        const float brake = 1 / (1 + 6 * dt);
+        b.v = b.v * brake;
+        b.w = b.w * brake;
+    }
 }
 
 // A heap in which everything is still, by the measure above or by that of the world, goes to sleep.
@@ -1040,14 +1090,25 @@ bool Fracture::Data::loads(Object& o, float dt) {
     const Body& b = w.bodies[size_t(slotOf(o.body))];
     const size_t n = o.pieces.size();
     if (b.contacts < 0 && o.contactForce.empty()) return false;
+    if (o.phase == Object::Quiet && b.awake < 0) {  // everything that touches it sleeps: nothing new
+        bool news = b.contacts < 0;                 // the last one has left
+        for (int32_t e = b.contacts; e >= 0 && !news;) {
+            const Contact& c = w.contacts[size_t(e >> 1)];
+            news = w.bodies[size_t((e & 1) ? c.bodyA : c.bodyB)].awake >= 0;
+            e = (e & 1) ? c.nextB : c.nextA;
+        }
+        if (!news) return false;
+    }
     if (o.contactForce.size() != n) { o.contactForce.assign(n, {}); o.contactTorque.assign(n, {}); }
     if (o.solvedForce.size() != n) o.solvedForce.assign(n, {});
     if (o.weight <= 0) {
         for (const Piece& p : o.pieces) o.weight += p.volume * p.density;
         o.weight *= maxf(1.0f, length(params ? world->params.gravity : Vec3{})) / float(n);
     }
-    std::vector<Vec3> force(n), torque(n);
-    std::vector<uint64_t> struck;  // pairs that hit each other: that load was a matter of energy
+    std::vector<Vec3>&force = pushes, &torque = twists;
+    force.assign(n, {});
+    torque.assign(n, {});
+    struck.clear();  // pairs that hit each other: that load was a matter of energy
     for (const HitEvent& h : world->hits()) if (h.bodyA == o.body || h.bodyB == o.body) struck.push_back((uint64_t(uint32_t(h.shapeA)) << 32) | uint32_t(h.shapeB));
     std::sort(struck.begin(), struck.end());
     const Quat back = conj(userRotation(b));
