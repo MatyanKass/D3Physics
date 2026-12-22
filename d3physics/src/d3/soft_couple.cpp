@@ -30,6 +30,7 @@ template <int R> struct Bay {
     F4 w, wt, m;                // inverse masses: own, along the surface with the drag; own mass
     F4 other;                   // sideways stiffness of the lines that cross here
     F4 cut;                     // > 0: pushes with `low`
+    F4 c, off, dia;             // the row of the system
     F4 q, inv, low, stiff;      // elimination of the edge after; its tension / length
     F4 S[6], T[9];
     F4 r[R + 1], lam[R + 1];
@@ -104,7 +105,7 @@ void solveLines(Object& o, ChainSet& s, const ChainGroup& g, bool crossed, float
 
     // ---- lengths; again if edges that hardly push were counted on, see stretchChain
     for (int k = 0; k < m; ++k) bay[k].cut = O;
-    for (int pass = 0; pass < 4; ++pass) {
+    for (int pass = 0; pass < 6; ++pass) {
     for (int k = 0; k < m; ++k) {
         Bay<R> &A = bay[k], &B = bay[k + 1];
         const F4 rest = loadu(edge[k].rest), soft = loadu(edge[k].k);
@@ -119,14 +120,16 @@ void solveLines(Object& o, ChainSet& s, const ChainGroup& g, bool crossed, float
         A.q = k > 0 ? off * bay[k - 1].inv : O;
         A.inv = maskz((A.cut <= O) & on & (sum + soft > O), one / max(sum + soft * k0 - off * A.q, tiny));
         const F4 c = maskz(on, len - rest - keep * load(longer + 4 * k));
+        A.off = off; A.dia = sum + soft * k0;
         for (int j = 0; j <= R; ++j) {
             const F4 more = dot(A.e, goes(B, j) - goes(A, j));
             A.r[j] = (j == 0 ? c + more : more) + (k > 0 ? A.q * bay[k - 1].r[j] : O);
         }
+        A.c = c + dot(A.e, goes(B, 0) - goes(A, 0));
         if (pass > 0 && k > 0) A.r[0] = A.r[0] + off * maskz(bay[k - 1].cut > O, bay[k - 1].low);
         A.low = min(c, O) / max(sum + max(soft * k1, four * sum), tiny);
     }
-    F4 lam = O, wrong = O;
+    F4 lam = O, wrong = O, some = O;
     for (int k = m - 1; k >= 0; --k) {
         Bay<R>& A = bay[k];
         const F4 raw = A.r[0] * A.inv + (k + 1 < m ? bay[k + 1].q * lam : O);
@@ -135,8 +138,16 @@ void solveLines(Object& o, ChainSet& s, const ChainGroup& g, bool crossed, float
         lam = select(cut, A.low, raw);
         A.cut = maskz(cut, one);
         A.lam[0] = lam;
+        some = max(some, A.cut);
     }
-    if (!any(wrong > splat(0.05f))) break;
+    if (any(some > O)) for (int k = 0; k < m; ++k) {
+        Bay<R>& A = bay[k];
+        const F4 want = (A.c + (k > 0 ? A.off * bay[k - 1].lam[0] : O) + (k + 1 < m ? bay[k + 1].off * bay[k + 1].lam[0] : O)) / max(A.dia, tiny);
+        const M4 pulls = (A.cut > O) & (want > A.low);
+        wrong = max(wrong, maskz(pulls, (want - A.low) * (A.w + bay[k + 1].w) / max(abs(loadu(edge[k].rest)), tiny)));
+        A.cut = select(pulls, O, A.cut);
+    }
+    if (!any(wrong > splat(0.2f))) break;
     }
     for (int k = m - 1; k >= 0; --k) {
         Bay<R>& A = bay[k];
@@ -440,10 +451,12 @@ void takeLoads(Object& o, const Step& s, float h) {
         if (pin >= 0) go = o.pins[size_t(pin)].now - old;
         else {
             const Vec3 u = body.v + cross(body.w, b.r);
-            const float grip = !(mu > 0) ? 0.0f : (o.grip[i] < 0 ? 1e30f : o.grip[i]);
+            // a newcomer that arrives sliding must not stop the line it is part of
+            const Vec3 slip = v - u - n * dot(v - u, n);
+            const float grip = !(mu > 0) ? 0.0f : (o.grip[i] >= 0 ? o.grip[i] : (lengthSq(slip) > 0.05f * 0.05f ? 1.0f / w : 1e30f));
             b.wt = w / (1 + w * grip);
             if (b.wt < 1e-4f * w) b.wt = 0;
-            go = (u + (v - u - n * dot(v - u, n)) * (b.wt / w)) * h;    // the pair moves on with its common momentum
+            go = (u + slip * (b.wt / w)) * h;    // the pair moves on with its common momentum
         }
         setAt(o, particle, old + go);
         b.r = at(o, particle) - between(o.origin, body.x);
@@ -527,7 +540,8 @@ void passLoads(Object& o, const Step& s, float h) {
         const float t = length(b.J + b.n * into), limit = b.mu * into;
         // the drag grows or shrinks until friction is at its limit, or the particle stands still
         const float had = b.wt > 0 ? maxf(1.0f / b.wt - 1.0f / w, 0.05f / w) : 1e4f / w;
-        o.grip[i] = !(b.mu > 0) ? 0.0f : (t > limit ? had * (limit / t) : (2 * t < limit ? 2 * had : had * (limit / maxf(t, 1e-20f))));
+        // (coming loose: at most to where the excess would move the particle alone, but not too fast)
+        o.grip[i] = !(b.mu > 0) ? 0.0f : (t > limit ? minf(had * (limit / t), maxf(0.3f * had, limit / maxf((t - limit) * w, 1e-20f))) : (2 * t < limit ? 2 * had : had * (limit / maxf(t, 1e-20f))));
         if (o.grip[i] > 1e4f / w) o.grip[i] = 1e30f;
         o.into[i] = into;
         o.press[i] = b.mu > 0 ? maxf(0, limit - t) / b.mu * h * w : 0.0f;

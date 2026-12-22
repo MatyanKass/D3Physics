@@ -282,7 +282,7 @@ struct Object {
     float moved = 0;              // farthest from the watch position
 };
 
-struct Node { F4 x, y, z, w, nx, ny, nz, m, inv, r, low, cut, gx, gy, gz; };  // a chain while it is solved
+struct Node { F4 x, y, z, w, nx, ny, nz, m, inv, r, low, cut, c, off, dia, gx, gy, gz; };  // a chain while it is solved
 
 
 struct Step {                     // what the solvers of one group need

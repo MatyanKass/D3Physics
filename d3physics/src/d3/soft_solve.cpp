@@ -131,8 +131,9 @@ bool stretchChain(Node* node, int points, const EdgeLanes* edge, float ih2, floa
     for (int k = 0; k < m; ++k) node[k].cut = none;
     // A cut edge pushes with its limit, whatever the others do. The first pass does not know which
     // edges those are; where that matters (a crumpled line: the neighbours would get a pull that
-    // holds against a push which does not exist) the line is solved again with them known.
-    for (int pass = 0; pass < 4; ++pass) {
+    // holds against a push which does not exist) the line is solved again with them known, and those
+    // that would pull after all are let go (a primal-dual active set).
+    for (int pass = 0; pass < 6; ++pass) {
     F4 px = none, py = none, pz = none, pinv = none, pr = none, known = none;
     for (int k = 0; k < m; ++k) {
         Node &A = node[k], &B = node[k + 1];
@@ -146,6 +147,7 @@ bool stretchChain(Node* node, int points, const EdgeLanes* edge, float ih2, floa
         const F4 off = A.w * (px * nx + py * ny + pz * nz);          // minus the entry beside the diagonal
         const F4 q = off * pinv;
         const F4 inv = one / max(sum + soft * kt - off * q, tiny);
+        A.c = c; A.off = off; A.dia = sum + soft * kt;
         // A thread hardly pushes: by its own compliance or four times its lightness, whichever is
         // more. The sign of the force decides, so it is limited on the way back, not here: a taut
         // line full of tiny errors must pull as one.
@@ -155,7 +157,7 @@ bool stretchChain(Node* node, int points, const EdgeLanes* edge, float ih2, floa
         A.nx = nx; A.ny = ny; A.nz = nz; A.m = q; A.inv = select(A.cut > none, none, inv); A.r = r;
         px = nx; py = ny; pz = nz; pinv = A.inv; pr = r;
     }
-    F4 lam = none, wrong = none;
+    F4 lam = none, wrong = none, some = none;
     for (int k = m - 1; k >= 0; --k) {
         Node& E = node[k];
         const F4 raw = E.r * E.inv + (k + 1 < m ? node[k + 1].m * lam : none);
@@ -164,8 +166,16 @@ bool stretchChain(Node* node, int points, const EdgeLanes* edge, float ih2, floa
         lam = select(cut, E.low, raw);
         E.cut = maskz(cut, one);
         E.r = lam;
+        some = max(some, E.cut);
     }
-    if (!any(wrong > splat(0.05f))) break;
+    if (any(some > none)) for (int k = 0; k < m; ++k) {
+        Node& E = node[k];
+        const F4 want = (E.c + (k > 0 ? E.off * node[k - 1].r : none) + (k + 1 < m ? node[k + 1].off * node[k + 1].r : none)) / max(E.dia, tiny);
+        const M4 pulls = (E.cut > none) & (want > E.low);
+        wrong = max(wrong, maskz(pulls, (want - E.low) * (E.w + node[k + 1].w) / max(abs(loadu(edge[k].rest)), tiny)));
+        E.cut = select(pulls, none, E.cut);
+    }
+    if (!any(wrong > splat(0.2f))) break;
     }
     F4 qx = none, qy = none, qz = none;                              // of the edge after the point
     F4 tight = none, after = none;                                   // stiffness across the line: tension / length

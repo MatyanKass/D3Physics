@@ -465,7 +465,16 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
     const F4 zero4 = zero(), one = splat(1), tiny = splat(1e-20f), H = splat(h), ih = splat(1.0f / h), up = splat(raise);
     for (auto& p : o.pressed) p.clear();
     const bool carries = o.kind != SoftKind::Strands;
-    const float heavy = 10 * length(s.gravity) * h * h;  // what lies on the ground by its own weight is no load
+    // What lies on the ground by its own weight is no load; what is pressed hard is, and so is a taut
+    // line: it would cut into the body as if that gave way, and be pushed out again.
+    const float heavy = 10 * length(s.gravity) * h * h;
+    bool anyTaut = false;
+    for (const ChainSet& t : o.chains) anyTaut = anyTaut || t.anyTaut;
+    const auto taut = [&](int i, float least) {
+        float k = 0;
+        if (anyTaut) for (const ChainSet& t : o.chains) if (t.anyTaut) k += t.across[size_t(i)];
+        return k * o.w[size_t(i)] > least;
+    };
     for (size_t r = 0; r < o.runs.size(); ++r) {
         const ContactRun& c = o.runs[r];
         Proxy& b = (*s.proxies)[size_t(c.proxy)];
@@ -556,7 +565,8 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
                     J = J - give;
                     L = L - cross(lever, give);
                 }
-                const int load = !carries ? 0 : (b.dynamic ? bits(hit) : bits(d > splat(heavy)));
+                int load = !carries ? 0 : (b.dynamic ? bits(hit) : bits(d > splat(heavy)));
+                if (carries && !b.dynamic && anyTaut) for (int l = 0; l < 4; ++l) if (((bits(hit) >> l) & 1) && taut(q.p[l], 0.25f)) load |= 1 << l;
                 if (load) for (int l = 0; l < 4; ++l) if (((load >> l) & 1) && q.p[l] != none) o.pressed[size_t(k)].push_back({q.p[l], c.proxy, {lane(n.x, l), lane(n.y, l), lane(n.z, l)}, 0, q.mu[l], -1, c.round, round ? o.near[size_t(c.round)].shape : -1, {q.nx[l], q.ny[l], q.nz[l]}, q.offset[l]});
             }
             auto sum = [](V3x4 v) { alignas(16) float t[3][4]; store(t[0], v.x); store(t[1], v.y); store(t[2], v.z); return Vec3{t[0][0] + t[0][1] + t[0][2] + t[0][3], t[1][0] + t[1][1] + t[1][2] + t[1][3], t[2][0] + t[2][1] + t[2][2] + t[2][3]}; };
@@ -605,8 +615,8 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
     o.keep.clear();
     for (const Loaded& l : o.loaded) {
         const size_t i = size_t(l.particle);
-        const bool stays = o.into[i] > 0 && ((*s.proxies)[size_t(l.proxy)].dynamic || o.into[i] * o.w[i] * h > 0.5f * heavy);
-        if (stays) o.keep.push_back(l);;
+        const bool stays = o.into[i] > 0 && ((*s.proxies)[size_t(l.proxy)].dynamic || o.into[i] * o.w[i] * h > 0.5f * heavy || taut(l.particle, 0.1f));
+        if (stays) o.keep.push_back(l);
     }
     o.before.swap(o.loaded);
     for (const Loaded& l : o.before) o.press[size_t(l.particle)] = 0;
