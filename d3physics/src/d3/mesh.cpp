@@ -32,13 +32,13 @@ Aabb boundsOf(const std::vector<Ref>& r, Range g) {
 }
 
 // Splits a range in two by the surface-area rule over 12 bins; halves the list if that fails.
-void split(std::vector<Ref>& r, Range g, Range& left, Range& right) {
+void split(std::vector<Ref>& r, Range g, Range& left, Range& right, bool halve) {
     constexpr int kBins = 12;
     Aabb cb;
     for (int i = g.first; i < g.first + g.count; ++i) { cb.lo = vmin(cb.lo, r[size_t(i)].c); cb.hi = vmax(cb.hi, r[size_t(i)].c); }
     float best = 1e30f;
     int axis = -1, cut = 0;
-    for (int a = 0; a < 3; ++a) {
+    for (int a = 0; a < 3 && !halve; ++a) {
         const float lo = get(cb.lo, a), size = get(cb.hi, a) - lo;
         if (!(size > 0)) continue;
         Aabb box[kBins];
@@ -75,6 +75,7 @@ void split(std::vector<Ref>& r, Range g, Range& left, Range& right) {
 
 int32_t buildNode(std::vector<Ref>& r, Range g, std::vector<TriMesh::Node>& nodes, int depth) {
     constexpr int kLeaf = 4;
+    constexpr int kHalveFrom = 12;  // a tree of this depth is lopsided; halving bounds the rest, so the stacks of the visitors (96) always do
     Range part[4] = {g, {0, 0}, {0, 0}, {0, 0}};
     int parts = 1;
     while (parts < 4) {  // open the largest part until there are four children
@@ -82,7 +83,7 @@ int32_t buildNode(std::vector<Ref>& r, Range g, std::vector<TriMesh::Node>& node
         for (int i = 0; i < parts; ++i) if (part[i].count > kLeaf && (big < 0 || part[i].count > part[big].count)) big = i;
         if (big < 0) break;
         Range a, b;
-        split(r, part[big], a, b);
+        split(r, part[big], a, b, depth >= kHalveFrom);
         if (a.count == 0 || b.count == 0) { a = {part[big].first, part[big].count / 2}; b = {part[big].first + a.count, part[big].count - a.count}; }
         part[big] = a;
         part[parts++] = b;
@@ -94,7 +95,7 @@ int32_t buildNode(std::vector<Ref>& r, Range g, std::vector<TriMesh::Node>& node
         int32_t child = ~int32_t(0);
         if (k < parts) {
             box = boundsOf(r, part[k]);
-            if (part[k].count <= kLeaf || depth > 40) child = ~((part[k].first << 3) | (std::min(part[k].count, 8) - 1));
+            if (part[k].count <= kLeaf) child = ~((part[k].first << 3) | (part[k].count - 1));
             else child = buildNode(r, part[k], nodes, depth + 1);
         }
         TriMesh::Node& n = nodes[size_t(id)];
