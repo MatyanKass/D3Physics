@@ -66,7 +66,7 @@ public:
     ParticleMatter& particles(const ParticleDesc& desc = {});
     Spray& spray(int maxPoints = 4000);
     Environment& air(const EnvParams& params = {});
-    Flux& light();
+    Flux& light();                                  ///< 32 cells, 2 levels: about 6 MB. More: change params before the first step
     bool has(Part part) const;
     void remove(Part part);                         ///< frees its memory
 

@@ -33,7 +33,7 @@ struct Simulation::Parts {
     std::unique_ptr<Environment> air;
     std::unique_ptr<Flux> light;
     int lamps[kFireLamps] = {-1, -1, -1, -1};
-    Knob<int> perHit, perStep, debris, budget, tables;
+    Knob<int> perHit, perStep, debris, budget, tables, drawing;
     Knob<float> spraying, waterQ, particleQ, softQ, airQ;
 };
 
@@ -73,7 +73,13 @@ Environment& Simulation::air(const EnvParams& params) {
     return *p_->air;
 }
 Flux& Simulation::light() {
-    if (!p_->light) { p_->light = std::make_unique<Flux>(); p_->light->setJobs(jobs_.get()); makeRadiant(); }
+    if (!p_->light) {
+        p_->light = std::make_unique<Flux>();
+        p_->light->params.cells = 32;   // about 6 MB; 64 cells and 3 levels take 87
+        p_->light->params.levels = 2;
+        p_->light->setJobs(jobs_.get());
+        makeRadiant();
+    }
     return *p_->light;
 }
 
@@ -103,7 +109,7 @@ void Simulation::remove(Part part) {
         case Part::Light:
             if (p_->air) p_->air->setRadiant(nullptr, nullptr);
             p_->light.reset();
-            p_->budget = p_->tables = {};
+            p_->budget = p_->tables = p_->drawing = {};
             std::fill(std::begin(p_->lamps), std::end(p_->lamps), -1);
             break;
         case Part::Rigid: case Part::Count: break;
@@ -140,6 +146,8 @@ void Simulation::shineFires() {
         d.intensity = Radiant{0.004f, 0.0012f, 0.0002f, 0.9946f} * (f.power / (4 * 3.14159265f));
         d.radius = std::max(0.05f, f.radius);
         d.range = std::clamp(std::sqrt(f.power) * 0.5f, 3.0f, 40.0f);
+        d.table = 48;       // soft light, soft shadows; drawn again only when the fire has moved a little
+        d.drift = 0.15f;
         if (lamp < 0) lamp = p_->light->addLamp(d); else p_->light->setLamp(lamp, d);
     }
 }
@@ -172,6 +180,7 @@ void Simulation::applyQuality() {
     if (p.light) {
         p.budget.apply(p.light->params.budget, q[Part::Light], 700);
         p.tables.apply(p.light->params.lampsPerUpdate, q[Part::Light], 2);
+        p.drawing.apply(p.light->params.tableBudget, q[Part::Light], 300);
     }
 }
 
