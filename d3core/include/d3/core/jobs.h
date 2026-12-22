@@ -9,6 +9,9 @@
 // threads. Work that gathers output per chunk and joins it in chunk order gives the same
 // result on one thread and on eight.
 //
+// A loop started from inside a chunk, or from a second thread while the workers are busy, runs on
+// the thread that asked for it.
+//
 // A host engine with its own job system can plug it in with Jobs(ExternalJobs).
 #pragma once
 

@@ -142,8 +142,10 @@ CastOut convexCast(const ConvexPoints& A, const ConvexPoints& B, const Transform
     constexpr float kTarget = 5e-4f;  // stop half a millimetre short of touching
     Transform x = start;
     float t = 0;
+    Vec3 last;  // on a long way a step may end inside by a rounding error, where there is no normal
     for (int it = 0; it < 32; ++it) {
-        const DistanceOut d = convexDistance(A, B, x);
+        DistanceOut d = convexDistance(A, B, x);
+        if (lengthSq(d.normal) > 0) last = d.normal; else d.normal = last;
         if (d.distance <= kTarget) {
             out.hit = true; out.fraction = t; out.normal = d.normal; out.point = (d.pointA + d.pointB) * 0.5f;
             return out;
@@ -157,7 +159,7 @@ CastOut convexCast(const ConvexPoints& A, const ConvexPoints& B, const Transform
     // grazing: many tiny steps along a surface; what is left is below the target distance
     out.hit = true; out.fraction = t;
     const DistanceOut d = convexDistance(A, B, x);
-    out.normal = d.normal; out.point = (d.pointA + d.pointB) * 0.5f;
+    out.normal = lengthSq(d.normal) > 0 ? d.normal : last; out.point = (d.pointA + d.pointB) * 0.5f;
     return out;
 }
 
