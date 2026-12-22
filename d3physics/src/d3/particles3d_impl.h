@@ -27,7 +27,7 @@ struct Touch {                     // a particle near a wall: a plane
     float gap = 0;                 // from the surface to the centre of the particle, at the predicted place
     Vec3 press;                    // how fast the wall's share of the density falls when the particle moves, 1/m
     float share = 0;               // of a full neighbourhood that lies in the wall
-    float mu = 0;
+    float mu = 0, rough = 0;       // friction of the pair; of the shape
     Vec3 slide;                    // displacement of the wall in this sub-step
     int32_t body = -1;             // slot; -1: can not be moved
     int32_t partner = -1;          // index in Chunk::sums
@@ -102,7 +102,7 @@ struct ParticleMatter::Data {
     float hardAt = 0.5f;           // spacings between a wall and the nearest centre
     float lossGain = 1.4f;         // 1: exact on a lattice
     float standOff = 0.25f;        // spacings: matter keeps this much too far from floating bodies; measured, taken off again
-    float wallDrag = 2.0f;         // smoothing against walls
+    float wallDrag = 1.5f;         // smoothing against walls, times their friction
     std::vector<int32_t> first, blocks, touchFirst;
     std::vector<uint8_t> touchCount, asleep;
     std::vector<uint32_t> keys, keys2;

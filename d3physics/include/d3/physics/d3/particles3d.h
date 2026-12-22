@@ -14,6 +14,10 @@
 // touch the real shapes of a World, not a grid of cells, and push back: bodies float, sink into sand, are
 // carried by a stream.
 //
+// Accuracy as measured (tests/test_particles3d.cpp): pressure within 2%, floating depth within 0.2 spacings,
+// thick liquids flow at 0.6 to 0.9 of the exact speed when the sheet is 8 particles deep, sand begins to slide
+// at about 0.85 of its friction angle.
+//
 // Limits, honestly: particles are large (a cup needs spacing 1 cm, not 10), so surface tension, thin films and
 // foam are not simulated; Spray draws them. Water loses energy faster than the real one. Walls thinner than
 // 2 spacings let the two sides feel each other (nothing leaks). A body smaller than 3 spacings feels too much

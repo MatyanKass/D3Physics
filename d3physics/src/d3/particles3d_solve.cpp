@@ -197,7 +197,7 @@ void ParticleMatter::Data::spread(bool, float dt) {
                         const Touch& a = touch[q];
                         const float into = hard - a.gap - dot(a.n, at - (slip[q] - a.slide));
                         if (into > 0) { at += a.n * into; got[q] += a.n * into; normal[q] += into; }
-                        if (a.mu > 0 && round == 0 && normal[q] > 0) {
+                        if (a.mu > 0 && round == 0 && normal[q] > 0 && a.gap < desc.spacing) {  // only the layer that touches rubs
                             Vec3 t = u + at - slip[q];
                             t = t - a.n * dot(a.n, t);
                             const float way = length(t), most = a.mu * normal[q];
@@ -455,7 +455,7 @@ void ParticleMatter::Data::finish(float dt, const World* world) {
             for (int q = 0; q < touchCount[p]; ++q) {  // the wall is a neighbour too, one that stands still
                 const Touch& a = ch.touches[size_t(touchFirst[p] + q)];
                 if (a.partner >= 0) continue;
-                const Vec3 t = a.slide * (1 / dt) - Vec3{vx[p], vy[p], vz[p]}, along = (t - a.n * dot(a.n, t)) * (minf(1, wallDrag * k * full) * wallLoss(maxf(0, a.gap) / h));
+                const Vec3 t = a.slide * (1 / dt) - Vec3{vx[p], vy[p], vz[p]}, along = (t - a.n * dot(a.n, t)) * (minf(1, wallDrag * a.rough * k * full) * wallLoss(maxf(0, a.gap) / h));
                 ox[p] += along.x; oy[p] += along.y; oz[p] += along.z;
             }
         }

@@ -265,7 +265,7 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
                 k = 0;
                 if (floor && to.y - floorY < h) {
                     Touch t;
-                    t.n = {0, 1, 0}; t.gap = to.y - floorY; t.mu = minf(hold, wp.groundFriction);
+                    t.n = {0, 1, 0}; t.gap = to.y - floorY; t.mu = minf(hold, wp.groundFriction); t.rough = minf(1, wp.groundFriction);
                     t.share = wallAmount * wallShare(maxf(0, t.gap) / h); t.press = t.n * (wallAmount * wallSlope(maxf(0, t.gap) / h) / h);
                     keep(t);
                 }
@@ -290,7 +290,7 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
                         t.n = rotate(s1, pl.n); t.gap = pl.gap;
                         t.share = wallAmount * pl.share; t.press = rotate(s1, pl.press * wallAmount);
                         t.arm = c1b + rotate(s1, pl.on) - centre;
-                        t.mu = minf(hold, s.friction);
+                        t.mu = minf(hold, s.friction); t.rough = minf(1, s.friction);
                         t.slide = (v0 + cross(w0, t.arm) + rotate(body.q * conj(body.axes), s.surfaceVelocity)) * dt;
                         t.body = dynamic && params->pushBodies ? s.body : -1;
                         keep(t);

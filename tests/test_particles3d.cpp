@@ -2,7 +2,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <vector>
@@ -176,20 +175,20 @@ static void solids() {
     p.params.sleeping = false;
     Matter jelly = Matter::jelly(); jelly.stiffness = 8000; jelly.wallFriction = 100;
     p.addBox({-0.5, 0, -0.5}, {0.5, 0.4, 0.5}, p.addMatter(jelly));
-    auto top = [&] { double s = 0; int n = 0; for (int i = 0; i < p.count(); ++i) if (p.idOf(i) >= 0 && p.position(i).y > 0.33 && std::fabs(p.position(i).x) < 0.35) { s += p.position(i).x; ++n; } return s / std::max(1, n); };
     std::vector<int> ids; std::vector<double> at;
     run(p, w, 120);
     for (int i = 0; i < p.count(); ++i) if (p.position(i).y > 0.3 && std::fabs(p.position(i).x) < 0.3) { ids.push_back(p.idOf(i)); at.push_back(p.position(i).x); }
     auto shift = [&] { double s = 0; for (size_t k = 0; k < ids.size(); ++k) s += p.position(p.indexOf(ids[k])).x - at[k]; return s / double(ids.size()); };
-    (void)top;
     p.params.gravity = {3, -9.81f, 0};
     double bent = 0;
     for (int i = 0; i < 240; ++i) { run(p, w, 1); if (i >= 120) bent += shift() / 120; }
     const double need = 1000 * 3 * 0.4 * 0.4 / 2 / 8000;
     CHECK(bent > 0.6 * need && bent < 1.5 * need, "jelly bends by %.4f m, formula %.4f", bent, need);
     p.params.gravity = {0, -9.81f, 0};
-    run(p, w, 180);
-    CHECK(std::fabs(shift()) < 0.15 * need, "jelly stays bent by %.4f m", shift());
+    run(p, w, 120);
+    double back = 0;  // it still wobbles, 4 H / sqrt(G / rho) = 0.57 s: the mean of two swings
+    for (int i = 0; i < 68; ++i) { run(p, w, 1); back += shift() / 68; }
+    CHECK(std::fabs(back) < 0.15 * need, "jelly stays bent by %.4f m", back);
 }
 
 // Nothing passes: fast streams against thin plates, a hull, a mesh, a height field, voxels and a flying box.
@@ -208,7 +207,7 @@ static void tight() {
     for (int i = 0; i < 120; ++i) {
         run(p, w, 1);
         if (i == 60) { BodyDef m; m.type = BodyType::Dynamic; m.density = 500; m.position = {0, 1.7, 0}; m.linearVelocity = {5, -25, 3}; w.addBox(m, {0.2f, 0.02f, 0.2f}); }
-        for (int k = 0; k < p.count(); ++k) { const DVec3 q = p.position(k); if (q.y < 0 || q.y > 2 || std::fabs(q.x) > 1 || std::fabs(q.z) > 1) { ++out; if (std::getenv("SHOW") && out < 9) std::printf("step %d id %d at %.3f %.3f %.3f\n", i, p.idOf(k), q.x, q.y, q.z); } }
+        for (int k = 0; k < p.count(); ++k) { const DVec3 q = p.position(k); if (q.y < 0 || q.y > 2 || std::fabs(q.x) > 1 || std::fabs(q.z) > 1) ++out; }
     }
     CHECK(out == 0, "%d times outside the thin tank", out);
 
@@ -238,7 +237,6 @@ static void tight() {
                 if (kind == 2) { const int x = int((at.x + 1.5) * 4), z = int((at.z + 1.5) * 4); floor = 0.25 * (1 + (x * 7 + z * 5) % 3) - 0.01; }
                 if (kind == 3) floor = 0;
                 under += at.y < floor;
-                if (at.y < floor && std::getenv("SHOW") && under < 5) std::printf("kind %d step %d at %.3f %.3f %.3f floor %.3f\n", kind, i, at.x, at.y, at.z, floor);
             }
         }
         CHECK(under == 0, "ground %d: %d times below", kind, under);
