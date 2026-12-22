@@ -60,6 +60,9 @@ int reducePoints(LocalPoint* pts, int count, Vec3 n);
 
 Aabb localBounds(const Convex& c);
 Vec3 support(const Convex& c, Vec3 dir);        // farthest point of the surface
+// At least so far apart, seen along the line between the two origins and with a hull taken as its box.
+// Cheap, may be far too small; for pairs that only fly past each other.
+float apartAtLeast(const Convex& a, const Convex& b, const Transform& bInA);
 ConvexPoints pointsOf(const Convex& c, Vec3 (&storage)[8]);  // for GJK
 MassProps massOf(const Convex& c, float density);
 

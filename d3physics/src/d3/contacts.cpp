@@ -395,7 +395,12 @@ void World::Data::updateContact(Contact& c) {
     if (c.flags & kPlane) {
         const Vec3 n = rotate(rel.q, sb.planeNormal);
         collidePlane(sa.c, n, dot(n, rel.p), margin, l);
-    } else collide(sa.c, sb.c, rel, margin, c.cache, l);
+    } else {
+        // Flying debris has many neighbours and touches few of them: one look along the line between
+        // the two is often enough. Two balls do not need it.
+        if (!(c.flags & kTouching) && sb.c.type != ShapeType::Sphere) l.gap = apartAtLeast(sa.c, sb.c, rel);
+        if (!(l.gap > margin)) collide(sa.c, sb.c, rel, margin, c.cache, l);
+    }
     if (l.count == 0) {
         c.m.count = 0;
         c.flags &= ~uint32_t(kTouching);

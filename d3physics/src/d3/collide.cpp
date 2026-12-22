@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <type_traits>
 
 #include "d3/core/simd.h"
 
@@ -33,6 +34,14 @@ bool nearest(const ConvexPoints& a, const ConvexPoints& b, const Transform& x, f
     out.pts[0] = {d.pointA, d.distance, 0x20000000u};
     return true;
 }
+
+// Room for up to N of something, not cleared: clearing these arrays was a tenth of the time of two hulls.
+template <class T, int N> struct Scratch {
+    static_assert(std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T>);
+    alignas(T) unsigned char raw[size_t(N) * sizeof(T)];
+    operator T*() { return reinterpret_cast<T*>(raw); }
+    operator const T*() const { return reinterpret_cast<const T*>(raw); }
+};
 
 struct Mat { float m[3][3]; };  // m[i][j] = dot(axis i of A, axis j of B)
 
@@ -208,7 +217,7 @@ void boxBox(Vec3 a, Vec3 b, const Transform& x, float margin, uint32_t& cache, L
 // Corners as separate x, y, z rows, padded to a multiple of four with copies of the last one.
 struct Cloud {
     alignas(16) float x[Hull::kMaxVerts + 4], y[Hull::kMaxVerts + 4], z[Hull::kMaxVerts + 4];
-    Vec3 v[Hull::kMaxVerts];
+    Scratch<Vec3, Hull::kMaxVerts> v;
     int n = 0;
     void set(const Vec3* p, int count, const Mat3& R, Vec3 t) {
         n = count;
@@ -260,14 +269,15 @@ int lowestCorner(const Vec3* v, int count, Vec3 n) {
 // Cuts the polygon `poly` by the sides of a face given as corners in order; keeps what is
 // deeper than the margin below the plane (n, d).
 int clipToFace(const Vert3* poly, int count, const Vec3* corners, int sides, Vec3 n, float d, float margin, LocalPoint* out) {
-    Vert3 a[Hull::kMaxVerts * 2 + 8], b[Hull::kMaxVerts * 2 + 8];
+    Scratch<Vert3, Hull::kMaxVerts * 2 + 8> first, second;
+    Vert3 *a = first, *b = second;
     int m = count;
     for (int i = 0; i < count; ++i) a[i] = poly[i];
     for (int i = 0; i < sides && m > 0; ++i) {
         const Vec3 p = corners[i], q = corners[i + 1 < sides ? i + 1 : 0];
         const Vec3 side = cross(q - p, n);
         m = clipPlane(a, m, side, dot(side, p), uint8_t(64 + i), b);
-        std::swap_ranges(a, a + m, b);
+        std::swap(a, b);
     }
     int k = 0;
     for (int i = 0; i < m; ++i) {
@@ -311,9 +321,11 @@ EdgeHit edgeQuery(const HullView& a, const HullView& b, const Mat3& R, const Vec
     constexpr int kMax = 256;
     alignas(16) float ex[kMax], ey[kMax], ez[kMax], cx[kMax], cy[kMax], cz[kMax], dx[kMax], dy[kMax], dz[kMax], px[kMax], py[kMax], pz[kMax];
     const int nb = b.edgeCount;
+    Scratch<Vec3, 256> turned;  // the normals of B, inwards, seen from A
+    for (int k = 0; k < b.faceCount; ++k) turned[k] = -mul(R, b.normals[k]);
     for (int j = 0; j < ((nb + 3) & ~3); ++j) {
         const HullEdge& e = b.edges[j < nb ? j : nb - 1];
-        const Vec3 d = bv[e.v1] - bv[e.v0], c = -mul(R, b.normals[e.f0]), f = -mul(R, b.normals[e.f1]);
+        const Vec3 d = bv[e.v1] - bv[e.v0], c = turned[e.f0], f = turned[e.f1];
         ex[j] = d.x; ey[j] = d.y; ez[j] = d.z;
         cx[j] = c.x; cy[j] = c.y; cz[j] = c.z;
         dx[j] = f.x; dy[j] = f.y; dz[j] = f.z;
@@ -411,9 +423,9 @@ void hullHull(const HullView& a, const HullView& b, const Transform& x, float ma
         else return false;
         return true;
     };
-    Vert3 poly[Hull::kMaxVerts];
-    Vec3 corners[Hull::kMaxVerts];
-    LocalPoint pts[Hull::kMaxVerts * 2 + 8];
+    Scratch<Vert3, Hull::kMaxVerts> poly;
+    Scratch<Vec3, Hull::kMaxVerts> corners;
+    Scratch<LocalPoint, Hull::kMaxVerts * 2 + 8> pts;
     if (sa + prefA >= sb + prefB - 0.25f * kAxisTol) {
         const Vec3 n = a.normals[fa];
         const int inc = incidentFace(b, mul(Rt, n), lowestCorner(cb.v, cb.n, n));
@@ -780,9 +792,9 @@ void hullFacet(const HullView& h, Vec3 center, const Facet& f, float margin, Loc
         if (se > margin) return;
     }
     const uint32_t id = uint32_t(f.index) << 16;
-    LocalPoint pts[Hull::kMaxVerts * 2 + 8];
-    Vert3 poly[Hull::kMaxVerts];
-    Vec3 corners[Hull::kMaxVerts];
+    Scratch<LocalPoint, Hull::kMaxVerts * 2 + 8> pts;
+    Scratch<Vert3, Hull::kMaxVerts> poly;
+    Scratch<Vec3, Hull::kMaxVerts> corners;
     const bool edgeFree = eh >= 0 && !leansOverFlat(f, e, -en);
     auto crossing = [&] {
         const HullEdge& he = h.edges[eh];
@@ -965,6 +977,22 @@ Aabb localBounds(const Convex& c) {
         case ShapeType::Capsule: return {{-c.radius, -c.half.y - c.radius, -c.radius}, {c.radius, c.half.y + c.radius, c.radius}};
         default: return c.hull->bounds;
     }
+}
+
+float apartAtLeast(const Convex& a, const Convex& b, const Transform& x) {
+    const float l2 = lengthSq(x.p);
+    if (!(l2 > 1e-12f)) return 0;
+    auto reach = [](const Convex& c, Vec3 d) {  // how far the surface goes along d (unit)
+        switch (c.type) {
+            case ShapeType::Sphere: return c.radius;
+            case ShapeType::Box: return std::fabs(d.x) * c.half.x + std::fabs(d.y) * c.half.y + std::fabs(d.z) * c.half.z;
+            case ShapeType::Capsule: return std::fabs(d.y) * c.half.y + c.radius;
+            default: { const Aabb& h = c.hull->bounds; return maxf(d.x * h.lo.x, d.x * h.hi.x) + maxf(d.y * h.lo.y, d.y * h.hi.y) + maxf(d.z * h.lo.z, d.z * h.hi.z); }
+        }
+    };
+    const float l = std::sqrt(l2);
+    const Vec3 d = x.p * (1.0f / l);
+    return l - reach(a, d) - reach(b, -invRotate(x.q, d));
 }
 
 Vec3 support(const Convex& c, Vec3 d) {
