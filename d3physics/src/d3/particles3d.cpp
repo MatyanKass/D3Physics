@@ -420,7 +420,7 @@ void ParticleMatter::step(float dt, World* world) {
     const float want = (top + 0.5f * length(params.gravity) * dt) * dt / travel;
     const int least = quality > 0.4f ? std::min(2, most) : 1;  // small steps calm better than many iterations
     const int sub = want < float(most) ? std::max(least, int(want) + 1) : most;
-    const int iterations = params.iterations > 0 ? std::min(params.iterations, 64) : 2 + int(2 * quality + 0.5f);
+    const int iterations = params.iterations > 0 ? std::min(params.iterations, 64) : 2 + int((d.solids ? 2 : 1) * quality + 0.5f);
     const float h = dt / float(sub);
     for (auto& held : d.held) { held.now = false; }
     if (d.lastDt > 0 && d.lastDt != h) {  // stresses are kept in units of h^2
@@ -457,7 +457,7 @@ void ParticleMatter::step(float dt, World* world) {
         st.msSort += msSince(t); t = Clock::now();
         d.findWalls(wd, h);
         st.msWalls += msSince(t); t = Clock::now();
-        d.buildLists(g, h);
+        d.buildLists(g, h, k + 1 == sub);
         st.msLists += msSince(t); t = Clock::now();
         d.solve(h, iterations);
         d.finish(h, world);
@@ -529,7 +529,7 @@ size_t ParticleMatter::memoryBytes() const {
     const Data& d = *d_;
     size_t b = sizeof(Data);
     auto add = [&](const auto& v) { b += v.capacity() * sizeof(v[0]); };
-    for (const Floats* v : {&d.x, &d.y, &d.z, &d.vx, &d.vy, &d.vz, &d.lam, &d.bears, &d.stirred, &d.dense, &d.ox, &d.oy, &d.oz, &d.px, &d.py, &d.pz, &d.w, &d.diag, &d.err, &d.lost, &d.last, &d.calm, &d.firm, &d.shearGain, &d.qx, &d.qy, &d.qz, &d.evenX, &d.evenY, &d.evenZ, &d.up, &d.dx, &d.dy, &d.dz, &d.made, &d.tmpF}) add(*v);
+    for (const Floats* v : {&d.x, &d.y, &d.z, &d.vx, &d.vy, &d.vz, &d.lam, &d.bears, &d.stirred, &d.dense, &d.ox, &d.oy, &d.oz, &d.px, &d.py, &d.pz, &d.w, &d.diag, &d.err, &d.lost, &d.last, &d.calm, &d.firm, &d.shearGain, &d.qx, &d.qy, &d.qz, &d.evenX, &d.evenY, &d.evenZ, &d.up, &d.record, &d.dx, &d.dy, &d.dz, &d.made, &d.tmpF}) add(*v);
     for (const Floats& v : d.shear) add(v);
     for (const Floats& v : d.L) add(v);
     for (const Floats& v : d.T) add(v);

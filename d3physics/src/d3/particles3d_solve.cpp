@@ -68,7 +68,7 @@ D3_INLINE void lend(float* f, F4 v) { storeu(f, loadu(f) + v); }
 }  // namespace
 
 // Lists, and all sums over the pairs that depend only on the predicted places and the speeds before the solver.
-void ParticleMatter::Data::buildLists(Vec3 fall, float dt) {
+void ParticleMatter::Data::buildLists(Vec3 fall, float dt, bool forReaders) {
     const int m = int(cells.size()) - 1;
     // ---- slabs of whole blocks
     const int size = std::max(kSlab, (n / 63 + 4) & ~3), count = (n + size - 1) / size;
@@ -94,63 +94,72 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt) {
     }
     if (mixed) for (int i = 0; i < n; ++i) up[size_t(i)] = asleep[size_t(i)] ? 0.0f : 1.0f;
     for (int k = 0; k < 4; ++k) w[size_t(n + k)] = last[size_t(n + k)] = up[size_t(n + k)] = 0;
-    const F4 k3 = splat(3 / (h * rest)), ih = splat(1 / h), h2 = splat(h * h), one = splat(1.0f), tiny = splat(1e-10f * h * h);
+    // what the pairs read, block by block: one address instead of ten
+    enum { X, Y, Z, Vx, Vy, Vz, W, Lost, Last, Up, kRead };
+    if (record.size() < size_t(n + 4) * kRead) record.resize(size_t(n + n / 4 + 4) * kRead);
+    runner().chunks((n + 3) / 4, 256, [&](int, int from, int to, int) {
+        const Floats* all[kRead] = {&x, &y, &z, &vx, &vy, &vz, &w, &lost, &last, &up};
+        for (int f = 0; f < kRead; ++f) { const float* v = all[f]->data(); for (int b = from; b < to; ++b) storeu(record.data() + (b * kRead + f) * 4, loadu(v + b * 4)); }
+    });
+    const F4 h2 = splat(h * h);
 
-    enum { Rho, Gx, Gy, Gz, Own, Moment, Flow, Sx, Sy, Sz, Wild, kLight, Xx = kLight, Yy, Zz, Xy, Xz, Yz, kFull };
-    auto pairs = [&](auto withStress, Slab& s) {
-        constexpr bool stress = decltype(withStress)::value;
-        constexpr int K = stress ? kFull : kLight;
-        float* out = fresh<K>(s);
-        int found = 0;
+    enum { Rho, Gx, Gy, Gz, Own, Flow, Sx, Sy, Sz, kLight, Moment = kLight, Wild, kRich, Xx = kRich, Yy, Zz, Xy, Xz, Yz, kFull };
+    const int level = solids ? 2 : forReaders ? 1 : 0;  // Moment and Wild: only shear and those who read the matter need them
+    auto pairs = [&](auto withLevel, Slab& s) {
+        constexpr bool stress = decltype(withLevel)::value == 2, rich = decltype(withLevel)::value > 0;
+        constexpr int K = stress ? kFull : rich ? kRich : kLight;
+        float* const out = fresh<K>(s) - std::ptrdiff_t(s.a) * K;
+        const float* const read = record.data();
+        const int32_t* const lists = s.near.data();
+        float* const values = s.c.data();
+        const F4 fx = splat(fall.x), fy = splat(fall.y), fz = splat(fall.z), k3 = splat(3 / (h * rest)), ih = splat(1 / h), one = splat(1.0f), tiny = splat(1e-10f * h * h);
         for (int i = s.a; i < std::min(s.b, n); ++i) {
             const size_t p = size_t(i);
             const int blocksHere = blocks[p];
             if (!blocksHere) continue;
-            const int32_t* near = s.near.data() + first[p];
-            float* co = s.c.data() + size_t(first[p]) * 4;
+            const int32_t* near = lists + first[p];
+            float* co = values + size_t(first[p]) * 4;
             const F4 xi = splat(x[p]), yi = splat(y[p]), zi = splat(z[p]), vxi = splat(vx[p]), vyi = splat(vy[p]), vzi = splat(vz[p]);
             const F4 wi = splat(w[p]), more = splat(1 + lost[p]), mine = splat(last[p]);
-            const F4 upi = splat(mixed ? up[p] : 0.0f), fx = splat(fall.x), fy = splat(fall.y), fz = splat(fall.z);
+            const F4 upi = splat(mixed ? up[p] : 0.0f);
             F4 a[K];
             for (F4& v : a) v = zero();
             F4 lane = near[0] == (i & ~3) ? behind(i & 3) : one;
             for (int t = 0; t < blocksHere; ++t) {
-                const size_t j = size_t(near[t]);
-                const F4 ex = xi - loadu(&x[j]), ey = yi - loadu(&y[j]), ez = zi - loadu(&z[j]);
+                const float* j = read + std::ptrdiff_t(near[t]) * kRead;
+                const F4 ex = xi - loadu(j + 4 * X), ey = yi - loadu(j + 4 * Y), ez = zi - loadu(j + 4 * Z);
                 const F4 r2 = ex * ex + ey * ey + ez * ez;
                 const F4 r = sqrt(max(r2, tiny));
                 const F4 u = max(zero(), one - r * ih) * lane, u2 = u * u, rho = u2 * u;
                 lane = one;
-                const F4 c = maskz(r2 > tiny, k3 * u2 / r) * (more + loadu(&lost[j]));
+                const F4 c = maskz(r2 > tiny, k3 * u2 / r) * (more + loadu(j + 4 * Lost));
                 storeu(co + t * 4, c);
-                { const int b4 = bits(c > zero()); found += (b4 & 1) + (b4 >> 1 & 1) + (b4 >> 2 & 1) + (b4 >> 3); }
-                float* o = out + std::ptrdiff_t(near[t] - s.a) * K;
-                const F4 cx = c * ex, cy = c * ey, cz = c * ez, c2 = c * c * r2, second = c * r2;
+                float* o = out + std::ptrdiff_t(near[t]) * K;
+                const F4 cx = c * ex, cy = c * ey, cz = c * ez, second = c * r2, c2 = c * second;
                 a[Rho] += rho; lend(o + 4 * Rho, rho);
                 a[Gx] += cx; a[Gy] += cy; a[Gz] += cz;
                 give(o + 4 * Gx, cx); give(o + 4 * Gy, cy); give(o + 4 * Gz, cz);
-                a[Own] += loadu(&w[j]) * c2; lend(o + 4 * Own, wi * c2);
-                a[Moment] += second; lend(o + 4 * Moment, second);
-                F4 ux = vxi - loadu(&vx[j]), uy = vyi - loadu(&vy[j]), uz = vzi - loadu(&vz[j]);
+                a[Own] += loadu(j + 4 * W) * c2; lend(o + 4 * Own, wi * c2);
+                if constexpr (rich) { a[Moment] += second; lend(o + 4 * Moment, second); }
+                F4 ux = vxi - loadu(j + 4 * Vx), uy = vyi - loadu(j + 4 * Vy), uz = vzi - loadu(j + 4 * Vz);
                 const F4 flow = cx * ux + cy * uy + cz * uz;
                 a[Flow] += flow; lend(o + 4 * Flow, flow);
                 if (mixed) {  // what sleeps does not fall: that part of the difference is no motion
-                    const F4 only = upi - loadu(&up[j]);
+                    const F4 only = upi - loadu(j + 4 * Up);
                     ux = ux - only * fx; uy = uy - only * fy; uz = uz - only * fz;
                 }
-                const F4 f = c * (mine + loadu(&last[j])), sx = f * ux, sy = f * uy, sz = f * uz, wild = c * (ux * ux + uy * uy + uz * uz);
+                const F4 f = c * (mine + loadu(j + 4 * Last)), sx = f * ux, sy = f * uy, sz = f * uz;
                 a[Sx] += sx; a[Sy] += sy; a[Sz] += sz;
                 give(o + 4 * Sx, sx); give(o + 4 * Sy, sy); give(o + 4 * Sz, sz);
-                a[Wild] += wild; lend(o + 4 * Wild, wild);
+                if constexpr (rich) { const F4 wild = c * (ux * ux + uy * uy + uz * uz); a[Wild] += wild; lend(o + 4 * Wild, wild); }
                 if constexpr (stress) {
                     const F4 q[6] = {cx * ex, cy * ey, cz * ez, cx * ey, cx * ez, cy * ez};
                     for (int k = 0; k < 6; ++k) { a[Xx + k] += q[k]; lend(o + 4 * (Xx + k), q[k]); }
                 }
             }
-            float* o = out + std::ptrdiff_t((i & ~3) - s.a) * K + (i & 3);
+            float* o = out + std::ptrdiff_t(i & ~3) * K + (i & 3);
             for (int k = 0; k < K; ++k) o[k * 4] += hsum(a[k]);
         }
-        s.pairs = found;
     };
     runner().chunks(count, 1, [&](int si, int, int, int) {
         Slab& s = slabs[size_t(si)];
@@ -159,6 +168,7 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt) {
         const int end = std::min(s.b, n);
         int c = int(std::upper_bound(cells.begin(), cells.end() - 1, s.a, [](int v, const Cell& q) { return v < q.start; }) - cells.begin()) - 1;
         // only the half of the neighbour cells that comes later: the own row from the own cell, and four rows
+        static constexpr uint8_t kBits[16] = {0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4};
         static constexpr int kRow[5][2] = {{0, 0}, {0, 1}, {1, -1}, {1, 0}, {1, 1}};  // z, y
         auto rowKey = [&](int cell, int r) { return cells[size_t(cell)].key + uint32_t(kRow[r][0] * (1 << 21) + kRow[r][1] * (1 << 11) - (r ? 1 : 0)); };
         int32_t at[5];
@@ -187,11 +197,15 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt) {
                 int32_t* near = s.near.data() + base;
                 const F4 xi = splat(x[p]), yi = splat(y[p]), zi = splat(z[p]);
                 size_t k = 0;
+                int allow = skip < nc && list[skip] == (i & ~3) ? 14 << (i & 3) & 15 : 15;  // of its own block only what comes later
                 for (size_t t = skip; t < nc; ++t) {
                     const int32_t j = list[t];
                     const F4 ex = xi - loadu(&x[size_t(j)]), ey = yi - loadu(&y[size_t(j)]), ez = zi - loadu(&z[size_t(j)]);
                     near[k] = j;
-                    k += any(ex * ex + ey * ey + ez * ez < h2) ? 1 : 0;
+                    const int hit = bits(ex * ex + ey * ey + ez * ez < h2) & allow;
+                    allow = 15;
+                    s.pairs += kBits[hit];
+                    k += hit != 0;
                 }
                 s.near.resize(base + k);
                 first[p] = int32_t(base); blocks[p] = int32_t(k);
@@ -206,25 +220,28 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt) {
         s.c.resize(s.near.size() * 4);
         if (s.near.empty()) return;
         s.reach = std::max(s.reach, s.b);
-        if (solids) pairs(std::true_type{}, s); else pairs(std::false_type{}, s);
+        if (level == 2) pairs(std::integral_constant<int, 2>{}, s); else if (level == 1) pairs(std::integral_constant<int, 1>{}, s); else pairs(std::integral_constant<int, 0>{}, s);
     });
 
     // ---- what each particle makes of its sums
     const float omegaShear = shearOmega * 3;
-    auto each = [&](auto withStress, int si) {
-        constexpr bool stress = decltype(withStress)::value;
+    auto each = [&](auto withLevel, int si) {
+        constexpr bool stress = decltype(withLevel)::value == 2, rich = decltype(withLevel)::value > 0;
+        constexpr int K = stress ? kFull : rich ? kRich : kLight;
         Slab& s = slabs[size_t(si)];
         s.sums.clear();
-        settle<stress ? kFull : kLight>(slabs, si, [&](int b, const F4* sum) {
+        settle<K>(slabs, si, [&](int b, const F4* sum) {
             alignas(16) float v[kFull][4];
-            for (int k = 0; k < (stress ? kFull : kLight); ++k) store(v[k], sum[k]);
+            for (int k = 0; k < K; ++k) store(v[k], sum[k]);
             for (int l = 0; l < 4 && b + l < n; ++l) {
                 const size_t p = size_t(b + l);
                 if (asleep[p]) { if constexpr (stress) { turnStress(*this, p); dx[p] = dy[p] = dz[p] = 0; } px[p] = py[p] = pz[p] = evenX[p] = evenY[p] = evenZ[p] = 0; continue; }
                 dense[p] = (v[Rho][l] + 1) / rest;  // its own share is 1
-                stirred[p] = std::sqrt(v[Wild][l] / full);
                 // true pressure / lam here; what walls take away is made up for as in `lost`
-                bears[p] = clampf(v[Moment][l] * (1.0f / 3) * (1 + 2 / lossGain * lost[p]), 0.5f * carry, 2 * carry);
+                if constexpr (rich) {
+                    bears[p] = clampf(v[Moment][l] * (1.0f / 3) * (1 + 2 / lossGain * lost[p]), 0.5f * carry, 2 * carry);
+                    stirred[p] = std::sqrt(v[Wild][l] / full);
+                }
                 const Vec3 g{v[Gx][l], v[Gy][l], v[Gz][l]}, speed{vx[p], vy[p], vz[p]}, calmV = speed - fall;
                 Vec3 all = g, drag = Vec3{v[Sx][l], v[Sy][l], v[Sz][l]} * -w[p];
                 float own = v[Own][l], open = 1, now = -v[Flow][l] * dt;
@@ -278,7 +295,7 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt) {
             }
         });
     };
-    runner().chunks(count, 1, [&](int si, int, int, int) { if (solids) each(std::true_type{}, si); else each(std::false_type{}, si); });
+    runner().chunks(count, 1, [&](int si, int, int, int) { if (level == 2) each(std::integral_constant<int, 2>{}, si); else if (level == 1) each(std::integral_constant<int, 1>{}, si); else each(std::integral_constant<int, 0>{}, si); });
     int64_t pairsFound = 0;
     for (const Slab& s : slabs) pairsFound += s.pairs;
     stats.neighbours = n > sleepers ? float(2 * double(pairsFound) / double(n - sleepers)) : 0;
@@ -291,41 +308,46 @@ void ParticleMatter::Data::spread(float dt) {
     runner().chunks(count, 1, [&](int si, int, int, int) {
         Slab& s = slabs[size_t(si)];
         if (s.near.empty()) return;
-        float* out = fresh<3>(s);
+        float* const out = fresh<3>(s) - std::ptrdiff_t(s.a) * 3;
+        const float *const X = x.data(), *const Y = y.data(), *const Z = z.data(), *const P = lam.data(), *const values = s.c.data();
+        const int32_t* const lists = s.near.data();
+        const bool some = solids;
         for (int i = s.a; i < std::min(s.b, n); ++i) {
             const size_t p = size_t(i);
             const int k = blocks[p];
             if (!k) continue;
             const F4 xi = splat(x[p]), yi = splat(y[p]), zi = splat(z[p]), li = splat(lam[p]);
             F4 sx = zero(), sy = zero(), sz = zero();
-            const int32_t* near = s.near.data() + first[p];
-            const float* co = s.c.data() + size_t(first[p]) * 4;
-            if (!solids || !heavy[p]) {
+            const int32_t* near = lists + first[p];
+            const float* co = values + size_t(first[p]) * 4;
+            if (!some || !heavy[p]) {
                 for (int t = 0; t < k; ++t) {
-                    const size_t j = size_t(near[t]);
-                    const F4 f = (li + loadu(&lam[j])) * loadu(co + t * 4);
-                    const F4 fx = f * (xi - loadu(&x[j])), fy = f * (yi - loadu(&y[j])), fz = f * (zi - loadu(&z[j]));
-                    float* o = out + std::ptrdiff_t(near[t] - s.a) * 3;
+                    const std::ptrdiff_t j = near[t];
+                    const F4 f = (li + loadu(P + j)) * loadu(co + t * 4);
+                    const F4 fx = f * (xi - loadu(X + j)), fy = f * (yi - loadu(Y + j)), fz = f * (zi - loadu(Z + j));
+                    float* o = out + std::ptrdiff_t(near[t]) * 3;
                     sx += fx; sy += fy; sz += fz;
                     give(o, fx); give(o + 4, fy); give(o + 8, fz);
                 }
             } else {
                 F4 t0[9];
+                const float* S[9];
+                for (int q = 0; q < 9; ++q) S[q] = T[q].data();
                 for (int q = 0; q < 9; ++q) t0[q] = splat(T[q][p]);
                 for (int q : {0, 4, 8}) t0[q] = t0[q] - li;
                 for (int t = 0; t < k; ++t) {
-                    const size_t j = size_t(near[t]);
-                    const F4 c = loadu(co + t * 4), lj = loadu(&lam[j]);
-                    const F4 ex = c * (xi - loadu(&x[j])), ey = c * (yi - loadu(&y[j])), ez = c * (zi - loadu(&z[j]));
-                    const F4 fx = (t0[0] - lj + loadu(&T[0][j])) * ex + (t0[1] + loadu(&T[1][j])) * ey + (t0[2] + loadu(&T[2][j])) * ez;
-                    const F4 fy = (t0[3] + loadu(&T[3][j])) * ex + (t0[4] - lj + loadu(&T[4][j])) * ey + (t0[5] + loadu(&T[5][j])) * ez;
-                    const F4 fz = (t0[6] + loadu(&T[6][j])) * ex + (t0[7] + loadu(&T[7][j])) * ey + (t0[8] - lj + loadu(&T[8][j])) * ez;
-                    float* o = out + std::ptrdiff_t(near[t] - s.a) * 3;
+                    const std::ptrdiff_t j = near[t];
+                    const F4 c = loadu(co + t * 4), lj = loadu(P + j);
+                    const F4 ex = c * (xi - loadu(X + j)), ey = c * (yi - loadu(Y + j)), ez = c * (zi - loadu(Z + j));
+                    const F4 fx = (t0[0] - lj + loadu(S[0] + j)) * ex + (t0[1] + loadu(S[1] + j)) * ey + (t0[2] + loadu(S[2] + j)) * ez;
+                    const F4 fy = (t0[3] + loadu(S[3] + j)) * ex + (t0[4] - lj + loadu(S[4] + j)) * ey + (t0[5] + loadu(S[5] + j)) * ez;
+                    const F4 fz = (t0[6] + loadu(S[6] + j)) * ex + (t0[7] + loadu(S[7] + j)) * ey + (t0[8] - lj + loadu(S[8] + j)) * ez;
+                    float* o = out + std::ptrdiff_t(near[t]) * 3;
                     sx = sx - fx; sy = sy - fy; sz = sz - fz;
                     lend(o, fx); lend(o + 4, fy); lend(o + 8, fz);
                 }
             }
-            float* o = out + std::ptrdiff_t((i & ~3) - s.a) * 3 + (i & 3);
+            float* o = out + std::ptrdiff_t(i & ~3) * 3 + (i & 3);
             o[0] += hsum(sx); o[4] += hsum(sy); o[8] += hsum(sz);
         }
     });
@@ -421,27 +443,29 @@ void ParticleMatter::Data::correct(bool firstTime, float omega, float beta, floa
     auto pairs = [&](auto withStress, auto withRow, Slab& s) {
         constexpr bool stress = decltype(withStress)::value, row = decltype(withRow)::value;
         constexpr int G = row ? 2 : 1, K = G + (stress ? 9 : 0);
-        float* out = fresh<K>(s);
-        const float *ax = stress ? dx.data() : px.data(), *ay = stress ? dy.data() : py.data(), *az = stress ? dz.data() : pz.data();
+        float* const out = fresh<K>(s) - std::ptrdiff_t(s.a) * K;
+        const float *const X = x.data(), *const Y = y.data(), *const Z = z.data(), *const Ex = evenX.data(), *const Ey = evenY.data(), *const Ez = evenZ.data(), *const values = s.c.data();
+        const int32_t* const lists = s.near.data();
+        const float *const ax = stress ? dx.data() : px.data(), *const ay = stress ? dy.data() : py.data(), *const az = stress ? dz.data() : pz.data();
         for (int i = s.a; i < std::min(s.b, n); ++i) {
             const size_t p = size_t(i);
             const int k = blocks[p];
             if (!k) continue;
             const F4 xi = splat(x[p]), yi = splat(y[p]), zi = splat(z[p]), axi = splat(ax[p]), ayi = splat(ay[p]), azi = splat(az[p]);
             const F4 evx = splat(evenX[p]), evy = splat(evenY[p]), evz = splat(evenZ[p]);
-            const int32_t* near = s.near.data() + first[p];
-            const float* co = s.c.data() + size_t(first[p]) * 4;
+            const int32_t* near = lists + first[p];
+            const float* co = values + size_t(first[p]) * 4;
             F4 a[K];
             for (F4& v : a) v = zero();
             const bool full = stress && heavy[p];
             for (int t = 0; t < k; ++t) {
-                const size_t j = size_t(near[t]);
+                const std::ptrdiff_t j = near[t];
                 const F4 c = loadu(co + t * 4);
-                float* o = out + std::ptrdiff_t(near[t] - s.a) * K;
-                F4 ex = xi - loadu(&x[j]), ey = yi - loadu(&y[j]), ez = zi - loadu(&z[j]);
+                float* o = out + std::ptrdiff_t(near[t]) * K;
+                F4 ex = xi - loadu(X + j), ey = yi - loadu(Y + j), ez = zi - loadu(Z + j);
                 const F4 ux = axi - loadu(ax + j), uy = ayi - loadu(ay + j), uz = azi - loadu(az + j);
                 if constexpr (row) {
-                    const F4 q = c * (ex * (evx - loadu(&evenX[j])) + ey * (evy - loadu(&evenY[j])) + ez * (evz - loadu(&evenZ[j])));
+                    const F4 q = c * (ex * (evx - loadu(Ex + j)) + ey * (evy - loadu(Ey + j)) + ez * (evz - loadu(Ez + j)));
                     a[1] += q; lend(o + 4, q);
                 }
                 if constexpr (stress) if (full) {
@@ -453,7 +477,7 @@ void ParticleMatter::Data::correct(bool firstTime, float omega, float beta, floa
                 const F4 q = c * (ex * ux + ey * uy + ez * uz);
                 a[0] += q; lend(o, q);
             }
-            float* o = out + std::ptrdiff_t((i & ~3) - s.a) * K + (i & 3);
+            float* o = out + std::ptrdiff_t(i & ~3) * K + (i & 3);
             for (int f = 0; f < K; ++f) o[f * 4] += hsum(a[f]);
         }
     };

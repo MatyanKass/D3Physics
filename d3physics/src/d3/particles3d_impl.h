@@ -99,6 +99,7 @@ struct ParticleMatter::Data {
     Floats ox, oy, oz;             // where the particle came from
     Floats px, py, pz;             // correction of the predicted place
     Floats w, diag, err, lost, last;  // err: density error at the predicted place
+    Floats record;                 // read by the pairs of buildLists()
     Floats qx, qy, qz;             // change of velocity by the calming of neighbours
     Floats evenX, evenY, evenZ;    // where equal pressure everywhere would push it
     Floats up;                     // 1 awake, 0 asleep; only if somebody sleeps
@@ -154,7 +155,7 @@ struct ParticleMatter::Data {
 
     void sort();
     void sleepCells();
-    void buildLists(Vec3 fall, float dt);     // fall: what gravity just added to the speeds
+    void buildLists(Vec3 fall, float dt, bool forReaders);  // fall: what gravity just added to the speeds; forReaders: fills stirred and bears
     void solve(float dt, int iterations);
     void finish(float dt, const World* world);
     void findWalls(World::Data* world, float dt);
