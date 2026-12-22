@@ -190,7 +190,7 @@ void Environment::Data::setup(const EnvParams& p) {
 // Ordinary air, passed through the same kernels as the cells: so a quiet cell equals its
 // surroundings to the last bit and nothing moves by itself.
 void Environment::Data::makeAmbient() {
-    EnvParams& p = *params;
+    const EnvParams& p = use;
     const Vec3 wind = finite(p.wind) ? p.wind : Vec3{};
     const EnvParams& o = ambientFor;
     if (!ambientDirty && p.ambientTemperature == o.ambientTemperature && p.ambientPressure == o.ambientPressure && p.ambientOxygen == o.ambientOxygen && wind.x == ambientWind.x &&
@@ -249,17 +249,29 @@ void Environment::Data::ensureChannels() {
 }
 void Environment::Data::ledgerIn(int c, double n) { addedMoles[size_t(channels[size_t(c)].substance)] += n; }
 
-bool Environment::Data::wakeAir(int x, int y, int z, World* world) {
+bool Environment::Data::wakeAir(int x, int y, int z, World* world, float value) {
     int id = find(x, y, z);
     if (airAt(id)) return true;
     int count = 0;
     if (listsDirty) { for (const Brick& b : bricks) count += b.air; } else count = int(active.size());
-    if (count >= brickBudget) { ++stats.refused; return false; }
+    if (count >= brickBudget) {
+        int quiet = -1;
+        float least = 0.25f * value;
+        for (int i = 0; i < int(bricks.size()); ++i) {
+            const Brick& b = at(i);
+            const float v = maxf(b.dev, b.speed / still());
+            if (b.air && !b.keep && !(b.heat > 0) && b.fresh != ticks + 1 && v < least) { least = v; quiet = i; }
+        }
+        if (quiet < 0) { ++stats.refused; return false; }
+        calmAir(quiet);
+        id = find(x, y, z);
+    }
     makeAmbient();
     id = makeBrick(x, y, z);
-    if (world && params->solidsFromWorld) readWorld(at(id), *world);
+    if (world && use.solidsFromWorld) readWorld(at(id), *world);
     Brick& b = at(id);
     b.air = true;
+    b.fresh = ticks + 1;
     b.calm = 0;
     for (int f = 0; f < kDouble; ++f) if (f != kFlame) { b.cur[f] = pool.take(0); b.nxt[f] = pool.take(0); }
     for (int f : {kT, kPE, kLift, kP}) b.cur[f] = pool.take(0);
@@ -315,7 +327,7 @@ void Environment::Data::calmAir(int id) {
 
 void Environment::Data::life(float dt, World* world) {
     using namespace d3::simd;
-    const float iT = 1.0f / maxf(0.01f, params->wakeTemperature);
+    const float iT = 1.0f / maxf(0.01f, use.wakeTemperature);
     const int count = int(channels.size());
     each(active, [&](int index) {  // how unusual is the air, and at which side
         Brick& b = at(index);
@@ -377,12 +389,13 @@ void Environment::Data::life(float dt, World* world) {
 
     std::vector<Wish>& wishes = wishList;
     wishes.clear();
-    const float still = maxf(maxf(std::fabs(ambientWind.x), std::fabs(ambientWind.y)), std::fabs(ambientWind.z)) + maxf(0.01f, params->wakeSpeed);
+    const float still = this->still();
     for (int i : active) {
         Brick& b = at(i);
         const float fast = b.speed / still;
         bool needed = b.keep || b.dev > 0.7f || fast > 0.8f || b.heat > 0;
         for (int d = 0; d < 6; ++d) {
+            if (!(b.sideOpen >> d & 1u)) continue;
             const float v = maxf(b.side[d], b.sideSpeed[d] / still);
             const int n = b.nb[kSideNb[d]];
             if (v > 1 && !airAt(n)) wishes.push_back({v, b.cx + kDir[d][0], b.cy + kDir[d][1], b.cz + kDir[d][2]});
@@ -401,28 +414,56 @@ void Environment::Data::life(float dt, World* world) {
     std::sort(wishes.begin(), wishes.end(), [](const Wish& a, const Wish& b) {
         return a.value != b.value ? a.value > b.value : (a.z != b.z ? a.z < b.z : (a.y != b.y ? a.y < b.y : a.x < b.x));
     });
-    for (const Wish& w : wishes) wakeAir(w.x, w.y, w.z, world);
+    for (const Wish& w : wishes) wakeAir(w.x, w.y, w.z, world, w.value);
     for (int i : solidList) {  // walls that have cooled down where no air is left
         const Brick& b = at(i);
         if (!b.used || b.air || solids[size_t(b.solid)].warm || solids[size_t(b.solid)].authored) continue;
         dropBrick(i);
     }
     scratch = active;
-    for (int i : scratch) if (at(i).calm >= params->calmTime) calmAir(i);
+    for (int i : scratch) if (at(i).calm >= use.calmTime) calmAir(i);
     rebuildLists();
 }
 
+void Environment::Data::readParams() {
+    const EnvParams d;
+    use = *params;
+    auto clean = [](float& v, float fallback, float lo, float hi) { v = clampf(std::isfinite(v) ? v : fallback, lo, hi); };
+    if (!finite(use.gravity) || length(use.gravity) > 1000) use.gravity = d.gravity;
+    if (!finite(use.wind) || length(use.wind) > 300) use.wind = d.wind;
+    clean(use.quality, d.quality, 0, 1);
+    clean(use.ambientTemperature, d.ambientTemperature, 100, 1000);
+    clean(use.ambientPressure, d.ambientPressure, 1000, 1e6f);
+    clean(use.ambientOxygen, d.ambientOxygen, 0, 1);
+    clean(use.mixing, d.mixing, 0, 100);
+    clean(use.gust, d.gust, 0, 10);
+    clean(use.gustLength, d.gustLength, 0.1f, 1e5f);
+    clean(use.windProfile, d.windProfile, 0, 1);
+    clean(use.groundHeight, d.groundHeight, -1e7f, 1e7f);
+    clean(use.shelterLength, d.shelterLength, 0, 1e4f);
+    clean(use.criticalFlame, d.criticalFlame, 300, 1e4f);
+    clean(use.radiantShare, d.radiantShare, 0, 0.9f);
+    clean(use.smokeExtinction, d.smokeExtinction, 0, 1e6f);
+    clean(use.bodyDrag, d.bodyDrag, 0, 100);
+    clean(use.wakeTemperature, d.wakeTemperature, 0.01f, 1e4f);
+    clean(use.wakeSpeed, d.wakeSpeed, 0.01f, 1000);
+    clean(use.wakeShare, d.wakeShare, 1e-6f, 1);
+    clean(use.calmTime, d.calmTime, 0, 1e6f);
+    use.maxBricks = std::clamp(use.maxBricks, 1, 1 << 20);
+}
+
 void Environment::Data::tune() {
-    const float q = clampf(orElse(params->quality, 1), 0, 1);
+    readParams();
+    const float q = clampf(orElse(use.quality, 1), 0, 1);
     quality = q;
-    int s = params->stepsPerTick;
+    int s = use.stepsPerTick;
     if (s <= 0) s = q >= 0.95f ? 1 : (q >= 0.35f ? 2 : 4);
     stages = s >= 3 ? 4 : (s == 2 ? 2 : 1);
-    cycles = params->pressureCycles > 0 ? std::min(params->pressureCycles, 50) : (q >= 0.7f ? 2 : 1);
-    substepLimit = params->maxSubsteps > 0 ? std::min(params->maxSubsteps, 32) : (q >= 0.7f ? 4 : 2);
+    cycles = use.pressureCycles > 0 ? std::min(use.pressureCycles, 50) : (q >= 0.7f ? 2 : 1);
+    substepLimit = use.maxSubsteps > 0 ? std::min(use.maxSubsteps, 32) : (q >= 0.7f ? 4 : 2);
     secondOrder = q >= 0.3f;
     heatSplit = q >= 0.7f ? 2 : 4;
-    brickBudget = std::max(1, int(float(std::max(1, params->maxBricks)) * (0.25f + 0.75f * q)));
+    brickBudget = std::max(1, int(float(std::max(1, use.maxBricks)) * (0.25f + 0.75f * q)));
 }
 
 // ---------------------------------------------------------------- the step
@@ -436,9 +477,11 @@ void Environment::Data::runStage(int s, float dt, World* world) {
             stats.refused = 0;
             applySources(dt);
             rebuildLists();
+            if (linksDirty) makeLinks();  // who is behind a wall need not wake up
             measureSpeed(dt);
             life(dt, world);
             if (world) bodiesToAir(*world, dt);
+            if (linksDirty) makeLinks();
             refreshRows();
             moveAir(dt);
             stats.msFlow = since(t0);
@@ -479,6 +522,7 @@ void Environment::step(float dt, World* world) {
     auto t0 = Clock::now();
     d.wakes.swap(d.wakesNext);
     d.wakesNext.clear();
+    d.readParams();
     if (world) { d.makeAmbient(); d.airToBodies(*world, dt); }
     d.moveBlasts(world, dt);
     const float msWorld = since(t0);
@@ -518,7 +562,8 @@ void Environment::addHeat(const DVec3& p, float radius, double joules) {
             Solid& s = d.solids[size_t(b.solid)];
             const Material& m = d.materials[s.mat[c]];
             s.H[c] += each;
-            s.T[c] = float(d.solidTemperature(m, s.H[c]));
+            s.skin[c] += each;
+            s.T[c] = d.coreTemperature(m, s.H[c], s.skin[c], m.skin);
             s.warm = true;
         }
         d.addedEnergy += got * d.cellVolume();
@@ -593,11 +638,12 @@ void Environment::ignite(const DVec3& p, float radius) {
         } else if (b.solid >= 0 && d.solids[size_t(b.solid)].mat[c]) {  // a match held against the surface
             Solid& s = d.solids[size_t(b.solid)];
             const Material& m = d.materials[s.mat[c]];
-            if (m.reactions.empty() || s.T[c] >= 700) return;
-            const double H = d.solidEnthalpy(m, 700);
-            d.addedEnergy += (H - s.H[c]) * d.cellVolume();
-            s.H[c] = H;
-            s.T[c] = 700;
+            const double H = d.solidEnthalpy(m, 620);  // wood lights at about this with a pilot flame
+            if (m.reactions.empty() || s.skin[c] >= d.solidEnthalpy(m, 500)) return;
+            d.addedEnergy += (H - s.skin[c]) * m.skin * d.cellVolume();
+            s.H[c] += (H - s.skin[c]) * m.skin;
+            s.skin[c] = H;
+            s.T[c] = d.coreTemperature(m, s.H[c], H, m.skin);
             s.warm = true;
         }
     });
@@ -691,7 +737,7 @@ AirSample Environment::Data::sample(const DVec3& p) const {
         s.velocity = freeWind(p);
         s.temperature = ambientT;
         s.density = ambientRho;
-        s.oxygen = params->ambientOxygen;
+        s.oxygen = use.ambientOxygen;
         const int any = findAny(p, c);
         s.solid = any >= 0 && !openCell(at(any), c);
         return s;
@@ -718,13 +764,13 @@ AirSample Environment::Data::sample(const DVec3& p) const {
             s.density += n * channels[k].mass;
             gas += n * channels[k].gas;
             if (int(k) == cO2) s.oxygen = n;
-            if (int(k) == cSoot) s.extinction = n * channels[k].mass * params->smokeExtinction;
+            if (int(k) == cSoot) s.extinction = n * channels[k].mass * use.smokeExtinction;
         }
     s.oxygen = gas > 0 ? s.oxygen / gas : 0;
     if (b.cur[kHeat] >= 0) s.flame = pool.at(b.cur[kHeat])[c];
     return s;
 }
-AirSample Environment::at(const DVec3& p) const { d_->params = const_cast<EnvParams*>(&params); d_->makeAmbient(); return goodPoint(p) ? d_->sample(p) : AirSample{}; }
+AirSample Environment::at(const DVec3& p) const { d_->readParams(); d_->makeAmbient(); return goodPoint(p) ? d_->sample(p) : AirSample{}; }
 
 float Environment::opticalDepth(const DVec3& from, const DVec3& to) const {
     const Data& d = *d_;
@@ -855,10 +901,10 @@ uint64_t Environment::stateHash() const {
     for (int i : d.solidList) {
         const Solid& s = d.solids[size_t(d.at(i).solid)];
         h.i32(d.at(i).cx); h.i32(d.at(i).cy); h.i32(d.at(i).cz);
-        for (int c = 0; c < kCells; ++c) { h.u8(s.mat[c]); if (s.mat[c]) f64(s.H[c]); h.f32(s.wet[c]); }
+        for (int c = 0; c < kCells; ++c) { h.u8(s.mat[c]); if (s.mat[c]) { f64(s.H[c]); f64(s.skin[c]); } h.f32(s.wet[c]); }
         for (double a : s.amount) f64(a);
     }
-    for (const BodyHeat& b : d.bodyHeat) { h.i32(b.body); f64(b.H); for (double a : b.amount) f64(a); }
+    for (const BodyHeat& b : d.bodyHeat) { h.i32(b.body); f64(b.H); f64(b.skin); for (double a : b.amount) f64(a); }
     for (double v : d.ventedMoles) f64(v);
     f64(d.ventedEnergy); f64(d.radiatedEnergy); f64(d.addedEnergy);
     h.u64(d.calls);
@@ -870,6 +916,7 @@ uint64_t Environment::stateHash() const {
 Environment::Environment(const EnvParams& p, const chem::Chemistry& chemistry) : params(p), d_(std::make_unique<Data>()) {
     d_->params = &params;
     d_->chem = chemistry;
+    d_->readParams();
     d_->setup(p);
     d_->makeAmbient();
     d_->tune();

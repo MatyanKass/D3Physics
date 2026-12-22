@@ -19,8 +19,8 @@ using namespace d3::simd;
 
 namespace {
 
-// A brick with a border of two cells (four along x, to keep the rows aligned).
-constexpr int kLx = 16, kLy = 12, kLz = 12, kLocal = kLx * kLy * kLz;
+// A brick with a border of two cells below and three above (four along x, to keep the rows aligned).
+constexpr int kLx = 16, kLy = 13, kLz = 13, kLocal = kLx * kLy * kLz;
 constexpr int spot(int x, int y, int z) { return (x + 4) + kLx * ((y + 2) + kLy * (z + 2)); }
 constexpr int kStep[3] = {1, kLx, kLx * kLy};
 struct alignas(16) Local { float f[kLocal + 16]; };
@@ -75,16 +75,16 @@ template <class D> void gatherVelocity(const D& d, const Brick& b, int comp, flo
         page[k] = d.see(b, b.nb[k], comp);
         edge[k] = d.airAt(b.nb[k]) ? d.pool.at(d.at(b.nb[k]).cur[kEdge]) : nullptr;
     }
-    for (int z = -2; z < 10; ++z) {
+    for (int z = -2; z < 11; ++z) {
         const int bz = z < 0 ? -1 : (z > 7 ? 1 : 0), zz = z & 7;
-        for (int y = -2; y < 10; ++y) {
+        for (int y = -2; y < 11; ++y) {
             const int by = y < 0 ? -1 : (y > 7 ? 1 : 0), yy = y & 7;
-            if (by != 0 && bz != 0 && (y < -1 || y > 8 || z < -1 || z > 8)) continue;
             const int n = nbIndex(0, by, bz), r = 8 * (yy + 8 * zz);
             float* t = q + spot(0, y, z);
             copy8(t, page[n] + r);
+            t[-4] = t[-3] = 0;
             t[-2] = page[n - 1][r + 6]; t[-1] = page[n - 1][r + 7];
-            t[8] = page[n + 1][r]; t[9] = page[n + 1][r + 1];
+            t[8] = page[n + 1][r]; t[9] = page[n + 1][r + 1]; t[10] = page[n + 1][r + 2]; t[11] = page[n + 1][r + 3];
             if (comp == kU) {
                 if (!edge[n + 1] && edge[n]) t[8] = edge[n][yy + 8 * zz];
             } else if (comp == kV) {
@@ -194,15 +194,16 @@ void Environment::Data::moveAir(float dt) {
     steps = std::max(1, std::min(substepLimit, int(std::ceil(fastest * dt / 0.7f))));
     const float sub = dt / float(steps), k = sub / h;
     for (int i : active) { Brick& b = at(i); const float s = b.outflow * sub; b.throttle = s > 0.95f ? 0.95f / s : 1.0f; }
-    const Vec3 g = params->gravity;
-    const float mix = minf(params->mixing * sub / (h * h), 0.12f);
+    const Vec3 g = use.gravity;
+    const float mix = minf(use.mixing * sub / (h * h), 0.12f);
     for (int s = 0; s < steps; ++s) {
         each(active, [&](int index) {
             Brick& b = at(index);
             Local q[3], lift;
             for (int c = 0; c < 3; ++c) gatherVelocity(*this, b, c, q[c].f);
             gather(*this, b, kLift, lift.f);
-            const F4 kk = splat(0.5f * k * b.throttle), m4 = splat(mix), one = splat(fine ? 1.0f : 0.0f);
+            const F4 kk = splat(0.5f * k * b.throttle), one = splat(fine ? 1.0f : 0.0f);
+            const F4 eddy = splat(0.04f * k);  // (0.2 h)^2 |du/dx|, after Smagorinsky
             float* edge = pool.at(b.nxt[kEdge]);
             alignas(16) float FX[100][12], FY[100][12], FZ[100][12], CX[100][12], CY[100][12], CZ[100][12];
             for (int c = 0; c < 3; ++c) {
@@ -213,6 +214,7 @@ void Environment::Data::moveAir(float dt) {
                 auto face = [&](const float* vel, int i, int sd, float* F, float* C) {
                     const F4 cc = (loadu(vel + i - sc) + loadu(vel + i)) * kk;
                     store(C, cc);
+                    const F4 m4 = min(splat(mix) + abs(loadu(f + i) - loadu(f + i - sd)) * eddy, splat(0.12f));
                     if (fine) store(F, flux(loadu(f + i - 2 * sd), loadu(f + i - sd), loadu(f + i), loadu(f + i + sd), cc, slopeWeight(cc, one), m4));
                     else store(F, flux1(loadu(f + i - sd), loadu(f + i), cc, m4));
                 };
@@ -301,7 +303,7 @@ void Environment::Data::carry(float dt) {
     float fastest = 0;
     for (int i : active) fastest = maxf(fastest, at(i).outflow);
     const int steps = std::max(1, std::min(substepLimit, int(std::ceil(fastest * dt / 0.7f))));
-    const float sub = dt / float(steps), k = sub / h, mix = minf(params->mixing * sub / (h * h), 0.12f);
+    const float sub = dt / float(steps), k = sub / h, mix = minf(use.mixing * sub / (h * h), 0.12f);
     stats.substeps = steps;
     stats.throttled = 1;
     for (int i : active) {
@@ -800,6 +802,15 @@ void Environment::Data::makeLinks() {
                     shut = shut || share != 255;
                 }
             }
+        }
+        b.sideOpen = 63;
+        if (shut) {
+            b.sideOpen = 0;
+            for (int d = 0; d < 6; ++d)
+                for (int j = 0; j < 64; ++j) {
+                    const int a = d >> 1, c = a == 0 ? 8 * j : (a == 1 ? (j & 7) + 64 * (j >> 3) : j);
+                    if ((d & 1 ? pool.at(b.cur[kOpenHi])[64 * a + j] : pool.at(b.cur[kOpenX + a])[c]) > 0) { b.sideOpen |= uint8_t(1u << d); break; }
+                }
         }
         if (!shut) {
             for (int f = kOpenX; f <= kOpenHi; ++f) pool.give(b.cur[f]);

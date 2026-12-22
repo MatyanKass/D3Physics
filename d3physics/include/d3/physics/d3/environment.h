@@ -27,6 +27,8 @@
 //   * The flame is thinner than a cell. The simplified model decides from oxygen, fuel and
 //     temperature whether a cell burns; how fast a flame crosses a mixed cloud is a table value.
 //   * The blast of explode() is a formula for open air with shelter behind walls, no reflections.
+//   * Solids that conduct badly (wood) have a skin about a centimetre thick with its own temperature
+//     and one mean temperature behind it; a char layer has no resistance of its own.
 //   * Liquids do not flow here: a wet cell dries, a puddle of petrol burns off where it is.
 //
 // Same input, same bits, on x64, arm64 and WebAssembly and with any number of threads.
@@ -224,6 +226,7 @@ public:
     float opticalDepth(const DVec3& from, const DVec3& to) const;  // through the smoke; light left = exp(-depth)
     double moles(const std::string& substance) const;              // in the air of the grid
     float solidTemperature(const DVec3& p) const;                  // 0 where there is no solid
+    float surfaceTemperature(const DVec3& p) const;                // of the skin that touches the air
     float solidMelted(const DVec3& p) const;                       // share of the cell that is liquid
     double solidMoles(const DVec3& p, const std::string& substance) const;  // in this cell
     uint8_t solidAt(const DVec3& p) const;                         // material, 0 = air

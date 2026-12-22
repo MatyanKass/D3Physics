@@ -86,10 +86,12 @@ struct Material {
     double liquidC = 1e6, latent = 0;  // J/(m^3 K), J/m^3
     double h0 = 0, h1 = 0;          // enthalpy where melting starts and ends, J/m^3 above T0
     float k = 1, liquidK = 1;
+    double skin = 1;                // share of an exposed cell that has a temperature of its own; 1 = all of it
     std::vector<int> parts;         // substances
     std::vector<double> amount;     // mol/m^3 of a fresh cell
     std::vector<int> reactions;     // of the chemistry
     int water = -1;                 // index in parts, or -1
+    bool damp = false;              // the water sits in the pores of something else
     double fuel = 0;                // kg/m^3 of fresh combustible parts
     std::vector<uint8_t> isFuel;    // by part
 };
@@ -101,7 +103,8 @@ struct Solid {                      // of one brick
     uint64_t own[8] = {};           // cells that come from the World
     uint64_t wall[3][8] = {}, wallHi[3] = {};  // faces crossed by thin static bodies
     double H[kCells];               // J/m^3 above T0 in the state that is stable there
-    float T[kCells];
+    double skin[kCells];            // J/m^3 of the skin, see react() in env_solid.cpp
+    float T[kCells];                // behind the skin
     float wet[kCells];              // mol of water per m^3 of cell on the surface (whole quanta)
     std::vector<double> amount;     // parts x cells, mol/m^3, whole quanta
     int parts = 0;
@@ -121,6 +124,7 @@ struct Brick {
     uint32_t present = 0, strong = 0;  // that are not zero everywhere; that are more than a trace
     float calm = 0;                 // s
     float outflow = 0;              // largest sum of outgoing Courant numbers per second
+    uint8_t sideOpen = 63;          // bit d: at least one face of that side is not shut
     float speed = 0, sideSpeed[6] = {}, side[6] = {}, dev = 0;  // disturbance in units of the wake limits
     float smooth = 1, throttle = 1; // of the transport
     float heat = 0, peak = 0;       // W; largest overpressure of the last tick
@@ -129,6 +133,7 @@ struct Brick {
     float glow = 0; Vec3 glowAt;    // W of hot solids; sum of power times cell
     int32_t fade = 0;
     float lastPeak = 0;
+    uint64_t fresh = 0;             // tick + 1 in which it was made
     float radiant = 0;              // W, left the brick as radiation
     bool read = false;              // the World was asked about walls here
     double out[kMaxChannels] = {}, outE = 0;  // left through missing neighbours in this pass, per m^3 of a cell
@@ -175,7 +180,7 @@ struct BodyHeat {
     int body = -1;
     uint8_t mat = 0;
     float area = 0, volume = 0, extent = 0;
-    double H = 0;                   // J/m^3 of the layer
+    double H = 0, skin = 0;         // J/m^3 of the layer and of its skin
     float T = 293.15f, wet = 0, thickness = 0;
     bool burning = false, melted = false, burnedOut = false;
     std::vector<double> amount;     // mol/m^3 of the layer
@@ -185,18 +190,21 @@ struct Lump {
     const Material* m = nullptr;
     double* amount = nullptr;       // of part k: amount[k * stride], mol per m^3 of the lump
     int stride = 1;
-    double H = 0;                   // J per m^3 of the lump
+    double H = 0;                   // J per m^3 of the skin
     float T = 0, wet = 0;           // wet: mol per m^3 of an air cell
-    float depth = 0;                // m
-    double scale = 1;               // volume of the lump / volume of an air cell
+    float depth = 0;                // of the skin, m
+    double scale = 1, whole = 1;    // volumes of the skin and of the lump / volume of an air cell
     double gasMade = 0, burned = 0; // mol, J per m^3 of an air cell
+    double eaten = 0;               // kg per m^3 of an air cell that went into reactions
     float glow = 0;                 // W
 };
 struct Exit { int brick = -1, cell = 0; Vec3 normal; DVec3 at; };  // an air cell that touches it
 struct BodyWind { int body = -1; float shelter = 1; };
 
 struct Environment::Data {
-    EnvParams* params = nullptr;
+    EnvParams* params = nullptr;        // of the user
+    EnvParams use;                      // the same with nonsense replaced by the defaults
+    void readParams();
     Jobs* jobs = nullptr;
     chem::Chemistry chem;
     float h = 0.25f;
@@ -304,12 +312,15 @@ struct Environment::Data {
     void makeAmbient();
     int makeBrick(int cx, int cy, int cz);      // finds or makes
     void dropBrick(int i);
-    bool wakeAir(int cx, int cy, int cz, World* world);  // false: no room
+    // false: no room. With a full budget the quietest brick makes way for something four times as lively.
+    bool wakeAir(int cx, int cy, int cz, World* world, float value = 1e9f);
     void calmAir(int i);                        // removes the air
     void rebuildLists();
     void addChannel(Brick& b, int c);
     void ensureChannels();                      // so that everything can flow where it wants
     void life(float dt, World* world);
+    // m/s: a speed that is nothing special
+    float still() const { return maxf(maxf(std::fabs(ambientWind.x), std::fabs(ambientWind.y)), std::fabs(ambientWind.z)) + maxf(0.01f, params->wakeSpeed); }
     void tune();                                // quality -> numbers
     void runStage(int s, float dt, World* world);
     template <class F> void cellsIn(const DVec3& p, float radius, bool wake, F&& fn);  // fn(brick, cell) for open cells
@@ -337,11 +348,14 @@ struct Environment::Data {
     double heatAir(Brick& b, int cell, double joulesPerM3);
     void exchange(Lump& l, const SolidReaction& r, const Exit& x, double extent);
     void react(Lump& l, const Exit* exits, int n, double face, float dt);
+    double regress(const Lump& l, double H) const;
+    void soak(Lump& l, double H, double depth, float dt) const;
     float rateAt(const SolidReaction& r, float T) const;
     void enterBody(const BodyHeat& b, int sign);
     double solidTemperature(const Material& m, double H) const;
     double solidEnthalpy(const Material& m, double T) const;
     double meltedShare(const Material& m, double H) const;
+    float coreTemperature(const Material& m, double H, double skin, double share) const { return float(solidTemperature(m, share < 1 ? (H - share * skin) / (1 - share) : H)); }
     void heatSolids(float dt);
     void warmBodies(float dt, World* world);
     float radiantAt(const DVec3& p, Vec3 n) const;

@@ -190,19 +190,19 @@ void Environment::setDoor(int id, float open) {
 Vec3 Environment::Data::freeWind(const DVec3& p) const {
     if (!goodPoint(p)) return {};
     Vec3 out;
-    const Vec3 wind = finite(params->wind) ? params->wind : Vec3{};
+    const Vec3 wind = finite(use.wind) ? use.wind : Vec3{};
     const float speed = length(wind);
     if (speed > 0) {
         float k = 1;
-        const float height = float(p.y - double(params->groundHeight)), power = clampf(params->windProfile, 0, 1);
+        const float height = float(p.y - double(use.groundHeight)), power = clampf(use.windProfile, 0, 1);
         if (power > 0) k = height > 0 ? det::pow(clampf(height * 0.1f, 0.01f, 30.0f), power) : 0.0f;
         const Vec3 dir = wind * (1 / speed);
         Vec3 side, up;
         basis(dir, side, up);
         out = wind * k;
-        if (params->gust > 0) {
+        if (use.gust > 0) {
             // The pattern moves with the wind. Wave numbers without a common period; phases by the golden ratio.
-            const double L = double(maxf(1, params->gustLength)), along = (p.x * double(dir.x) + p.y * double(dir.y) + p.z * double(dir.z) - double(speed) * time) / L;
+            const double L = double(maxf(1, use.gustLength)), along = (p.x * double(dir.x) + p.y * double(dir.y) + p.z * double(dir.z) - double(speed) * time) / L;
             const double across = (p.x * double(side.x) + p.y * double(side.y) + p.z * double(side.z)) / L;
             constexpr double kAlong[5] = {1.0, 1.618, 2.713, 4.236, 7.389}, kAcross[5] = {0.31, -0.83, 1.27, -2.41, 3.33};
             constexpr float kSize[5] = {0.55f, 0.45f, 0.35f, 0.25f, 0.18f};
@@ -215,7 +215,7 @@ Vec3 Environment::Data::freeWind(const DVec3& p) const {
                 a += kSize[i] * s;
                 b += kSize[i] * c;
             }
-            out += (dir * a + side * (0.5f * b)) * (speed * k * params->gust);
+            out += (dir * a + side * (0.5f * b)) * (speed * k * use.gust);
         }
     }
     const Vec3 base = out;
@@ -235,8 +235,8 @@ Vec3 Environment::Data::freeWind(const DVec3& p) const {
 
 // 1 = open country. Behind an obstacle the wind is weak at once and recovers with the distance.
 float Environment::Data::shelter(const DVec3& p, const World& world, int ignore) const {
-    const Vec3 wind = finite(params->wind) ? params->wind : Vec3{};
-    const float speed = length(wind), L = params->shelterLength;
+    const Vec3 wind = finite(use.wind) ? use.wind : Vec3{};
+    const float speed = length(wind), L = use.shelterLength;
     if (!(speed > 0) || !(L > 0) || !std::isfinite(L)) return 1;
     QueryFilter f;
     f.ignoreBody = ignore;
@@ -244,9 +244,9 @@ float Environment::Data::shelter(const DVec3& p, const World& world, int ignore)
     return r.hit ? 0.2f + 0.8f * r.fraction : 1.0f;
 }
 
-Vec3 Environment::windAt(const DVec3& p) const { d_->params = const_cast<EnvParams*>(&params); return d_->freeWind(p); }
+Vec3 Environment::windAt(const DVec3& p) const { d_->readParams(); return d_->freeWind(p); }
 Vec3 Environment::windAt(const DVec3& p, const World& world, int ignoreBody) const {
-    d_->params = const_cast<EnvParams*>(&params);
+    d_->readParams();
     return goodPoint(p) ? d_->freeWind(p) * d_->shelter(p, world, ignoreBody) : Vec3{};
 }
 void Environment::addWake(const DVec3& p, Vec3 v, float dragArea) {
@@ -258,7 +258,7 @@ void Environment::addWake(const DVec3& p, Vec3 v, float dragArea) {
 void Environment::Data::airToBodies(World& world, float dt) {
     World::Data& w = world.data();
     if (w.untidy) w.tidy();
-    const float cd = clampf(params->bodyDrag, 0, 100);
+    const float cd = clampf(use.bodyDrag, 0, 100);
     // slipstreams of what moves; the strongest ones only
     constexpr size_t kMost = 32;
     for (int slot : w.awakeBodies) {
@@ -273,7 +273,7 @@ void Environment::Data::airToBodies(World& world, float dt) {
         std::stable_sort(wakes.begin(), wakes.end(), [](const Wake& a, const Wake& b) { return a.area * lengthSq(a.v) > b.area * lengthSq(b.v); });
         wakes.resize(kMost);
     }
-    if (!params->pushBodies || cd <= 0) return;
+    if (!use.pushBodies || cd <= 0) return;
     if (bodyWind.size() < w.bodies.size()) bodyWind.resize(w.bodies.size());
     const bool windy = lengthSq(ambientWind) > 0;
     auto force = [&](int slot, float& mass) {
@@ -345,11 +345,11 @@ void Environment::Data::airToBodies(World& world, float dt) {
 // ---------------------------------------------------------------- bodies carry the air
 
 void Environment::Data::bodiesToAir(World& world, float dt) {
-    if (params->solidsFromWorld) {
+    if (use.solidsFromWorld) {
         for (int i : active) if (!at(i).read) readWorld(at(i), world);
         rebuildLists();
     }
-    if (!params->bodiesDragAir) return;
+    if (!use.bodiesDragAir) return;
     const World::Data& w = world.data();
     std::vector<int>& found = scratch2;
     const float hh = h;
@@ -528,14 +528,21 @@ void Environment::Data::warmBodies(float tickDt, World* world) {
                 Lump l;
                 l.m = &m;
                 l.amount = b.amount.data();
-                l.H = b.H; l.T = b.T; l.wet = b.wet;
-                l.depth = b.volume / b.area;
-                l.scale = double(b.volume) / cellVolume();
-                react(l, exits, count, double(b.area) / 6 / double(b.volume), dt);
-                const bool melted = m.latent > 0 && l.H >= m.h1;
+                const double depth = double(b.volume) / double(b.area), skin = maxd(0.08 * double(m.k), 0.002), share = skin < 0.5 * depth ? skin / depth : 1;
+                l.H = b.skin; l.wet = b.wet;
+                l.depth = float(depth * share);
+                l.whole = double(b.volume) / cellVolume();
+                l.scale = l.whole * share;
+                soak(l, b.H, depth, dt);
+                l.T = float(solidTemperature(m, l.H));
+                const double was = l.H;
+                react(l, exits, count, double(b.area) / 6 / (double(b.volume) * share), dt);
+                b.H += (l.H - was) * share;
+                l.H += regress(l, b.H);
+                const bool melted = m.latent > 0 && b.H >= m.h1;
                 if (melted && !b.melted) push(EnvEvent::BodyMelted, k->x, 0, 0, b.mat, b.body);
                 b.melted = melted;
-                b.H = l.H; b.T = l.T; b.wet = l.wet;
+                b.skin = l.H; b.T = l.T; b.wet = l.wet;
                 const bool burns = l.burned > 0 || (l.gasMade > 0 && l.T > 500);
                 if (burns && !b.burning && !b.burnedOut) push(EnvEvent::BodyIgnited, k->x, l.T, 0, b.mat, b.body);
                 b.burning = burns;

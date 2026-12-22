@@ -105,7 +105,7 @@ void Environment::Data::burn(float dt) {
     const int count = int(reactions.size());
     stats.reactingCells = stats.chemistrySteps = 0;
     if (count == 0) return;
-    const bool kinetic = params->kinetic;
+    const bool kinetic = use.kinetic;
     // where can anything happen
     std::vector<int>& list = scratch;
     list.clear();
@@ -127,8 +127,8 @@ void Environment::Data::burn(float dt) {
         }
     }
     if (list.empty()) return;
-    const float gravity = maxf(0.1f, length(params->gravity)), mixTime = std::sqrt(2 * h / gravity);
-    const float share = clampf(params->radiantShare, 0, 0.9f), tc = params->criticalFlame - float(kT0);
+    const float gravity = maxf(0.1f, length(use.gravity)), mixTime = std::sqrt(2 * h / gravity);
+    const float share = clampf(use.radiantShare, 0, 0.9f), tc = use.criticalFlame - float(kT0);
     std::vector<double>& lost = norms;
     lost.assign(bricks.size(), 0.0);
     each(list, [&](int index) {

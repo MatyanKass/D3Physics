@@ -6,6 +6,15 @@
 // other. A substance that turns from solid to gas takes its enthalpy along; the sum of thermal and
 // chemical energy of solid and gas together does not change (see Channel::carried).
 //
+// Skin. A cell of wood is much thicker than what a flame heats in a minute. An exposed cell or a
+// body of a bad conductor therefore has a skin, 0.08 m K/W times its conductivity deep (12 mm for
+// wood): the depth over which conduction is as strong as the usual exchange with a hot gas. Only the
+// skin meets the air, burns and dries; it always holds its share of what is left in the whole.
+//
+// Flame at a wall: the gas cell is an average of flame and air, so where it burns the surface gets
+// 25 W/(m^2 K) times the difference to a flame of 1300 K, at most 30 % of the heat of the cell: the
+// 20 .. 30 kW/m^2 that fire engineering reports for wall flames. Tuned, not derived.
+//
 // Film coefficients: natural convection 1.5 |dT|^(1/3) W/(m^2 K) (turbulent plate, textbook), wind
 // 5.6 + 4 v (McAdams). Mass transfer follows from the heat transfer by the Lewis relation.
 #include <algorithm>
@@ -28,6 +37,7 @@ inline Next across(const Brick& b, int c, int d) {
     if (d & 1) return place < 7 ? Next{b.nb[13], c + step} : Next{b.nb[kNb[d]], c - 7 * step};
     return place > 0 ? Next{b.nb[13], c - step} : Next{b.nb[kNb[d]], c + 7 * step};
 }
+double skinShare(float k, float depth) { const float d = maxf(0.08f * k, 0.002f); return d < 0.5f * depth ? double(d) / double(depth) : 1.0; }
 const Vec3 kNormal[6] = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}};
 }  // namespace
 
@@ -42,6 +52,7 @@ int Environment::Data::makeMaterial(const EnvMaterial& in) {
     m.k = in.conductivity;
     m.liquidK = positive(in.liquidConductivity) ? in.liquidConductivity : in.conductivity;
     m.C = double(in.density) * double(in.heatCapacity);
+    m.skin = skinShare(m.k, h);
     m.liquidC = positive(in.liquidHeatCapacity) ? double(in.density) * double(in.liquidHeatCapacity) : m.C;
     if (in.meltTemperature > 0) {
         m.latent = double(in.density) * double(in.latentHeat);
@@ -70,6 +81,7 @@ int Environment::Data::makeMaterial(const EnvMaterial& in) {
         }
     }
     m.water = place(chem.findSubstance("water"));
+    m.damp = m.water >= 0 && m.amount[size_t(m.water)] * chem.substance(m.parts[size_t(m.water)]).molarMass * 1e-3 < 0.5 * double(in.density);
     m.isFuel.assign(m.parts.size(), 0);
     for (int r : m.reactions) {
         const SolidReaction& x = solidReactions[size_t(r)];
@@ -108,7 +120,7 @@ int Environment::Data::newSolid(Brick& b) {
     std::memset(s.mat, 0, sizeof s.mat);
     std::memset(s.face, 255, sizeof s.face);
     std::memset(s.faceHi, 255, sizeof s.faceHi);
-    for (int c = 0; c < kCells; ++c) { s.H[c] = 0; s.T[c] = 0; s.wet[c] = 0; }
+    for (int c = 0; c < kCells; ++c) { s.H[c] = s.skin[c] = 0; s.T[c] = 0; s.wet[c] = 0; }
     listsDirty = true;
     return b.solid;
 }
@@ -142,7 +154,7 @@ void Environment::Data::setCell(Brick& b, int c, uint8_t material, float tempera
         const Material& m = materials[material];
         if (int(m.parts.size()) > s.parts) { s.parts = int(m.parts.size()); s.amount.resize(size_t(s.parts) * kCells, 0.0); }
         const double T = temperature > 0 && std::isfinite(temperature) ? double(minf(temperature, 6000)) : double(ambientT);
-        s.H[c] = solidEnthalpy(m, T);
+        s.H[c] = s.skin[c] = solidEnthalpy(m, T);
         s.T[c] = float(T);
         if (std::fabs(float(T) - ambientT) > 0.5f) s.warm = true;
         addedEnergy += s.H[c] * V;
@@ -197,6 +209,14 @@ float Environment::solidTemperature(const DVec3& p) const {
     const int i = d_->findAny(p, c);
     return i >= 0 && !d_->openCell(d_->at(i), c) ? d_->solids[size_t(d_->at(i).solid)].T[c] : 0.0f;
 }
+float Environment::surfaceTemperature(const DVec3& p) const {
+    int c = 0;
+    const int i = d_->findAny(p, c);
+    if (i < 0 || d_->openCell(d_->at(i), c)) return 0;
+    const Solid& s = d_->solids[size_t(d_->at(i).solid)];
+    const Material& m = d_->materials[s.mat[c]];
+    return m.skin < 1 ? float(d_->solidTemperature(m, s.skin[c])) : s.T[c];
+}
 float Environment::solidMelted(const DVec3& p) const {
     int c = 0;
     const int i = d_->findAny(p, c);
@@ -235,11 +255,12 @@ void Environment::Data::exchange(Lump& l, const SolidReaction& r, const Exit& x,
     double solid = 0, air = 0;  // J per m^3 of the cell
     const double Ta = double(cur(b, kT)[x.cell]);
     for (const auto& q : r.solidIn) {
-        for (size_t k = 0; k < m.parts.size(); ++k) if (m.parts[k] == q.first) l.amount[k * size_t(l.stride)] = maxd(l.amount[k * size_t(l.stride)] - extent * q.second / l.scale, 0);
+        for (size_t k = 0; k < m.parts.size(); ++k) if (m.parts[k] == q.first) l.amount[k * size_t(l.stride)] = maxd(l.amount[k * size_t(l.stride)] - extent * q.second / l.whole, 0);
         solid += extent * q.second * chem.substance(q.first).hf;
+        l.eaten += extent * q.second * chem.substance(q.first).molarMass * 1e-3;
     }
     for (const auto& q : r.solidOut) {
-        for (size_t k = 0; k < m.parts.size(); ++k) if (m.parts[k] == q.first) l.amount[k * size_t(l.stride)] += extent * q.second / l.scale;
+        for (size_t k = 0; k < m.parts.size(); ++k) if (m.parts[k] == q.first) l.amount[k * size_t(l.stride)] += extent * q.second / l.whole;
         solid -= extent * q.second * chem.substance(q.first).hf;
     }
     for (const auto& q : r.gasIn) {
@@ -284,6 +305,11 @@ void Environment::Data::react(Lump& l, const Exit* exits, int n, double face, fl
         q = q > most ? most : (q < -most ? -most : q);
         if (grid) l.H -= heatAir(at(x.brick), x.cell, -q * l.scale) / l.scale;
         else { l.H += q; ventedEnergy -= q * l.scale * V; }
+        if (grid && at(x.brick).cur[kHeat] >= 0 && l.T < 1300) {
+            const double fire = double(cur(at(x.brick), kHeat)[x.cell]);
+            const double in = std::min(25.0 * double(1300 - l.T) * face * l.scale, 0.3 * fire) * dT;
+            if (in > 0) l.H -= heatAir(at(x.brick), x.cell, -in) / l.scale;
+        }
         // radiation
         const double e = double(clampf(m.def.emissivity, 0, 1));
         if (l.T > ambientT + 50) {
@@ -309,9 +335,11 @@ void Environment::Data::react(Lump& l, const Exit* exits, int n, double face, fl
     if (outs == 0) return;
 
     // water: boils at 373 K, dries below
-    double inside = m.water >= 0 ? l.amount[size_t(m.water) * size_t(l.stride)] * l.scale : 0;
+    double inside = m.water >= 0 ? l.amount[size_t(m.water) * size_t(l.stride)] * l.whole : 0;
     if ((inside > 0 || l.wet > 0) && cH2O >= 0) {
         const Channel& g = channels[size_t(cH2O)];
+        // out of pores it comes slowly: 500 s for what one skin holds (tuned: about 1 g/(m^2 s) from wood)
+        const double reach = m.damp ? inside * l.scale / l.whole * std::min(1.0, dT / 500) : inside;
         const double liquid = chem.substance(waterId).hf, heat = g.hf + g.sensible(double(l.T)) - liquid;  // J/mol
         double want = 0;
         if (l.T > 373.15f) want = m.C * double(l.T - 373.15f) / heat * l.scale;  // mol per m^3 of the cell
@@ -323,15 +351,14 @@ void Environment::Data::react(Lump& l, const Exit* exits, int n, double face, fl
                 const double now = b.channels >> cH2O & 1u ? double(pool.at(b.cur[channelField(cH2O)])[x.cell]) : 0;
                 want += maxd(full - now, 0) * film[out[k]] / 1200.0 * face * l.scale * dT;
             }
-            if (!(l.wet > 0)) want *= 0.1;  // from the inside it comes slowly
         }
         for (int k = 0; k < outs && want > 0; ++k) {
             const Exit& x = exits[out[k]];
-            const double part = wholeQuanta(std::min(want / outs, double(l.wet) + inside) - 0.5 * double(kQuantum));
+            const double part = wholeQuanta(std::min(want / outs, double(l.wet) + reach / outs) - 0.5 * double(kQuantum));
             if (!(part > 0)) continue;
-            const double fromSkin = std::min(double(l.wet), part), fromInside = part - fromSkin;
+            const double fromSkin = std::min(double(l.wet), part), fromInside = std::min(part - fromSkin, inside);
             l.wet = float(double(l.wet) - fromSkin);
-            if (fromInside > 0) { double& w = l.amount[size_t(m.water) * size_t(l.stride)]; w = maxd(w - fromInside / l.scale, 0); inside -= fromInside; }
+            if (fromInside > 0) { double& w = l.amount[size_t(m.water) * size_t(l.stride)]; w = maxd(w - fromInside / l.whole, 0); inside -= fromInside; }
             Brick& b = at(x.brick);
             addChannel(b, cH2O);
             b.present |= 1u << cH2O;
@@ -348,7 +375,7 @@ void Environment::Data::react(Lump& l, const Exit* exits, int n, double face, fl
         const SolidReaction& r = solidReactions[size_t(ri)];
         double least = 1e300;  // extent the solid allows, mol per m^3 of the cell
         for (const auto& q : r.solidIn)
-            for (size_t k = 0; k < m.parts.size(); ++k) if (m.parts[k] == q.first) least = std::min(least, l.amount[k * size_t(l.stride)] * l.scale / q.second);
+            for (size_t k = 0; k < m.parts.size(); ++k) if (m.parts[k] == q.first) least = std::min(least, l.amount[k * size_t(l.stride)] * l.scale / q.second);  // of the skin
         if (!(least > double(kQuantum)) || least > 1e299) continue;
         const chem::Reaction& x = chem.reaction(r.id);
         const double T = double(l.T), k = double(rateAt(r, l.T));
@@ -379,6 +406,24 @@ void Environment::Data::react(Lump& l, const Exit* exits, int n, double face, fl
         }
     }
     l.T = float(solidTemperature(m, l.H));
+}
+
+// Heat between the skin and what is behind it; the sum does not change.
+void Environment::Data::soak(Lump& l, double H, double depth, float dt) const {
+    const double share = l.scale / l.whole;
+    if (!(share < 1)) return;
+    const Material& m = *l.m;
+    const double core = (H - share * l.H) / (1 - share), dT = solidTemperature(m, core) - solidTemperature(m, l.H);
+    const double g = std::min(2 * double(m.k) * double(dt) / (depth * share * depth), 0.25 * m.C * (1 - share));  // J/(m^3 K)
+    l.H += g * dT;
+}
+
+// The skin moves inwards by what was eaten: it takes in cold matter, and leaves its heat behind. J/m^3
+double Environment::Data::regress(const Lump& l, double H) const {
+    const double share = l.scale / l.whole;
+    if (!(share < 1) || !(l.eaten > 0)) return 0;
+    const double f = std::min(1.0, l.eaten / (double(l.m->def.density) * l.scale));
+    return f * ((H - share * l.H) / (1 - share) - l.H) * (1 - share);  // one mean temperature is the end of it
 }
 
 float Environment::Data::rateAt(const SolidReaction& r, float T) const {
@@ -436,7 +481,7 @@ void Environment::Data::heatSolids(float tickDt) {
                 const double q = g * (double(t.T[o.cell]) - double(s.T[c]));
                 gain[c] += q;
                 if (o.brick == index) gain[o.cell] -= q;
-                else { t.H[o.cell] -= q; t.T[o.cell] = float(solidTemperature(w, t.H[o.cell])); if (q != 0) t.warm = t.warm || std::fabs(t.T[o.cell] - ambientT) > 0.1f; }
+                else { t.H[o.cell] -= q; t.T[o.cell] = coreTemperature(w, t.H[o.cell], t.skin[o.cell], w.skin); if (q != 0) t.warm = t.warm || std::fabs(t.T[o.cell] - ambientT) > 0.1f; }
             }
         }
         b.glow = 0;
@@ -448,7 +493,6 @@ void Environment::Data::heatSolids(float tickDt) {
             const Material& m = materials[mat];
             const double before = s.H[c];
             s.H[c] += gain[c];
-            s.T[c] = float(solidTemperature(m, s.H[c]));
             Exit exits[6];
             int n = 0;
             for (int d = 0; d < 6; ++d) {
@@ -462,14 +506,25 @@ void Environment::Data::heatSolids(float tickDt) {
                 exits[n].at = moved(centre(b, c), kNormal[d] * (0.5f * h));
                 ++n;
             }
+            if (n == 0) { s.skin[c] = s.H[c]; s.T[c] = float(solidTemperature(m, s.H[c])); }
+            float outside = 0;
             if (n > 0) {
+                if (m.skin == 1) s.skin[c] = s.H[c];
                 Lump l;
                 l.m = &m;
+                l.whole = 1;
                 l.amount = m.parts.empty() ? nullptr : &s.amount[size_t(c)];
                 l.stride = kCells;
-                l.H = s.H[c]; l.T = s.T[c]; l.wet = s.wet[c]; l.depth = h; l.scale = 1;
-                react(l, exits, n, 1.0 / hh, dt);
-                s.H[c] = l.H; s.T[c] = l.T; s.wet[c] = l.wet;
+                l.H = s.skin[c]; l.wet = s.wet[c]; l.depth = h * float(m.skin); l.scale = m.skin;
+                soak(l, s.H[c], hh, dt);
+                l.T = float(solidTemperature(m, l.H));
+                const double was = l.H;
+                react(l, exits, n, 1.0 / (hh * m.skin), dt);
+                s.H[c] += (l.H - was) * m.skin;
+                l.H += regress(l, s.H[c]);
+                s.skin[c] = l.H; s.wet[c] = l.wet;
+                s.T[c] = coreTemperature(m, s.H[c], l.H, m.skin);
+                outside = l.T - ambientT;
                 if (l.gasMade > 0 || l.burned > 0) s.authored = true;  // no longer what the World says
                 if (l.glow > 0) { b.glow += l.glow; b.glowAt += toVec3({double(c & 7), double((c >> 3) & 7), double(c >> 6)}) * l.glow; }
                 if (l.gasMade > 0 && m.def.conductivity < 1) {  // wood crackles: more gas, more often
@@ -494,7 +549,7 @@ void Environment::Data::heatSolids(float tickDt) {
                 }
             }
             if (m.latent > 0 && before < m.h1 && s.H[c] >= m.h1) push(EnvEvent::Melted, centre(b, c), 0, 0, mat);
-            warmest = maxf(warmest, std::fabs(s.T[c] - ambientT));
+            warmest = maxf(warmest, maxf(std::fabs(outside), std::fabs(s.T[c] - ambientT)));
         }
         s.warm = warmest > 0.1f;
     }
@@ -512,7 +567,7 @@ void Environment::bindBody(int body, const EnvBody& e) {
     b.T = clampf(good(e.temperature, 293.15f), 1, 6000);
     b.thickness = maxf(0, good(e.thickness, 0));
     const Material& m = d.materials[e.material];
-    b.H = d.solidEnthalpy(m, double(b.T));
+    b.H = b.skin = d.solidEnthalpy(m, double(b.T));
     b.amount = m.amount;
     d.bodyHeat.push_back(std::move(b));
 }
@@ -549,7 +604,8 @@ void Environment::heatBody(int body, double joules) {
     for (BodyHeat& b : d_->bodyHeat)
         if (b.body == body && b.volume > 0) {
             b.H += joules / double(b.volume);
-            b.T = float(d_->solidTemperature(d_->materials[b.mat], b.H));
+            b.skin += joules / double(b.volume);
+            b.T = float(d_->solidTemperature(d_->materials[b.mat], b.skin));
             d_->addedEnergy += joules;
         }
 }
@@ -644,8 +700,10 @@ double Environment::electrolyse(const DVec3& p, double coulombs, double volts) {
         }
         const double work = volts * coulombs / V;
         d.addedEnergy += work * V;
-        s.H[c] += work - form + (air - d.heatAir(b, cell, air));
-        s.T[c] = float(d.solidTemperature(m, s.H[c]));
+        const double heat = work - form + (air - d.heatAir(b, cell, air));
+        s.H[c] += heat;
+        s.skin[c] += heat;
+        s.T[c] = d.coreTemperature(m, s.H[c], s.skin[c], m.skin);
         s.warm = true;
         d.derive(b, uint64_t(1) << (cell >> 3), false);
         return 2 * half * V;
