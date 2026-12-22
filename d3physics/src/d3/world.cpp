@@ -364,7 +364,7 @@ void World::step(float dt) { d_->step(dt); }
 // ---------------------------------------------------------------- bodies and shapes
 
 int World::createBody(const BodyDef& def) { const int s = d_->newBody(def); return s < 0 ? -1 : d_->bodyId(s); }
-void World::destroyBody(int b) { if (d_->valid(b) && slotOf(b) != d_->groundBody) d_->freeBody(slotOf(b)); }
+void World::destroyBody(int b) { if (d_->valid(b)) d_->freeBody(slotOf(b)); }
 bool World::alive(int b) const { return d_->valid(b); }
 int World::bodyCount() const { return d_->bodyCount; }
 std::vector<int> World::bodies() const {
@@ -448,7 +448,7 @@ int World::addPlane(const BodyDef& given, Vec3 normal) { BodyDef def = given; de
 #undef D3_ADD
 
 void World::detachShape(int shape) {
-    if (!d_->validShape(shape) || slotOf(shape) == d_->groundShape) return;
+    if (!d_->validShape(shape)) return;
     const int body = d_->shapes[size_t(slotOf(shape))].body;
     d_->wakeBody(body);
     d_->freeShape(slotOf(shape));

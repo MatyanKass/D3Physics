@@ -272,8 +272,8 @@ struct World::Data {
     void updateMass(int body);
     void refreshBoxes(int body);          // recomputes the fat boxes now (teleport, new shape)
     void syncGround();
-    bool valid(int id) const { const int s = slotOf(id); return id >= 0 && size_t(s) < bodies.size() && bodies[size_t(s)].alive && makeId(s, bodies[size_t(s)].gen) == id; }
-    bool validShape(int id) const { const int s = slotOf(id); return id >= 0 && size_t(s) < shapes.size() && shapes[size_t(s)].body >= 0 && makeId(s, shapes[size_t(s)].gen) == id; }
+    bool valid(int id) const { const int s = slotOf(id); return id >= 0 && s != groundBody && size_t(s) < bodies.size() && bodies[size_t(s)].alive && makeId(s, bodies[size_t(s)].gen) == id; }
+    bool validShape(int id) const { const int s = slotOf(id); return id >= 0 && s != groundShape && size_t(s) < shapes.size() && shapes[size_t(s)].body >= 0 && makeId(s, shapes[size_t(s)].gen) == id; }
     int bodyId(int slot) const { return slot == groundBody || slot < 0 ? -1 : makeId(slot, bodies[size_t(slot)].gen); }
     int shapeId(int slot) const { return slot == groundShape || slot < 0 ? -1 : makeId(slot, shapes[size_t(slot)].gen); }
     Body* get(int id) { return valid(id) ? &bodies[size_t(slotOf(id))] : nullptr; }
