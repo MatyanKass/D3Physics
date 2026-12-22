@@ -294,7 +294,7 @@ template <class F> void eachPlane(const World::Data& d, F&& visit) {
 Convex convexOf(const QueryShape& q) { return {q.type, q.half, q.radius, q.hull.get()}; }
 bool usable(const QueryShape& q) {
     auto size = [](float v) { return v >= 0 && v <= kLargest; };
-    if (q.type == ShapeType::Hull) return q.hull && !q.hull->verts.empty();
+    if (q.type == ShapeType::Hull) return q.hull && !q.hull->verts.empty() && soundOffset(q.hull->bounds.lo) && soundOffset(q.hull->bounds.hi);
     if (q.type == ShapeType::Box) return size(q.half.x) && size(q.half.y) && size(q.half.z);
     return size(q.radius) && (q.type == ShapeType::Sphere || (q.type == ShapeType::Capsule && size(q.half.y)));
 }
