@@ -11,6 +11,11 @@
 // that no two of one colour share a body; that is why the result does not depend on the number
 // of threads. Same input, same bits: on x64, arm64 and WebAssembly.
 //
+// Nonsense is refused, not simulated: functions that make something return -1 for NaN, for sizes
+// outside 1e-6 .. 1e6 m and for places farther than 1e9 m; setters ignore such calls, questions find
+// nothing, and step() puts parameters that are not numbers back to their defaults. Old and wrong
+// body, shape and joint numbers are harmless everywhere.
+//
 // Units: SI. Y is up by default. A World is a value: copying it takes a snapshot, and the copy
 // continues exactly like the original. Cooked geometry is shared, not copied.
 #pragma once
@@ -236,7 +241,7 @@ public:
     // Threads to use, owned by the caller and shared between worlds if you like; null = one thread.
     // The result is the same with any number.
     void setJobs(Jobs* jobs);
-    void step(float dt);
+    void step(float dt);                         // s; less than 1e-6 does nothing, more than 1 counts as 1
 
     // ---- bodies. Numbers stay valid until the body is destroyed; an old number is never mistaken
     // for a new body (it carries a generation).

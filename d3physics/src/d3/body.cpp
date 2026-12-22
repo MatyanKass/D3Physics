@@ -168,6 +168,7 @@ void World::Data::updateMass(int slot) {
 // ---------------------------------------------------------------- making and removing
 
 int World::Data::newBody(const BodyDef& def) {
+    if (!sound(def.position) || def.type > BodyType::Kinematic) return -1;
     int slot;
     if (!freeBodies.empty()) { slot = freeBodies.back(); freeBodies.pop_back(); }
     else {
@@ -181,11 +182,11 @@ int World::Data::newBody(const BodyDef& def) {
     b.gen = gen;
     b.alive = true;
     b.type = def.type;
-    setCore(b, def.position, normalize(def.rotation));
-    if (def.type != BodyType::Static) { b.v = def.linearVelocity; b.w = def.angularVelocity; }
-    b.gravityScale = def.gravityScale;
-    b.linearDamping = def.linearDamping;
-    b.angularDamping = def.angularDamping;
+    setCore(b, def.position, sane(def.rotation));
+    if (def.type != BodyType::Static) { b.v = sound(def.linearVelocity) ? def.linearVelocity : Vec3{}; b.w = sound(def.angularVelocity) ? def.angularVelocity : Vec3{}; }
+    b.gravityScale = std::isfinite(def.gravityScale) ? def.gravityScale : 1;
+    b.linearDamping = notNegative(def.linearDamping);
+    b.angularDamping = notNegative(def.angularDamping);
     b.allowSleep = def.allowSleep;
     b.bullet = def.bullet;
     b.lockLinear = def.lockLinear & 7;
@@ -202,6 +203,7 @@ int World::Data::newBody(const BodyDef& def) {
 }
 
 int World::Data::newShape(int body, const ShapeDef& def, Shape&& made) {
+    if (!soundOffset(def.position) || (freeShapes.empty() && shapes.size() > size_t(kSlotMask))) return -1;
     int slot;
     wakeBody(body);  // its weight and balance change
     if (!freeShapes.empty()) { slot = freeShapes.back(); freeShapes.pop_back(); }
@@ -212,9 +214,9 @@ int World::Data::newShape(int body, const ShapeDef& def, Shape&& made) {
     s.gen = gen;
     s.body = body;
     s.c.hull = s.hull.get();
-    s.density = def.density; s.friction = maxf(def.friction, 0); s.restitution = def.restitution; s.rolling = def.rollingResistance;
-    s.surfaceVelocity = def.surfaceVelocity;
-    s.userPosition = def.position; s.userRotation = normalize(def.rotation);
+    s.density = notNegative(def.density); s.friction = notNegative(def.friction); s.restitution = notNegative(def.restitution); s.rolling = notNegative(def.rollingResistance);
+    s.surfaceVelocity = sound(def.surfaceVelocity) ? def.surfaceVelocity : Vec3{};
+    s.userPosition = def.position; s.userRotation = sane(def.rotation);
     s.filter = def.filter; s.userData = def.userData; s.material = def.material; s.sensor = def.sensor;
     const float in = innerRadius(s), out = outerRadius(s);
     s.speculative = 0.5f * in;

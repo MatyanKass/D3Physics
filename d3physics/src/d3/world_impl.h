@@ -29,6 +29,23 @@ constexpr int kSlotMask = (1 << kSlotBits) - 1;
 inline int slotOf(int id) { return id & kSlotMask; }
 inline int makeId(int slot, uint32_t gen) { return int((gen & 0x7FFu) << kSlotBits) | slot; }
 
+// ---------------------------------------------------------------- what numbers make sense
+//
+// Checked at the door, so that the solver need not: a NaN that gets in would reach every neighbour.
+constexpr double kFarthest = 1e9;   // m from the origin; bodies stop there
+constexpr float kLargest = 1e6f;    // m, sizes and offsets of shapes; kg/m^3 for densities
+constexpr float kSmallest = 1e-6f;  // m
+inline bool sound(Vec3 v) { return finite(v); }
+inline bool sound(const DVec3& p) { return std::fabs(p.x) <= kFarthest && std::fabs(p.y) <= kFarthest && std::fabs(p.z) <= kFarthest; }  // false for NaN
+inline bool soundSize(float v) { return v >= kSmallest && v <= kLargest; }
+inline bool soundOffset(Vec3 v) { return std::fabs(v.x) <= kLargest && std::fabs(v.y) <= kLargest && std::fabs(v.z) <= kLargest; }
+inline Quat sane(Quat q) {  // unit length; nonsense becomes "not turned"
+    const float l2 = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+    return l2 > 1e-30f && l2 < 1e30f ? normalize(q) : Quat{};
+}
+inline float within(float v, float lo, float hi, float otherwise) { return v != v ? otherwise : clampf(v, lo, hi); }
+inline float notNegative(float v) { return within(v, 0, kLargest, 0); }  // friction and the like: 0 and up
+
 struct Shape {
     Convex c;                       // sphere, box, capsule, hull
     Transform local;                // in the core frame of the body

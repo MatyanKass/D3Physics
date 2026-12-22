@@ -392,6 +392,11 @@ int World::Data::newJoint(const JointDef& def) {
     if (!valid(def.bodyA) || (def.bodyB != -1 && !valid(def.bodyB)) || def.bodyA == def.bodyB) return -1;
     const bool wheel = def.type == JointType::Wheel;
     if (wheel && def.bodyB < 0) return -1;  // a wheel needs a car
+    if (def.type > JointType::Motor || (freeJoints.empty() && joints.size() > size_t(kSlotMask))) return -1;
+    for (float x : {def.lower, def.upper, def.motorForce, def.coneAngle, def.twistLower, def.twistUpper, def.maxForce, def.maxTorque, def.breakForce, def.breakTorque}) if (x != x) return -1;
+    for (float x : {def.motorSpeed, def.springHertz, def.springDamping, def.springTarget, def.length}) if (!std::isfinite(x)) return -1;
+    auto near = [&](int body, const DVec3& p) { return sound(p) && (body < 0 || soundOffset(between(bodies[size_t(slotOf(body))].x, p))); };
+    if (!near(def.bodyA, def.anchorA) || !near(def.bodyB, def.type == JointType::Distance ? def.anchorB : def.anchorA)) return -1;
     int slot;
     if (!freeJoints.empty()) { slot = freeJoints.back(); freeJoints.pop_back(); }
     else { slot = int(joints.size()); joints.push_back({}); }
@@ -401,6 +406,9 @@ int World::Data::newJoint(const JointDef& def) {
     j.gen = gen;
     j.alive = true;
     j.def = def;
+    j.def.springDamping = maxf(def.springDamping, 0);
+    j.def.motorForce = maxf(def.motorForce, 0);
+    j.def.maxForce = maxf(def.maxForce, 0); j.def.maxTorque = maxf(def.maxTorque, 0);
     j.a = slotOf(wheel ? def.bodyB : def.bodyA);
     j.b = def.bodyB < 0 ? -1 : slotOf(wheel ? def.bodyA : def.bodyB);
     Body& A = bodies[size_t(j.a)];
@@ -538,7 +546,8 @@ float World::jointPosition(int joint) const {
 }
 void World::setJointMotor(int joint, bool on, float speedNow, float maxForce) {
     const int s = jointSlot(*d_, joint);
-    if (s < 0) return;
+    if (s < 0 || !std::isfinite(speedNow) || maxForce != maxForce) return;
+    maxForce = maxf(maxForce, 0);
     Joint& j = d_->joints[size_t(s)];
     if (j.def.motor == on && j.def.motorSpeed == speedNow && j.def.motorForce == maxForce) return;
     j.def.motor = on; j.def.motorSpeed = speedNow; j.def.motorForce = maxForce;
@@ -548,7 +557,7 @@ void World::setJointMotor(int joint, bool on, float speedNow, float maxForce) {
 }
 void World::setJointLimit(int joint, bool on, float lower, float upper) {
     const int s = jointSlot(*d_, joint);
-    if (s < 0) return;
+    if (s < 0 || lower != lower || upper != upper) return;
     Joint& j = d_->joints[size_t(s)];
     if (j.def.limit == on && j.def.lower == lower && j.def.upper == upper) return;
     j.def.limit = on; j.def.lower = minf(lower, upper); j.def.upper = maxf(lower, upper);
@@ -558,7 +567,8 @@ void World::setJointLimit(int joint, bool on, float lower, float upper) {
 }
 void World::setJointSpring(int joint, float hertz, float damping, float target) {
     const int s = jointSlot(*d_, joint);
-    if (s < 0) return;
+    if (s < 0 || !std::isfinite(hertz) || !std::isfinite(damping) || !std::isfinite(target)) return;
+    damping = maxf(damping, 0);
     Joint& j = d_->joints[size_t(s)];
     if (j.def.springHertz == hertz && j.def.springDamping == damping && j.def.springTarget == target) return;
     j.def.springHertz = hertz; j.def.springDamping = damping; j.def.springTarget = target;
@@ -569,12 +579,12 @@ void World::setJointSpring(int joint, float hertz, float damping, float target) 
 }
 void World::setMotorTarget(int joint, const DVec3& position, Quat rotation) {
     const int s = jointSlot(*d_, joint);
-    if (s < 0) return;
+    if (s < 0 || !sound(position)) return;
     Joint& j = d_->joints[size_t(s)];
     if (j.def.type != JointType::Motor) return;
     const Body& A = d_->bodies[size_t(j.a)];
     // frameA is given in core axes; the user speaks about the body frame
-    const Quat f = normalize(normalize(rotation) * A.axes * j.frameA);
+    const Quat f = normalize(sane(rotation) * A.axes * j.frameA);
     if (j.b < 0) { j.worldPoint = position; j.frameB = f; }
     else {
         const Body& B = d_->bodies[size_t(j.b)];
@@ -586,7 +596,7 @@ void World::setMotorTarget(int joint, const DVec3& position, Quat rotation) {
 }
 void World::setWheelSteer(int joint, float angle) {
     const int s = jointSlot(*d_, joint);
-    if (s < 0 || d_->joints[size_t(s)].def.type != JointType::Wheel || d_->joints[size_t(s)].steer == angle) return;
+    if (s < 0 || !std::isfinite(angle) || d_->joints[size_t(s)].def.type != JointType::Wheel || d_->joints[size_t(s)].steer == angle) return;
     d_->joints[size_t(s)].steer = angle;
     d_->wakeBody(d_->joints[size_t(s)].a);
     d_->wakeBody(d_->joints[size_t(s)].b);
