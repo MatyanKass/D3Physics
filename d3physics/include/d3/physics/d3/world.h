@@ -11,6 +11,11 @@
 // that no two of one colour share a body; that is why the result does not depend on the number
 // of threads. Same input, same bits: on x64, arm64 and WebAssembly.
 //
+// Nonsense is refused, not simulated: functions that make something return -1 for NaN, for sizes
+// outside 1e-6 .. 1e6 m and for places farther than 1e9 m; setters ignore such calls, questions find
+// nothing, and step() puts parameters that are not numbers back to their defaults. Old and wrong
+// body, shape and joint numbers are harmless everywhere.
+//
 // Units: SI. Y is up by default. A World is a value: copying it takes a snapshot, and the copy
 // continues exactly like the original. Cooked geometry is shared, not copied.
 #pragma once
@@ -49,16 +54,19 @@ struct BodyDef {
     Quat rotation;
     Vec3 linearVelocity, angularVelocity;
     // Surface and mass of the shape made together with the body (addBox and its friends).
-    float density = 1000.0f;   // kg/m^3
+    float density = 1000.0f;   // kg/m^3; a body all of whose shapes have 0 weighs like air (1.2)
     float friction = 0.6f;
     float restitution = 0.0f;
     float gravityScale = 1.0f;
-    float rollingResistance = 0.0f;  // share of the radius: 0.02 stops a ball on grass
+    float rollingResistance = 0.0f;  // share of the radius of what rolls, the larger one of the two counts: 0.02 stops a ball on grass
     float linearDamping = 0.0f;      // 1/s
     float angularDamping = 0.0f;     // 1/s
     bool allowSleep = true;
     bool bullet = false;             // continuous collision against moving bodies too
-    uint8_t lockLinear = 0;          // bit 0, 1, 2: no motion along world x, y, z
+    // bit 0, 1, 2: no motion along world x, y, z. All three: carries any load. One or two: the solver
+    // still counts on the body giving way there, so what lies on it much heavier than itself sinks in
+    // by centimetres.
+    uint8_t lockLinear = 0;
     uint8_t lockAngular = 0;         // bit 0, 1, 2: no rotation about world x, y, z
     uint8_t material = 0;            // your own table; travels with contacts, rays and events
     bool sensor = false;
@@ -95,7 +103,7 @@ struct WorldParams {
     float jointHertz = 60.0f;
     float jointDampingRatio = 2.0f;
     bool enableSleep = true;
-    float sleepLinear = 0.05f;         // m/s: slower than this counts as still
+    float sleepLinear = 0.05f;         // m/s: what gets on slower than this over timeToSleep counts as still
     float sleepAngular = 0.05f;        // rad/s
     float timeToSleep = 0.5f;          // s of stillness before an island falls asleep
     bool continuous = true;            // fast bodies are swept so that they cannot pass through walls
@@ -166,9 +174,9 @@ struct JointDef {
     bool motor = false;
     float motorSpeed = 0;             // rad/s or m/s; Wheel: of the spin
     float motorForce = 0;             // the most it may use, N*m or N
-    float springHertz = 0;            // 0: no spring (Distance: rigid; Motor: as stiff as joints are)
+    float springHertz = 0;            // 0: no spring (Distance: rigid; Motor: as stiff as joints are); the two bodies swing freely at this rate
     float springDamping = 1;          // 1 = critical
-    float springTarget = 0;           // rad or m; Distance: uses `length`
+    float springTarget = 0;           // rad or m; Distance: uses `length`. A quick spring that swings a long lever is softer than asked
     // Ball
     float coneAngle = -1;             // rad, half angle of the swing cone; < 0: free
     bool twistLimit = false;
@@ -236,7 +244,7 @@ public:
     // Threads to use, owned by the caller and shared between worlds if you like; null = one thread.
     // The result is the same with any number.
     void setJobs(Jobs* jobs);
-    void step(float dt);
+    void step(float dt);                         // s; less than 1e-6 does nothing, more than 1 counts as 1
 
     // ---- bodies. Numbers stay valid until the body is destroyed; an old number is never mistaken
     // for a new body (it carries a generation).
@@ -365,7 +373,7 @@ public:
     std::string whyNotColliding(int a, int b) const;
     BodyForces forces(int b) const;
 
-    int contactCount() const;                       // touching pairs
+    int contactCount() const;                       // touching pairs of awake bodies in the last step, without sensors
     int contactPoints(int bodyA, int bodyB) const;  // of a pair, 0 if none; -1 = the ground plane
     float kineticEnergy() const;
     float potentialEnergy() const;

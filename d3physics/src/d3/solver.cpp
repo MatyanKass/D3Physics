@@ -463,10 +463,15 @@ void ContactSolver::put(World::Data& d, const Block& c, const int32_t* lanes) {
         Contact& ct = d.contacts[size_t(it.contact)];
         Manifold& m = it.sub == 0 ? ct.m : d.more[size_t(ct.more)].m[it.sub - 1];
         for (int i = 0; i < std::min(m.count, N); ++i) m.p[i].jn = j[i][k];
-        m.total = total[k];
+        m.total = maxf(total[k], 0);  // a bounce may take back a rounding error more than there was
         m.twist = jt[k];
         const Vec3 w{fx[k], fy[k], fz[k]};
         m.friction = invRotate(ct.restQ, it.flip ? -w : w);
+        if (!(lengthSq(m.friction) + m.twist * m.twist + m.total * m.total < 1e30f)) {  // a broken number must not come back in the next step
+            m.friction = {};
+            m.twist = m.total = 0;
+            for (ManifoldPoint& p : m.p) p.jn = 0;
+        }
     }
 }
 

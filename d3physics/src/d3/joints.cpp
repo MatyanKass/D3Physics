@@ -14,9 +14,10 @@ inline Vec3 v3(const float* p) { return {p[0], p[1], p[2]}; }
 inline void put(float* p, Vec3 v) { p[0] = v.x; p[1] = v.y; p[2] = v.z; }
 inline Velo read(const JointWork& j, const BodyState* s) { return {v3(s[j.a].v), v3(s[j.a].w), v3(s[j.b].v), v3(s[j.b].w)}; }
 // Immovable bodies are never written: many joints of one colour may hang on the same one.
+inline bool movable(float m, const Sym3& i) { return m + i.xx + i.yy + i.zz > 0; }
 inline void write(const JointWork& j, BodyState* s, const Velo& v) {
-    if (j.mA > 0) { put(s[j.a].v, v.va); put(s[j.a].w, v.wa); }
-    if (j.mB > 0) { put(s[j.b].v, v.vb); put(s[j.b].w, v.wb); }
+    if (movable(j.mA, j.IA)) { put(s[j.a].v, v.va); put(s[j.a].w, v.wa); }
+    if (movable(j.mB, j.IB)) { put(s[j.b].v, v.vb); put(s[j.b].w, v.wb); }
 }
 inline float speed(const Velo& v, const JointRow& r) { return dot(r.n, v.vb - v.va) + dot(r.b, v.wb) - dot(r.a, v.wa); }
 inline void push(const JointWork& j, Velo& v, Vec3 P, Vec3 TA, Vec3 TB) {
@@ -66,6 +67,45 @@ void solveBlock(const JointWork& j, float* x) {
     for (int i = n - 1; i > 0; --i) for (int k = 0; k < i; ++k) x[k] -= L[at(i, k)] * x[i];
 }
 
+// What a spring along r swings: K without the locked rows, less what they take away again. Without this
+// a spring of 2 Hz would swing an arm that is hinged at its end at 1 Hz.
+// But the spring pushes the bare bodies first, and the rows follow; in a tangle of joints they do not
+// follow at once. A spring that is right for a heavy arm on a long lever and too quick for the bare body
+// within a sub-step then explodes. So it gets no stronger than kCarried times what the sub-step can
+// carry; `stiff` = w h (2 z + w h) of the spring. A quick spring on a long lever is softer than asked.
+constexpr float kCarried = 2;
+float massOfSpring(const JointWork& j, const JointRow& r, float bare) {
+    const Vec3 ia = mul(j.IA, r.a), ib = mul(j.IB, r.b);
+    const float m = j.mA + j.mB;
+    float c[6], x[6], k = m * lengthSq(r.n) + dot(r.a, ia) + dot(r.b, ib);
+    for (int i = 0; i < j.rows; ++i) x[i] = c[i] = m * dot(j.row[i].n, r.n) + dot(j.row[i].a, ia) + dot(j.row[i].b, ib);
+    solveBlock(j, x);
+    const float whole = k;
+    for (int i = 0; i < j.rows; ++i) k -= c[i] * x[i];
+    return k > 1e-5f * whole ? maxf(bare, minf(1.0f / k, bare * kCarried / j.stiff)) : 0.0f;
+}
+Sym3 turnMassOfSpring(const JointWork& j) {
+    static const Vec3 kAxis[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    const Sym3 bare = j.IA + j.IB;
+    Sym3 k = bare;
+    if (j.rows == 0) return inverse(k);
+    float c[3][6], x[3][6];
+    for (int a = 0; a < 3; ++a) {
+        const Vec3 ia = mul(j.IA, kAxis[a]), ib = mul(j.IB, kAxis[a]);
+        for (int i = 0; i < j.rows; ++i) x[a][i] = c[a][i] = dot(j.row[i].a, ia) + dot(j.row[i].b, ib);
+        solveBlock(j, x[a]);
+    }
+    auto less = [&](int a, int b) { float s = 0; for (int i = 0; i < j.rows; ++i) s += c[a][i] * x[b][i]; return s; };
+    const float some = 1e-5f * (k.xx + k.yy + k.zz);  // a turn the rows forbid entirely must not divide by zero
+    k.xx += some - less(0, 0); k.yy += some - less(1, 1); k.zz += some - less(2, 2);
+    k.xy -= less(0, 1); k.xz -= less(0, 2); k.yz -= less(1, 2);
+    // the same bound in all directions: the largest ratio of the masses is at most this trace
+    const Sym3 mass = inverse(k);
+    const float ratio = mass.xx * bare.xx + mass.yy * bare.yy + mass.zz * bare.zz + 2 * (mass.xy * bare.xy + mass.xz * bare.xz + mass.yz * bare.yz);
+    const float add = j.stiff / kCarried - 1.0f / maxf(ratio, 1.0f);
+    return add > 0 ? inverse(k + bare * add) : mass;
+}
+
 JointPush total(const JointWork& j) {
     JointPush o;
     const JointMemory& m = j.m;
@@ -93,7 +133,10 @@ void place(JointWork& j, const BodyState* s) {
     const Vec3 ra = rotate(ta, j.rA0);
     j.rB = rotate(tb, j.rB0);
     const Vec3 d = j.d0 + (v3(s[j.b].dp) - v3(s[j.a].dp)) + (j.rB - j.rB0) - (ra - j.rA0);
-    j.rA = ra + d;
+    // A point is held in world axes: the speed of the error d is that of the two anchors. Where the
+    // axis turns with A, and where the anchors may be far apart, both are pushed at the anchor of B.
+    const bool point3 = def.type == JointType::Ball || def.type == JointType::Hinge || def.type == JointType::Weld;
+    j.rA = point3 ? ra : ra + d;
     const Quat qa = ta * j.qA0, qb = tb * j.qB0, rel = conj(qa) * qb;
     const Mat3 fa = toMat3(qa);
     static const Vec3 kAxis[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
@@ -101,7 +144,7 @@ void place(JointWork& j, const BodyState* s) {
     auto lock = [&](const JointRow& r, float error) { j.row[n] = r; j.error[n++] = error; };
     auto point = [&] { for (int k = 0; k < 3; ++k) lock(slideRow(j, kAxis[k]), get(d, k)); };
     auto rotation = [&] { const Vec3 e = mul(fa, vectorOf(rel)); for (int k = 0; k < 3; ++k) lock(turnRow(kAxis[k]), get(e, k)); };
-    auto turnFree = [&] { j.turnMass = inverse(j.IA + j.IB); j.turnError = mul(fa, vectorOf(rel)); };
+    auto turnFree = [&] { j.turnError = mul(fa, vectorOf(rel)); };
     switch (def.type) {
         case JointType::Ball:
             point();
@@ -154,7 +197,6 @@ void place(JointWork& j, const BodyState* s) {
             j.axis = slideRow(j, fa.cx);
             j.value = dot(d, fa.cx);
             j.spin = turnRow(fa.cz);
-            j.spinMass = massOfRow(j, j.spin);
             break;
         }
         case JointType::Motor:
@@ -163,8 +205,14 @@ void place(JointWork& j, const BodyState* s) {
             break;
     }
     j.rows = n;
-    j.axisMass = massOfRow(j, j.axis);
     factorize(j);
+    if (def.motor || def.limit || def.rope || def.springHertz > 0) {
+        j.axisMass = massOfRow(j, j.axis);
+        if (def.springHertz > 0) j.springMass = massOfSpring(j, j.axis, j.axisMass);
+        if (def.type == JointType::Wheel) j.spinMass = massOfRow(j, j.spin);
+    }
+    if (def.type == JointType::Motor) j.turnMass = inverse(j.IA + j.IB);
+    else if (def.springHertz > 0 && (def.type == JointType::Ball || def.type == JointType::Weld)) j.turnMass = turnMassOfSpring(j);
 }
 
 struct Numbers { Soft joint, spring; float h, invH; };
@@ -216,7 +264,7 @@ void solveOne(JointWork& j, BodyState* s, bool bias, const Numbers& q) {
             push(j, v, {}, dT, dT);
         } else {
             const float target = def.type == JointType::Distance ? def.length : def.springTarget;
-            const float x = -j.axisMass * q.spring.massScale * (speed(v, j.axis) + q.spring.biasRate * (j.value - target)) - q.spring.impulseScale * m.spring;
+            const float x = -j.springMass * q.spring.massScale * (speed(v, j.axis) + q.spring.biasRate * (j.value - target)) - q.spring.impulseScale * m.spring;
             m.spring += x;
             push(j, v, j.axis, x);
         }
@@ -303,6 +351,7 @@ void World::Data::prepareJoints(float h) {
         if (B) { j.rB0 = mul(B->R, jt.localB); j.qB0 = B->q * jt.frameB; j.d0 = between(pa, moved(B->x, j.rB0)); }
         else { j.qB0 = jt.frameB; j.d0 = between(pa, jt.worldPoint); }
         j.m = jt.mem;
+        if (jt.def.springHertz > 0) { const float wh = 6.2831853f * minf(jt.def.springHertz * h, 0.5f); j.stiff = wh * (2 * maxf(jt.def.springDamping, 0) + wh); }
         if (scale != 1.0f) {
             for (float& x : j.m.row) x *= scale;
             for (float* x : {&j.m.lower, &j.m.upper, &j.m.motor, &j.m.spring, &j.m.cone, &j.m.twistLower, &j.m.twistUpper}) *x *= scale;
@@ -318,9 +367,9 @@ void World::Data::prepareJoints(float h) {
     }
     for (size_t c = 1; c < jointColor.size(); ++c) jointColor[c] += jointColor[c - 1];
     // by colour, keeping the order inside one
-    std::vector<int32_t> next(jointColor.begin(), jointColor.end() - 1);
+    list2.assign(jointColor.begin(), jointColor.end() - 1);  // where the next one of each colour goes
     jointSorted.resize(jointWork.size());
-    for (size_t i = 0; i < jointWork.size(); ++i) jointSorted[size_t(next[size_t(list[i])]++)] = jointWork[i];
+    for (size_t i = 0; i < jointWork.size(); ++i) jointSorted[size_t(list2[size_t(list[i])]++)] = jointWork[i];
     jointWork.swap(jointSorted);
     stats.joints = int(jointWork.size());
     eachJoint([&](JointWork& j) { place(j, state.data()); });
@@ -370,28 +419,57 @@ void World::Data::finishJoints(float dt) {
     list.clear();
     for (const JointWork& j : jointWork) {
         Joint& jt = joints[size_t(j.joint)];
+        const JointPush& p = j.sum;
+        if (!finite(p.P) || !finite(p.T) || !finite(p.A) || !finite(p.B)) {  // a broken number must not come back in the next step
+            jt.mem = {};
+            jt.onB = jt.turnA = jt.turnB = {};
+            continue;
+        }
         jt.mem = j.m;
         jt.onB = j.sum.P * k;
         jt.turnA = j.sum.A * -k;
         jt.turnB = j.sum.B * k;
         jt.force = length(j.sum.P) * k;
         jt.torque = length(j.sum.T) * k;
+        bodies[size_t(jt.a)].strain += jt.force * length(j.rA) + jt.torque;
+        if (jt.b >= 0) bodies[size_t(jt.b)].strain += jt.force * length(j.rB) + jt.torque;
         if (jt.force > jt.def.breakForce || jt.torque > jt.def.breakTorque) list.push_back(j.joint);
     }
     std::sort(list.begin(), list.end());
     for (int32_t i : list) {
         const Joint& jt = joints[size_t(i)];
         breaks.push_back({makeId(i, jt.gen), jt.force, jt.torque});
-        unlinkJoint(i);
     }
 }
 
 // ---------------------------------------------------------------- making and removing
 
+namespace {
+// Limits the wrong way round are meant the other way; a length is never negative (a joint that has to
+// get shorter than nothing would pull for ever); and nothing is farther away than kLargest.
+void tame(JointDef& d) {
+    auto fit = [](float& v) { v = clampf(v, -kLargest, kLargest); };
+    fit(d.motorSpeed); fit(d.springTarget); fit(d.length); fit(d.lower); fit(d.upper);
+    if (d.lower > d.upper) std::swap(d.lower, d.upper);
+    if (d.type == JointType::Distance) { d.lower = maxf(d.lower, 0); d.upper = maxf(d.upper, 0); }
+    d.springDamping = clampf(d.springDamping, 0, kLargest);
+    d.motorForce = maxf(d.motorForce, 0);
+    d.maxForce = maxf(d.maxForce, 0);
+    d.maxTorque = maxf(d.maxTorque, 0);
+    d.breakForce = maxf(d.breakForce, 0);
+    d.breakTorque = maxf(d.breakTorque, 0);
+}
+}  // namespace
+
 int World::Data::newJoint(const JointDef& def) {
     if (!valid(def.bodyA) || (def.bodyB != -1 && !valid(def.bodyB)) || def.bodyA == def.bodyB) return -1;
     const bool wheel = def.type == JointType::Wheel;
     if (wheel && def.bodyB < 0) return -1;  // a wheel needs a car
+    if (def.type > JointType::Motor || (freeJoints.empty() && joints.size() > size_t(kSlotMask))) return -1;
+    for (float x : {def.lower, def.upper, def.motorForce, def.coneAngle, def.twistLower, def.twistUpper, def.maxForce, def.maxTorque, def.breakForce, def.breakTorque}) if (x != x) return -1;
+    for (float x : {def.motorSpeed, def.springHertz, def.springDamping, def.springTarget, def.length}) if (!std::isfinite(x)) return -1;
+    auto near = [&](int body, const DVec3& p) { return sound(p) && (body < 0 || soundOffset(between(bodies[size_t(slotOf(body))].x, p))); };
+    if (!near(def.bodyA, def.anchorA) || !near(def.bodyB, def.type == JointType::Distance ? def.anchorB : def.anchorA)) return -1;
     int slot;
     if (!freeJoints.empty()) { slot = freeJoints.back(); freeJoints.pop_back(); }
     else { slot = int(joints.size()); joints.push_back({}); }
@@ -401,6 +479,7 @@ int World::Data::newJoint(const JointDef& def) {
     j.gen = gen;
     j.alive = true;
     j.def = def;
+    tame(j.def);
     j.a = slotOf(wheel ? def.bodyB : def.bodyA);
     j.b = def.bodyB < 0 ? -1 : slotOf(wheel ? def.bodyA : def.bodyB);
     Body& A = bodies[size_t(j.a)];
@@ -538,43 +617,48 @@ float World::jointPosition(int joint) const {
 }
 void World::setJointMotor(int joint, bool on, float speedNow, float maxForce) {
     const int s = jointSlot(*d_, joint);
-    if (s < 0) return;
+    if (s < 0 || !std::isfinite(speedNow) || maxForce != maxForce) return;
+    maxForce = maxf(maxForce, 0);
     Joint& j = d_->joints[size_t(s)];
     if (j.def.motor == on && j.def.motorSpeed == speedNow && j.def.motorForce == maxForce) return;
     j.def.motor = on; j.def.motorSpeed = speedNow; j.def.motorForce = maxForce;
+    tame(j.def);
     if (!on) j.mem.motor = 0;
     d_->wakeBody(j.a);
     d_->wakeBody(j.b);
 }
 void World::setJointLimit(int joint, bool on, float lower, float upper) {
     const int s = jointSlot(*d_, joint);
-    if (s < 0) return;
+    if (s < 0 || lower != lower || upper != upper) return;
     Joint& j = d_->joints[size_t(s)];
     if (j.def.limit == on && j.def.lower == lower && j.def.upper == upper) return;
-    j.def.limit = on; j.def.lower = minf(lower, upper); j.def.upper = maxf(lower, upper);
+    j.def.limit = on; j.def.lower = lower; j.def.upper = upper;
+    tame(j.def);
     j.mem.lower = j.mem.upper = 0;
     d_->wakeBody(j.a);
     d_->wakeBody(j.b);
 }
 void World::setJointSpring(int joint, float hertz, float damping, float target) {
     const int s = jointSlot(*d_, joint);
-    if (s < 0) return;
+    if (s < 0 || !std::isfinite(hertz) || !std::isfinite(damping) || !std::isfinite(target)) return;
+    damping = maxf(damping, 0);
     Joint& j = d_->joints[size_t(s)];
     if (j.def.springHertz == hertz && j.def.springDamping == damping && j.def.springTarget == target) return;
     j.def.springHertz = hertz; j.def.springDamping = damping; j.def.springTarget = target;
     if (j.def.type == JointType::Distance && target > 0) j.def.length = target;
+    tame(j.def);
     if (hertz <= 0) { j.mem.spring = 0; j.mem.turn = {}; }
     d_->wakeBody(j.a);
     d_->wakeBody(j.b);
 }
 void World::setMotorTarget(int joint, const DVec3& position, Quat rotation) {
     const int s = jointSlot(*d_, joint);
-    if (s < 0) return;
+    if (s < 0 || !sound(position)) return;
     Joint& j = d_->joints[size_t(s)];
     if (j.def.type != JointType::Motor) return;
     const Body& A = d_->bodies[size_t(j.a)];
     // frameA is given in core axes; the user speaks about the body frame
-    const Quat f = normalize(normalize(rotation) * A.axes * j.frameA);
+    const Quat f = normalize(sane(rotation) * A.axes * j.frameA);
     if (j.b < 0) { j.worldPoint = position; j.frameB = f; }
     else {
         const Body& B = d_->bodies[size_t(j.b)];
@@ -586,7 +670,7 @@ void World::setMotorTarget(int joint, const DVec3& position, Quat rotation) {
 }
 void World::setWheelSteer(int joint, float angle) {
     const int s = jointSlot(*d_, joint);
-    if (s < 0 || d_->joints[size_t(s)].def.type != JointType::Wheel || d_->joints[size_t(s)].steer == angle) return;
+    if (s < 0 || !std::isfinite(angle) || d_->joints[size_t(s)].def.type != JointType::Wheel || d_->joints[size_t(s)].steer == angle) return;
     d_->joints[size_t(s)].steer = angle;
     d_->wakeBody(d_->joints[size_t(s)].a);
     d_->wakeBody(d_->joints[size_t(s)].b);

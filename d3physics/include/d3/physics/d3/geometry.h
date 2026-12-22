@@ -165,7 +165,8 @@ inline bool boxOverlap(Vec3 lo, Vec3 hi, const Aabb& b) {
 }
 int nodeOverlap(const TriMesh::Node& n, const Aabb& box);  // bit per child
 uint8_t heightEdgeFlags(const HeightField& h, int x, int z, int half);
-inline int cellFloor(float v) { int i = int(v); return v < float(i) ? i - 1 : i; }
+// Kept within +-1e9: a larger float has no int, and what the CPUs make of it differs.
+inline int cellFloor(float v) { v = v > -1e9f ? (v < 1e9f ? v : 1e9f) : -1e9f; const int i = int(v); return v < float(i) ? i - 1 : i; }
 }  // namespace detail
 
 template <class F> void forTriangles(const TriMesh& m, const Aabb& box, F&& fn) {

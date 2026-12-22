@@ -225,7 +225,7 @@ int main() {
         for (long i = got; i < 300; ++i) back.step(kDt);
         CHECK(back.stateHash() == at300, "replay from the black box ended differently");
         std::printf("2D pile (40) hash at step 300: 0x%016" PRIx64 "\n", at300);
-        const uint64_t golden = 0x9596876e3aa1bcdfULL;
+        const uint64_t golden = 0x939acfdae3ae51b7ULL;
         CHECK(at300 == golden, "hash differs from golden");
     }
     // 11. Sensors: rays pass through them, overlaps are reported as sensor pairs; touchingPairs lists what rests.

@@ -44,7 +44,7 @@ public:
     // else in the World changes. The next update() builds it again unless enabled is false.
     void removeTerrain();
     bool enabled = true;  // false: update() does nothing (and leaves no terrain behind once removed)
-    void setOrigin(d2::Vec2 origin) { origin_ = origin; maskHash_ = ~maskHash_; }  // rebuilt at the next update
+    void setOrigin(d2::Vec2 origin) { origin_ = origin; groundStale_ = true; }  // rebuilt at the next update
     d2::Vec2 origin() const { return origin_; }
     int terrainBody() const { return terrain_; }
     void removeBlocks() { if (mut_) mut_->clearBlocked(); prev_.clear(); }
@@ -128,7 +128,8 @@ private:
     void displaceCells();
     d2::Vec2 origin_;
     int terrain_ = -1, boxes_ = 0, rebuilds_ = 0;
-    uint64_t maskHash_ = 0;
+    std::vector<uint8_t> ground_;   // per cell at the last rebuild: 1 solid, 2 powder, 0 other
+    bool groundStale_ = true;
     std::vector<float> sub_;
     std::vector<d2::Vec2> magF_;
     struct Piece {
@@ -141,7 +142,6 @@ private:
     };
     int pieceOfBody(int body) const;
     uint32_t terrainGen_ = 0;
-    uint64_t powderHash_ = 0;
     int framesSincePowder_ = 0;
     bool blockedClean_ = true;
     std::vector<Piece> pieces_;
