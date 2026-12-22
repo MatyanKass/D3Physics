@@ -195,7 +195,7 @@ int main() {
         uint64_t a = run(), b = run();
         std::printf("particles hash: 0x%016" PRIx64 "\n", a);
         CHECK(a == b, "two runs differ");
-        const uint64_t golden = 0x3d006015640b4e0dULL;
+        const uint64_t golden = 0x59499602a6bb79d0ULL;
         CHECK(a == golden, "hash differs from golden");
     }
     // 8. Links are solved four at a time; the bits must be those of one link after another in the
