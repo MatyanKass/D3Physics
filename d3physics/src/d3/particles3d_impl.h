@@ -70,6 +70,8 @@ struct ParticleMatter::Data {
     Floats x, y, z;                // relative to the origin
     Floats vx, vy, vz;
     Floats lam;
+    Floats bears;                  // true pressure / lam, from the neighbours it has
+    Floats calm;                   // lam, averaged over a few sub-steps; as s
     Floats s[6];                   // shear stress xx yy zz xy xz yz, solver units; only if a solid is there
     std::vector<uint8_t> mat;
     std::vector<uint16_t> still;   // steps at rest
@@ -86,12 +88,15 @@ struct ParticleMatter::Data {
     // ---- scratch of a sub-step
     Floats ox, oy, oz;             // where the particle came from
     Floats px, py, pz;             // correction of the predicted place
-    Floats w, diag, err, lost;  // err: density error at the predicted place
-    Floats L[6], T[9], shearGain;
+    Floats w, diag, err, lost, last;  // err: density error at the predicted place
+    Floats L[6], T[9], shearGain, firm;      // firm: 1 holds, 0 flows
     // Tuned on still water in a tank, dam breaks and heaps (tests/test_particles3d.cpp):
-    float pressureOmega = 0.6f, shearOmega = 0.6f;  // relaxation
+    float pressureOmega = 0.6f, shearOmega = 0.1f;   // relaxation
+    float momentum = 1;            // of Nesterov
+    float calmRate = 0.2f;         // per sub-step
+    float firmness = 10;
     float rowShare = 0.5f;         // of the row sum in the diagonal
-    float bleed = 0.1f;            // share of an old density error undone per sub-step
+    float bleed = 0.05f;           // share of an old density error undone per sub-step
     float slack = 0.12f;           // matter with more than this missing falls together freely
     float hardAt = 0.5f;           // spacings between a wall and the nearest centre
     float lossGain = 1.4f;         // 1: exact on a lattice
@@ -138,7 +143,7 @@ struct ParticleMatter::Data {
     void readBodies(World::Data& world, float dt);
     void giveBack(World& world, float dt, float share);
     void spread(bool last, float dt);         // displacements from the stresses
-    void correct(float omega, float dt);      // stresses from the displacements
+    void correct(float omega, float beta, float dt);      // stresses from the displacements
 };
 
 // Share of a full neighbourhood behind a plane at distance q*h, for the kernel (1-q)^3; and -d/dq of it.

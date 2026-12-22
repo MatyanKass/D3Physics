@@ -66,7 +66,7 @@ void ParticleMatter::Data::buildLists() {
                 first[p] = int32_t(base); blocks[p] = int32_t(k);
                 out.c.resize((base + k) * 4);
                 float* co = out.c.data() + base * 4;
-                F4 rho = zero(), gx = zero(), gy = zero(), gz = zero(), d2 = zero();
+                F4 rho = zero(), moment = zero(), gx = zero(), gy = zero(), gz = zero(), d2 = zero();
                 F4 xx = zero(), yy = zero(), zz = zero(), xy = zero(), xz = zero(), yz = zero();
                 int pairs = 0;
                 const F4 more = splat(1 + lost[p]);
@@ -82,12 +82,15 @@ void ParticleMatter::Data::buildLists() {
                     { const int b4 = bits(cc > zero()); pairs += (b4 & 1) + (b4 >> 1 & 1) + (b4 >> 2 & 1) + (b4 >> 3); }
                     gx += cc * ex; gy += cc * ey; gz += cc * ez;
                     d2 += loadu(&w[j]) * cc * cc * r2;
+                    moment += cc * r2;
                     if (solids) { const F4 cx = cc * ex, cy = cc * ey; xx += cx * ex; yy += cy * ey; zz += cc * ez * ez; xy += cx * ey; xz += cx * ez; yz += cy * ez; }
                 }
                 out.pairs += pairs;
                 err[p] = hsum(rho) / rest - 1;
                 px[p] = hsum(gx); py[p] = hsum(gy); pz[p] = hsum(gz);
                 diag[p] = hsum(d2);
+                // true pressure / lam here; what walls take away is made up for as in `lost`
+                bears[p] = clampf(hsum(moment) * (1.0f / 3) * (1 + 2 / lossGain * lost[p]), 0.5f * carry, 2 * carry);
                 if (solids) {
                     bool any = carries[mat[p]];
                     for (size_t t = 0; t < k && !any; ++t) for (int q = 0; q < 4; ++q) if (near[t] + q < n) any |= carries[mat[size_t(near[t] + q)]];
@@ -223,14 +226,14 @@ void ParticleMatter::Data::spread(bool, float dt) {
     }
 }
 
-void ParticleMatter::Data::correct(float omega, float dt) {
+void ParticleMatter::Data::correct(float omega, float beta, float dt) {
     const int m = int(cells.size()) - 1;
     struct Rule { float yield, friction, thick, tension; bool carries; };
     Rule rules[256];
     const float unit = dt * dt / kRef;
     for (size_t k = 0; k < matters.size(); ++k) {
         const Matter& a = matters[k];
-        rules[k] = {a.cohesion * unit * 1.41421356f, a.friction * carry * 1.41421356f, 2 * a.viscosity * dt / kRef, a.tension * unit / carry, a.solid()};
+        rules[k] = {a.cohesion * unit * 1.41421356f, a.friction * 1.41421356f, 2 * a.viscosity * dt / kRef, a.tension * unit / carry, a.solid()};
     }
     runner().chunks(m, 24, [&](int ci, int b, int e, int) {
         Chunk& ch = chunks[size_t(ci)];
@@ -274,8 +277,10 @@ void ParticleMatter::Data::correct(float omega, float dt) {
                 now -= mirror * a.beta * dot(a.n, way);  // the transpose of the push, or energy would not balance
             }
             const float before = lam[p];
-            lam[p] = maxf(-rule.tension, before + omega * now * diag[p]);
-            if (lam[p] > 0) { ch.error += double(std::fabs(now)); ++ch.pressed; }
+            const float value = maxf(-rule.tension, before + omega * now * diag[p]);
+            if (value > 0) { ch.error += double(std::fabs(now)); ++ch.pressed; }
+            lam[p] = maxf(-rule.tension, value + beta * (value - last[p]));  // Nesterov: goes on in the same direction
+            last[p] = value;
             if (!rule.carries) continue;
             float v[9];
             for (int q = 0; q < 9; ++q) v[q] = hsum(g[q]);
@@ -292,9 +297,11 @@ void ParticleMatter::Data::correct(float omega, float dt) {
                 const float twice = q < 3 ? 1.0f : 2.0f;
                 size += twice * next[q] * next[q]; rate += twice * strain[q] * strain[q];
             }
-            const float most = rule.yield + rule.friction * maxf(0, lam[p]) + rule.thick * std::sqrt(rate);
+            const float most = rule.yield + rule.friction * bears[p] * maxf(0, minf(calm[p], 4 * lam[p])) + rule.thick * std::sqrt(rate);
             size = std::sqrt(size);
             const float f = size > most ? most / size : 1;
+            // what holds is calmed like a solid, what flows is not
+            firm[p] = size > most ? maxf(0, 1 - firmness * (size - most) / maxf(most, 1e-20f)) : 1;
             for (int q = 0; q < 6; ++q) s[q][p] = next[q] * f;
             turnStress(*this, p);
         }
@@ -336,7 +343,13 @@ void ParticleMatter::Data::solve(float dt, int iterations) {
                 if (a.partner >= 0) own += mirror * mirror * a.beta * a.beta * w[p] * 0.5f;
             }
             err[p] += 1 - open;
-            if (solids && matters[mat[p]].solid()) { shearGain[p] = own > 0 ? shearOmega * 3 * carry * carry / own : 0; turnStress(*this, p); }
+            if (solids && matters[mat[p]].solid()) {
+                // the strain answers with L squared, and L is large where neighbours are missing
+                const float a = std::fabs(L[3][p]), bb = std::fabs(L[4][p]), c = std::fabs(L[5][p]);
+                const float most = maxf(L[0][p] + a + bb, maxf(L[1][p] + a + c, L[2][p] + bb + c));
+                shearGain[p] = own > 0 ? shearOmega * 3 / (own * most * most) : 0;
+                turnStress(*this, p);
+            }
             diag[p] = own + w[p] * lengthSq(g);
             const Vec3 even = (g + Vec3{px[p], py[p], pz[p]}) * w[p];  // where equal pressure everywhere would push it
             px[p] = even.x; py[p] = even.y; pz[p] = even.z;
@@ -377,11 +390,14 @@ void ParticleMatter::Data::solve(float dt, int iterations) {
             diag[p] = all > 1e-6f ? 1 / all : 0;
         }
     });
+    std::copy(lam.begin(), lam.begin() + n, last.begin());
     for (int k = 0; k < iterations; ++k) {
         spread(false, dt);
-        correct(pressureOmega, dt);
+        correct(pressureOmega, k + 1 < iterations ? momentum * float(k + 1) / float(k + 4) : 0, dt);
     }
     spread(true, dt);
+    // friction goes by the pressure of the last moments: every dip of the noise would cost stress for good
+    if (solids) for (int i = 0; i < n; ++i) if (!asleep[size_t(i)]) calm[size_t(i)] += calmRate * (lam[size_t(i)] - calm[size_t(i)]);
     double error = 0;
     int pressed = 0;
     for (int c = 0; c < (m + 23) / 24; ++c) { error += chunks[size_t(c)].error; pressed += chunks[size_t(c)].pressed; }
@@ -399,6 +415,9 @@ void ParticleMatter::Data::finish(float dt) {
         const float viscous = matters[k].solid() ? 0 : 2 * matters[k].viscosity / matters[k].density * dt / carry;
         share[k] = minf(maxf(0, params->smoothing) / full + viscous, 0.4f / full);
     }
+    // half of what a pair takes, by particle
+    for (int i = 0; i < n; ++i) { const size_t p = size_t(i); const float k = share[mat[p]]; last[p] = 0.5f * (matters[mat[p]].solid() ? k + firm[p] * maxf(0, 0.4f / full - k) : k); }
+    for (int k = 0; k < 4; ++k) last[size_t(n + k)] = 0;
     for (int i = 0; i < n; ++i) {
         const size_t p = size_t(i);
         if (asleep[p]) continue;
@@ -411,15 +430,15 @@ void ParticleMatter::Data::finish(float dt) {
             if (asleep[p]) continue;
             const int32_t* near = ch.near.data() + first[p];
             const float* co = ch.c.data() + size_t(first[p]) * 4;
-            const F4 a = splat(vx[p]), bb = splat(vy[p]), c = splat(vz[p]);
+            const F4 a = splat(vx[p]), bb = splat(vy[p]), c = splat(vz[p]), mine = splat(last[p]);
             F4 sx = zero(), sy = zero(), sz = zero();
             for (int t = 0; t < blocks[p]; ++t) {
                 const size_t j = size_t(near[t]);
-                const F4 f = loadu(co + t * 4);
+                const F4 f = loadu(co + t * 4) * (mine + loadu(&last[j]));
                 sx += f * (loadu(&vx[j]) - a); sy += f * (loadu(&vy[j]) - bb); sz += f * (loadu(&vz[j]) - c);
             }
-            const float k = share[mat[p]];
-            ox[p] = hsum(sx) * k; oy[p] = hsum(sy) * k; oz[p] = hsum(sz) * k;
+            const float k = 2 * last[p];
+            ox[p] = hsum(sx) * w[p]; oy[p] = hsum(sy) * w[p]; oz[p] = hsum(sz) * w[p];
             for (int q = 0; q < touchCount[p]; ++q) {  // the wall is a neighbour too, one that stands still
                 const Touch& a = ch.touches[size_t(touchFirst[p] + q)];
                 if (a.partner >= 0) continue;
