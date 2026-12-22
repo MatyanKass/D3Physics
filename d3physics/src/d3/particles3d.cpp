@@ -435,14 +435,16 @@ void ParticleMatter::step(float dt, World* world) {
         squeeze = maxf(squeeze, sum);
     }
     if (d.lastDt > 0) squeeze *= 0.0625f * kRef / (d.lastDt * d.lastDt);  // m^2/s^2
-    const int bySqueeze = int(minf(16, dt * std::sqrt(squeeze) / ((0.62f - 0.07f * quality) * d.desc.spacing))) + 1;
+    const float layers = squeeze / maxf(1e-6f, length(params.gravity) * d.desc.spacing);  // of the deepest column
+    const int bySqueeze = int(minf(16, dt * std::sqrt(squeeze) / ((0.58f - 0.05f * quality) * d.desc.spacing))) + 1;
     const int cap = params.maxSubsteps > 0 ? std::min(params.maxSubsteps, 16) : 8, most = std::min(cap, 1 + int(3 * quality + 0.5f));
     const float travel = (params.travel > 0.1f ? params.travel : 0.1f) * d.desc.spacing;
     const float want = (top + 0.5f * length(params.gravity) * dt) * dt / travel;
     const int least = d.solids && quality > 0.4f ? std::min(2, most) : 1;  // friction holds better in small steps
     const int sub = std::min(cap, std::max(bySqueeze, want < float(most) ? std::max(least, int(want) + 1) : most));
-    const int iterations = params.iterations > 0 ? std::min(params.iterations, 64) : 2 + (quality >= 0.2f) + (d.solids && quality >= 0.75f);
+    const int iterations = params.iterations > 0 ? std::min(params.iterations, 64) : d.solids ? 2 + (quality >= 0.2f) + (quality >= 0.75f) : 1 + (quality >= 0.2f || layers > 12);
     const float h = dt / float(sub);
+    d.bled = minf(d.bleed, (d.solids ? 4.0f : maxf(1, d.bleedRate * float(iterations))) * h);
     for (auto& held : d.held) { held.now = false; }
     if (d.lastDt > 0 && d.lastDt != h) {  // stresses are kept in units of h^2
         const float f = (h / d.lastDt) * (h / d.lastDt);

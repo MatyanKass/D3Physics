@@ -131,7 +131,7 @@ static void solids() {
 static void rest() {
     World w; w.params.groundPlane = true;
     BodyDef b; b.type = BodyType::Static;
-    for (int k = -1; k <= 1; k += 2) { b.position = {k * 2.0, 1, 0}; w.addBox(b, {1, 2, 3}); b.position = {0, 1, k * 2.0}; w.addBox(b, {3, 2, 1}); }
+    for (int k = -1; k <= 1; k += 2) { b.position = {k * 2.0, 3, 0}; w.addBox(b, {1, 4, 3}); b.position = {0, 3, k * 2.0}; w.addBox(b, {3, 4, 1}); }  // 7 m: a drop that jumps higher would rest on top
     ParticleMatter p;
     p.params.quality = 0.3f;
     p.addBox({-1, 0, -1}, {0, 1.6, 1}, p.addMatter(Matter::water()));

@@ -116,7 +116,9 @@ struct ParticleMatter::Data {
     float firmness = 10;
     float rowShare = 0.5f;         // of the row sum in the diagonal
     float bleed = 0.05f;           // share of an old density error undone per sub-step, at most
-    float bleedRate = 4;           // the same per second: a fixed share would stir deep water that takes short steps
+    float bleedRate = 0.6f;        // the same per second and iteration: faster than the pressure of a deep column can follow,
+                                   // and still water is stirred for ever
+    float bled = 0;                // the share in use
     float slack = 0.12f;           // matter with more than this missing falls together freely
     float hardAt = 0.5f;           // spacings between a wall and the nearest centre
     float lossGain = 1.4f;         // 1: exact on a lattice

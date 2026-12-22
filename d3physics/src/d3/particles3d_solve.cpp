@@ -78,7 +78,7 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt, bool forReaders) {
     float inv[256], share[256];
     bool carries[256];
     // sum of c over a full neighbourhood
-    const float bled = minf(bleed, bleedRate * dt), full = 23.1f * 3 / (kReach * 2.07f) / (desc.spacing * desc.spacing);
+    const float full = 23.1f * 3 / (kReach * 2.07f) / (desc.spacing * desc.spacing);
     for (size_t k = 0; k < matters.size(); ++k) {
         inv[k] = kRef / matters[k].density; carries[k] = matters[k].solid();
         const float viscous = carries[k] ? 0 : 2 * matters[k].viscosity / matters[k].density * dt / carry;
