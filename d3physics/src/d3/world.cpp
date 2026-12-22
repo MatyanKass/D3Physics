@@ -588,7 +588,7 @@ void World::setBodyType(int b, BodyType type) {
     while (d.bodies[size_t(slot)].contacts >= 0) d.destroyContact(d.bodies[size_t(slot)].contacts >> 1, true);
     Body& q = d.bodies[size_t(slot)];
     const bool was = q.type != BodyType::Static, is = type != BodyType::Static;
-    if (was && !is) d.sleepBody(slot);
+    if (was && !is) { d.sleepBody(slot); d.tidy(); }  // off the list of the awake now, or it may get there twice
     q.type = type;
     if (!was && is) { q.v = q.w = {}; d.wakeBody(slot); }
     d.updateMass(slot);
