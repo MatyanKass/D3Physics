@@ -64,13 +64,16 @@ struct ChainGroup {
     int32_t points = 0;
     int32_t edges = 0;    // first one in ChainSet::edges, points - 1 of them
     Mode mode = Index;
+    bool holds = false;   // one of its particles is pinned
 };
 struct ChainSet {
     std::vector<ChainGroup> groups;
     std::vector<int32_t> index;   // 4 per point; -1: padding
     AVec<EdgeLanes> edges;
     AVec<float> pull;             // 4 per edge group: sum of the tension over the step, if anyone asks
+    AVec<float> longer;           // m, 4 per edge group: how much longer than at rest after the last sub-step
     float slackening = 1;         // compliance under pressure / under tension
+    float relax = 0;              // s: viscosity / stiffness
     float bend = 0;               // compliance of |a - 2b + c|, m/N; 0: no bending
     bool shaped = false;          // bends towards the rest shape (strands)
     int grain = 4;                // groups per chunk
@@ -96,6 +99,8 @@ struct Pin {
     int32_t proxy = -1;
     Vec3 from, to;                // world pins: walks there, relative to the origin
     Vec3 now, sum, total;         // the anchor in this sub-step; N*s of the last one, of the step
+    Vec3 push;                    // what the chains pull, N*s*h
+    float felt = 0;               // inverse mass the chains see: of the holder
 };
 struct Tether { int32_t particle, anchor; float length; };
 
@@ -185,9 +190,17 @@ struct Object {
     Vec3 twistA, twistB;          // marks on the two holders, their frames
     int32_t twistHolders[2] = {-2, -2};
 
+    // A sheet also has a coarse copy: every 8th thread or so, as long pieces that only pull. It is
+    // solved first and carries a load across the whole sheet at once; its motion is spread over the
+    // particles between (a hat function each way), and weighed the same way, so momentum stays.
+    std::vector<Object> coarse;                   // none or one
+    std::vector<int32_t> lineX, lineY;            // which columns and rows it consists of
+    std::vector<int32_t> cellX, cellY;            // coarse cell of every column and row, and how far into it
+    AVec<float> partX, partY;
+
     std::vector<Pin> pins;
     std::vector<Tether> tethers;
-    bool wantTethers = false, tethersStale = true;
+    bool wantTethers = false, pinsStale = true;   // pins came or went: tethers and `holds` are out of date
     bool selfCollision = false;
     float selfDistance = 0;
 
@@ -211,7 +224,7 @@ struct Object {
     std::vector<ContactRun> runs, keys;
     std::vector<int32_t> keyOf;                   // by proxy
     std::vector<std::vector<Triangle>> triScratch;  // per chunk
-    std::vector<uint8_t> held;                    // pinned: contacts leave it alone
+    std::vector<int32_t> held;                    // number of its pin + 1; 0: free. Contacts leave pinned ones alone
     std::vector<Loaded> loaded;                   // particles that weigh as much as their share of a body
     std::vector<std::vector<Loaded>> pressed;     // per chunk, for the next sub-step
     AVec<float> press;                            // m: how far the load would have pushed the particle into the body
@@ -226,7 +239,7 @@ struct Object {
     float moved = 0;              // farthest from the watch position
 };
 
-struct Node { F4 x, y, z, w, nx, ny, nz, m, inv, r, gx, gy, gz; };  // a chain while it is solved
+struct Node { F4 x, y, z, w, nx, ny, nz, m, inv, r, low, gx, gy, gz; };  // a chain while it is solved
 
 struct Step {                     // what the solvers of one group need
     std::vector<Proxy>* proxies = nullptr;
@@ -244,6 +257,9 @@ void buildRope(Object& o, const RopeDef& d, const std::vector<Vec3>& pts);
 void buildStrands(Object& o, const StrandsDef& d, const Vec3* roots, const Vec3* along, int count);
 void buildTets(Object& o, const SoftBodyDef& d, const std::vector<Vec3>& v, const std::vector<int32_t>& tets);
 void buildTethers(Object& o);
+void notePins(Object& o);
+void buildCoarse(Object& o, const ClothDef& d);
+void cutCoarse(Object& o);                              // drops the long pieces that cross a tear
 void trianglesAround(Object& o);
 float surfaceVolume(const Object& o);
 void breakEdges(Object& o, float dt, int most);         // where the tension was too high; fills o.tears
@@ -259,6 +275,8 @@ TetMesh meshTets(const Vec3* v, int n, const uint32_t* t, int count, float cell)
 
 void moveFree(Object& o, const Step& s, float h, const Runner& run);
 void solveInside(Object& o, const Step& s, float h, const Runner& run, std::vector<AVec<Node>>& scratch, bool odd);
+// Lets the soft forces on pinned particles show as displacement, then hands over to the chains.
+void settlePins(Object& o);
 void finishVelocities(Object& o, const Step& s, float h, const Runner& run);
 void updateNormals(Object& o, const Runner& run);
 void flow(Object& o, float dt);                        // plastic
@@ -299,6 +317,11 @@ inline float feel(const Proxy& b, Vec3 r, Vec3 n) {
     return b.invMass + dot(c, mul(b.invIw, c));
 }
 
+inline int particleOf(const ChainSet& c, const ChainGroup& g, int k, int lane) {  // -1: padding
+    if (g.mode == ChainGroup::Column) return g.first + k * g.stride + lane;
+    if (g.mode == ChainGroup::Row) return g.first + lane * g.stride + k;
+    return c.index[size_t(g.first + 4 * k + lane)];
+}
 inline F4 pick(const float* p, const int32_t* i) { return simd::set(p[i[0]], p[i[1]], p[i[2]], p[i[3]]); }
 
 }  // namespace d3::phys::dim3::soft

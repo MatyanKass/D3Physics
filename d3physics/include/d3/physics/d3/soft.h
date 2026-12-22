@@ -59,6 +59,7 @@ struct SoftDef {
     float thickness = 0.01f;       // m: the distance kept from surfaces; radius of a rope
     float friction = 0.5f;         // multiplied with that of the other surface: sqrt(a * b), like World
     float damping = 0.1f;          // 1/s
+    float stretchDamping = 0.003f; // s: viscosity of the threads / their stiffness; loses about 6 * this * frequency per swing
     float gravityScale = 1.0f;
     float drag = 1.2f;             // of the air, across the surface (a flat plate has 1.1 .. 1.3)
     float lift = 0.6f;             // share of the drag that acts along the normal instead of the wind

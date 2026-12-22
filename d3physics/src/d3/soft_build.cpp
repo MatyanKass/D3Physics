@@ -73,7 +73,7 @@ std::vector<Edge> edgesOf(const std::vector<uint32_t>& tris) {
 }
 
 // Cuts the edges of a mesh into long smooth lines. A set holds lines that share no particle.
-void chainsOf(Object& o, const std::vector<Edge>& edges, const std::vector<float>& rest, const std::vector<float>& give, float slackening) {
+void chainsOf(Object& o, const std::vector<Edge>& edges, const std::vector<float>& rest, const std::vector<float>& give, float slackening, float relax) {
     const size_t n = size_t(o.n);
     std::vector<int32_t> start(n + 1, 0), item(edges.size() * 2);
     for (const Edge& e : edges) { ++start[size_t(e.a) + 1]; ++start[size_t(e.b) + 1]; }
@@ -143,6 +143,8 @@ void chainsOf(Object& o, const std::vector<Edge>& edges, const std::vector<float
             cs.groups.push_back(g);
         }
         cs.grain = std::max(1, int(cs.groups.size()) / 16);
+        cs.relax = relax;
+        cs.longer.assign(cs.edges.size() * 4, 0.0f);
         o.chains.push_back(std::move(cs));
     }
 }
@@ -239,6 +241,8 @@ void buildSheet(Object& o, const ClothDef& d, int nx, int ny, float width, float
         }
         if (d.tearForce < 1e29f) s.pull.assign(s.edges.size() * 4, 0.0f);
         s.grain = std::max(1, int(s.groups.size()) / 16);
+        s.relax = d.stretchDamping;
+        s.longer.assign(s.edges.size() * 4, 0.0f);
         o.chains.push_back(std::move(s));
     };
     threads(nx, ny, 1, nx, ly, lx, true);
@@ -274,6 +278,100 @@ void buildSheet(Object& o, const ClothDef& d, int nx, int ny, float width, float
         }
     o.shown = o.tris;
     trianglesAround(o);
+    buildCoarse(o, d);
+}
+
+void buildCoarse(Object& o, const ClothDef& d) {
+    const int nx = o.gridX, ny = o.gridY, big = std::max(nx, ny) - 1;
+    if (big < 16) return;
+    int step = 2;
+    while (big / step > 9) step *= 2;
+    auto lines = [&](int n, std::vector<int32_t>& line, std::vector<int32_t>& cell, AVec<float>& part) {
+        line.push_back(0);
+        while (line.back() + step + step / 2 < n - 1) line.push_back(line.back() + step);
+        line.push_back(n - 1);
+        size_t at = 0;
+        for (int i = 0; i < n; ++i) {
+            if (i > line[at + 1]) ++at;
+            cell.push_back(int32_t(at));
+            part.push_back(float(i - line[at]) / float(line[at + 1] - line[at]));
+        }
+        part.resize((part.size() + 7) / 4 * 4, 0.0f);
+    };
+    lines(nx, o.lineX, o.cellX, o.partX);
+    lines(ny, o.lineY, o.cellY, o.partY);
+    const int cx = int(o.lineX.size()), cy = int(o.lineY.size());
+    Object c;
+    allocate(c, cx * cy);
+    std::vector<float> m(size_t(cx * cy), 0.0f);
+    for (int r = 0; r < ny; ++r) for (int k = 0; k < nx; ++k) {
+        const float mass = 1.0f / o.w[size_t(r * nx + k)], a = o.partX[size_t(k)], b = o.partY[size_t(r)];
+        const int i = o.cellY[size_t(r)] * cx + o.cellX[size_t(k)];
+        m[size_t(i)] += mass * (1 - a) * (1 - b);
+        m[size_t(i + 1)] += mass * a * (1 - b);
+        m[size_t(i + cx)] += mass * (1 - a) * b;
+        m[size_t(i + cx + 1)] += mass * a * b;
+    }
+    masses(c, m);
+    auto threads = [&](int n, int len, int next, int along, const std::vector<int32_t>& across, const std::vector<int32_t>& way, float l, float w) {
+        ChainSet s;
+        s.slackening = 1e6f;
+        s.grain = 64;
+        const bool tears = d.tearForce < 1e29f;
+        for (int i = 0; i < n; i += 4) {
+            ChainGroup g;
+            g.points = len;
+            g.first = int32_t(s.index.size());
+            g.edges = int32_t(s.edges.size());
+            for (int k = 0; k < len; ++k) for (int lane = 0; lane < 4; ++lane) s.index.push_back(i + lane < n ? (i + lane) * next + k * along : -1);
+            for (int k = 0; k + 1 < len; ++k) {
+                EdgeLanes e;
+                for (int lane = 0; lane < 4; ++lane) {
+                    const int line = i + lane;
+                    const float rest = l * float(way[size_t(k) + 1] - way[size_t(k)]);
+                    float wide = 0;
+                    if (line < n) wide = 0.5f * w * float(across[size_t(std::min(line + 1, n - 1))] - across[size_t(std::max(line - 1, 0))]);
+                    e.rest[lane] = line < n ? rest : -1.0f;
+                    e.k[lane] = rest * inverse(d.stretch * wide);
+                }
+                s.edges.push_back(e);
+            }
+            s.groups.push_back(g);
+        }
+        s.relax = d.stretchDamping;
+        s.longer.assign(s.edges.size() * 4, 0.0f);
+        if (tears) s.pull.assign(s.edges.size() * 4, 0.0f);
+        c.chains.push_back(std::move(s));
+    };
+    const float lx = length(at(o, 1) - at(o, 0)), ly = length(at(o, nx) - at(o, 0));
+    threads(cx, cy, 1, cx, o.lineX, o.lineY, ly, lx);
+    threads(cy, cx, cx, 1, o.lineY, o.lineX, lx, ly);
+    o.coarse.push_back(std::move(c));
+}
+
+void cutCoarse(Object& o) {
+    if (o.coarse.empty()) return;
+    // threads alive along the way of a long piece: between them every cell must have lost nothing there
+    auto alive = [&](int a, int b) {
+        for (int32_t k = o.triStart[size_t(a)]; k < o.triStart[size_t(a) + 1]; ++k) {
+            const int32_t t = o.triList[size_t(k)];
+            for (size_t j = 0; j < 3; ++j) if (int(o.tris[size_t(t) * 3 + j]) == b && o.triDead[size_t(t)]) return false;
+        }
+        return true;
+    };
+    Object& c = o.coarse[0];
+    const int cx = int(o.lineX.size());
+    for (size_t set = 0; set < 2; ++set)
+        for (const ChainGroup& g : c.chains[set].groups)
+            for (int k = 0; k + 1 < g.points; ++k)
+                for (int l = 0; l < 4; ++l) {
+                    const int a = particleOf(c.chains[set], g, k, l), b = particleOf(c.chains[set], g, k + 1, l);
+                    float& rest = c.chains[set].edges[size_t(g.edges + k)].rest[l];
+                    if (rest < 0 || a < 0) continue;
+                    const int from = o.lineY[size_t(a / cx)] * o.gridX + o.lineX[size_t(a % cx)], to = o.lineY[size_t(b / cx)] * o.gridX + o.lineX[size_t(b % cx)];
+                    const int step = set == 0 ? o.gridX : 1;
+                    for (int i = from; i < to; i += step) if (!alive(i, i + step)) { rest = -1; break; }
+                }
 }
 
 // ---------------------------------------------------------------- any surface
@@ -305,7 +403,7 @@ void buildSurface(Object& o, const ClothDef& d, const Vec3* v, int n, const uint
         if (e.t1 < 0) o.closed = false; else hinges.push_back(int32_t(i));
     }
     o.cell = edges.empty() ? 0.01f : sum / float(edges.size());
-    chainsOf(o, edges, rest, give, 1.0f / clampf(d.compression, 1e-6f, 1.0f));
+    chainsOf(o, edges, rest, give, 1.0f / clampf(d.compression, 1e-6f, 1.0f), d.stretchDamping);
     if (d.tearForce < 1e29f) for (ChainSet& s : o.chains) s.pull.assign(s.edges.size() * 4, 0.0f);
     if (d.bend > 0 && !hinges.empty()) {
         const int none = int(o.x.size()) - 1;
@@ -367,6 +465,8 @@ void buildRope(Object& o, const RopeDef& d, const std::vector<Vec3>& pts) {
     o.cell = total / float(n - 1);
     s.bend = d.bend > 0 ? o.cell * o.cell * o.cell / d.bend : 0;
     s.pull.assign(s.edges.size() * 4, 0.0f);
+    s.relax = d.stretchDamping;
+    s.longer.assign(s.edges.size() * 4, 0.0f);
     s.groups.push_back(g);
     o.chains.push_back(std::move(s));
     o.shown = o.tris;
@@ -424,6 +524,7 @@ void buildStrands(Object& o, const StrandsDef& d, const Vec3* roots, const Vec3*
     o.cell = sum / float(count);
     s.bend = d.bend > 0 ? o.cell * o.cell * o.cell / d.bend : 0;
     s.grain = std::max(8, int(s.groups.size()) / 32);
+    s.longer.assign(s.edges.size() * 4, 0.0f);
     o.chains.push_back(std::move(s));
     o.shown = o.tris;
 }
@@ -501,7 +602,6 @@ void buildTets(Object& o, const SoftBodyDef& d, const std::vector<Vec3>& v, cons
 
 void buildTethers(Object& o) {
     o.tethers.clear();
-    o.tethersStale = false;
     if (!o.wantTethers || o.torn || o.pins.empty() || o.kind != SoftKind::Cloth) return;
     // shortest way along the cloth from any pin
     const size_t n = size_t(o.n);
@@ -523,6 +623,22 @@ void buildTethers(Object& o) {
             }
     }
     for (size_t i = 0; i < n; ++i) if (from[i] >= 0 && from[i] != int32_t(i)) o.tethers.push_back({int32_t(i), from[i], far[i] * 1.002f});
+}
+
+void notePins(Object& o) {
+    o.pinsStale = false;
+    std::fill(o.held.begin(), o.held.end(), 0);
+    for (size_t k = 0; k < o.pins.size(); ++k) o.held[size_t(o.pins[k].particle)] = int32_t(k) + 1;
+    for (ChainSet& c : o.chains)
+        for (ChainGroup& g : c.groups) {
+            g.holds = false;
+            for (int k = 0; k < g.points; ++k)
+                for (int l = 0; l < 4; ++l) {
+                    const int i = particleOf(c, g, k, l);
+                    g.holds = g.holds || (i >= 0 && o.held[size_t(i)] > 0);
+                }
+        }
+    buildTethers(o);
 }
 
 // ---------------------------------------------------------------- tearing
@@ -553,12 +669,19 @@ void breakEdges(Object& o, float dt, int most) {
                     const size_t e = size_t(g.edges + k);
                     const float rest = c.edges[e].rest[l];
                     if (rest < 0) continue;
-                    const float force = c.pull[e * 4 + size_t(l)] * scale;
+                    float force = c.pull[e * 4 + size_t(l)] * scale;
+                    if (!o.coarse.empty()) {  // and its share of what the long pieces carry
+                        const int a = particleOf(c, g, k, l), col = a % o.gridX, row = a / o.gridX;
+                        const int line = s == 0 ? o.cellX[size_t(col)] + (o.partX[size_t(col)] > 0.5f) : o.cellY[size_t(row)] + (o.partY[size_t(row)] > 0.5f);
+                        const int piece = s == 0 ? o.cellY[size_t(row + 1)] : o.cellX[size_t(col + 1)];
+                        const ChainSet& cs = o.coarse[0].chains[s];
+                        const size_t ce = size_t(cs.groups[size_t(line / 4)].edges + piece), cl = size_t(line % 4);
+                        if (cs.edges[ce].rest[cl] > 0) force += cs.pull[ce * 4 + cl] * scale * (rest / c.edges[e].k[l]) / (cs.edges[ce].rest[cl] / cs.edges[ce].k[cl]);
+                    }
                     // cloth: strength is per metre; the width of a thread follows from its compliance
                     const float limit = o.kind == SoftKind::Cloth ? o.edgeStrength * o.perStretch * rest / maxf(c.edges[e].k[l], 1e-20f) : o.edgeStrength;
                     if (!(force > limit)) continue;
-                    auto id = [&](int kk) { return g.mode == ChainGroup::Column ? g.first + kk * g.stride + l : (g.mode == ChainGroup::Row ? g.first + l * g.stride + kk : c.index[size_t(g.first + kk * 4 + l)]); };
-                    const Over v{force / limit, force, int32_t(s), int32_t(e), l, id(k), id(k + 1)};
+                    const Over v{force / limit, force, int32_t(s), int32_t(e), l, particleOf(c, g, k, l), particleOf(c, g, k + 1, l)};
                     int at = count;
                     while (at > 0 && worst[at - 1].ratio < v.ratio) --at;
                     if (at >= most) continue;
@@ -604,6 +727,7 @@ void breakEdges(Object& o, float dt, int most) {
         }
     }
     dropTorn(o);
+    cutCoarse(o);
 }
 
 }  // namespace d3::phys::dim3::soft
