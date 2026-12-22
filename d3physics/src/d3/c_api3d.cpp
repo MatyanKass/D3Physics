@@ -4,35 +4,14 @@
 #include <cstring>
 #include <memory>
 
-#include "d3/core/jobs.h"
-#include "d3/core/registry.h"
-#include "d3/physics/d3/world.h"
+#include "c_api3d_impl.h"
 
 using namespace d3;
 using namespace d3::phys::dim3;
 
-struct d3p3_world {
-    World w;
-    PropertyRegistry reg;  // points into w: this object never moves
-    std::unique_ptr<Jobs> jobs;
-    d3p3_world() { w.registerProperties(reg, ""); }
-    explicit d3p3_world(const World& o) : w(o) { w.setJobs(nullptr); w.registerProperties(reg, ""); }
-    ~d3p3_world() { w.setJobs(nullptr); }
-};
-struct d3p3_geometry {
-    std::shared_ptr<const Hull> hull;
-    std::shared_ptr<const TriMesh> mesh;
-    std::shared_ptr<const HeightField> field;
-    std::shared_ptr<const VoxelGrid> voxels;
-};
-
 namespace {
-Vec3 in(d3p3_vec v) { return {v.x, v.y, v.z}; }
-DVec3 in(d3p3_pos v) { return {v.x, v.y, v.z}; }
-Quat in(d3p3_quat q) { return {q.x, q.y, q.z, q.w}; }
-d3p3_vec out(Vec3 v) { return {v.x, v.y, v.z}; }
-d3p3_pos out(const DVec3& v) { return {v.x, v.y, v.z}; }
-d3p3_quat out(Quat q) { return {q.x, q.y, q.z, q.w}; }
+using capi::in;
+using capi::out;
 BodyType kind(int t) { return t == D3P3_STATIC ? BodyType::Static : (t == D3P3_KINEMATIC ? BodyType::Kinematic : BodyType::Dynamic); }
 uint8_t byte(int v) { return uint8_t(std::clamp(v, 0, 255)); }
 
@@ -67,11 +46,12 @@ extern "C" {
 
 // ---------------------------------------------------------------- world
 d3p3_world* d3p3_world_create(void) { return new d3p3_world; }
-void d3p3_world_destroy(d3p3_world* w) { delete w; }
+void d3p3_world_destroy(d3p3_world* w) { if (w && w->own) delete w; }
 d3p3_world* d3p3_world_copy(const d3p3_world* w) { return w ? new d3p3_world(w->w) : nullptr; }
 void d3p3_world_set_threads(d3p3_world* w, int threads) {
     if (!w) return;
     w->w.setJobs(nullptr);
+    if (!w->own) return;
     w->jobs.reset(threads == 1 ? nullptr : new Jobs(std::max(threads, 0)));
     w->w.setJobs(w->jobs.get());
 }

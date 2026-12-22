@@ -1,0 +1,141 @@
+// The C interface of the whole simulation: used the way another language would, and abused.
+#include "check.h"
+#include "d3/physics/c_api3d_sim.h"
+#include <cinttypes>
+#include <cmath>
+#include <cstring>
+#include <vector>
+
+static const float kDt = 1.0f / 60, kNan = NAN;
+static const d3p3_quat kNo = {0, 0, 0, 1};
+
+static d3p3_sim* scene(int threads) {
+    d3p3_sim* s = d3p3_sim_create(threads, 0);
+    CHECK(d3p3_sim_set(s, "world/groundPlane", 1) == 0, "ground plane by name");
+    d3p3_vehicle_create(s, D3P3_ARCADE, {0, 0.05, -20}, kNo);
+    d3p3_character_create(s, {5, 0, 0}, 0, 0);
+    d3p3_brick_wall(s, {0, 0, 0}, kNo, 3, 1.2f, {0.12f, 0.06f, 0.06f});
+    d3p3_water_make(s, {-15, 0, 0}, 32, 32, 0.25f, 0);
+    std::vector<float> ground(32 * 32, 0.0f);
+    d3p3_water_ground(s, ground.data());
+    d3p3_water_fill(s, 1.0);
+    d3p3_particles_make(s, {10, 0, 0}, 0.1f, 1000);
+    d3p3_particles_box(s, {9.7, 0.05, -0.3}, {10.3, 0.65, 0.3}, D3P3_WATER);
+    const int c = d3p3_cloth(s, {5, 3, 5}, kNo, 9, 9, 1, 1, 0.2f, 0);
+    d3p3_soft_pin(s, c, 0, -1);
+    d3p3_air_make(s, 0.25f, 48);
+    d3p3_air_gas(s, {-5, 1, 8}, 0.5f, "CH4", 1.5);
+    d3p3_air_ignite(s, {-5, 1, 8}, 0.4f);
+    return s;
+}
+
+int main() {
+    {   // a plain use of everything
+        d3p3_sim* s = scene(1);
+        d3p3_world* w = d3p3_sim_world(s);
+        d3p3_body_def bd = d3p3_body_def_default(); bd.position = {-15, 3, 0};
+        const int crate = d3p3_body_create(w, &bd);
+        d3p3_shape_def sd = d3p3_shape_def_default(); sd.density = 400;
+        d3p3_add_box(w, crate, &sd, 0.3f, 0.3f, 0.3f);
+        d3p3_vehicle_input in{}; in.throttle = 1;
+        d3p3_vehicle_drive(s, 0, &in);
+        d3p3_character_move(s, 0, {1, 0, 0}, 0, 0, 0);
+        float fastest = 0, hot = 0, under = 0; int cracks = 0, fires = 0;
+        for (int i = 0; i < 200; ++i) {
+            d3p3_sim_step(s, kDt);
+            d3p3_vehicle_state v; CHECK(d3p3_vehicle_read(s, 0, &v) == 1, "vehicle");
+            fastest = std::fmax(fastest, v.speed);
+            hot = std::fmax(hot, d3p3_air_at(s, {-5, 1, 8}).temperature);
+            cracks += d3p3_cracks(s, nullptr, 0); fires += d3p3_fires(s, nullptr, 0);
+            under = d3p3_water_submerged(s, crate);
+        }
+        CHECK(fastest > 8, "the car reached %g m/s", double(fastest));
+        CHECK(cracks > 0 && d3p3_body_count(w) > 6, "%d cracks, %d bodies", cracks, d3p3_body_count(w));
+        CHECK(hot > 700 && fires > 0, "%g K, %d fires", double(hot), fires);
+        CHECK(under > 0.2f && under < 0.7f, "a crate of 400 kg/m^3 is %.0f %% under", double(under) * 100);
+        d3p3_character_state p; CHECK(d3p3_character_read(s, 0, &p) && p.feet.x > 7 && p.grounded, "the character walked to %g", p.feet.x);
+        d3p3_wheel wheels[4]; CHECK(d3p3_vehicle_wheels(s, 0, wheels, 4) == 4 && wheels[0].radius > 0.1f, "wheels");
+        d3p3_water_sample q = d3p3_water_at(s, -15, 2); CHECK(q.wet && std::fabs(q.surface - 1.01) < 0.1, "water at %g", q.surface);
+        int nx, nz; float cell; d3p3_water_size(s, &nx, &nz, &cell); CHECK(nx == 32 && nz == 32 && cell == 0.25f, "size");
+        std::vector<float> h(size_t(nx * nz)); CHECK(d3p3_water_heights(s, h.data(), nx * nz) == nx * nz && h[500] > 0.8f, "heights");
+        std::vector<float> xyz(3000); std::vector<uint8_t> kind(1000);
+        const int n = d3p3_particles_read(s, xyz.data(), kind.data(), 1000);
+        CHECK(n > 150 && kind[0] == D3P3_WATER && std::fabs(xyz[0]) < 5, "%d particles", n);
+        std::vector<float> cv(243), cn(243); std::vector<uint32_t> ci(384); d3p3_pos origin;
+        CHECK(d3p3_soft_read(s, 0, cv.data(), cn.data(), 81, &origin) == 81 && d3p3_soft_indices(s, 0, ci.data(), 384) == 384 && ci[383] < 81, "cloth");
+        CHECK(std::fabs(cn[0] * cn[0] + cn[1] * cn[1] + cn[2] * cn[2] - 1) < 0.01f, "normals");
+        CHECK(d3p3_sim_get(s, "water/quality") == 1 && d3p3_sim_set(s, "water/quality", 0.5) == 0 && d3p3_sim_get(s, "water/quality") == 0.5, "settings");
+        CHECK(d3p3_sim_set(s, "water/quality", 7) == 3 && d3p3_sim_set(s, "nothing", 1) == 1 && d3p3_sim_set(s, "water/quality", NAN) == 3, "bad settings");
+        CHECK(d3p3_sim_ms(s, -1) > 0 && d3p3_sim_memory(s) > 100000, "stats");
+        d3p3_sim_explode(s, {0, 0.5, 1}, 1e6);
+        for (int i = 0; i < 20; ++i) d3p3_sim_step(s, kDt);
+        d3p3_world_destroy(w);             // not ours: must do nothing
+        d3p3_world_set_threads(w, 3);
+        d3p3_sim_step(s, kDt);
+        d3p3_vehicle_destroy(s, 0); d3p3_character_destroy(s, 0);
+        CHECK(!d3p3_vehicle_read(s, 0, nullptr) && !d3p3_character_read(s, 0, nullptr), "still there");
+        CHECK(d3p3_vehicle_create(s, D3P3_TRUCK, {0, 0.1, 30}, kNo) == 0, "the free number is used again");
+        d3p3_sim_step(s, kDt);
+        d3p3_sim_destroy(s);
+    }
+    {   // threads and copies
+        uint64_t h[3];
+        for (int k = 0; k < 3; ++k) {
+            d3p3_sim* s = scene(k == 1 ? 3 : 1);
+            d3p3_vehicle_input in{}; in.throttle = 1; in.steer = 0.1f; d3p3_vehicle_drive(s, 0, &in);
+            for (int i = 0; i < 120; ++i) {
+                if (k == 2 && i == 50) { d3p3_sim* c = d3p3_sim_copy(s); for (int j = 0; j < 5; ++j) d3p3_sim_step(s, kDt); d3p3_sim_destroy(s); s = c; }
+                d3p3_sim_step(s, kDt);
+            }
+            h[k] = d3p3_sim_hash(s);
+            d3p3_sim_destroy(s);
+        }
+        std::printf("c_api3d_sim hash: 0x%016" PRIx64 "\n", h[0]);
+        CHECK(h[0] == h[1], "threads"); CHECK(h[0] == h[2], "copy");
+    }
+    {   // light and sound
+        d3p3_sim* s = d3p3_sim_create(1, 0);
+        d3p3_sim_set(s, "world/groundPlane", 1);
+        const int lamp = d3p3_light_lamp(s, {0, 3, 0}, 5, 5, 5, 20);
+        d3p3_light_sky(s, 0, 0, 0);
+        d3p3_sound_listener(s, {0, 1.5, 0}, -1);
+        for (int i = 0; i < 5; ++i) d3p3_sim_step(s, kDt);
+        float e[4]; d3p3_light_at(s, {0, 1, 0}, {0, 1, 0}, e);
+        CHECK(std::fabs(e[0] - 1.25f) < 0.15f, "5 W/sr at 2 m give %g W/m^2 instead of 1.25", double(e[0]));
+        float direct[7]; const float delay = d3p3_sound_path(s, {0, 1.5, 34.3}, direct, nullptr, nullptr);
+        CHECK(std::fabs(delay - 0.1f) < 0.003f, "sound over 34.3 m takes %g s", double(delay));
+        CHECK(std::fabs(direct[2] * 34.3f * 34.3f - 1) < 0.2f, "1/r^2: %g", double(direct[2] * 34.3f * 34.3f));
+        d3p3_light_remove_lamp(s, lamp); d3p3_light_remove_lamp(s, lamp); d3p3_light_remove_lamp(s, 77);
+        d3p3_sim_destroy(s);
+    }
+    {   // nothing is there, or everything is nonsense
+        for (int round = 0; round < 2; ++round) {
+            d3p3_sim* s = round ? d3p3_sim_create(1, 0) : nullptr;
+            const d3p3_pos bad = {NAN, 0, 0}, far = {0, 0, 0};
+            float f[8]; d3p3_vehicle_input in{kNan, 5, -9, kNan, 1, 0, 0, 0};
+            d3p3_sim_step(s, kNan); d3p3_sim_update(s, kNan); d3p3_sim_explode(s, bad, 1); d3p3_sim_explode(s, far, -1); d3p3_sim_set_viewer(s, bad);
+            CHECK(d3p3_vehicle_create(s, 99, far, kNo) == -1 && d3p3_vehicle_create(s, 0, bad, kNo) == -1, "vehicle");
+            d3p3_vehicle_drive(s, 0, &in); d3p3_vehicle_drive(s, -1, nullptr); d3p3_vehicle_destroy(s, 3); CHECK(d3p3_vehicle_wheels(s, 3, nullptr, 0) == 0, "wheels");
+            d3p3_character_move(s, 0, {kNan, 0, 0}, 1, 1, 1); d3p3_character_teleport(s, 0, bad); d3p3_character_destroy(s, -1);
+            CHECK(!d3p3_breakable(s, 5, D3P3_GLASS) && !d3p3_breakable(s, -1, -1) && d3p3_brick_wall(s, far, kNo, kNan, 1, {1, 1, 1}) == -1 && d3p3_brick_wall(s, far, kNo, 1e6f, 1e6f, {0.1f, 0.1f, 0.1f}) == -1, "break");
+            CHECK(d3p3_shatter(s, 9, far, {0, 1, 0}, 10, nullptr, 0) == 0 && d3p3_cracks(s, nullptr, 9) == 0, "shatter");
+            CHECK(!d3p3_water_at(s, 0, 0).wet && d3p3_water_heights(s, f, 8) == 0 && d3p3_water_drops(s, f, 2) == 0 && d3p3_water_source(s, far, 1, 1) == -1, "water that is not there");
+            CHECK(!d3p3_water_make(s, bad, 1, 1, 1, 0) && !d3p3_water_make(s, far, 1 << 30, 1 << 30, 1, 0) && !d3p3_particles_make(s, far, 0, 5) && !d3p3_air_make(s, kNan, 5), "make");
+            CHECK(d3p3_cloth(s, far, kNo, 1, 1, 1, 1, 0, 0) == -1 && d3p3_rope(s, bad, far, 5, 0, 0) == -1 && d3p3_soft_box(s, far, kNo, {0, 1, 1}, 4, 0, 0) == -1, "soft");
+            d3p3_soft_pin(s, 0, 0, 0); d3p3_soft_unpin(s, 4, 4); d3p3_soft_destroy(s, 8); CHECK(d3p3_soft_read(s, 0, nullptr, nullptr, 0, nullptr) == 0, "no cloth");
+            CHECK(d3p3_particles_box(s, far, far, 42) == 0 && !d3p3_air_gas(s, far, 1, "unobtainium", 1) && !d3p3_air_gas(s, far, 1, nullptr, 1) && d3p3_fires(s, f, 1) == 0, "matter");
+            d3p3_light_sun(s, {0, 0, 0}, 1, 1, 1, 1); d3p3_light_at(s, far, {0, 0, 0}, f); CHECK(f[0] == 0 && d3p3_light_lux(s, bad) == 0 && d3p3_sound_path(s, far, nullptr, nullptr, nullptr) >= 0, "light");
+            CHECK(d3p3_sim_set(s, nullptr, 1) == 1 && d3p3_sim_get(s, "x") == 0 && d3p3_sim_ms(s, 99) == 0, "names");
+            d3p3_sim* c = d3p3_sim_copy(s); d3p3_sim_step(c, kDt); d3p3_sim_destroy(c);
+            d3p3_sim_step(s, kDt);
+            d3p3_sim_destroy(s);
+        }
+        d3p3_sim* s = d3p3_sim_create(1, 1);
+        d3p3_sim_set_rung(s, 5); CHECK(d3p3_sim_rung(s) == 5, "rung");
+        CHECK(d3p3_vehicle_create(s, 0, {0, 1, 0}, {0, 0, 0, 0}) == 0, "a rotation of zeros means none");
+        for (int i = 0; i < 10; ++i) d3p3_sim_step(s, kDt);
+        d3p3_vehicle_state v; d3p3_vehicle_read(s, 0, &v); CHECK(std::isfinite(v.speed), "finite");
+        d3p3_sim_destroy(s);
+    }
+    return finish("c_api3d_sim");
+}

@@ -1,0 +1,129 @@
+/* D3 Physics: a plain C interface to a whole 3D simulation: the world of c_api3d.h together with
+ * vehicles, characters, things that break, water, particles, cloth, fire and light.
+ *
+ * d3p3_sim_world() gives the world inside; every d3p3_ function works on it, except that it is
+ * stepped, copied and destroyed with the simulation. The rules of c_api3d.h hold here too.
+ * A part (water, air, light ...) is made by its ..._make() or its first use and costs nothing before.
+ * Lists: `out` may be null; the answer is how many there are, at most `capacity` are written. */
+#ifndef D3_PHYSICS_C_API3D_SIM_H
+#define D3_PHYSICS_C_API3D_SIM_H
+
+#include "d3/physics/c_api3d.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct d3p3_sim d3p3_sim;
+
+/* ---- the whole ---- */
+/* threads: 0 = all cores. adaptive: 1 lets a slow device lower the quality; then two devices may differ. */
+d3p3_sim* d3p3_sim_create(int threads, int adaptive);
+void d3p3_sim_destroy(d3p3_sim* s);
+d3p3_sim* d3p3_sim_copy(const d3p3_sim* s);             /* everything but the light; for rollback and saves */
+d3p3_world* d3p3_sim_world(d3p3_sim* s);                /* belongs to the simulation: do not destroy */
+void d3p3_sim_step(d3p3_sim* s, float dt);
+int d3p3_sim_update(d3p3_sim* s, float seconds);        /* real time in, fixed steps of 1/60 s out: how many */
+float d3p3_sim_alpha(const d3p3_sim* s);                /* 0..1: how far the picture is between the last two steps */
+uint64_t d3p3_sim_hash(const d3p3_sim* s);
+size_t d3p3_sim_memory(const d3p3_sim* s);              /* bytes */
+void d3p3_sim_set_viewer(d3p3_sim* s, d3p3_pos p);      /* light is best around it */
+void d3p3_sim_explode(d3p3_sim* s, d3p3_pos center, double joules);   /* 4.6e6: 1 kg of TNT */
+int d3p3_sim_rung(const d3p3_sim* s);                   /* 0: full quality .. 9: a very weak phone */
+void d3p3_sim_set_rung(d3p3_sim* s, int rung);          /* for games over a network: give all the same */
+/* 0 rigid bodies, vehicles and characters, 1 debris, 2 spray, 3 water, 4 particles, 5 light, 6 air, 7 cloth; -1 all: ms of the last step */
+float d3p3_sim_ms(const d3p3_sim* s, int part);
+/* Settings of all parts by name: "world/gravity/y", "water/quality" ... Answers as d3p3_world_set. */
+int d3p3_sim_set(d3p3_sim* s, const char* name, double value);
+double d3p3_sim_get(d3p3_sim* s, const char* name);
+
+/* ---- vehicles: moved by the step ---- */
+enum { D3P3_ARCADE, D3P3_DRIFT, D3P3_RALLY, D3P3_TRUCK, D3P3_REALISTIC, D3P3_TANK, D3P3_MOTORCYCLE };
+typedef struct d3p3_vehicle_input { float throttle, brake, steer, handbrake, nitro, pitch, roll, yaw; } d3p3_vehicle_input;  /* 0..1; steer, pitch, roll, yaw -1..1 */
+typedef struct d3p3_vehicle_state {
+    int body, gear, wheels_on_ground;
+    float speed, rpm, engine_load, drift_angle, air_time, landing, nitro;
+} d3p3_vehicle_state;
+typedef struct d3p3_wheel { d3p3_pos position; d3p3_quat rotation; float radius, width, skid; int grounded; } d3p3_wheel;  /* axle along X */
+int d3p3_vehicle_create(d3p3_sim* s, int preset, d3p3_pos position, d3p3_quat rotation);
+void d3p3_vehicle_destroy(d3p3_sim* s, int vehicle);
+void d3p3_vehicle_drive(d3p3_sim* s, int vehicle, const d3p3_vehicle_input* input);
+int d3p3_vehicle_read(const d3p3_sim* s, int vehicle, d3p3_vehicle_state* out);   /* 0: no such vehicle */
+int d3p3_vehicle_wheels(const d3p3_sim* s, int vehicle, d3p3_wheel* out, int capacity);
+
+/* ---- characters: moved by the step ---- */
+typedef struct d3p3_character_state { d3p3_pos feet; d3p3_vec velocity, ground_normal; int grounded, ground_body, crouching; float eye_height, air_time; } d3p3_character_state;
+int d3p3_character_create(d3p3_sim* s, d3p3_pos feet, float radius, float height);  /* 0: usual size */
+void d3p3_character_destroy(d3p3_sim* s, int character);
+void d3p3_character_move(d3p3_sim* s, int character, d3p3_vec direction, int jump, int sprint, int crouch);  /* length 0..1 */
+void d3p3_character_teleport(d3p3_sim* s, int character, d3p3_pos feet);
+int d3p3_character_read(const d3p3_sim* s, int character, d3p3_character_state* out);
+
+/* ---- things that break ---- */
+enum { D3P3_GLASS, D3P3_CONCRETE, D3P3_REINFORCED, D3P3_STONE, D3P3_BRICK, D3P3_MORTAR, D3P3_WOOD, D3P3_CERAMIC, D3P3_METAL, D3P3_ICE };
+int d3p3_breakable(d3p3_sim* s, int body, int material);     /* 1: done */
+int d3p3_brick_wall(d3p3_sim* s, d3p3_pos bottom, d3p3_quat rotation, float width, float height, d3p3_vec brick_half);  /* a static body */
+int d3p3_shatter(d3p3_sim* s, int body, d3p3_pos point, d3p3_vec direction, int pieces, int* out, int capacity);  /* the new bodies */
+typedef struct d3p3_crack { int body, material, pieces, bonds; d3p3_vec point, normal; float energy, area; } d3p3_crack;
+int d3p3_cracks(const d3p3_sim* s, d3p3_crack* out, int capacity);   /* of the last step */
+
+/* ---- lakes and seas ---- */
+int d3p3_water_make(d3p3_sim* s, d3p3_pos middle, int nx, int nz, float cell, int sea);  /* 0: there is one already. sea 1: goes on for ever */
+void d3p3_water_size(const d3p3_sim* s, int* nx, int* nz, float* cell);
+void d3p3_water_ground(d3p3_sim* s, const float* heights);           /* nx * nz world heights, row z first */
+void d3p3_water_ground_from_world(d3p3_sim* s, double top, double bottom, double otherwise);
+void d3p3_water_fill(d3p3_sim* s, double level);
+void d3p3_water_fill_lake(d3p3_sim* s, double x, double z, double level);
+void d3p3_water_wind(d3p3_sim* s, float speed, float direction_rad, int waves);   /* sea waves */
+int d3p3_water_source(d3p3_sim* s, d3p3_pos center, float radius, float cubic_metres_per_second);
+typedef struct d3p3_water_sample { int wet; double surface; float depth; d3p3_vec normal, velocity; } d3p3_water_sample;
+d3p3_water_sample d3p3_water_at(const d3p3_sim* s, double x, double z);
+int d3p3_water_heights(const d3p3_sim* s, float* out, int capacity);  /* above the height of `middle` */
+int d3p3_water_drops(const d3p3_sim* s, float* xyzr, int capacity);   /* 4 floats each */
+float d3p3_water_submerged(const d3p3_sim* s, int body);              /* 0..1 */
+
+/* ---- matter of particles ---- */
+enum { D3P3_WATER, D3P3_HONEY, D3P3_MUD, D3P3_SAND, D3P3_SNOW, D3P3_JELLY };
+int d3p3_particles_make(d3p3_sim* s, d3p3_pos origin, float spacing, int max_particles);  /* 0: made already */
+int d3p3_particles_box(d3p3_sim* s, d3p3_pos lo, d3p3_pos hi, int matter);                /* how many were added */
+int d3p3_particles_ball(d3p3_sim* s, d3p3_pos center, float radius, int matter, d3p3_vec velocity);
+int d3p3_particles_source(d3p3_sim* s, d3p3_pos center, d3p3_vec direction, float radius, float speed, int matter);
+int d3p3_particles_read(const d3p3_sim* s, float* xyz, uint8_t* matter, int capacity);    /* relative to origin */
+
+/* ---- cloth, ropes, jelly ---- */
+int d3p3_cloth(d3p3_sim* s, d3p3_pos middle, d3p3_quat rotation, int nx, int ny, float width, float height, float density, float tear_force);  /* kg/m^2; N/m, 0: never */
+int d3p3_rope(d3p3_sim* s, d3p3_pos a, d3p3_pos b, int segments, float radius, float break_force);   /* N, 0: never */
+int d3p3_soft_box(d3p3_sim* s, d3p3_pos middle, d3p3_quat rotation, d3p3_vec half, int cells, float density, float young);  /* cells: along the longest side */
+void d3p3_soft_destroy(d3p3_sim* s, int object);
+void d3p3_soft_pin(d3p3_sim* s, int object, int vertex, int body);    /* body -1: to the world */
+void d3p3_soft_unpin(d3p3_sim* s, int object, int vertex);
+void d3p3_soft_wind(d3p3_sim* s, d3p3_vec wind);
+int d3p3_soft_read(const d3p3_sim* s, int object, float* xyz, float* normals, int capacity, d3p3_pos* origin);  /* vertices, relative to origin; normals: zero for ropes */
+int d3p3_soft_indices(const d3p3_sim* s, int object, uint32_t* out, int capacity);  /* 3 per triangle, ropes 2 per piece */
+
+/* ---- air, heat, smoke, fire ---- */
+int d3p3_air_make(d3p3_sim* s, float cell, int max_bricks);           /* m; about 50 KB per brick. 0: made already */
+int d3p3_air_gas(d3p3_sim* s, d3p3_pos p, float radius, const char* substance, double moles);  /* "CH4"; 0: unknown */
+void d3p3_air_heat(d3p3_sim* s, d3p3_pos p, float radius, double joules);
+void d3p3_air_ignite(d3p3_sim* s, d3p3_pos p, float radius);
+void d3p3_air_spray(d3p3_sim* s, d3p3_pos p, float radius, double kilograms);  /* water on a fire */
+void d3p3_air_wind(d3p3_sim* s, d3p3_vec wind);
+typedef struct d3p3_air_sample { d3p3_vec velocity; float temperature, overpressure, oxygen, smoke, flame; } d3p3_air_sample;  /* K, Pa, share, 1/m, W/m^3 */
+d3p3_air_sample d3p3_air_at(const d3p3_sim* s, d3p3_pos p);
+int d3p3_fires(const d3p3_sim* s, float* xyz_watt_kelvin_radius, int capacity);  /* 6 floats each: to draw flames */
+
+/* ---- light and sound paths ---- */
+void d3p3_light_sun(d3p3_sim* s, d3p3_vec direction, float r, float g, float b, float heat);  /* W/m^2; clear noon 145 145 135 500 */
+void d3p3_light_sky(d3p3_sim* s, float r, float g, float b);                                /* W/m^2/sr */
+int d3p3_light_lamp(d3p3_sim* s, d3p3_pos p, float r, float g, float b, float range);        /* W/sr */
+void d3p3_light_remove_lamp(d3p3_sim* s, int lamp);
+void d3p3_light_at(const d3p3_sim* s, d3p3_pos p, d3p3_vec normal, float rgbh[4]);           /* W/m^2 */
+float d3p3_light_lux(const d3p3_sim* s, d3p3_pos p);                                        /* how well one is seen there */
+void d3p3_sound_listener(d3p3_sim* s, d3p3_pos p, int body);
+/* Gains of energy in seven octave bands 125 Hz .. 8 kHz, 1 = at 1 m in the open. Returns the delay in s. */
+float d3p3_sound_path(const d3p3_sim* s, d3p3_pos source, float direct[7], float around[7], float reverb[7]);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
