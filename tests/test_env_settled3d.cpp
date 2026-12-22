@@ -75,7 +75,50 @@ static uint64_t kineticScene(int threads) {
     return e.stateHash();
 }
 
+// The smallest set-up meant for a phone: cells of half a metre, 32 bricks in use, 1500 units of work per
+// step. A crate burns in a hut with a door while a gas bottle leaks outside.
+static uint64_t phoneScene(int threads) {
+    Jobs jobs(threads);
+    EnvParams p;
+    p.cellSize = 0.5f;
+    p.quality = 0;
+    p.maxBricks = 128;
+    Environment e(p);
+    e.setJobs(&jobs);
+    e.setSolid({-0.5, -0.5, -0.5}, {4.5, 3.5, 4.5}, kEnvStone);
+    e.setSolid({0, 0, 0}, {4, 3, 4}, 0);
+    e.setSolid({4, 0, 1}, {4.5, 2, 2.5}, 0);
+    e.setSolid({1, 0, 1}, {2, 1, 2}, kEnvWood);
+    EnvSource s;
+    s.position = {6, 0.5, 2};
+    s.gas = "CH4";
+    s.moles = 0.5f;
+    e.addSource(s);
+    const EnvTotals t0 = e.totals();
+    float work = 0;
+    int bricks = 0;
+    size_t bytes = 0;
+    for (int i = 0; i < 600; ++i) {
+        if (i < 120) e.ignite({2.2, 0.8, 1.5}, 0.8f);
+        if (i == 300) e.ignite({6, 1, 2}, 0.8f);
+        e.step(kDt);
+        work = std::max(work, e.stats().work);
+        bricks = std::max(bricks, e.stats().bricks);
+        bytes = std::max(bytes, e.memoryBytes());
+    }
+    const EnvTotals t1 = e.totals();
+    if (threads == 1) std::printf("phone: %d bricks, %.2f MB, work %.0f\n", bricks, double(bytes) / 1048576, double(work));
+    CHECK(work <= 1500, "work %g", double(work));
+    CHECK(bricks <= 32 && bytes < 32 * 80 * 1024, "%d bricks, %.0f KB", bricks, double(bytes) / 1024);
+    for (size_t k = 0; k < t0.atoms.size(); ++k) CHECK(t0.atoms[k] == t1.atoms[k], "element %d: %g mol lost", int(k), t0.atoms[k] - t1.atoms[k]);
+    return e.stateHash();
+}
+
 int main() {
+    const uint64_t phone = phoneScene(1);
+    for (int t : {2, 4}) CHECK(phoneScene(t) == phone, "%d threads give other bits on a phone", t);
+    std::printf("golden phone hash: 0x%016llx\n", static_cast<unsigned long long>(phone));
+    CHECK(phone == 0xa411ba41eaa605cbULL, "golden hash changed: 0x%016llx", static_cast<unsigned long long>(phone));
     noAllocations(1, false, 1.0f);
     noAllocations(1, false, 0.5f);
     noAllocations(1, true, 1.0f);
@@ -83,6 +126,6 @@ int main() {
     const uint64_t one = kineticScene(1);
     for (int t : {2, 4}) CHECK(kineticScene(t) == one, "%d threads give other bits", t);
     std::printf("golden kinetic hash: 0x%016llx\n", static_cast<unsigned long long>(one));
-    CHECK(one == 0x223395dceba59accULL, "golden hash changed: 0x%016llx", static_cast<unsigned long long>(one));
+    CHECK(one == 0xd3085116714a6d34ULL, "golden hash changed: 0x%016llx", static_cast<unsigned long long>(one));
     return finish("env_settled3d");
 }

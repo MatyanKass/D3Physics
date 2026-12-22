@@ -15,15 +15,26 @@
 //   enters the next one.
 //
 // Exactness. Gas is counted in whole quanta of 2^-15 mol/m^3; transport and reactions move whole
-// quanta, so atoms are conserved to the last one up to 512 mol/m^3 (12 atmospheres); above that to
-// float rounding. Energy moves in equal and opposite pairs and drifts only by float rounding.
+// quanta, so atoms are conserved to the last one. Energy moves in equal and opposite pairs and drifts only by float rounding.
 // What crosses the open border of the grid is written into totals().
 //
 // Honest limits
 //   * Inertia is that of ordinary air everywhere; a hot bubble gets the lift that gives it the right
 //     acceleration of a sphere instead. Sound waves are damped, not propagated.
+//   * So the pressure in a vessel that a hot jet leaves through a small hole is an order of magnitude and
+//     not a value: fine ticks give 1/2 rho v^2 with the density of ordinary air, five times too much for
+//     gas of 1700 K, and ticks of 1/60 s damp the jet and give a tenth to a half of that.
 //   * Kinetic energy is not part of the energy balance. Air moves at most a few cells per tick
 //     (maxSubsteps); a faster flow is throttled, not wrong in mass or energy.
+//   * One step() does a bounded amount of work, counted and not timed (workPerStep), so a blast costs
+//     accuracy and not frames. In this order: a tick is spread over 2 or 4 steps; gases below 2 % are
+//     carried at first order; fewer sub-steps; the grid runs in slow motion (down to a quarter,
+//     stats().pace); all speeds are cut by one factor (stats().throttled); the grid stops growing.
+//     Mass, atoms and energy stay exact. 160 m^3 of 6 % methane lit all at once: with quality 1 the
+//     fireball has half the volume after 0.25 s that it has without the limit, 0.9 of it after 1 s, and
+//     then rises too slowly. A flame front in cells of 1/8 m may be a third too slow. For a study
+//     rather than a game set workPerStep = 1e9.
+//   * Air slower than 1 cm/s that is within 2 % of the wake limits, with neighbours like it, stands still.
 //   * The flame is thinner than a cell. The simplified model decides from oxygen, fuel and
 //     temperature whether a cell burns; how fast a flame crosses a mixed cloud is a table value, and
 //     at most one cell per tick. A pilot flame once lit in a cloud too lean to burn keeps eating
@@ -67,9 +78,10 @@ struct EnvParams {
     // are 0 below and the share of maxBricks in use (all at 1, a quarter at 0).
     float quality = 1.0f;
     int stepsPerTick = 0;       // the work of one tick is spread over this many step() calls: 1, 2 or 4
+    float workPerStep = 0;      // most work of one step(), about microseconds on a 2 GHz core; 0 = 9000 * quality
     int pressureCycles = 0;     // multigrid cycles per tick
     int maxSubsteps = 0;        // of the transport, for fast air
-    int maxBricks = 512;        // about 50 KB each
+    int maxBricks = 512;        // about 30 KB each with ordinary air, 45 KB in a fire
 
     Vec3 gravity{0, -9.81f, 0};
     float ambientTemperature = 293.15f;
@@ -194,10 +206,12 @@ struct EnvTotals {
 };
 
 struct EnvStats {
+    float work = 0;            // counted price of the dearest step() of this tick, see EnvParams::workPerStep
     int bricks = 0, solidBricks = 0, refused = 0;  // refused: the budget was full
     int reactingCells = 0, chemistrySteps = 0;
     int substeps = 0;
-    float throttled = 1;     // below 1: the air was too fast for the grid and was slowed down
+    float pace = 1;          // below 1: the air was too fast for the work allowed; the grid runs in slow motion
+    float throttled = 1;     // below 1: all speeds were cut by this factor
     float maxSpeed = 0, maxTemperature = 0, maxOverpressure = 0;
     float heatRelease = 0;   // W
     float residual = 0;      // of the pressure equation, relative

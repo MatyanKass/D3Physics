@@ -9,6 +9,7 @@
 // to its upper neighbour; where that is missing they are kept in the page kEdge.
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -28,19 +29,29 @@ constexpr double kGasR = chem::kGasConstant, kT0 = chem::kStandardT;
 constexpr float kQuantum = 1.0f / 32768.0f;  // mol/m^3
 constexpr int kMaxChannels = 24;
 
+inline int bitCount(uint32_t m) { int n = 0; for (; m; m &= m - 1) ++n; return n; }
 inline int cellOf(int x, int y, int z) { return x + 8 * (y + 8 * z); }
 
-// Fields. The first kDouble of them exist as cur and nxt, so do the channels.
-enum Field : int { kU, kV, kW, kEdge, kE, kG, kFlame, kDouble, kT = kDouble, kPE, kLift, kP, kHeat, kOpenX, kOpenY, kOpenZ, kOpenHi, kFixed };
+// Fields. New values of the first kDouble of them and of the channels are written to a second page
+// (nxt), which lives only as long as a neighbour still needs the old one, see rolling().
+enum Field : int { kU, kV, kW, kEdge, kE, kG, kFlame, kDouble, kT = kDouble, kPE, kLift, kHeat, kOpenX, kOpenY, kOpenZ, kOpenHi, kFixed };
 // kE     internal energy above 298.15 K, J/m^3            kG  E + p + T0 * sum(cv n): the same on both
 // kPE    n R T - ambient pressure, Pa                         sides of a border between hot and cold air
-// kLift  (rho_a - rho) * 1.5 / (rho + rho_a / 2)          kP  overpressure found by the solver
+// kLift  (rho_a - rho) * 1.5 / (rho + rho_a / 2)
+// A brick has one page for kG and kLift: kG during the transport, kLift else. The page of kPE holds the
+// right side of the equations while the pressure is solved and is made anew by the transport.
 // kFlame 1: burns now, below 1: how far the flame has come, above 1: just lit, and how far beyond
 // kHeat  W/m^3 of burning                                 kOpen*  open share of the faces; absent = 1
 constexpr int kFields = kFixed + kMaxChannels;
 inline int channelField(int c) { return kFixed + c; }
 
 struct alignas(64) Page { float f[kCells]; };
+
+// These lists hold big things: growing by a quarter instead of doubling saves a phone half a megabyte.
+template<class T> void addOne(std::vector<T>& v) {
+    if (v.size() == v.capacity()) v.reserve(v.size() + std::max<size_t>(8, v.size() / 4));
+    v.emplace_back();
+}
 
 class PagePool {
 public:
@@ -68,6 +79,12 @@ public:
         for (int k = 0; k < kCells; ++k) f[k] = value;
         return i;
     }
+    int takeRaw() {  // with whatever was in it
+        if (free_.empty()) return take();
+        const int i = free_.back();
+        free_.pop_back();
+        return i;
+    }
     void give(int& i) { if (i >= 0) free_.push_back(i); i = -1; }
     size_t bytes() const { return chunks_.size() * kChunk * sizeof(Page) + free_.capacity() * sizeof(int); }
 private:
@@ -81,13 +98,18 @@ private:
 // holds the cells with (x + y + z) even or odd, four per row, so that a row of one colour is one
 // SIMD register. p has a ghost cell at both ends of a row.
 struct alignas(16) Pressure {
-    float p[2][kRows][8];
-    float rhs[2][kRows][4], inv[2][kRows][4];
-    float p1[16][8], r1[16][4], inv1[16][4], c1[6][16][4], s1[16][4];  // 4^3 cells
-    float p2[8], r2[8], inv2[8], c2[6][8];                 // 2^3
-    float p3, r3, inv3, c3[6];                             // the whole brick
+    float p[2][kRows][6];
+    float p1[16][8], r1[16][4], inv1[16][4];  // 4^3 cells
+    float p2[8], r2[8], inv2[8];              // 2^3
+    float p3, r3, inv3;                       // the whole brick
 };
-struct alignas(16) FineLinks { float a[6][2][kRows][4]; };  // -x +x -y +y -z +z, open share
+struct alignas(16) CoarseLinks { float c1[6][16][4], c2[6][8], c3[6]; };
+struct alignas(16) FineLinks { float a[6][2][kRows][4]; CoarseLinks coarse; };  // -x +x -y +y -z +z, open share
+
+// A brick as the solver sees it. side: null where there is no air.
+struct Around { Pressure* side[6]; float *rhs, *inv; const CoarseLinks* links; const FineLinks* walls; };
+// The coarsest level: one number per brick. nb: places in the same list; the last one stays zero.
+struct TopCell { float p, r, inv, c[6]; int32_t nb[6]; };
 
 struct Material {
     EnvMaterial def;
@@ -125,7 +147,7 @@ struct Solid {                      // of one brick
     bool authored = false, world = false;  // world: was read from the World
     bool warm = false;
     bool lively = false;            // something reacted, dried or glowed at the last look
-    uint64_t done = 0;              // tick up to which its heat has been worked out
+    double done = 0;                // s of `clock` up to which its heat has been worked out
 };
 
 struct Brick {
@@ -134,13 +156,21 @@ struct Brick {
     int32_t nb[27];                 // brick or -1; [13] is itself. Only with air = true elsewhere: see airAt
     int32_t cur[kFields], nxt[kDouble + kMaxChannels];
     int32_t solid = -1, links = -1;
+    int32_t last = 0;               // the last place in `active` that reads this brick
+    // Air at rest among air at rest costs nothing: a frozen brick is left alone, its sides are shut
+    // for the transport, for both neighbours alike.
+    bool quiet = false, frozen = false, stirred = false;
+    int32_t order = 0;              // place in `active`
+    int32_t inv = -1;               // page of the solver, only while it runs
+    uint8_t border = 63;            // bit d: no air behind side d
+    bool waiting = false;           // its new pages are not in use yet
     uint32_t channels = 0;          // that have pages
     uint32_t present = 0, strong = 0;  // that are not zero everywhere; that are more than a trace
     float calm = 0;                 // s
     float outflow = 0;              // largest sum of outgoing Courant numbers per second
     uint8_t sideOpen = 63;          // bit d: at least one face of that side is not shut
     float speed = 0, sideSpeed[6] = {}, side[6] = {}, dev = 0;  // disturbance in units of the wake limits
-    float smooth = 1, throttle = 1; // of the transport
+    float smooth = 1;               // of the transport
     float heat = 0, peak = 0;       // W; largest overpressure of the last tick
     float hottest = 0;              // K
     uint64_t rows = 0;              // rows whose derived fields must be made again
@@ -152,6 +182,7 @@ struct Brick {
     uint64_t fed = 0;               // tick + 1 in which a source last gave it gas or heat
     float radiant = 0;              // W, left the brick as radiation
     bool read = false;              // the World was asked about walls here
+    float top[kMaxChannels] = {};   // the largest amount by channel
     double out[kMaxChannels] = {}, outE = 0;  // left through missing neighbours in this pass, per m^3 of a cell
 };
 inline int& nxtOf(Brick& b, int field) { return b.nxt[field < kDouble ? field : field - kFixed + kDouble]; }
@@ -199,6 +230,7 @@ struct BodyHeat {
     float area = 0, volume = 0, extent = 0;
     double H = 0, skin = 0;         // J/m^3 of the layer and of its skin
     float T = 293.15f, thickness = 0;
+    double done = 0;                // s of `clock`
     double wet = 0;
     bool burning = false, melted = false, burnedOut = false;
     std::vector<double> amount;     // mol/m^3 of the layer
@@ -249,6 +281,7 @@ struct Environment::Data {
     std::vector<int> active;            // with air, sorted by place
     std::vector<int> solidList;         // with solids, sorted by place
     std::vector<int> even, odd;         // colours of `active`
+    std::vector<int> movers;            // those of `active` that are not frozen
     struct Slot { uint64_t key; int32_t brick; int32_t used; };
     std::vector<Slot> table;            // place -> brick
     int tableCount = 0;
@@ -263,11 +296,16 @@ struct Environment::Data {
     // the tick
     int stage = 0, stages = 1;
     float tickDt = 0;
+    float pace = 1;                     // below 1: the grid runs in slow motion, see plan()
+    double clock = 0;                   // s that have passed in the grid
     double time = 0;
     uint64_t ticks = 0, calls = 0;
     float quality = 1;
     int cycles = 1, substepLimit = 3, heatSplit = 1, brickBudget = 512;
     bool secondOrder = true;
+    float workLimit = 10000;            // of one step(), see plan()
+    int movedBudget = 250, wakeLimit = 50, crowd = 512, woken = 0;  // bricks
+    uint32_t minorMask = 0;             // channels with little in them, carried at first order when work is short
     int heatTurn = 0;
 
     // things
@@ -294,6 +332,8 @@ struct Environment::Data {
     double ventedEnergy = 0, addedEnergy = 0, radiatedEnergy = 0;  // J, thermal
     std::vector<int> scratch, scratch2;
     std::vector<double> norms;
+    std::vector<Around> arounds;        // by brick slot, valid while the pressure is solved
+    std::vector<TopCell> tops;          // by place in `active`
     struct Wish { float value; int x, y, z; };
     std::vector<Wish> wishList;
 
@@ -303,6 +343,23 @@ struct Environment::Data {
         auto body = [&](int, int b, int e, int) { for (int i = b; i < e; ++i) fn(list[size_t(i)]); };
         if (jobs && jobs->threads() > 1) jobs->chunks(n, grain, body); else body(0, 0, n, 0);
     }
+    // fn(brick) writes new pages, take(brick) gets them, commit(brick) puts them in place of the old
+    // ones, which happens as soon as all neighbours have read those: so few second pages are in use.
+    template <class T, class F, class C> void rolling(T&& take, F&& fn, C&& commit) {
+        constexpr int kBatch = 32;
+        const int n = int(movers.size());
+        int open = 0;
+        for (int s = 0; s < n; s += kBatch) {
+            const int e = std::min(n, s + kBatch);
+            for (int i = s; i < e; ++i) { Brick& b = at(movers[size_t(i)]); take(b); b.waiting = true; }
+            auto body = [&](int, int from, int to, int) { for (int i = from; i < to; ++i) fn(movers[size_t(s + i)]); };
+            if (jobs && jobs->threads() > 1) jobs->chunks(e - s, 1, body); else body(0, 0, e - s, 0);
+            const int done = e < n ? at(movers[size_t(e)]).order : int(active.size());  // all movers before this place
+            for (int i = open; i < e; ++i) { Brick& b = at(movers[size_t(i)]); if (b.waiting && b.last < done) { commit(b); b.waiting = false; } }
+            while (open < e && !at(movers[size_t(open)]).waiting) ++open;
+        }
+    }
+    void renew(Brick& b, int f) { int& n = nxtOf(b, f); pool.give(b.cur[f]); b.cur[f] = n; n = -1; }
     double cellVolume() const { return double(h) * double(h) * double(h); }
     Brick& at(int i) { return bricks[size_t(i)]; }
     const Brick& at(int i) const { return bricks[size_t(i)]; }
@@ -311,7 +368,7 @@ struct Environment::Data {
     // The field as brick `n` has it, or ordinary air as seen by `viewer`.
     const float* see(const Brick& viewer, int n, int f) const {
         if (n >= 0 && bricks[size_t(n)].air) {
-            const int p = bricks[size_t(n)].cur[f];
+            const int p = bricks[size_t(n)].cur[f == kLift ? int(kG) : f];
             return pool.at(p >= 0 ? p : zeroPage);
         }
         return pool.at(viewer.indoor && f <= kW ? zeroPage : ambientPage[f]);
@@ -331,6 +388,7 @@ struct Environment::Data {
     // ---- env_core.cpp: bricks and their life
     void setup(const EnvParams& p);
     void makeAmbient();
+    void freeze();                              // who is at rest
     int makeBrick(int cx, int cy, int cz);      // finds or makes
     void dropBrick(int i);
     // false: no room. With a full budget the quietest brick makes way for something four times as lively.
@@ -343,6 +401,7 @@ struct Environment::Data {
     // m/s: a speed that is nothing special
     float still() const { return maxf(maxf(std::fabs(ambientWind.x), std::fabs(ambientWind.y)), std::fabs(ambientWind.z)) + maxf(0.01f, params->wakeSpeed); }
     void tune();                                // quality -> numbers
+    void plan(float dt);
     void runStage(int s, float dt, World* world);
     template <class F> void cellsIn(const DVec3& p, float radius, bool wake, F&& fn);  // fn(brick, cell) for open cells
     void ledgerIn(int channel, double molesPerCell);
@@ -352,12 +411,17 @@ struct Environment::Data {
 
     // ---- env_flow.cpp
     void derive(Brick& b, uint64_t rows, bool fromNext);  // T, PE, G, lift from E and the channels
+    void energyFlow(const Brick& b, float* G) const;  // kG from E, T and the channels
     void refreshRows();                         // for all rows marked in Brick::rows
     void moveAir(float dt);                     // advection of velocity and lift
     void solvePressure(float dt);
     void carry(float dt);                       // transport of gases and energy
     void makeLinks();                           // open shares and coarse operators
     void measureSpeed(float dt);
+    void calmDown(float dt);                    // slows all the air down to what the transport can carry
+    // The overpressure found by the solver, Pa.
+    float pressureAt(int brick, int c) const { const int y = (c >> 3) & 7, z = c >> 6; return pressure[size_t(brick)].p[(c + y + z) & 1][c >> 3][1 + ((c & 7) >> 1)]; }
+    void pressures(int brick, float* P) const;  // all of them, as a page
 
     // ---- env_react.cpp
     void prepareReactions();
