@@ -58,7 +58,7 @@ struct BodyDef {
     float friction = 0.6f;
     float restitution = 0.0f;
     float gravityScale = 1.0f;
-    float rollingResistance = 0.0f;  // share of the radius: 0.02 stops a ball on grass
+    float rollingResistance = 0.0f;  // share of the radius of what rolls, the larger one of the two counts: 0.02 stops a ball on grass
     float linearDamping = 0.0f;      // 1/s
     float angularDamping = 0.0f;     // 1/s
     bool allowSleep = true;
@@ -176,7 +176,7 @@ struct JointDef {
     float motorForce = 0;             // the most it may use, N*m or N
     float springHertz = 0;            // 0: no spring (Distance: rigid; Motor: as stiff as joints are); the two bodies swing freely at this rate
     float springDamping = 1;          // 1 = critical
-    float springTarget = 0;           // rad or m; Distance: uses `length`
+    float springTarget = 0;           // rad or m; Distance: uses `length`. A quick spring that swings a long lever is softer than asked
     // Ball
     float coneAngle = -1;             // rad, half angle of the swing cone; < 0: free
     bool twistLimit = false;

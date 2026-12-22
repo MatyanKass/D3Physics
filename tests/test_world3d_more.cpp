@@ -888,6 +888,14 @@ static void extremes() {
         }
         CHECK(hash[0] == hash[1] && hash[0] == hash[2], "a moving plane: 1, 2 and 4 threads differ");
     }
+    {   // a question between a nonsensical parameter and the step that puts it right
+        World w; w.params.groundPlane = true;
+        for (float h : {-INFINITY, std::nanf(""), 1e30f}) {
+            w.params.groundHeight = h;
+            const RayHit hit = w.raycast({0, 3, 0}, {0, -6, 0});
+            CHECK(hit.hit && std::fabs(hit.fraction - 0.5f) < 1e-5f, "a ray at a ground of height %g: fraction %g", h, hit.fraction);
+        }
+    }
     {   // a joint that may not carry anything breaks when it does, not before
         World w; w.params.gravity = {};
         JointDef d; d.type = JointType::Weld; d.bodyA = w.addSphere(at(0, 0, 0), 0.5f); d.breakForce = -1; d.breakTorque = -1;

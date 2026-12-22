@@ -283,7 +283,7 @@ struct Ground {
         s.c.type = ShapeType::Plane;
         s.planeNormal = {0, 1, 0};
         s.centred = true;
-        b.x = {0, double(p.groundHeight), 0};
+        b.x = {0, std::fabs(p.groundHeight) <= kLargest ? double(p.groundHeight) : 0.0, 0};  // nonsense is put right by the next step only
     }
 };
 constexpr int kGround = -2;  // its number among the shapes, below all others
