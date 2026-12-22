@@ -1,13 +1,12 @@
 // D3 Physics 3D: the height-field water. See water3d_impl.h for the layout and the passes.
 //
 // Dispersion. Airy waves obey omega^2 = g k tanh(k h); shallow water gives g h k^2. The difference is
-// a factor F(kh) = tanh(kh)/(kh) on the pressure. Here F is a sum of blurs of growing width,
-//     p = w0 z + sum over levels of U_l (w_l * D_l z),
-// D: [1 3 3 1]/8 down to half the size, U: its transpose. Because every term is symmetric and the
-// weights are not negative, the waves neither grow nor decay by themselves. The weights depend only on
-// (depth / cell); kWeights was fitted off line by non-negative least squares to F, including the error
+// a factor F(kh) = tanh(kh)/(kh) on the pressure. Here F is a sum of blurs of growing width, levels of a pyramid:
+// D: [1 3 3 1]/8 down to half the size, U: its transpose. Every term is symmetric and no weight is negative, so
+// waves neither grow nor decay by themselves. What is really taken off, and how it is balanced where the depth
+// changes and at shores, stands at balance(). The weights depend only on (depth / cell); kWeights was fitted off line by non-negative least squares to F, including the error
 // of the finite differences. Tried and rejected: one implicit Helmholtz step (Boussinesq): right only
-// up to k h ~ 2 and round rings turn square with a split solver; convolution kernels: 13 x 13 taps.
+// up to k h ~ 2 and round rings turn square with a split solver; one large convolution: 13 x 13 taps.
 #include "water3d_impl.h"
 
 #include <algorithm>

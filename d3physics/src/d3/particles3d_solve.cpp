@@ -350,6 +350,9 @@ void ParticleMatter::Data::solve(float dt, int iterations) {
                 const float most = maxf(L[0][p] + a + bb, maxf(L[1][p] + a + c, L[2][p] + bb + c));
                 shearGain[p] = own > 0 ? shearOmega * 3 / (own * most * most) : 0;
                 turnStress(*this, p);
+            } else if (solids) {  // the slot may have belonged to a grain before the sort
+                for (Floats& v : T) v[p] = 0;
+                firm[p] = 0;
             }
             diag[p] = own + w[p] * lengthSq(g);
             const Vec3 even = (g + Vec3{px[p], py[p], pz[p]}) * w[p];  // where equal pressure everywhere would push it

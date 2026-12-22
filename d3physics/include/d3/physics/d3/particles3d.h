@@ -18,11 +18,15 @@
 // thick liquids flow at 0.6 to 0.9 of the exact speed when the sheet is 8 particles deep, sand begins to slide
 // at about 0.85 of its friction angle.
 //
-// Limits, honestly: particles are large (a cup needs spacing 1 cm, not 10), so surface tension, thin films and
-// foam are not simulated; Spray draws them. Water loses energy faster than the real one. Walls thinner than
-// 2 spacings let the two sides feel each other (nothing leaks). A body smaller than 3 spacings feels too much
-// lift. Sleeping matter carries load like ground. The space is +-1000 cells of 2 spacings around the origin
-// (+-500 upwards); what leaves it is removed and counted.
+// Limits, honestly: just below its friction angle sand creeps (up to 0.2 m/s) instead of standing, and a column
+// that collapses ends flatter than real sand. With few iterations the pressure swings by some per cent about its
+// mean. A dynamic body is taken 0.25 spacings smaller on every side, a calibration that puts it at the depth of
+// Archimedes; plates only about 3 spacings thick were seen to ride up to 0.5 spacings high. Particles are large (a
+// cup needs spacing 1 cm, not 10), so surface tension, thin films and foam are not simulated; Spray draws them.
+// Water loses energy faster than the real one. Walls thinner than 2 spacings let the two sides feel each other
+// (nothing leaks). A body smaller than 3 spacings feels too much lift. A body that lies flat on the floor is not
+// lifted, for no particle gets under it. Sleeping matter carries load like ground. The space is +-1000 cells of 2
+// spacings around the origin (+-500 upwards); what leaves it is removed and counted.
 //
 // Units: SI. Same input, same bits, on every CPU and with any number of threads.
 #pragma once

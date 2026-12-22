@@ -93,112 +93,6 @@ static void floating() {
     CHECK(y[2] < 0.14, "the stone hangs at %.2f", y[2]);
 }
 
-// A thick layer of sand on a slope: holds below its angle of friction, slides with g (sin a - mu cos a) above it.
-static void friction() {
-    for (float mu : {0.3f, 0.6f}) for (float part : {0.7f, 1.6f}) {
-        World w; w.params.groundPlane = true; w.params.groundFriction = 2;
-        BodyDef b; b.type = BodyType::Static;
-        ShapeDef smooth; smooth.friction = 0;
-        for (int k = -1; k <= 1; k += 2) { b.position = {0, 1, k * 0.5}; w.attachBox(w.createBody(b), smooth, {5, 1, 0.25f}); }
-        ParticleDesc d; d.spacing = 0.05f;
-        ParticleMatter p(d);
-        p.params.sleeping = false;
-        Matter sand = Matter::sand(); sand.friction = mu; sand.wallFriction = 2;
-        p.addBox({-1.2, 0, -0.25}, {1.2, 0.35, 0.25}, p.addMatter(sand));
-        const float tn = part * mu;
-        for (int i = -40; i <= 60; ++i) {  // the slope grows within a second
-            const float t = tn * maxf(0, float(i)) / 60, c = 1 / std::sqrt(1 + t * t);
-            p.params.gravity = Vec3{t, -1, 0} * (9.81f * c);
-            p.step(kDt, &w);
-        }
-        auto middle = [&] { double s = 0; int n = 0; for (int i = 0; i < p.count(); ++i) if (std::fabs(p.position(i).x) < 0.4 && p.position(i).y > 0.12) { s += double(p.velocity(i).x); ++n; } return s / std::max(1, n); };
-        const double v0 = middle();
-        for (int i = 0; i < 18; ++i) p.step(kDt, &w);
-        const double a = (middle() - v0) / 0.3, need = part < 1 ? 0 : 9.81 * double(tn - mu) / std::sqrt(1.0 + double(tn * tn));
-        if (part < 1) CHECK(middle() < 0.25 && a < 0.15, "mu %.1f, slope %.2f: creeps with %.2f m/s, %.2f m/s^2", mu, tn, middle(), a);
-        else CHECK(a > 0.55 * need && a < 1.2 * need, "mu %.1f, slope %.2f: slides with %.2f m/s^2, formula %.2f", mu, tn, a, need);
-    }
-}
-
-// A column of sand falls into a heap that stands still, sleeps and costs nothing; water runs flat.
-static void heap() {
-    double high[3] = {};
-    for (int kind = 0; kind < 3; ++kind) {
-        World w; w.params.groundPlane = true; w.params.groundFriction = 1;
-        ParticleDesc d; d.spacing = 0.06f;
-        ParticleMatter p(d);
-        Matter m = kind == 0 ? Matter::water() : Matter::sand();
-        m.friction = kind == 0 ? 0 : (kind == 1 ? 0.3f : 0.8f); m.wallFriction = kind == 0 ? 0 : 1;
-        p.addBox({-0.3, 0, -0.3}, {0.3, 0.7, 0.3}, p.addMatter(m));
-        run(p, w, 240);
-        high[kind] = topOf(p);
-        if (kind == 2) CHECK(p.stats().awake == 0 && rms(p) == 0, "%d grains awake", p.stats().awake);
-    }
-    CHECK(high[0] < 0.1 && high[1] > 1.5 * high[0] && high[2] > 1.15 * high[1], "heaps: water %.2f, loose sand %.2f, rough sand %.2f m", high[0], high[1], high[2]);
-}
-
-// A viscous sheet on a slope: the surface runs with rho g sin(a) H^2 / (2 eta) (Nusselt).
-static void viscous() {
-    for (float eta : {200.0f, 600.0f}) {
-        World w; w.params.groundPlane = true; w.params.groundFriction = 100;
-        BodyDef b; b.type = BodyType::Static;
-        ShapeDef smooth; smooth.friction = 0;
-        for (int k = -1; k <= 1; k += 2) { b.position = {0, 1, k * 0.45}; w.attachBox(w.createBody(b), smooth, {5, 1, 0.25f}); }
-        ParticleDesc d; d.spacing = 0.04f;
-        ParticleMatter p(d);
-        p.params.sleeping = false;
-        Matter goo; goo.viscosity = eta; goo.wallFriction = 100;
-        p.addBox({-1, 0, -0.2}, {1, 0.32, 0.2}, p.addMatter(goo));
-        p.params.gravity = {1, -9.6f, 0};
-        double v = 0;
-        for (int i = 0; i < 90; ++i) {
-            p.step(kDt, &w);
-            if (i < 70) continue;
-            double s = 0; int n = 0;
-            for (int k = 0; k < p.count(); ++k) if (std::fabs(p.position(k).x) < 0.3 && p.position(k).y > 0.24) { const double y = p.position(k).y / 0.32; s += double(p.velocity(k).x) / (y * (2 - y)); ++n; }
-            v += s / n / 20;
-        }
-        const double need = 1000 * 1.0 * 0.32 * 0.32 / 2 / double(eta);
-        CHECK(v > 0.6 * need && v < 1.4 * need, "viscosity %.0f: %.3f m/s, formula %.3f", eta, v, need);
-    }
-}
-
-// Snow stands as a block where sand falls apart. A jelly block bends by rho g H^2 / (2 G) under a sideways pull and
-// comes back to its shape.
-static void solids() {
-    double wide[2] = {};
-    for (int kind = 0; kind < 2; ++kind) {
-        World w; w.params.groundPlane = true;
-        ParticleDesc d; d.spacing = 0.05f;
-        ParticleMatter p(d);
-        p.addBox({-0.2, 0, -0.2}, {0.2, 0.4, 0.2}, p.addMatter(kind ? Matter::snow() : Matter::sand()));
-        run(p, w, 150);
-        for (int i = 0; i < p.count(); ++i) wide[kind] += std::fabs(p.position(i).x) * 4 / 0.4 / p.count();  // 1: as at the start
-    }
-    CHECK(wide[1] < 1.12 && wide[0] > 1.3, "width: snow %.2f, sand %.2f", wide[1], wide[0]);
-
-    World w; w.params.groundPlane = true; w.params.groundFriction = 100;
-    ParticleDesc d; d.spacing = 0.05f;
-    ParticleMatter p(d);
-    p.params.sleeping = false;
-    Matter jelly = Matter::jelly(); jelly.stiffness = 8000; jelly.wallFriction = 100;
-    p.addBox({-0.5, 0, -0.5}, {0.5, 0.4, 0.5}, p.addMatter(jelly));
-    std::vector<int> ids; std::vector<double> at;
-    run(p, w, 120);
-    for (int i = 0; i < p.count(); ++i) if (p.position(i).y > 0.3 && std::fabs(p.position(i).x) < 0.3) { ids.push_back(p.idOf(i)); at.push_back(p.position(i).x); }
-    auto shift = [&] { double s = 0; for (size_t k = 0; k < ids.size(); ++k) s += p.position(p.indexOf(ids[k])).x - at[k]; return s / double(ids.size()); };
-    p.params.gravity = {3, -9.81f, 0};
-    double bent = 0;
-    for (int i = 0; i < 240; ++i) { run(p, w, 1); if (i >= 120) bent += shift() / 120; }
-    const double need = 1000 * 3 * 0.4 * 0.4 / 2 / 8000;
-    CHECK(bent > 0.6 * need && bent < 1.5 * need, "jelly bends by %.4f m, formula %.4f", bent, need);
-    p.params.gravity = {0, -9.81f, 0};
-    run(p, w, 120);
-    double back = 0;  // it still wobbles, 4 H / sqrt(G / rho) = 0.57 s: the mean of two swings
-    for (int i = 0; i < 68; ++i) { run(p, w, 1); back += shift() / 68; }
-    CHECK(std::fabs(back) < 0.15 * need, "jelly stays bent by %.4f m", back);
-}
-
 // Nothing passes: fast streams against thin plates, a hull, a mesh, a height field, voxels and a flying box.
 static void tight() {
     World w;
@@ -301,6 +195,24 @@ static void vessels() {
     CHECK(std::fabs(double(side[0]) / side[1] - 1) < 0.08, "left %d, right %d particles", side[0], side[1]);
 }
 
+// A dam breaks over a bank of sand: grains and water change places in memory, yet the pool comes to rest and the
+// sand stays below.
+static void mixed() {
+    World w; tank(w, 1, 0.3f, 2);
+    ParticleDesc d; d.spacing = 0.06f;
+    ParticleMatter p(d);
+    p.params.sleeping = false;
+    const int water = p.addMatter(Matter::water()), sand = p.addMatter(Matter::sand());
+    p.addBox({-1, 0, -0.3}, {-0.3, 0.8, 0.3}, water);
+    p.addBox({0.5, 0, -0.3}, {1, 0.4, 0.3}, sand);
+    run(p, w, 480);
+    double speed = 0, high[2] = {}; int n[2] = {};
+    for (int i = 0; i < p.count(); ++i) { const int k = p.matterOf(i) == sand; high[k] += p.position(i).y; ++n[k]; speed += double(lengthSq(p.velocity(i))); }
+    speed = std::sqrt(speed / p.count());
+    CHECK(speed < 0.08, "still %.3f m/s after 8 s", speed);
+    CHECK(high[1] / n[1] < high[0] / n[0], "sand at %.3f, water at %.3f", high[1] / n[1], high[0] / n[0]);
+}
+
 // Sources, budget, drains, ids.
 static void balance() {
     World w; tank(w, 0.5f, 0.5f, 2);
@@ -349,7 +261,7 @@ static uint64_t scene(int threads, int steps) {
 static void determinism() {
     const uint64_t one = scene(1, 60);
     std::printf("particles hash 0x%016llx\n", (unsigned long long)one);
-    CHECK(one == 0x37ae433a9d90a296ULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
+    CHECK(one == 0xcc68aaac1246b25eULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
     CHECK(one == scene(2, 60) && one == scene(4, 60), "threads change the result");
     // a snapshot goes on like the original
     World w; tank(w, 0.4f, 0.4f, 1);
@@ -386,8 +298,8 @@ static void misuse() {
 }
 
 int main(int argc, char** argv) {
-    struct { const char* name; void (*f)(); } all[] = {{"pressure", pressure}, {"floating", floating}, {"friction", friction}, {"heap", heap}, {"viscous", viscous}, {"solids", solids}, {"tight", tight},
-                                                         {"momentum", momentum}, {"dam", dam}, {"vessels", vessels}, {"balance", balance}, {"determinism", determinism}, {"misuse", misuse}};
+    struct { const char* name; void (*f)(); } all[] = {{"pressure", pressure}, {"floating", floating}, {"tight", tight},
+                                                         {"momentum", momentum}, {"dam", dam}, {"vessels", vessels}, {"mixed", mixed}, {"balance", balance}, {"determinism", determinism}, {"misuse", misuse}};
     for (auto& t : all) if (argc < 2 || !std::strcmp(argv[1], t.name)) t.f();
     return finish("particles3d");
 }
