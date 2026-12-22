@@ -17,7 +17,9 @@
 // counts what a step allocates
 static long g_allocations = 0;
 void* operator new(size_t n) { ++g_allocations; if (void* p = std::malloc(n ? n : 1)) return p; std::abort(); }
+void* operator new(size_t n, const std::nothrow_t&) noexcept { ++g_allocations; return std::malloc(n ? n : 1); }
 void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
 void operator delete(void* p, size_t) noexcept { std::free(p); }
 
 using namespace d3;
@@ -261,7 +263,7 @@ static uint64_t scene(int threads, int steps) {
 static void determinism() {
     const uint64_t one = scene(1, 60);
     std::printf("particles hash 0x%016llx\n", (unsigned long long)one);
-    CHECK(one == 0xcc68aaac1246b25eULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
+    CHECK(one == 0xc450e581653df6feULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
     CHECK(one == scene(2, 60) && one == scene(4, 60), "threads change the result");
     // a snapshot goes on like the original
     World w; tank(w, 0.4f, 0.4f, 1);

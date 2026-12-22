@@ -411,7 +411,8 @@ void ParticleMatter::Data::solve(float dt, int iterations) {
 // New velocities and places; then neighbours calm each other a little.
 void ParticleMatter::Data::finish(float dt, const World* world) {
     const int m = int(cells.size()) - 1;
-    const float slow = params->sleepSpeed * params->sleepSpeed;
+    // the noise of a few iterations grows with the speed that gravity adds in one of them
+    const float calmSpeed = params->sleepSpeed > 0 ? maxf(params->sleepSpeed, 0.5f * length(params->gravity) * dt) : 0, slow = calmSpeed * calmSpeed;
     float share[256];
     // sum of c over a full neighbourhood
     const float full = 23.1f * 3 / (kReach * 2.07f) / (desc.spacing * desc.spacing);
@@ -473,7 +474,8 @@ void ParticleMatter::Data::finish(float dt, const World* world) {
         x[p] += px[p]; y[p] += py[p]; z[p] += pz[p];
         vx[p] += ox[p]; vy[p] += oy[p]; vz[p] += oz[p];
         const float v2 = vx[p] * vx[p] + vy[p] * vy[p] + vz[p] * vz[p];
-        still[p] = v2 < slow ? uint16_t(std::min(int(still[p]) + 1, 60000)) : uint16_t(0);
+        // a single jolt only sets it back a little, or in a large pool some particle would always keep the others awake
+        still[p] = uint16_t(v2 < slow ? std::min(int(still[p]) + 1, 120) : v2 < 4 * slow ? std::max(0, int(still[p]) - 4) : 0);
     }
     if (jelly) for (int i = 0; i < n; ++i) {  // tear
         const size_t p = size_t(i);

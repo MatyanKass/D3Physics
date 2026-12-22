@@ -25,8 +25,9 @@
 // cup needs spacing 1 cm, not 10), so surface tension, thin films and foam are not simulated; Spray draws them.
 // Water loses energy faster than the real one. Walls thinner than 2 spacings let the two sides feel each other
 // (nothing leaks). A body smaller than 3 spacings feels too much lift. A body that lies flat on the floor is not
-// lifted, for no particle gets under it. Sleeping matter carries load like ground. The space is +-1000 cells of 2
-// spacings around the origin (+-500 upwards); what leaves it is removed and counted.
+// lifted, for no particle gets under it. Below quality 0.4 water with a spacing of 5 cm or less keeps trembling
+// (about 0.05 m/s) and part of it never sleeps. Sleeping matter carries load like ground. The space is +-1000 cells
+// of 2 spacings around the origin (+-500 upwards); what leaves it is removed and counted.
 //
 // Units: SI. Same input, same bits, on every CPU and with any number of threads.
 #pragma once
@@ -79,7 +80,7 @@ struct ParticleParams {
     float smoothing = 0.05f;   // share of the velocity differences taken away per sub-step: calms the noise
     bool recycle = true;       // over budget: the oldest particles make room; off: nothing more is added
     bool sleeping = true;
-    float sleepSpeed = 0.04f;  // m/s
+    float sleepSpeed = 0.04f;  // m/s; at least half of what gravity adds per sub-step
     uint32_t mask = 0xFFFFFFFFu;  // categories of shapes to collide with
     bool pushBodies = true;    // dynamic bodies feel the matter
 };

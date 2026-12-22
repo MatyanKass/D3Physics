@@ -127,8 +127,22 @@ static void solids() {
     CHECK(std::fabs(back) < 0.15 * need, "jelly stays bent by %.4f m", back);
 }
 
+// A dam breaks in a closed pool. In the end every particle sleeps and the step costs next to nothing.
+static void rest() {
+    World w; w.params.groundPlane = true;
+    BodyDef b; b.type = BodyType::Static;
+    for (int k = -1; k <= 1; k += 2) { b.position = {k * 2.0, 1, 0}; w.addBox(b, {1, 2, 3}); b.position = {0, 1, k * 2.0}; w.addBox(b, {3, 2, 1}); }
+    ParticleMatter p;
+    p.params.quality = 0.3f;
+    p.addBox({-1, 0, -1}, {0, 1.6, 1}, p.addMatter(Matter::water()));
+    int i = 0;
+    for (; i < 1200 && (i < 60 || p.stats().awake); ++i) p.step(kDt, &w);
+    CHECK(p.stats().awake == 0 && rms(p) == 0, "%d of %d awake after %.0f s", p.stats().awake, p.count(), double(i) / 60);
+    CHECK(topOf(p) > 0.7 && topOf(p) < 0.95, "level %.2f", topOf(p));
+}
+
 int main(int argc, char** argv) {
-    struct { const char* name; void (*f)(); } all[] = {{"friction", friction}, {"heap", heap}, {"viscous", viscous}, {"solids", solids}};
+    struct { const char* name; void (*f)(); } all[] = {{"friction", friction}, {"heap", heap}, {"viscous", viscous}, {"solids", solids}, {"rest", rest}};
     for (auto& t : all) if (argc < 2 || !std::strcmp(argv[1], t.name)) t.f();
     return finish("particles3d_matter");
 }
