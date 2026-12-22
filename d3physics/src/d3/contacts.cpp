@@ -478,9 +478,9 @@ void World::Data::contactEvents() {
         bool pressed = false;
         float total = c.m.total;
         if (c.flags & kTouching) {
-            ++touching;
             if (c.flags & kSensor) pressed = true;
             else {
+                ++touching;
                 if (c.more >= 0) for (int i = 0; i < more[size_t(c.more)].count; ++i) total += more[size_t(c.more)].m[i].total;
                 pressed = total > 0;
             }

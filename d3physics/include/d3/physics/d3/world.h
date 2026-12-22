@@ -373,7 +373,7 @@ public:
     std::string whyNotColliding(int a, int b) const;
     BodyForces forces(int b) const;
 
-    int contactCount() const;                       // touching pairs
+    int contactCount() const;                       // touching pairs of awake bodies in the last step, without sensors
     int contactPoints(int bodyA, int bodyB) const;  // of a pair, 0 if none; -1 = the ground plane
     float kineticEnergy() const;
     float potentialEnergy() const;
