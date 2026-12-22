@@ -27,6 +27,9 @@ jobs:
           cmake --build build -j4
       - name: Tests
         run: ctest --test-dir build --output-on-failure
+      - name: Names
+        if: matrix.cxx == 'g++'
+        run: tools/check_names.sh
       - name: Benchmark
         run: ./build/d3p_bench_water
 

@@ -461,7 +461,7 @@ async function bench() {
   const wait = () => new Promise(r => setTimeout(r, 60));
   for (let i = 0; i < SCENES.length; i++) {
     show(false, SCENES[i]); await wait(); ex.bench_make(i);
-    const t = [], crash = i === 5; if (!crash) ex.bench_step(60);
+    const t = [], crash = i === 5; ex.bench_step(60); if (crash) { await wait(); ex.bench_make(i); }  // the browser first has to get to know the code: a crash is run twice, the first time does not count
     for (let k = 0; k < 40; k++) { const a = performance.now(); ex.bench_step(6); t.push((performance.now() - a) / 6); if (k % 10 === 9) await wait(); }
     t.sort((a, b) => a - b); const f = x => x.toFixed(2).replace('.', ',');
     rows.push([SCENES[i], f(t[20]), f(t[39]), (ex.bench_hash() >>> 0).toString(16).padStart(8, '0')]);
@@ -510,7 +510,7 @@ function frame(now) {
 (async () => {
   try {
     if (!gl) throw new Error('В этом браузере нет WebGL2');
-    await load(); ex.demo_init(0); setup(); cam.snap = true; $('msg').remove(); window.demo = { ex, cam, get phys() { return phys; }, get fps() { return fps; } }; requestAnimationFrame(t => { last = t; requestAnimationFrame(frame); });
+    await load(); ex.bench_make(5); ex.bench_step(30); ex.bench_free(); /* a small crash behind the curtain: the first real one must not wait for the compiler */ ex.demo_init(0); setup(); cam.snap = true; $('msg').remove(); window.demo = { ex, cam, get phys() { return phys; }, get fps() { return fps; } }; requestAnimationFrame(t => { last = t; requestAnimationFrame(frame); });
   } catch (e) { $('msg').textContent = 'Не запустилось: ' + e.message; console.error(e); }
 })();
 </script>

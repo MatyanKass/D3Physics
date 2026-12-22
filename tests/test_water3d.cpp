@@ -159,8 +159,6 @@ static void energyAndMass() {
     for (int i = 0; i < 40; ++i) { const float x = r.range(-12, 12), z = r.range(-12, 12), v = r.range(0.5f, 4); s.addWater(double(x), double(z), v); }
     const int64_t v0 = s.volumeUnits();
     // energy against the level of the whole
-    double area = 0;
-    for (int j = 0; j < 96; ++j) for (int i = 0; i < 96; ++i) if (s.ground(i, j) < 0) area += 0.16;
     auto energy = [&] { return s.kineticEnergy() + s.potentialEnergy(0.0); };
     for (int i = 0; i < 60; ++i) s.step(kDt);
     const double e0 = energy();

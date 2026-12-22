@@ -106,6 +106,7 @@ struct Object {
     // stress
     enum Phase : uint8_t { Quiet, Rebuild, Solve } phase = Quiet;
     std::vector<StressSolver> solver;  // none or one
+    int32_t waited = 0;                // steps that cutting went first
     std::vector<int32_t> from;         // old numbers of the pieces since the last build
     std::vector<Vec3> contactForce, contactTorque;  // per piece, smoothed; about the centre of the piece, frame of the body
     std::vector<Vec3> solvedForce;     // what the last solution was made for

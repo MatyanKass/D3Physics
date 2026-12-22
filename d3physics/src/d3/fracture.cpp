@@ -12,6 +12,8 @@ using namespace cut;
 namespace {
 constexpr int kMostCells = 4096;
 constexpr size_t kMostWaiting = 2048;
+constexpr int kBusy = 16;      // cells cut in this step
+constexpr int kPatience = 8;   // steps
 inline double cube(double v) { return v * v * v; }
 // How far a point is outside, measured along the face that it is furthest in front of; < 0: inside.
 float overshoot(const Hull& h, Vec3 p) {
@@ -1252,6 +1254,10 @@ void Fracture::Data::stress(float dt) {
             const Body& b = w.bodies[size_t(slotOf(o.body))];
             if (!o.anchored && b.awake < 0) continue;
             const bool changed = loads(o, dt);
+            // Cutting and this do not go into the same step: while a wall is being knocked to pieces, each
+            // solution would be out of date before it is used. But nobody waits for longer than that.
+            if (stats.cells > kBusy && o.waited < kPatience) { ++o.waited; continue; }
+            o.waited = 0;
             if (o.phase == Object::Quiet) {
                 if (!changed) continue;
                 o.phase = o.solver.empty() ? Object::Rebuild : Object::Solve;

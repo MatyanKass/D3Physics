@@ -272,10 +272,11 @@ int Fracture::addStructure(const BodyDef& def, const std::vector<PieceDef>& piec
     std::vector<int> mats;
     for (const PieceDef& p : pieces) {
         Shape s;
-        if (p.hull) { if (p.hull->verts.size() < 4) continue; s.c.type = ShapeType::Hull; s.hull = p.hull; }
-        else if (p.half.x > 0 && p.half.y > 0 && p.half.z > 0 && finite(p.half)) { s.c.type = ShapeType::Box; s.c.half = p.half; }
+        // the same limits as attachBox() and attachHull(): one endless piece would make the whole world endless
+        if (p.hull) { if (p.hull->verts.size() < 4 || !soundOffset(p.hull->bounds.lo) || !soundOffset(p.hull->bounds.hi) || !(p.hull->innerRadius >= 0.1f * kSmallest)) continue; s.c.type = ShapeType::Hull; s.hull = p.hull; }
+        else if (soundSize(p.half.x) && soundSize(p.half.y) && soundSize(p.half.z)) { s.c.type = ShapeType::Box; s.c.half = p.half; }
         else continue;
-        if (!finite(p.position)) continue;
+        if (!soundOffset(p.position)) continue;
         ShapeDef d;
         d.position = p.position; d.rotation = p.rotation;
         d.density = def.density; d.friction = def.friction; d.restitution = def.restitution; d.rollingResistance = def.rollingResistance;
@@ -495,7 +496,7 @@ uint64_t Fracture::stateHash() const {
         h.u8(o.alive ? 1 : 0);
         if (!o.alive) continue;
         h.i32(o.body);
-        h.f32(o.age); h.f32(o.restTime); h.f32(o.slowTime);
+        h.f32(o.age); h.f32(o.restTime); h.f32(o.slowTime); h.i32(o.waited);
         h.u8(uint8_t(o.phase)); h.u8(o.anchored ? 1 : 0);
         for (const Piece& p : o.pieces) {
             h.i32(p.shape); h.i32(p.source); h.f32(p.volume); h.f32(p.damage);

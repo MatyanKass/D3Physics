@@ -144,6 +144,9 @@ struct Proxy {
     // of them move as far as the body itself. Sum of that, N*s, and how many there are.
     float load = 0, loadNext = 0;
     int32_t loads = 0, loadsNext = 0;
+    // Everything that touches such a body is solved by one thread. The others are shared by many: read only.
+    bool moves() const { return dynamic || asleep; }
+    void carry(float part) { if (moves()) { loadNext += part; ++loadsNext; } }
 };
 struct NearShape {
     int32_t shape = -1, proxy = -1;
@@ -170,7 +173,9 @@ struct Bound {                // a loaded particle or one pinned to a body, with
     Vec3 u;                   // motion with the body in the lines that are being solved
     Vec3 P, J;                // for the body: N*s*h, not handed over yet; N*s, sum
 };
-struct BodySum { double K[36], F[6]; };
+struct Between { int32_t on, by; double K[36]; };  // force on one body from unit motions of another
+struct BodySum { double K[36], F[6]; std::vector<Between> others; };
+struct Mover { int32_t proxy; double A[36], M[36], f[6], q[6], r[6], z[6], p[6], Ap[6]; };  // one body in the common system
 struct Pair { int32_t a, b; };
 struct Push { Vec3 J, L; int32_t count = 0; };
 
@@ -197,6 +202,7 @@ struct Object {
     Colored<TetBlock> tets;
     float mu = 0, lambda = 0;     // Pa
     float young = 0, density = 1; // Pa, kg/m^3: for the number of sub-steps
+    float innerDamping = 0;       // 1/s
     float yield = 1e30f, creep = 0, maxPlastic = 0;
     std::vector<float> plastic;   // strain remembered, per tet lane
 
@@ -205,10 +211,12 @@ struct Object {
     std::vector<int32_t> triStart, triList;  // triangles around a particle
     bool torn = false;
     uint32_t version = 1;
+    float lightest = 0, mass = 0;         // 1/kg: the largest inverse mass; kg: all together
     int32_t gridX = 0, gridY = 0;         // of a sheet, 0: a general mesh
     float cell = 0;                       // typical distance of neighbours
     bool closed = false;
     float gauge = 0, restVolume = 0;      // Pa; m^3
+    double freeVolume = 0;                // m^3 the gas would have reached in the last sub-step without the threads
     float edgeStrength = 1e30f;           // N per metre (cloth) or N (rope)
     float perStretch = 0;                 // cloth: 1 / ClothDef::stretch
 
@@ -270,6 +278,8 @@ struct Object {
     std::vector<int32_t> boundOf, lineGroups;     // by particle, -1: free; groups with bound particles
     std::vector<Pair> lines;                      // (proxy, group)
     std::vector<BodySum> sums;
+    std::vector<Mover> movers;
+    std::vector<Between> betweens;
     std::vector<Loaded> loaded;                   // particles that weigh as much as their share of a body
     std::vector<std::vector<Loaded>> pressed;     // per chunk, for the next sub-step
     AVec<float> press;                            // m: friction not used up yet, as motion of the particle under the load
@@ -324,11 +334,12 @@ TetMesh meshTets(const Vec3* v, int n, const uint32_t* t, int count, float cell)
 // ---------------------------------------------------------------- soft_solve.cpp
 
 void moveFree(Object& o, const Step& s, float h, const Runner& run);
-struct Scratch { AVec<Node> node; AVec<float> bay; };   // per worker
-void solveInside(Object& o, const Step& s, float h, const Runner& run, std::vector<Scratch>& scratch, bool odd);
+struct LineScratch { AVec<Node> node; AVec<float> bay; };   // per worker
+void solveInside(Object& o, const Step& s, float h, const Runner& run, std::vector<LineScratch>& scratch, bool odd);
 // Lets the soft forces on pinned particles show as displacement, then hands over to the chains.
 void settlePins(Object& o);
 void settleDown(Object& o, const Runner& run);
+void dampInside(Object& o, float dt);
 void finishVelocities(Object& o, const Step& s, float h, const Runner& run);
 void updateNormals(Object& o, const Runner& run);
 void flow(Object& o, float dt);                        // plastic
@@ -337,11 +348,11 @@ void flow(Object& o, float dt);                        // plastic
 
 void takeLoads(Object& o, const Step& s, float h);      // binds; before the constraints
 void settleLoads(Object& o, const Step& s, float h);    // before the lines
-void solveBound(Object& o, ChainSet& c, bool crossed, const Step& s, float h, const Runner& run, std::vector<Scratch>& scratch);
+void solveBound(Object& o, ChainSet& c, bool crossed, const Step& s, float h, const Runner& run, std::vector<LineScratch>& scratch);
 void giveBack(Object& o, const ChainSet& c, const Step& s, float h);  // the lost momentum
 void handOver(Object& o, const Step& s, float h, bool turn = true);
 void passLoads(Object& o, const Step& s, float h);      // after them
-size_t baySize(int points);                             // of Scratch::bay
+size_t baySize(int points);                             // of LineScratch::bay
 
 // ---------------------------------------------------------------- soft_contact.cpp
 
@@ -374,6 +385,7 @@ inline Sym3 spinResponse(const Proxy& b) {
     return I;
 }
 inline void push(Proxy& b, Vec3 J, Vec3 L, float h) {
+    if (!b.moves()) return;
     b.J += J;
     b.L += L;
     if (!b.dynamic) return;
@@ -431,7 +443,7 @@ struct SoftWorld::Data {
     // scratch
     std::vector<soft::Proxy> proxies;
     std::vector<int32_t> proxyOf, hits, active, parent, groupStart, groupOf, groupProxies, proxyStart;
-    std::vector<soft::Scratch> nodes;  // per worker
+    std::vector<soft::LineScratch> nodes;  // per worker
     std::vector<soft::BodyMemory> memoryNext;
 
     bool valid(int id) const { const int s = slotOf(id); return id >= 0 && size_t(s) < objects.size() && objects[size_t(s)].alive && makeId(s, objects[size_t(s)].gen) == id; }

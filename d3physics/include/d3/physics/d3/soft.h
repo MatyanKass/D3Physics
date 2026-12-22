@@ -15,8 +15,9 @@
 // Physics Simulation" 2019, https://matthias-research.github.io/pages/publications/). What is new
 // here is the order: the threads of a cloth, a rope or a hair are solved as whole lines, exactly and
 // at once, four lines per SIMD register. A rope of 1000 pieces that lifts a car is as stiff as one of
-// ten, and a cloth needs few sub-steps. Soft bodies use the stable neo-Hookean material of Macklin
-// and Mueller 2021 on tetrahedra.
+// ten, and a cloth needs few sub-steps. A body that lies on threads, hangs from them or ties them
+// together is solved as one system with every line it touches, and all the bodies of these lines
+// together. Soft bodies are tetrahedra of a fixed corotational material.
 //
 // Honest limits
 //   * Particles have a thickness; edges against edges are not tested, so a sharp rim smaller than a
@@ -24,7 +25,19 @@
 //   * Soft objects do not collide with each other; one cloth may collide with itself.
 //   * The rigid bodies feel the soft ones as a force spread over the next step.
 //   * A tear opens a gap one cell wide.
-//   * Energy is slowly lost (implicit integration), never gained.
+//   * Energy is slowly lost (implicit integration).
+//   * A particle touches at most three surfaces at a time.
+//   * A cloth carries bodies some hundred times its own mass; it may dip a few mm for a step when
+//     something hits it at 40 m/s.
+//   * A thing that hardly moves any more is calmed down and falls asleep within some seconds, a few
+//     mm from where it would have come to rest after minutes (switch off: allowSleep = false).
+//   * Rope over a post: slips within about 10 % of the capstan formula with a load of up to 3.5 times
+//     the other, up to a third too slowly beyond; near the limit it creeps by some mm/s.
+//   * Soft bodies: stiffness is limited by the sub-steps. Beyond loadSubsteps the material is softer
+//     than asked. A light body that turns freely on a much heavier soft body can become unstable.
+//   * Wires: bending is right to about 2 % with 50 pieces; very stiff ones need fewer pieces.
+//   * Balloons: a light skin at high pressure grows by up to a fifth more than its stiffness allows,
+//     and the gas that is left inside reads too low; what lies on it is carried to about a tenth.
 //
 // Same input, same bits, any number of threads. A SoftWorld is a value: a copy is a snapshot (copy
 // the World at the same moment).
@@ -43,7 +56,7 @@ enum class SoftKind : uint8_t { Cloth, Rope, Strands, Body };
 
 struct SoftParams {
     int substeps = 4;              // per step at quality 1
-    int loadSubsteps = 4;          // up to so many times more while a cloth carries bodies much heavier than itself; 1: never
+    int loadSubsteps = 4;          // up to so many times more for cloth that carries bodies much heavier than itself, lines between two moving bodies (twice), stiff solids; 1: never
     float quality = 1.0f;          // 0..1 for everything; each object has its own on top (they multiply)
     Vec3 wind;                     // m/s
     float airDensity = 1.2f;       // kg/m^3; 0: no air at all
@@ -107,6 +120,7 @@ struct SoftBodyDef : SoftDef {
     float density = 1000.0f;       // kg/m^3
     float young = 5e4f;            // Pa (jelly 1e4, rubber 1e6; stiffer needs more sub-steps)
     float poisson = 0.4f;          // 0 .. 0.49
+    float innerDamping = 2.0f;     // 1/s: how fast shaking inside dies out; does not touch fall, spin and momentum
     float yield = 1e30f;           // strain at which it starts to stay bent: clay 0.02, sheet metal 0.05
     float creep = 20.0f;           // 1/s: how fast it gives way beyond that
     float maxPlastic = 0.5f;       // most strain it can remember

@@ -536,6 +536,7 @@ Character::Character(World& w, const CharacterDef& d, const DVec3& feet) : def(d
     b.rotation = turn_;
     const float r = positive(def.radius, 0.3f);
     proxy_ = w.addCapsule(b, maxf(0.5f * positive(def.height, 1.8f) - r, 0.0f), r);
+    if (w.alive(proxy_)) proxyShape_ = w.data().shapeId(w.data().bodies[size_t(slotOf(proxy_))].shape);
 }
 
 void Character::teleport(World& w, const DVec3& feet) {
@@ -747,7 +748,18 @@ void Character::apply(World& w) {
     // ---- the body that others see
     if (proxy_ >= 0 && !w.alive(proxy_)) proxy_ = -1;
     if (proxy_ >= 0) {
-        const DVec3 at = moved(feet_, middle(def.height));
+        // as tall as the character is now: who crouches behind a wall is not to be seen over it
+        const int slot = slotOf(proxy_);
+        const float r = def.radius, half = maxf(0.5f * state_.height - r, 0.0f);
+        if (d.validShape(proxyShape_) && d.shapes[size_t(slotOf(proxyShape_))].body == slot) {
+            const Convex& c = d.shapes[size_t(slotOf(proxyShape_))].c;
+            const float grows = half + r - c.half.y - c.radius;
+            if (c.half.y != half || c.radius != r) {
+                d.resizeCapsule(slotOf(proxyShape_), half, r);
+                w.setTransform(proxy_, moved(w.worldPosition(proxy_), up_ * grows), turn_);  // the feet stay
+            }
+        }
+        const DVec3 at = moved(feet_, middle(state_.height));
         if (between(w.worldPosition(proxy_), at).x != 0 || between(w.worldPosition(proxy_), at).y != 0 || between(w.worldPosition(proxy_), at).z != 0 || lengthSq(w.linearVelocity(proxy_)) > 0) w.moveTo(proxy_, at, turn_, dt_);
     }
 }

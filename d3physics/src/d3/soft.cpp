@@ -195,7 +195,20 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
         o.debt = 0;
         // Sound must not run much farther than half a cell per sub-step, or stiff material gives way.
         if (o.kind == SoftKind::Body) o.strain = o.dt / (float(std::max(1, p.substeps)) * q * 0.4f * o.cell) * std::sqrt(o.young / o.density);
-        o.steps = std::clamp(int(std::ceil(float(std::max(1, p.substeps)) * q)) * std::clamp(int(std::ceil(o.strain)), 1, std::max(1, p.loadSubsteps)), 1, 64);
+        // A line between two bodies that both move makes them one machine (a pulley, a tow rope), and
+        // the errors of its bends come back amplified by the masses: twice as fine.
+        int first = -1;
+        bool links = false;
+        if (o.kind == SoftKind::Cloth || o.kind == SoftKind::Rope) for (const Pin& i : o.pins) {
+            if (i.body < 0 || !w.valid(i.body) || w.bodies[size_t(slotOf(i.body))].type != BodyType::Dynamic) continue;
+            links = links || (first >= 0 && first != i.body);
+            first = i.body;
+        }
+        float finer = std::max(o.strain, links ? 2.0f : 0.0f);
+        // Gas throws a light skin outwards and the threads pull it back: the pressure that is left for
+        // others is right only if a throw is a small part of a cell.
+        if (o.closed && o.gauge > 0) finer = std::max(finer, o.dt / (float(std::max(1, p.substeps)) * q) * std::sqrt(o.gauge * 8 / (o.density * o.cell)));
+        o.steps = std::clamp(int(std::ceil(float(std::max(1, p.substeps)) * q)) * std::clamp(int(std::ceil(finer)), 1, std::max(1, p.loadSubsteps)), 1, 64);
         o.active = true;
         o.moved = o.spread = 0;
         o.tears.clear();
@@ -367,7 +380,7 @@ void beginPins(Object& o, const Step& s, float h, float share) {
         // Lines report their pull themselves. The other forces show in how far the point gives way:
         // a little, about 0.02 mm.
         const float pull = maxf(length(p.force), 10.0f / maxf(o.w[i], 1e-20f));
-        o.ws[i] = maxf(minf(0.1f * o.w[i], 2e-5f / (h * h * pull)), o.chains.empty() ? 0.0f : 1e-3f * o.w[i]);
+        o.ws[i] = maxf(minf(0.1f * o.w[i], 2e-5f / (h * h * pull)), o.chains.empty() ? 0.0f : 1e-4f * o.w[i]);
         p.push = {};
         setAt(o, p.particle, p.now);
     }
@@ -498,14 +511,13 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
             }
             if (l.proxy < 0 || o.held[i] || !(o.w[i] > 0)) continue;
             o.loaded[left++] = l;
-            proxies[size_t(l.proxy)].loadNext += l.part;
-            ++proxies[size_t(l.proxy)].loadsNext;
+            proxies[size_t(l.proxy)].carry(l.part);
         }
         o.loaded.resize(left);
         for (Pin& p : o.pins) {
             p.sum = p.force * (dt / float(n));
             p.total = {};
-            if (p.proxy >= 0) { proxies[size_t(p.proxy)].loadNext += length(p.sum); ++proxies[size_t(p.proxy)].loadsNext; }
+            if (p.proxy >= 0) proxies[size_t(p.proxy)].carry(length(p.sum));
         }
         for (ChainSet& c : o.chains) std::fill(c.pull.begin(), c.pull.end(), 0.0f);
         for (Object& c : o.coarse) for (ChainSet& q : c.chains) std::fill(q.pull.begin(), q.pull.end(), 0.0f);
@@ -546,6 +558,7 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
         for (const Pin& p : o.pins) o.ws[size_t(p.particle)] = 0;
         updateNormals(o, run);
         flow(o, dt);
+        if (o.innerDamping > 0) dampInside(o, dt);
         if (o.edgeStrength < 1e29f) breakEdges(o, dt, s.params->maxTearsPerStep);
         if (o.kind == SoftKind::Cloth) o.strain = strainOf(o, proxies, h, o.strain);
         // how far from where it was when the watch started
@@ -653,7 +666,7 @@ void SoftWorld::Data::advance(World& world, const SoftParams& p, float dt) {
     size_t longest = 0;
     for (int32_t k : active) for (const ChainSet& c : objects[size_t(k)].chains) for (const ChainGroup& g : c.groups) longest = std::max(longest, size_t(g.points));
     if (int(nodes.size()) < workers) nodes.resize(size_t(workers));
-    for (Scratch& v : nodes) if (v.node.size() < longest) { v.node.resize(longest); v.bay.resize(baySize(int(longest))); }
+    for (LineScratch& v : nodes) if (v.node.size() < longest) { v.node.resize(longest); v.bay.resize(baySize(int(longest))); }
     const Step s{&proxies, &world.data(), &p, world.params.gravity};
     const int groups = int(groupStart.size()) - 1;
     // Small groups run side by side, a big one gets all threads for itself.
@@ -724,6 +737,10 @@ int SoftWorld::Data::place(Object&& o, const DVec3& position, Quat rotation) {
     for (int i = 0; i < o.n; ++i) { o.restAt[size_t(i)] = soft::at(o, i); setAt(o, i, rotate(q, soft::at(o, i))); }
     if (o.kind == SoftKind::Strands) { o.gx = o.tx = o.x; o.gy = o.ty = o.y; o.gz = o.tz = o.z; }
     o.rootTurn = q;
+    for (int i = 0; i < o.n; ++i) if (o.w[size_t(i)] > 0) {
+        o.lightest = maxf(o.lightest, o.w[size_t(i)]);
+        o.mass += 1.0f / o.w[size_t(i)];
+    }
     o.px = o.sx = o.x; o.py = o.sy = o.y; o.pz = o.sz = o.z;
     o.alive = true;
     o.box = boxAt(o);
@@ -814,7 +831,7 @@ int SoftWorld::addStrands(const StrandsDef& d, const DVec3& position, Quat rotat
 }
 
 namespace {
-bool good(const SoftBodyDef& d) { return good(static_cast<const SoftDef&>(d)) && good(d.density) && good(d.young) && d.poisson >= 0 && d.poisson < 0.5f && d.yield > 0; }
+bool good(const SoftBodyDef& d) { return good(static_cast<const SoftDef&>(d)) && good(d.density) && good(d.young) && d.innerDamping >= 0 && d.innerDamping < 1e30f && d.poisson >= 0 && d.poisson < 0.5f && d.yield > 0; }
 }  // namespace
 
 int SoftWorld::addSoftBox(const SoftBodyDef& d, const DVec3& position, Quat rotation, Vec3 half, int nx, int ny, int nz) {
@@ -1030,12 +1047,12 @@ size_t SoftWorld::memoryBytes() const {
         for (const ChainSet& c : o.chains) { add(c.groups); add(c.index); add(c.edges); add(c.pull); add(c.longer); }
         add(o.pairs.blocks); add(o.bends.blocks); add(o.tets.blocks); add(o.plastic);
         add(o.tris); add(o.shown); add(o.triDead); add(o.triStart); add(o.triList); add(o.restAt); add(o.pins); add(o.tethers); add(o.held);
-        add(o.near); add(o.blocks); add(o.runs); add(o.loaded); add(o.keep); add(o.before); add(o.bound); add(o.boundOf); add(o.lines); add(o.lineGroups); add(o.sums); add(o.points3); add(o.clusters); add(o.selfPairs); add(o.cellStart); add(o.cellItem); add(o.cellKey);
+        add(o.near); add(o.blocks); add(o.runs); add(o.loaded); add(o.keep); add(o.before); add(o.bound); add(o.boundOf); add(o.lines); add(o.lineGroups); add(o.sums); add(o.movers); add(o.betweens); add(o.points3); add(o.clusters); add(o.selfPairs); add(o.cellStart); add(o.cellItem); add(o.cellKey);
         for (const auto& f : o.found) for (const auto& v : f) add(v);
         for (const auto& v : o.pressed) add(v);
         for (const auto& v : o.triScratch) add(v);
     }
-    for (const Scratch& v : d_->nodes) { add(v.node); add(v.bay); }
+    for (const LineScratch& v : d_->nodes) { add(v.node); add(v.bay); }
     add(d_->proxies); add(d_->proxyOf); add(d_->memory);
     return n;
 }
@@ -1064,7 +1081,7 @@ uint64_t SoftWorld::stateHash() const {
         h.u64(o.shown.size());
         for (float v : o.plastic) h.f32(v);
         for (const TetBlock& t : o.tets.blocks) for (const auto& q : t.q) for (float v : q) h.f32(v);
-        h.f32(o.still); h.f32(o.settle); h.f32(o.debt); h.f32(o.twist);
+        h.f32(o.still); h.f32(o.settle); h.f32(float(o.freeVolume)); h.f32(o.debt); h.f32(o.twist);
         for (const Pin& p : o.pins) { h.i32(p.particle); h.i32(p.body); h.f32(p.force.x); h.f32(p.force.y); h.f32(p.force.z); }
     }
     for (const BodyMemory& m : d_->memory) { h.i32(m.body); for (Vec3 v : {m.v, m.dv}) { h.f32(v.x); h.f32(v.y); h.f32(v.z); } }

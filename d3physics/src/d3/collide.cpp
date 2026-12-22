@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <type_traits>
 
 #include "d3/core/simd.h"
 
@@ -208,7 +209,7 @@ void boxBox(Vec3 a, Vec3 b, const Transform& x, float margin, uint32_t& cache, L
 // Corners as separate x, y, z rows, padded to a multiple of four with copies of the last one.
 struct Cloud {
     alignas(16) float x[Hull::kMaxVerts + 4], y[Hull::kMaxVerts + 4], z[Hull::kMaxVerts + 4];
-    Vec3 v[Hull::kMaxVerts];
+    Scratch<Vec3, Hull::kMaxVerts> v;
     int n = 0;
     void set(const Vec3* p, int count, const Mat3& R, Vec3 t) {
         n = count;
@@ -260,14 +261,15 @@ int lowestCorner(const Vec3* v, int count, Vec3 n) {
 // Cuts the polygon `poly` by the sides of a face given as corners in order; keeps what is
 // deeper than the margin below the plane (n, d).
 int clipToFace(const Vert3* poly, int count, const Vec3* corners, int sides, Vec3 n, float d, float margin, LocalPoint* out) {
-    Vert3 a[Hull::kMaxVerts * 2 + 8], b[Hull::kMaxVerts * 2 + 8];
+    Scratch<Vert3, Hull::kMaxVerts * 2 + 8> first, second;
+    Vert3 *a = first, *b = second;
     int m = count;
     for (int i = 0; i < count; ++i) a[i] = poly[i];
     for (int i = 0; i < sides && m > 0; ++i) {
         const Vec3 p = corners[i], q = corners[i + 1 < sides ? i + 1 : 0];
         const Vec3 side = cross(q - p, n);
         m = clipPlane(a, m, side, dot(side, p), uint8_t(64 + i), b);
-        std::swap_ranges(a, a + m, b);
+        std::swap(a, b);
     }
     int k = 0;
     for (int i = 0; i < m; ++i) {
@@ -311,9 +313,11 @@ EdgeHit edgeQuery(const HullView& a, const HullView& b, const Mat3& R, const Vec
     constexpr int kMax = 256;
     alignas(16) float ex[kMax], ey[kMax], ez[kMax], cx[kMax], cy[kMax], cz[kMax], dx[kMax], dy[kMax], dz[kMax], px[kMax], py[kMax], pz[kMax];
     const int nb = b.edgeCount;
+    Scratch<Vec3, 256> turned;  // the normals of B, inwards, seen from A
+    for (int k = 0; k < b.faceCount; ++k) turned[k] = -mul(R, b.normals[k]);
     for (int j = 0; j < ((nb + 3) & ~3); ++j) {
         const HullEdge& e = b.edges[j < nb ? j : nb - 1];
-        const Vec3 d = bv[e.v1] - bv[e.v0], c = -mul(R, b.normals[e.f0]), f = -mul(R, b.normals[e.f1]);
+        const Vec3 d = bv[e.v1] - bv[e.v0], c = turned[e.f0], f = turned[e.f1];
         ex[j] = d.x; ey[j] = d.y; ez[j] = d.z;
         cx[j] = c.x; cy[j] = c.y; cz[j] = c.z;
         dx[j] = f.x; dy[j] = f.y; dz[j] = f.z;
@@ -411,9 +415,9 @@ void hullHull(const HullView& a, const HullView& b, const Transform& x, float ma
         else return false;
         return true;
     };
-    Vert3 poly[Hull::kMaxVerts];
-    Vec3 corners[Hull::kMaxVerts];
-    LocalPoint pts[Hull::kMaxVerts * 2 + 8];
+    Scratch<Vert3, Hull::kMaxVerts> poly;
+    Scratch<Vec3, Hull::kMaxVerts> corners;
+    Scratch<LocalPoint, Hull::kMaxVerts * 2 + 8> pts;
     if (sa + prefA >= sb + prefB - 0.25f * kAxisTol) {
         const Vec3 n = a.normals[fa];
         const int inc = incidentFace(b, mul(Rt, n), lowestCorner(cb.v, cb.n, n));
@@ -719,15 +723,15 @@ void capsuleFacet(float half, float r, const Facet& f, float margin, LocalManifo
     if (t1 - t0 > 1e-3f && h1 - r <= margin && h1 > -r) out.pts[out.count++] = {lerp(p, q, t1) - f.n * r, h1 - r, id | 3};
 }
 
-void hullFacet(const HullView& h, Vec3 center, const Facet& f, float margin, LocalManifold& out) {
+bool hullFacet(const HullView& h, Vec3 center, const Facet& f, float margin, LocalManifold& out, LocalPoint* every) {
     using namespace simd;
     const float d = dot(f.n, f.v[0]);
-    if (dot(f.n, center) < d) return;  // behind the surface
+    if (dot(f.n, center) < d) return false;  // behind the surface
     // the plane of the facet
     float sf = 1e30f;
     int low = 0;
     for (int i = 0; i < h.vertCount; ++i) { const float s = dot(f.n, h.verts[i]) - d; if (s < sf) { sf = s; low = i; } }
-    if (sf > margin) return;
+    if (sf > margin) return false;
     // the faces of the hull
     float sh = -1e30f;
     int face = 0;
@@ -735,7 +739,7 @@ void hullFacet(const HullView& h, Vec3 center, const Facet& f, float margin, Loc
         float s = 1e30f;
         for (int i = 0; i < f.count; ++i) s = minf(s, dot(h.normals[k], f.v[i]));
         s -= h.offsets[k];
-        if (s > margin) return;
+        if (s > margin) return false;
         if (s > sh) { sh = s; face = k; }
     }
     const FacetEdges e = edgesOf(f);
@@ -777,12 +781,12 @@ void hullFacet(const HullView& h, Vec3 center, const Facet& f, float margin, Loc
                     en = normalize(Vec3{lane(a.x, k), lane(a.y, k), lane(a.z, k)});
                 }
         }
-        if (se > margin) return;
+        if (se > margin) return false;
     }
     const uint32_t id = uint32_t(f.index) << 16;
-    LocalPoint pts[Hull::kMaxVerts * 2 + 8];
-    Vert3 poly[Hull::kMaxVerts];
-    Vec3 corners[Hull::kMaxVerts];
+    Scratch<LocalPoint, kFacetPoints> pts;
+    Scratch<Vert3, Hull::kMaxVerts> poly;
+    Scratch<Vec3, Hull::kMaxVerts> corners;
     const bool edgeFree = eh >= 0 && !leansOverFlat(f, e, -en);
     auto crossing = [&] {
         const HullEdge& he = h.edges[eh];
@@ -797,7 +801,7 @@ void hullFacet(const HullView& h, Vec3 center, const Facet& f, float margin, Loc
         if (out.count) out.pts[0].id = id | 0x7FFFu;
         return true;
     };
-    if (edgeFree && se > maxf(sf, sh) + kAxisTol) { if (!(se > 0 && apart())) crossing(); return; }
+    if (edgeFree && se > maxf(sf, sh) + kAxisTol) { if (!(se > 0 && apart())) crossing(); return false; }
     int m = 0;
     if (sh > sf + kAxisTol && !leansOverFlat(f, e, -h.normals[face])) {
         for (int i = 0; i < f.count; ++i) poly[i] = {f.v[i], uint8_t(i)};
@@ -812,11 +816,17 @@ void hullFacet(const HullView& h, Vec3 center, const Facet& f, float margin, Loc
         for (int i = 0; i < m; ++i) pts[i].id = id ^ pts[i].id ^ 0x4000u;
     }
     if (misses(pts, m, depth)) {
-        if (depth > 0 && apart()) return;
-        if (edgeFree && se >= maxf(sf, sh) - 1e-4f) { crossing(); return; }
+        if (depth > 0 && apart()) return false;
+        if (edgeFree && se >= maxf(sf, sh) - 1e-4f) { crossing(); return false; }
+    }
+    if (every) {
+        out.count = m;
+        for (int i = 0; i < m; ++i) every[i] = pts[i];
+        return true;
     }
     out.count = m > 4 ? reducePoints(pts, m, out.n) : m;
     for (int i = 0; i < out.count; ++i) out.pts[i] = pts[i];
+    return false;
 }
 
 }  // namespace
@@ -944,16 +954,18 @@ void collidePlane(const Convex& a, Vec3 n, float d, float margin, LocalManifold&
     for (int i = 0; i < out.count; ++i) out.pts[i] = pts[i];
 }
 
-void collideFacet(const Convex& a, const Facet& f, float margin, LocalManifold& out) {
+void collideFacet(const Convex& a, const Facet& f, float margin, LocalManifold& out, LocalPoint* every) {
     out.count = 0;
     out.gap = 0;
     BoxHullStorage s;
+    bool there = false;  // the points are in `every` already
     switch (a.type) {
-        case ShapeType::Sphere: ballFacet(a.radius, f, margin, out); return;
-        case ShapeType::Capsule: capsuleFacet(a.half.y, a.radius, f, margin, out); return;
-        case ShapeType::Box: hullFacet(viewOfBox(a.half, s), {}, f, margin, out); return;
-        default: hullFacet(viewOf(*a.hull), a.hull->centroid, f, margin, out); return;
+        case ShapeType::Sphere: ballFacet(a.radius, f, margin, out); break;
+        case ShapeType::Capsule: capsuleFacet(a.half.y, a.radius, f, margin, out); break;
+        case ShapeType::Box: there = hullFacet(viewOfBox(a.half, s), {}, f, margin, out, every); break;
+        default: there = hullFacet(viewOf(*a.hull), a.hull->centroid, f, margin, out, every); break;
     }
+    if (every && !there) for (int i = 0; i < out.count; ++i) every[i] = out.pts[i];
 }
 
 // ---------------------------------------------------------------- helpers
@@ -965,6 +977,22 @@ Aabb localBounds(const Convex& c) {
         case ShapeType::Capsule: return {{-c.radius, -c.half.y - c.radius, -c.radius}, {c.radius, c.half.y + c.radius, c.radius}};
         default: return c.hull->bounds;
     }
+}
+
+float apartAtLeast(const Convex& a, const Convex& b, const Transform& x) {
+    const float l2 = lengthSq(x.p);
+    if (!(l2 > 1e-12f)) return 0;
+    auto reach = [](const Convex& c, Vec3 d) {  // how far the surface goes along d (unit)
+        switch (c.type) {
+            case ShapeType::Sphere: return c.radius;
+            case ShapeType::Box: return std::fabs(d.x) * c.half.x + std::fabs(d.y) * c.half.y + std::fabs(d.z) * c.half.z;
+            case ShapeType::Capsule: return std::fabs(d.y) * c.half.y + c.radius;
+            default: { const Aabb& h = c.hull->bounds; return maxf(d.x * h.lo.x, d.x * h.hi.x) + maxf(d.y * h.lo.y, d.y * h.hi.y) + maxf(d.z * h.lo.z, d.z * h.hi.z); }
+        }
+    };
+    const float l = std::sqrt(l2);
+    const Vec3 d = x.p * (1.0f / l);
+    return l - reach(a, d) - reach(b, -invRotate(x.q, d));
 }
 
 Vec3 support(const Convex& c, Vec3 d) {

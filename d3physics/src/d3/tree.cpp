@@ -264,7 +264,11 @@ Aabb BoxTree::build(Item* it, Item* other, int n, int32_t node, int32_t parent, 
 
 void BoxTree::rebuild(Jobs* jobs) {
     wear_ = 0;
-    if (count_ < 3) return;
+    if (count_ < 3) {  // the root holds the leaves itself: only their boxes may be new, see prepare()
+        for (int k = 0; k < 2 && count_ > 0; ++k)
+            if (const int32_t c = nodes_[0].child[k]; c != kNone) setBox(nodes_[0], k, leaves_[size_t(~c)].box);
+        return;
+    }
     const int n = count_;
     items_.resize(size_t(n) * 2);
     Item* it = items_.data();
