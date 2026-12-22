@@ -190,6 +190,19 @@ int d3p3_add_geometry(d3p3_world* w, int body, const d3p3_shape_def* def, const 
     if (g->field) return w->w.attachHeightField(body, s, g->field);
     return w->w.attachVoxels(body, s, g->voxels);
 }
+d3p3_shape_view d3p3_shape_get(const d3p3_world* w, int s) {
+    ShapeView v;
+    d3p3_shape_view r{};
+    r.kind = r.body = -1;
+    if (!w || !w->w.shape(s, v)) return r;
+    r.kind = int(v.type); r.body = v.body;
+    r.position = out(v.position); r.rotation = out(v.rotation); r.half = out(v.half); r.radius = v.radius; r.normal = out(v.normal);
+    r.material = v.material; r.sensor = v.sensor;
+    return r;
+}
+int d3p3_shapes(const d3p3_world* w, int body, int* to, int capacity) {
+    return w ? list(w->w.shapes(body), capacity, to != nullptr, [&](int i, int s) { to[i] = s; }) : 0;
+}
 void d3p3_shape_destroy(d3p3_world* w, int s) { if (w) w->w.detachShape(s); }
 int d3p3_shape_body(const d3p3_world* w, int s) { return w ? w->w.shapeBody(s) : -1; }
 void d3p3_shape_set_surface(d3p3_world* w, int s, float friction, float restitution) { if (w) { w->w.setFriction(s, friction); w->w.setRestitution(s, restitution); } }

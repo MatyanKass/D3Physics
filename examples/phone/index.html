@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>D3 Physics: полигон</title>
+<style>
+:root{--ink:#f2f0ea;--dim:#b9b6ac;--panel:rgba(20,24,28,.62);--line:rgba(255,255,255,.16);--hot:#ff8a3d}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;background:#20262b;color:var(--ink);font:500 14px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:10px;min-height:40px;padding:0 13px;cursor:pointer;touch-action:none}
+button:active,button.on{background:var(--hot);border-color:var(--hot);color:#1b1208}
+button:focus-visible{outline:2px solid var(--hot);outline-offset:2px}
+#top{position:fixed;left:max(10px,env(safe-area-inset-left));right:max(10px,env(safe-area-inset-right));top:max(10px,env(safe-area-inset-top));display:flex;gap:6px;flex-wrap:wrap;pointer-events:none}
+#top button{pointer-events:auto}
+#stat{position:fixed;left:max(12px,env(safe-area-inset-left));top:104px;font-size:12px;color:var(--ink);text-shadow:0 1px 2px #000;font-variant-numeric:tabular-nums;white-space:pre;pointer-events:none}
+#speed{position:fixed;left:50%;bottom:calc(14px + env(safe-area-inset-bottom));transform:translateX(-50%);text-align:center;text-shadow:0 1px 3px #000;pointer-events:none;font-variant-numeric:tabular-nums}
+#speed b{font-size:42px;line-height:1;font-weight:700}
+#speed i{display:block;font-style:normal;font-size:12px}
+#rpm{width:130px;height:5px;margin:5px auto 0;background:rgba(0,0,0,.45);border-radius:3px;overflow:hidden}
+#rpm span{display:block;height:100%;width:100%;background:var(--hot);transform-origin:0 0}
+#stick{position:fixed;left:calc(18px + env(safe-area-inset-left));bottom:calc(26px + env(safe-area-inset-bottom));width:150px;height:92px;border-radius:46px;background:var(--panel);border:1px solid var(--line);touch-action:none}
+#stick span{position:absolute;left:50%;top:50%;width:62px;height:62px;margin:-31px;border-radius:50%;background:rgba(255,255,255,.28)}
+#pedals{position:fixed;right:calc(14px + env(safe-area-inset-right));bottom:calc(22px + env(safe-area-inset-bottom));display:grid;grid-template-columns:84px 84px;gap:8px}
+#pedals button{height:58px;font-size:13px;padding:0}
+#pedals .gas{height:78px;font-size:16px}
+#msg,#bench{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(18,22,26,.82);padding:18px;text-align:center}
+#bench{display:none}
+#card{background:#262d33;border:1px solid var(--line);border-radius:14px;padding:18px;width:min(560px,100%);max-height:100%;overflow:auto;text-align:left}
+#card h2{margin:0 0 4px;font-size:18px}
+#card p{margin:0 0 12px;color:var(--dim)}
+#card table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;margin-bottom:12px}
+#card td,#card th{padding:7px 4px;border-bottom:1px solid var(--line);text-align:right}
+#card td:first-child,#card th:first-child{text-align:left}
+#card th{color:var(--dim);font-weight:500;font-size:12px}
+#card .row{display:flex;gap:8px;flex-wrap:wrap}
+@media (hover:hover) and (pointer:fine){#stick,#pedals{display:none}}
+@media (max-width:420px){#speed b{font-size:32px}#speed{bottom:calc(178px + env(safe-area-inset-bottom))}#pedals{grid-template-columns:74px 74px}#stick{width:136px}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="top">
+<button id="bCar">Аркада</button><button id="bBall">Шар</button><button id="bBlast">Взрыв</button><button id="bCrates">Ящики</button><button id="bSlow">Замедление</button><button id="bCam">Камера</button><button id="bUp">На колёса</button><button id="bReset">Заново</button><button id="bSound">Звук</button><button id="bTest">Тест скорости</button>
+</div>
+<div id="stat"></div>
+<div id="speed"><b id="kmh">0</b><i id="gear">км/ч</i><div id="rpm"><span></span></div></div>
+<div id="stick"><span></span></div>
+<div id="pedals"><button data-k="nitro">Нитро</button><button data-k="hand">Ручник</button><button data-k="brake" class="gas">Тормоз</button><button data-k="gas" class="gas">Газ</button></div>
+<div id="bench"><div id="card"></div></div>
+<div id="msg">Загружаю физику…</div>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const PACKED = '@WASM@';
+let ex, mem = () => ex.memory.buffer;
+const F = (p, n) => new Float32Array(mem(), p, n);
+
+async function load() {
+  const raw = Uint8Array.from(atob(PACKED), c => c.charCodeAt(0));
+  const wasm = await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+  const clock = (id, prec, p) => { new DataView(mem()).setBigUint64(p, BigInt(Math.round(performance.now() * 1e6)), true); return 0; };
+  const stub = new Proxy({}, { get: (_, k) => k === 'clock_time_get' ? clock : k === 'proc_exit' ? c => { throw new Error('exit ' + c); } : (k === 'environ_sizes_get' || k === 'args_sizes_get') ? (a, b) => { const d = new DataView(mem()); d.setUint32(a, 0, true); d.setUint32(b, 0, true); return 0; } : k === 'fd_prestat_get' ? () => 8 : () => 0 });
+  const mod = await WebAssembly.compile(wasm);
+  const imports = {};
+  for (const i of WebAssembly.Module.imports(mod)) (imports[i.module] ??= {})[i.name] = stub[i.name];
+  ex = (await WebAssembly.instantiate(mod, imports)).exports;
+  if (ex._initialize) ex._initialize();
+}
+
+// ---------------------------------------------------------------- small mathematics
+const V = { sub: (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], add: (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]], mul: (a, s) => [a[0] * s, a[1] * s, a[2] * s], dot: (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], cross: (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], norm: a => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; } };
+const turn = (q, v) => { const u = [q[0], q[1], q[2]], t = V.mul(V.cross(u, v), 2); return V.add(V.add(v, V.mul(t, q[3])), V.cross(u, t)); };
+function mul4(a, b) { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; } return o; }
+function look(eye, at) { const f = V.norm(V.sub(at, eye)), s = V.norm(V.cross(f, Math.abs(f[1]) > .99 ? [0, 0, 1] : [0, 1, 0])), u = V.cross(s, f); return new Float32Array([s[0], u[0], -f[0], 0, s[1], u[1], -f[1], 0, s[2], u[2], -f[2], 0, -V.dot(s, eye), -V.dot(u, eye), V.dot(f, eye), 1]); }
+function persp(fov, asp, n, f) { const t = 1 / Math.tan(fov / 2); return new Float32Array([t / asp, 0, 0, 0, 0, t, 0, 0, 0, 0, (f + n) / (n - f), -1, 0, 0, 2 * f * n / (n - f), 0]); }
+function ortho(r, n, f) { return new Float32Array([1 / r, 0, 0, 0, 0, 1 / r, 0, 0, 0, 0, -2 / (f - n), 0, 0, 0, -(f + n) / (f - n), 1]); }
+
+// ---------------------------------------------------------------- shaders
+const SUN = V.norm([0.48, 0.72, -0.5]);
+const COMMON = `#version 300 es
+precision highp float; precision highp sampler2DShadow;
+const vec3 SUN = vec3(${SUN.map(x => x.toFixed(5)).join(',')});
+vec3 turn(vec4 q, vec3 v){ vec3 t = 2.0 * cross(q.xyz, v); return v + q.w * t + cross(q.xyz, t); }
+vec3 unturn(vec4 q, vec3 v){ return turn(vec4(-q.xyz, q.w), v); }
+`;
+const SKY = `
+vec3 sky(vec3 d){
+  float h = max(d.y, 0.0);
+  vec3 c = mix(vec3(0.80,0.82,0.80), vec3(0.23,0.42,0.68), pow(h, 0.55));
+  c = mix(c, vec3(0.34,0.36,0.30), smoothstep(0.0, -0.12, d.y));
+  float s = max(dot(d, SUN), 0.0);
+  return c + vec3(1.0,0.75,0.45) * (0.25 * pow(s, 12.0) + 6.0 * smoothstep(0.9993, 0.9998, s));
+}
+vec3 tone(vec3 c){ c *= 0.70; return pow(clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), 0.0, 1.0), vec3(1.0 / 2.2)); }
+vec3 untone(vec3 c){ return pow(c, vec3(2.2)) * 1.25; }
+`;
+const LIGHT = SKY + `
+uniform sampler2DShadow uShadow; uniform mat4 uSunMat; uniform vec3 uEye;
+float hash(vec2 p){ p = fract(p * vec2(123.34, 345.45)); p += dot(p, p + 34.345); return fract(p.x * p.y); }
+float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(hash(i), hash(i + vec2(1,0)), f.x), mix(hash(i + vec2(0,1)), hash(i + vec2(1,1)), f.x), f.y); }
+float shade(vec3 p, vec3 n){
+  vec4 s = uSunMat * vec4(p + n * 0.05, 1.0); vec3 c = s.xyz * 0.5 + 0.5;
+  vec2 e = abs(s.xy); float edge = smoothstep(0.85, 1.0, max(e.x, e.y));
+  if (edge >= 1.0) return 1.0;
+  float o = 1.0 / float(textureSize(uShadow, 0).x), v = 0.0;
+  v += texture(uShadow, c + vec3(-o, -0.5 * o, -0.0008)); v += texture(uShadow, c + vec3(0.5 * o, -o, -0.0008));
+  v += texture(uShadow, c + vec3(o, 0.5 * o, -0.0008)); v += texture(uShadow, c + vec3(-0.5 * o, o, -0.0008));
+  return mix(v * 0.25, 1.0, edge);
+}
+vec3 lit(vec3 albedo, vec3 p, vec3 n, float gloss, float mirror){
+  vec3 d = normalize(p - uEye); float nl = max(dot(n, SUN), 0.0), s = nl > 0.0 ? shade(p, n) : 0.0;
+  vec3 amb = mix(vec3(0.16,0.15,0.13), vec3(0.34,0.42,0.54), n.y * 0.5 + 0.5);
+  vec3 c = albedo * (amb + vec3(1.55,1.38,1.12) * nl * s);
+  vec3 r = reflect(d, n); float f = mirror + (1.0 - mirror) * pow(1.0 - max(dot(-d, n), 0.0), 5.0);
+  c = mix(c, sky(r), f * gloss * step(-0.05, r.y));
+  c += vec3(1.6,1.4,1.1) * gloss * s * pow(max(dot(r, SUN), 0.0), 60.0);
+  float far = length(p - uEye);
+  return mix(c, sky(vec3(d.x, max(d.y, 0.01), d.z)), 1.0 - exp(-far * far * 0.000006));
+}`;
+const VS_THING = COMMON + `
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNor; layout(location=2) in float aEx;
+layout(location=3) in vec3 iPos; layout(location=4) in vec4 iRot; layout(location=5) in vec3 iScale; layout(location=6) in vec2 iLook;
+uniform mat4 uMat; uniform float uCap;
+out vec3 vP, vN, vL; out float vEx; flat out vec4 fRot; flat out vec3 fPos, fScale; flat out vec2 fLook;
+void main(){
+  vec3 l = uCap > 0.5 ? aPos * iScale.x + vec3(0.0, aEx * iScale.y, 0.0) : aPos * iScale;
+  vec3 n = uCap > 0.5 ? aNor : normalize(aNor / iScale);
+  vL = l; vEx = uCap > 0.5 ? 0.0 : aEx; vP = iPos + turn(iRot, l); vN = turn(iRot, n);
+  fRot = iRot; fPos = iPos; fScale = iScale; fLook = iLook;
+  gl_Position = uMat * vec4(vP, 1.0);
+}`;
+const FS_THING = COMMON + LIGHT + `
+in vec3 vP, vN, vL; in float vEx; flat in vec4 fRot; flat in vec3 fPos, fScale; flat in vec2 fLook; out vec4 o;
+void main(){
+  vec3 n = normalize(vN), c = vec3(0.5); float gloss = 0.15, mirror = 0.04; float k = fLook.x, s = fLook.y;
+  vec3 ln = abs(unturn(fRot, n));
+  vec2 uv = ln.x > ln.y && ln.x > ln.z ? vL.zy : ln.y > ln.z ? vL.xz : vL.xy;
+  if (k < 3.5) { // crate
+    float plank = floor((uv.y + 8.0) / 0.2), gap = smoothstep(0.0, 0.012, abs(fract((uv.y + 8.0) / 0.2) - 0.5) * 0.2 - 0.0) ;
+    float seam = smoothstep(0.475, 0.5, abs(fract((uv.y + 8.0) / 0.2) - 0.5));
+    c = mix(vec3(0.55,0.36,0.19), vec3(0.68,0.48,0.27), hash(vec2(plank, floor(s * 63.0)))) * (0.85 + 0.25 * noise(uv * vec2(4.0, 45.0) + s * 40.0));
+    vec2 b = fScale.x > 0.3 ? abs(uv) : vec2(0.0); if (max(b.x, b.y) > 0.31) c *= 0.8; c *= 1.0 - 0.6 * seam; gloss = 0.05;
+  } else if (k < 4.5) { c = mix(vec3(0.52,0.20,0.12), vec3(0.68,0.32,0.20), s) * (0.8 + 0.35 * noise(uv * 40.0 + s * 90.0)); gloss = 0.03; }
+  else if (k < 6.5) { c = mix(vec3(0.16,0.33,0.40), vec3(0.62,0.58,0.45), step(0.5, s)); c *= 0.9 + 0.15 * noise(uv * 12.0); gloss = 0.5; mirror = 0.12; }
+  else if (k < 7.5) { c = vec3(0.56,0.55,0.52) * (0.8 + 0.3 * noise(uv * 9.0 + s * 9.0)); gloss = 0.03; }
+  else if (k < 8.5) { float y = vL.y; c = abs(y - 0.08) < 0.07 ? vec3(0.9) : vec3(0.93,0.32,0.06); gloss = 0.2; }
+  else if (k < 9.5) { c = mix(vec3(0.88,0.66,0.20), vec3(0.20,0.20,0.21), step(0.82, abs(sin(vL.y * 26.0)))); gloss = 0.2; }
+  else if (k < 10.5) { c = mix(vec3(0.75,0.12,0.10), vec3(0.92,0.90,0.84), step(0.5, fract(atan(vL.x, vL.z) * 0.955 + 0.5))); gloss = 0.6; }
+  else if (k < 20.5) { // paint
+    vec3 p0 = vec3(0.80,0.20,0.06), p1 = vec3(0.10,0.24,0.55), p2 = vec3(0.12,0.40,0.24), p3 = vec3(0.72,0.55,0.12), p4 = vec3(0.55,0.57,0.58), p5 = vec3(0.30,0.33,0.20), p6 = vec3(0.12,0.12,0.13);
+    c = s < 0.5 ? p0 : s < 1.5 ? p1 : s < 2.5 ? p2 : s < 3.5 ? p3 : s < 4.5 ? p4 : s < 5.5 ? p5 : p6;
+    vec3 u = vL / fScale; if (abs(u.x) < 0.22 && s < 2.5) c = vec3(0.90,0.88,0.82);
+    if (u.y < -0.45) c = vec3(0.06); gloss = 1.0; mirror = 0.06;
+    if (abs(u.z) > 0.93 && abs(u.x) > 0.5 && abs(u.x) < 0.85 && abs(u.y - 0.15) < 0.3) { c = u.z > 0.0 ? vec3(1.8,1.7,1.4) : vec3(1.3,0.10,0.05); gloss = 0.2; }
+  } else if (k < 21.5) { c = vec3(0.03,0.04,0.05); gloss = 1.0; mirror = 0.10; vec3 u = vL / fScale; if (u.y > 0.8 && s != 4.0) { c = vec3(0.12); } }
+  else { float r = length(vL.yz) / fScale.y; c = r < 0.62 ? vec3(0.62) * (0.45 + 0.55 * step(0.0, sin(atan(vL.y, vL.z) * 5.0))) : vec3(0.05); gloss = r < 0.62 ? 0.6 : 0.03; }
+  if (vEx > 0.5) c = mix(c, vec3(dot(c, vec3(0.33))), 0.3) * 1.15;
+  o = vec4(tone(lit(c, vP, n, gloss, mirror)), 1.0);
+}`;
+const VS_LAND = COMMON + `layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNor; layout(location=2) in vec2 aRoad; uniform mat4 uMat; out vec3 vP, vN; out vec2 vR; void main(){ vP = aPos; vN = aNor; vR = aRoad; gl_Position = uMat * vec4(aPos, 1.0); }`;
+const FS_LAND = COMMON + LIGHT + `in vec3 vP, vN; in vec2 vR; out vec4 o;
+void main(){
+  float far = length(vP - uEye), detail = exp(-far * 0.03);
+  float g1 = noise(vP.xz * 0.11), g2 = noise(vP.xz * 1.7), g3 = mix(0.5, noise(vP.xz * 11.0), detail);
+  vec3 grass = mix(vec3(0.17,0.25,0.08), vec3(0.36,0.37,0.14), g1 * 0.7 + g2 * 0.3) * (0.7 + 0.6 * g3);
+  vec3 tar = vec3(0.115,0.118,0.125) * (0.85 + 0.35 * g3 + 0.12 * g1);
+  float side = abs(vR.x), r = length(vP.xz), road = 1.0 - smoothstep(7.9, 8.3, side), yard = 1.0 - smoothstep(65.5, 66.3, r);
+  vec3 line = vec3(0.80,0.78,0.70);
+  float paint = max(smoothstep(0.14, 0.08, side) * step(0.5, fract(vR.y / 8.0)), smoothstep(0.12, 0.07, abs(side - 7.2)));
+  tar = mix(tar, line, paint * road * 0.85);
+  vec2 q = abs(fract(vP.xz / 10.0 + 0.5) - 0.5) * 10.0; tar = mix(tar, line, (1.0 - road) * yard * smoothstep(0.07, 0.03, min(q.x, q.y)) * 0.28 * detail);
+  float kerb = road * smoothstep(7.4, 7.5, side); if (kerb > 0.0) tar = mix(tar, mix(vec3(0.62,0.10,0.07), line, step(0.5, fract(vR.y / 3.0))), kerb * 0.9);
+  vec3 c = mix(grass, tar, max(road, yard));
+  o = vec4(tone(lit(c, vP, normalize(vN), 0.04, 0.02)), 1.0);
+}`;
+// Glass without ray tracing: the way of one ray through a ball or a box is exact (Snell twice),
+// then the picture behind is read where that ray would leave the screen; colour by Beer-Lambert.
+const FS_GLASS = COMMON + LIGHT + `
+in vec3 vP, vN, vL; in float vEx; flat in vec4 fRot; flat in vec3 fPos, fScale; flat in vec2 fLook; out vec4 o;
+uniform sampler2D uBehind; uniform mat4 uView; uniform float uBall;
+vec3 behind(vec3 p, vec3 d, vec2 own){
+  vec3 far = p + d * 9.0; vec4 c = uView * vec4(far, 1.0);
+  vec2 uv = c.w > 0.0 ? c.xy / c.w * 0.5 + 0.5 : vec2(-1.0); vec2 b = smoothstep(vec2(0.0), vec2(0.06), uv) * smoothstep(vec2(1.0), vec2(0.94), uv);
+  return mix(sky(d), untone(texture(uBehind, clamp(uv, 0.001, 0.999)).rgb), b.x * b.y);
+}
+void main(){
+  vec3 n = normalize(vN), d = normalize(vP - uEye), ld = unturn(fRot, d), ln = unturn(fRot, n);
+  vec3 lr = refract(ld, ln, 1.0 / 1.5), out1 = d; float way = 0.05; vec3 exitP = vP;
+  if (uBall > 0.5) { way = max(-2.0 * dot(lr, ln) * fScale.x, 0.0); vec3 e = vL + lr * way; vec3 r2 = refract(lr, -normalize(e), 1.5); out1 = turn(fRot, dot(r2, r2) > 0.0 ? r2 : reflect(lr, -normalize(e))); exitP = fPos + turn(fRot, e); }
+  else if (uBall > -0.5) {
+    vec3 inv = 1.0 / (abs(lr) + 1e-5), t = (fScale - vL * sign(lr)) * inv; way = max(min(min(t.x, t.y), t.z), 0.0);
+    vec3 e = vL + lr * way, en = t.x < t.y && t.x < t.z ? vec3(-sign(lr.x), 0, 0) : t.y < t.z ? vec3(0, -sign(lr.y), 0) : vec3(0, 0, -sign(lr.z));
+    vec3 r2 = refract(lr, en, 1.5); if (dot(r2, r2) == 0.0) { r2 = reflect(lr, en); } out1 = turn(fRot, r2); exitP = fPos + turn(fRot, e);
+  }
+  vec3 dye = fLook.y < 0.33 ? vec3(1.4,0.35,0.55) : fLook.y < 0.66 ? vec3(0.3,0.55,1.6) : vec3(1.3,0.8,0.25);
+  vec3 c = behind(exitP, normalize(out1), gl_FragCoord.xy) * exp(-dye * (way * 0.35 + (uBall > 0.5 ? 0.0 : 0.05)));
+  float f = 0.04 + 0.96 * pow(1.0 - clamp(-dot(d, n), 0.0, 1.0), 5.0); vec3 r = reflect(d, n);
+  c = mix(c, sky(vec3(r.x, abs(r.y), r.z)), f) + vec3(2.0,1.8,1.4) * pow(max(dot(r, SUN), 0.0), 400.0);
+  if (vEx > 0.5) c = mix(c, vec3(0.75,0.95,0.90), 0.45);
+  o = vec4(tone(c), 1.0);
+}`;
+const VS_DOT = COMMON + `layout(location=0) in vec4 aP; layout(location=1) in vec4 aC; uniform mat4 uMat; uniform float uH; out vec4 vC; void main(){ vC = aC; gl_Position = uMat * vec4(aP.xyz, 1.0); gl_PointSize = clamp(uH * aP.w / gl_Position.w, 1.0, 300.0); }`;
+const FS_DOT = COMMON + `in vec4 vC; out vec4 o; void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float a = vC.a * smoothstep(1.0, 0.2, dot(p, p)); o = vec4(vC.rgb, a); }`;
+const VS_FULL = COMMON + `out vec2 uv; void main(){ uv = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(uv * 2.0 - 1.0, 0.9999, 1.0); }`;
+const FS_SKY = COMMON + SKY + `in vec2 uv; uniform vec3 uF, uS, uU; out vec4 o; void main(){ vec2 p = uv * 2.0 - 1.0; o = vec4(tone(sky(normalize(uF + uS * p.x + uU * p.y))), 1.0); }`;
+const FS_LAST = COMMON + `in vec2 uv; uniform sampler2D uPic; out vec4 o;
+void main(){ // soft edges only where neighbours differ
+  vec2 e = 1.0 / vec2(textureSize(uPic, 0)); vec3 m = texture(uPic, uv).rgb, W = vec3(0.3,0.6,0.1);
+  float a = dot(texture(uPic, uv + vec2(-e.x,-e.y)).rgb, W), b = dot(texture(uPic, uv + vec2(e.x,-e.y)).rgb, W), c = dot(texture(uPic, uv + vec2(-e.x,e.y)).rgb, W), d = dot(texture(uPic, uv + e).rgb, W), l = dot(m, W);
+  float lo = min(l, min(min(a, b), min(c, d))), hi = max(l, max(max(a, b), max(c, d)));
+  vec2 g = vec2(-((a + b) - (c + d)), (a + c) - (b + d)); g = clamp(g / (min(abs(g.x), abs(g.y)) + 0.02), -6.0, 6.0) * e;
+  vec3 s = 0.5 * (texture(uPic, uv + g * -0.1667).rgb + texture(uPic, uv + g * 0.1667).rgb), t = 0.5 * s + 0.25 * (texture(uPic, uv - 0.5 * g).rgb + texture(uPic, uv + 0.5 * g).rgb); float tl = dot(t, W);
+  o = vec4(hi - lo < 0.06 ? m : (tl < lo || tl > hi) ? s : t, 1.0);
+}`;
+const VS_SHADOW = VS_THING, FS_NONE = COMMON + `void main(){}`;
+
+// ---------------------------------------------------------------- drawing
+const cv = $('c');
+const gl = cv.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' });
+let P = {}, geo = {}, hulls = new Map(), tick = 0, tgt = null, quality = 1;
+function prog(vs, fs) {
+  const p = gl.createProgram();
+  for (const [t, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) { const h = gl.createShader(t); gl.shaderSource(h, s); gl.compileShader(h); if (!gl.getShaderParameter(h, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(h)); gl.attachShader(p, h); }
+  gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u = {}; for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) { const a = gl.getActiveUniform(p, i); u[a.name] = gl.getUniformLocation(p, a.name); }
+  return { p, u };
+}
+const INST = 12 * 4;
+function mesh(verts) { // 7 floats per corner
+  const vao = gl.createVertexArray(), vb = gl.createBuffer(), ib = gl.createBuffer();
+  gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 28, 12); gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 28, 24);
+  gl.bindBuffer(gl.ARRAY_BUFFER, ib);
+  let at = 0; [3, 4, 3, 2].forEach((n, i) => { gl.enableVertexAttribArray(3 + i); gl.vertexAttribPointer(3 + i, n, gl.FLOAT, false, INST, at); gl.vertexAttribDivisor(3 + i, 1); at += n * 4; });
+  gl.bindVertexArray(null);
+  return { vao, vb, ib, n: verts.length / 7 };
+}
+function cube(round, cut) {
+  const v = [], N = round ? 5 : 1;
+  const put = p => { let q = p, n; if (round) { const i = p.map(x => Math.max(-1 + round, Math.min(1 - round, x))); n = V.norm(V.sub(p, i)); q = V.add(i, V.mul(n, round)); } if (cut) { const t = (q[1] + 1) / 2; q = [q[0] * (1 - 0.18 * t), q[1], q[2] * (1 - 0.34 * t)]; } return [q, n]; };
+  const steps = N === 1 ? [-1, 1] : [-1, -1 + round * 0.4, -1 + round, 1 - round, 1 - round * 0.4, 1];
+  for (let a = 0; a < 3; a++) for (const s of [-1, 1]) for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
+    const c = (x, y) => { const p = [0, 0, 0]; p[a] = s; p[(a + 1) % 3] = steps[x] * s; p[(a + 2) % 3] = steps[y]; return p; }, f = [0, 0, 0]; f[a] = s;
+    for (const [x, y] of [[i, j], [i + 1, j], [i + 1, j + 1], [i, j], [i + 1, j + 1], [i, j + 1]]) { const [q, n] = put(c(x, y)); v.push(...q, ...(n || f), 0); }
+  }
+  return v;
+}
+function ball(cap) {
+  const v = [], A = 18, B = 12, pt = (i, j) => { const a = i / A * 2 * Math.PI, b = j / B * Math.PI; return [Math.sin(b) * Math.sin(a), Math.cos(b), Math.sin(b) * Math.cos(a)]; };
+  for (let j = 0; j < B; j++) for (let i = 0; i < A; i++) for (const [x, y] of [[i, j], [i, j + 1], [i + 1, j + 1], [i, j], [i + 1, j + 1], [i + 1, j]]) { const p = pt(x, y); v.push(...p, ...p, cap ? (j < B / 2 ? 1 : -1) : 0); }
+  if (cap) for (let i = 0; i < A; i++) for (const [x, y] of [[i, 1], [i, -1], [i + 1, -1], [i, 1], [i + 1, -1], [i + 1, 1]]) { const a = x / A * 2 * Math.PI, p = [Math.sin(a), 0, Math.cos(a)]; v.push(...p, ...p, y); }
+  return v;
+}
+function wheel() {
+  const v = [], N = 22, c = (i, x) => { const a = i / N * 2 * Math.PI; return [x, Math.sin(a), Math.cos(a)]; };
+  for (let i = 0; i < N; i++) {
+    for (const [k, x] of [[i, -1], [i, 1], [i + 1, 1], [i, -1], [i + 1, 1], [i + 1, -1]]) { const p = c(k, x); v.push(...p, 0, p[1], p[2], 0); }
+    for (const s of [-1, 1]) for (const p of [[s, 0, 0], c(s > 0 ? i : i + 1, s), c(s > 0 ? i + 1 : i, s)].reverse().map((p, k, a) => a[k])) v.push(...p, s, 0, 0, 0);
+  }
+  return v;
+}
+function tex(w, h, fmt, type, internal, filter) { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, fmt, type, null); for (const [k, x] of [[gl.TEXTURE_MIN_FILTER, filter], [gl.TEXTURE_MAG_FILTER, filter], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, x); return t; }
+let shadow, dots;
+const MAXDOTS = 700, SH = Math.min(screen.width, screen.height) < 700 ? 1024 : 2048, SHR = 30;
+function setup() {
+  P = { thing: prog(VS_THING, FS_THING), land: prog(VS_LAND, FS_LAND), glass: prog(VS_THING, FS_GLASS), shadow: prog(VS_SHADOW, FS_NONE), dot: prog(VS_DOT, FS_DOT), sky: prog(VS_FULL, FS_SKY), last: prog(VS_FULL, FS_LAST) };
+  geo = [mesh(cube()), mesh(ball()), mesh(ball(true)), null, mesh(wheel()), mesh(cube(0.32)), mesh(cube(0.4, true))];
+  const st = tex(SH, SH, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.DEPTH_COMPONENT24, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+  const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, st, 0); gl.drawBuffers([gl.NONE]);
+  shadow = { fb, tex: st };
+  const vao = gl.createVertexArray(), b = gl.createBuffer(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, MAXDOTS * 32, gl.DYNAMIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 32, 0); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 32, 16); gl.bindVertexArray(null);
+  dots = { vao, b, data: new Float32Array(MAXDOTS * 8) };
+  // land
+  const S = 257, t = F(ex.demo_terrain(), S * S * 8).slice(), idx = new Uint32Array((S - 1) * (S - 1) * 6); let k = 0;
+  for (let z = 0; z < S - 1; z++) for (let x = 0; x < S - 1; x++) { const a = z * S + x; idx.set([a, a + S, a + 1, a + 1, a + S, a + S + 1], k); k += 6; }
+  const lv = gl.createVertexArray(); gl.bindVertexArray(lv); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, t, gl.STATIC_DRAW); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+  [[0, 3, 0], [1, 3, 12], [2, 2, 24]].forEach(([l, n, o]) => { gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, n, gl.FLOAT, false, 32, o); }); gl.bindVertexArray(null);
+  geo.land = { vao: lv, n: idx.length };
+  gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE);
+}
+function size() {
+  const dpr = Math.min(devicePixelRatio || 1, 1.6) * quality, w = Math.max(2, Math.round(innerWidth * dpr)), h = Math.max(2, Math.round(innerHeight * dpr));
+  if (tgt && tgt.w === w && tgt.h === h) return;
+  if (tgt) { gl.deleteTexture(tgt.color); gl.deleteTexture(tgt.copy); gl.deleteFramebuffer(tgt.fb); gl.deleteFramebuffer(tgt.fb2); gl.deleteRenderbuffer(tgt.rb); }
+  cv.width = w; cv.height = h;
+  const color = tex(w, h, gl.RGBA, gl.UNSIGNED_BYTE, gl.RGBA8, gl.LINEAR), copy = tex(w, h, gl.RGBA, gl.UNSIGNED_BYTE, gl.RGBA8, gl.LINEAR);
+  const rb = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, rb); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+  const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, color, 0); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, rb);
+  const fb2 = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb2); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, copy, 0);
+  tgt = { w, h, color, copy, rb, fb, fb2 };
+}
+const cam = { eye: [0, 5, -62], at: [0, 1, -52], yaw: 0, orbit: 0, lift: 0, mode: 0 };
+const bag = [[], [], [], [], [], [], []], clear = [[], [], [], [], [], [], []];
+function sort() {
+  const p = ex.demo_items(), n = F(ex.demo_info(), 32)[30], a = F(p, n * 14);
+  for (const b of bag) b.length = 0; for (const b of clear) b.length = 0;
+  for (let i = 0; i < n; i++) { const o = i * 14, k = a[o]; (a[o + 12] === 5 ? clear : bag)[k].push(Array.prototype.slice.call(a, o, o + 14)); }
+}
+function hullOf(id) {
+  let h = hulls.get(id);
+  if (!h) { const p = ex.demo_hull(id), n = F(ex.demo_info(), 32), c = new Float32Array(mem(), n.byteOffset, 32)[29]; h = mesh(Array.from(F(p, c * 7))); hulls.set(id, h); }
+  h.seen = tick; return h;
+}
+function put(m, list, count) { const d = new Float32Array(list.length * 12); list.forEach((v, i) => { for (let k = 0; k < 12; k++) d[i * 12 + k] = v[k + 2]; }); gl.bindBuffer(gl.ARRAY_BUFFER, m.ib); gl.bufferData(gl.ARRAY_BUFFER, d, gl.STREAM_DRAW); }
+function upload() {
+  tick++;
+  for (const set of [bag, clear]) for (const v of set[3]) { const h = hullOf(v[1]); put(h, [v]); }
+  for (const [id, h] of hulls) if (h.seen !== tick) { gl.deleteVertexArray(h.vao); gl.deleteBuffer(h.vb); gl.deleteBuffer(h.ib); hulls.delete(id); }
+}
+function things(set, pr, first) {
+  for (let k = 0; k < 7; k++) {
+    if (!set[k].length) continue;
+    gl.uniform1f(pr.u.uCap, k === 2 ? 1 : 0); if (pr.u.uBall) gl.uniform1f(pr.u.uBall, k === 1 ? 1 : k === 0 ? 0 : -1);
+    if (k === 3) { for (const v of set[3]) { const h = hulls.get(v[1]); gl.bindVertexArray(h.vao); gl.drawArraysInstanced(gl.TRIANGLES, 0, h.n, 1); } continue; }
+    if (first) put(geo[k], set[k]);
+    gl.bindVertexArray(geo[k].vao); gl.drawArraysInstanced(gl.TRIANGLES, 0, geo[k].n, set[k].length);
+  }
+}
+function draw() {
+  size(); sort(); upload();
+  const { w, h } = tgt, asp = w / h, fov = asp > 1 ? 1.0 : 1.35;
+  const view = look(cam.eye, cam.at), pv = mul4(persp(fov, asp, 0.15, 900), view), f = V.norm(V.sub(cam.at, cam.eye)), s = V.norm(V.cross(f, [0, 1, 0])), u = V.cross(s, f), t = Math.tan(fov / 2);
+  const mid = V.add(cam.at, V.mul([f[0], 0, f[2]], 12)), step = 2 * SHR / SH * 8, c = mid.map(x => Math.round(x / step) * step), sun = mul4(ortho(SHR, 1, 140), look(V.add(c, V.mul(SUN, 70)), c));
+  gl.bindFramebuffer(gl.FRAMEBUFFER, shadow.fb); gl.viewport(0, 0, SH, SH); gl.clear(gl.DEPTH_BUFFER_BIT); gl.useProgram(P.shadow.p); gl.uniformMatrix4fv(P.shadow.u.uMat, false, sun); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 2); things(bag, P.shadow, true); gl.disable(gl.POLYGON_OFFSET_FILL);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); gl.viewport(0, 0, w, h); gl.clear(gl.DEPTH_BUFFER_BIT | gl.COLOR_BUFFER_BIT);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, shadow.tex);
+  const common = pr => { gl.useProgram(pr.p); gl.uniformMatrix4fv(pr.u.uMat, false, pv); gl.uniformMatrix4fv(pr.u.uSunMat, false, sun); gl.uniform3fv(pr.u.uEye, cam.eye); gl.uniform1i(pr.u.uShadow, 0); };
+  common(P.thing); things(bag, P.thing);
+  common(P.land); gl.bindVertexArray(geo.land.vao); gl.drawElements(gl.TRIANGLES, geo.land.n, gl.UNSIGNED_INT, 0);
+  gl.useProgram(P.sky.p); gl.uniform3fv(P.sky.u.uF, f); gl.uniform3fv(P.sky.u.uS, V.mul(s, t * asp)); gl.uniform3fv(P.sky.u.uU, V.mul(u, t)); gl.depthFunc(gl.LEQUAL); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.depthFunc(gl.LESS);
+  const n = smokeOut(); if (n) { gl.useProgram(P.dot.p); gl.uniformMatrix4fv(P.dot.u.uMat, false, pv); gl.uniform1f(P.dot.u.uH, h / t); gl.bindVertexArray(dots.vao); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.drawArrays(gl.POINTS, 0, n); gl.depthMask(true); gl.disable(gl.BLEND); }
+  if (clear.some(l => l.length)) {
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); common(P.glass); gl.uniformMatrix4fv(P.glass.u.uView, false, pv); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tgt.copy); gl.uniform1i(P.glass.u.uBehind, 1); things(clear, P.glass, true); gl.activeTexture(gl.TEXTURE0);
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h); gl.disable(gl.DEPTH_TEST); gl.useProgram(P.last.p); gl.bindTexture(gl.TEXTURE_2D, tgt.color); gl.uniform1i(P.last.u.uPic, 0); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.enable(gl.DEPTH_TEST);
+}
+
+// ---------------------------------------------------------------- smoke and dust
+const smoke = [];
+function puff(p, v, size, life, rgb, a) { if (smoke.length >= MAXDOTS) smoke.shift(); smoke.push({ p, v, size, life, age: 0, rgb, a }); }
+function smokeStep(dt) { for (const s of smoke) { s.age += dt; s.p = V.add(s.p, V.mul(s.v, dt)); s.v = V.mul(s.v, 1 - 1.5 * dt); } let k = 0; for (const s of smoke) if (s.age < s.life) smoke[k++] = s; smoke.length = k; }
+function smokeOut() { const d = dots.data; let i = 0; const far = smoke.map(s => [V.dot(V.sub(s.p, cam.eye), V.sub(s.p, cam.eye)), s]).sort((a, b) => b[0] - a[0]); for (const [, s] of far) { const t = s.age / s.life; d.set([...s.p, s.size * (0.4 + 1.3 * t), ...s.rgb, s.a * (1 - t)], i * 8); i++; } if (i) { gl.bindBuffer(gl.ARRAY_BUFFER, dots.b); gl.bufferSubData(gl.ARRAY_BUFFER, 0, d, 0, i * 8); } return i; }
+const rnd = s => (Math.random() * 2 - 1) * s;
+function effects() {
+  const p = ex.demo_sparks(), n = F(ex.demo_info(), 32)[31], a = F(p, n * 7).slice();
+  let loud = 0;
+  for (let i = 0; i < n; i++) {
+    const o = i * 7, at = [a[o], a[o + 1], a[o + 2]], k = a[o + 6];
+    if (k < 0) { loud = Math.max(loud, -k); continue; }
+    if (k > 1.5) { loud = Math.max(loud, k); for (let j = 0; j < (k > 30 ? 22 : Math.min(5, k / 2)); j++) puff(V.add(at, [rnd(.4), rnd(.3), rnd(.4)]), [rnd(2), Math.random() * 2.2, rnd(2)], k > 30 ? 1.8 : 0.7, 0.8 + Math.random(), k > 30 && j < 9 ? [1, .62, .22] : [.70, .66, .60], 0.4); }
+    else if (i % 2) puff(at, [a[o + 3] * .4, a[o + 4] * .4 + .3, a[o + 5] * .4], 0.35, 0.8, [.72, .68, .62], 0.4);
+  }
+  const b = ex.demo_buffer(), m = ex.demo_skids(b), s = F(b, 64);
+  for (let i = 0; i < m; i++) puff([s[4 * i] + rnd(.1), s[4 * i + 1] + .15, s[4 * i + 2] + rnd(.1)], [rnd(.4), .5, rnd(.4)], 0.8, 0.9, [.82, .82, .80], 0.25 * s[4 * i + 3]);
+  if (loud > 1) sound.bang(loud);
+}
+
+// ---------------------------------------------------------------- sound
+const sound = {
+  ctx: null, on: false, last: 0,
+  toggle() {
+    if (!this.ctx) {
+      const c = this.ctx = new (window.AudioContext || window.webkitAudioContext)(); this.out = c.createGain(); this.out.connect(c.destination);
+      const low = c.createBiquadFilter(); low.type = 'lowpass'; low.frequency.value = 700; this.low = low; this.eg = c.createGain(); this.eg.gain.value = 0; low.connect(this.eg); this.eg.connect(this.out);
+      this.osc = [1, 0.5, 2.01].map((m, i) => { const o = c.createOscillator(); o.type = i === 1 ? 'square' : 'sawtooth'; const g = c.createGain(); g.gain.value = [.5, .35, .15][i]; o.connect(g); g.connect(low); o.start(); return [o, m]; });
+      const len = c.sampleRate, buf = c.createBuffer(1, len, len), d = buf.getChannelData(0); for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1; this.noise = buf;
+      const sk = c.createBufferSource(); sk.buffer = buf; sk.loop = true; const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1100; bp.Q.value = 3; this.sg = c.createGain(); this.sg.gain.value = 0; sk.connect(bp); bp.connect(this.sg); this.sg.connect(this.out); sk.start();
+    }
+    this.on = !this.on; this.ctx.resume(); this.out.gain.value = this.on ? .5 : 0; $('bSound').classList.toggle('on', this.on);
+  },
+  engine(rpm, load, skid) { if (!this.on) return; const t = this.ctx.currentTime; for (const [o, m] of this.osc) o.frequency.setTargetAtTime(Math.max(20, rpm / 60 * 2 * m), t, .03); this.eg.gain.setTargetAtTime(.10 + .16 * load, t, .05); this.low.frequency.setTargetAtTime(350 + 1500 * load + rpm * .1, t, .05); this.sg.gain.setTargetAtTime(skid > .3 ? .12 * skid : 0, t, .05); },
+  bang(k) { if (!this.on) return; const c = this.ctx, t = c.currentTime; if (t - this.last < .03) return; this.last = t; const s = c.createBufferSource(); s.buffer = this.noise; const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = k > 30 ? 260 : 400 + 2600 * Math.random(); const g = c.createGain(), v = Math.min(.9, .06 * Math.sqrt(k) * (k > 30 ? 3 : 1)), d = k > 30 ? 1.1 : .18; g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(.001, t + d); s.connect(f); f.connect(g); g.connect(this.out); s.start(t, Math.random() * .3, d); }
+};
+
+// ---------------------------------------------------------------- hands
+const NAMES = ['Аркада', 'Дрифт', 'Ралли', 'Грузовик', 'Реалистичная', 'Танк', 'Мотоцикл'];
+const key = {}, touch = { gas: 0, brake: 0, hand: 0, nitro: 0, steer: 0 };
+let preset = 0, slow = false, paused = false, wheelTurn = 0;
+addEventListener('keydown', e => { if (e.repeat) return; key[e.code] = 1; const m = { KeyC: 'bCar', KeyF: 'bBall', KeyB: 'bBlast', KeyX: 'bCrates', KeyV: 'bCam', KeyR: 'bUp', KeyT: 'bSlow' }[e.code]; if (m) $(m).click(); if (/Arrow|Space/.test(e.code)) e.preventDefault(); });
+addEventListener('keyup', e => { key[e.code] = 0; }); addEventListener('blur', () => { for (const k in key) key[k] = 0; });
+for (const b of document.querySelectorAll('#pedals button')) { const k = b.dataset.k, set = v => e => { e.preventDefault(); touch[k] = v; b.classList.toggle('on', !!v); if (v) b.setPointerCapture(e.pointerId); }; b.addEventListener('pointerdown', set(1)); for (const t of ['pointerup', 'pointercancel']) b.addEventListener(t, set(0)); }
+{ const s = $('stick'), dot = s.firstElementChild, move = e => { const r = s.getBoundingClientRect(), x = Math.max(-1, Math.min(1, (e.clientX - r.left - r.width / 2) / (r.width / 2 - 26))); touch.steer = x; dot.style.transform = `translateX(${x * (r.width / 2 - 34)}px)`; };
+  s.addEventListener('pointerdown', e => { e.preventDefault(); s.setPointerCapture(e.pointerId); move(e); }); s.addEventListener('pointermove', e => { if (s.hasPointerCapture(e.pointerId)) move(e); }); for (const t of ['pointerup', 'pointercancel']) s.addEventListener(t, () => { touch.steer = 0; dot.style.transform = ''; }); }
+{ let drag = null; cv.addEventListener('pointerdown', e => { drag = [e.clientX, e.clientY]; cv.setPointerCapture(e.pointerId); }); cv.addEventListener('pointermove', e => { if (!drag) return; cam.orbit -= (e.clientX - drag[0]) * .006; cam.lift = Math.max(-.25, Math.min(1.1, cam.lift + (e.clientY - drag[1]) * .004)); drag = [e.clientX, e.clientY]; cam.held = 2.5; }); for (const t of ['pointerup', 'pointercancel']) cv.addEventListener(t, () => { drag = null; }); }
+$('bCar').onclick = () => { preset = (preset + 1) % 7; ex.demo_car(preset); $('bCar').textContent = NAMES[preset]; };
+$('bUp').onclick = () => ex.demo_upright();
+$('bReset').onclick = () => { ex.demo_init(preset); smoke.length = 0; cam.snap = true; };
+$('bBall').onclick = () => { const f = V.norm(V.sub(cam.at, cam.eye)), p = V.add(cam.eye, V.mul(f, 1.5)); ex.demo_ball(p[0], p[1], p[2], f[0], f[1] + .04, f[2]); };
+$('bBlast').onclick = () => ex.demo_blast();
+$('bCrates').onclick = () => ex.demo_crates(50);
+$('bSlow').onclick = () => { slow = !slow; $('bSlow').classList.toggle('on', slow); };
+$('bCam').onclick = () => { cam.mode = (cam.mode + 1) % 3; };
+$('bSound').onclick = () => sound.toggle();
+
+// ---------------------------------------------------------------- the speed test
+const SCENES = ['Куча из 200 тел', 'Куча из 1000 тел', 'Пирамида, 210 ящиков', '20 машин', '12 манекенов', 'Стена и два ядра'];
+async function bench() {
+  paused = true; const card = $('card'), rows = []; $('bench').style.display = 'flex';
+  const show = (done, now) => { card.innerHTML = `<h2>Тест скорости</h2><p>${done ? 'Время одного шага физики на одном потоке. При 60 шагах в секунду на всё есть 16,7 мс.' : 'Считаю: ' + now + '…'}</p><table><tr><th>Сцена</th><th>обычно, мс</th><th>худшее, мс</th><th>отпечаток</th></tr>${rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td></tr>`).join('')}</table>${done ? '<div class="row"><button id="bCopy">Скопировать</button><button id="bClose">Закрыть</button></div>' : ''}`; };
+  const wait = () => new Promise(r => setTimeout(r, 60));
+  for (let i = 0; i < SCENES.length; i++) {
+    show(false, SCENES[i]); await wait(); ex.bench_make(i);
+    const t = [], crash = i === 5; if (!crash) ex.bench_step(60);
+    for (let k = 0; k < 40; k++) { const a = performance.now(); ex.bench_step(6); t.push((performance.now() - a) / 6); if (k % 10 === 9) await wait(); }
+    t.sort((a, b) => a - b); const f = x => x.toFixed(2).replace('.', ',');
+    rows.push([SCENES[i], f(t[20]), f(t[39]), (ex.bench_hash() >>> 0).toString(16).padStart(8, '0')]);
+  }
+  ex.bench_free(); show(true);
+  $('bClose').onclick = () => { $('bench').style.display = 'none'; paused = false; };
+  $('bCopy').onclick = async () => { const s = rows.map(r => r.join(' | ')).join('\n') + '\n' + navigator.userAgent; try { await navigator.clipboard.writeText(s); $('bCopy').textContent = 'Скопировано'; } catch { $('bCopy').textContent = 'Не вышло, сделай снимок экрана'; } };
+}
+$('bTest').onclick = bench;
+
+// ---------------------------------------------------------------- every frame
+let last = 0, debt = 0, phys = 0, fps = 60, shown = 0, slowFor = 0;
+function control(dt) {
+  const steer = Math.max(-1, Math.min(1, (key.KeyD || key.ArrowRight ? 1 : 0) - (key.KeyA || key.ArrowLeft ? 1 : 0) + touch.steer));
+  wheelTurn += Math.max(-6 * dt, Math.min(6 * dt, steer - wheelTurn));
+  ex.demo_input(key.KeyW || key.ArrowUp ? 1 : touch.gas, key.KeyS || key.ArrowDown ? 1 : touch.brake, wheelTurn, key.Space ? 1 : touch.hand, key.ShiftLeft ? 1 : touch.nitro);
+}
+function follow(i, dt) {
+  const p = [i[0], i[1], i[2]], q = [i[3], i[4], i[5], i[6]], v = [i[7], i[8], i[9]], f = turn(q, [0, 0, 1]), fast = Math.hypot(v[0], v[2]);
+  const want = fast > 3 && V.dot(v, f) > 0 ? Math.atan2(v[0], v[2]) : Math.atan2(f[0], f[2]);
+  let d = want - cam.yaw; d = Math.atan2(Math.sin(d), Math.cos(d)); cam.yaw += cam.snap ? d : d * (1 - Math.exp(-4 * dt));
+  cam.held = (cam.held || 0) - dt; if (cam.held < 0 && fast > 4) { cam.orbit *= Math.exp(-2 * dt); cam.lift *= Math.exp(-2 * dt); }
+  const y = cam.yaw + cam.orbit, far = [6.2, 13, 0][cam.mode] * (preset === 3 || preset === 5 ? 1.5 : 1) + fast * .03, up = [2.1, 5, 0][cam.mode] * (preset === 3 ? 1.6 : 1) + far * Math.sin(cam.lift);
+  if (cam.mode === 2) { cam.eye = V.add(p, turn(q, [0, preset === 3 ? 2.6 : 1.25, .5])); cam.at = V.add(cam.eye, turn(q, [Math.sin(cam.orbit), .0 - cam.lift * .5, Math.cos(cam.orbit)])); }
+  else { cam.at = V.add(p, [0, 1.1, 0]); cam.eye = V.add(p, [-Math.sin(y) * far, 1 + up, -Math.cos(y) * far]); }
+  cam.snap = false; if (cam.fixed) [cam.eye, cam.at] = cam.fixed;
+}
+function frame(now) {
+  requestAnimationFrame(frame);
+  let dt = Math.min(.1, (now - last) / 1000); last = now; if (paused || !(dt > 0)) return;
+  fps += (1 / dt - fps) * .05;
+  let steps; const each = slow ? 4 : 1;
+  if (!slow && dt > .0145 && dt < .0190) { steps = 1; debt = 0; } else { debt = Math.min(debt + dt * 60 / each, 4); steps = Math.floor(debt); debt -= steps; }
+  control(dt);
+  const a = performance.now(); for (let k = 0; k < steps; k++) ex.demo_step(); const b = performance.now();
+  if (steps) { phys += ((b - a) / steps - phys) * .08; effects(); }
+  smokeStep(dt / each);
+  const i = F(ex.demo_info(), 32).slice(); follow(i, dt); sound.engine(i[11], i[13], i[14]); draw();
+  // a phone that cannot keep up gets fewer pixels first, physics last
+  slowFor = fps < 42 ? slowFor + dt : 0; if (slowFor > 2.5 && quality > .5) { quality -= .15; slowFor = 0; }
+  if (now - shown > 200) {
+    shown = now; $('kmh').textContent = Math.round(Math.abs(i[10]) * 3.6); $('gear').textContent = 'км/ч · ' + (i[12] < 0 ? 'R' : i[12] === 0 ? 'N' : i[12]); $('rpm').firstElementChild.style.transform = `scaleX(${Math.min(1, i[11] / i[22])})`;
+    $('stat').textContent = `${Math.round(fps)} кадров/с\nфизика ${phys.toFixed(1).replace('.', ',')} мс\nтел ${i[16]}, движутся ${i[17]}\nкусков ${i[18]}\nпамять ${i[20].toFixed(1).replace('.', ',')} МБ`;
+  }
+}
+(async () => {
+  try {
+    if (!gl) throw new Error('В этом браузере нет WebGL2');
+    await load(); ex.demo_init(0); setup(); cam.snap = true; $('msg').remove(); window.demo = { ex, cam, get phys() { return phys; }, get fps() { return fps; } }; requestAnimationFrame(t => { last = t; requestAnimationFrame(frame); });
+  } catch (e) { $('msg').textContent = 'Не запустилось: ' + e.message; console.error(e); }
+})();
+</script>
+</body>
+</html>

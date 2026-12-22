@@ -77,6 +77,11 @@ static void sameBits() {
         const Quat q = w.rotation(ids[size_t(i)]);
         CHECK(pose[size_t(7 * i)] == p.x && pose[size_t(7 * i) + 1] == p.y && pose[size_t(7 * i) + 6] == q.w, "pose %d", i);
     }
+    int parts[2] = {-1, -1};
+    CHECK(d3p3_shapes(c, ids[2], parts, 2) == 1, "one shape");
+    const d3p3_shape_view v = d3p3_shape_get(c, parts[0]);
+    CHECK(v.kind == 2 && v.body == ids[2] && v.half.y == 0.3f && v.radius == 0.15f && v.material == 3 && v.rotation.w == 1, "a capsule seen as kind %d, %g x %g", v.kind, v.half.y, v.radius);
+    CHECK(d3p3_shape_get(c, 999999).kind == -1, "a shape that is not there");
     const d3p3_hit h = d3p3_raycast(c, {0, 50, 0}, {0, -100, 0}, 0xFFFFFFFFu, -2);
     const RayHit r = w.raycast({0, 50, 0}, {0, -100, 0});
     CHECK(h.hit && h.body == r.body && h.fraction == r.fraction && h.normal.y == r.normal.y, "ray");

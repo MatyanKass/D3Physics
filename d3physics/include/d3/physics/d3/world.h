@@ -146,6 +146,24 @@ struct QueryShape {
     static QueryShape capsule(float halfHeight, float r) { QueryShape q; q.type = ShapeType::Capsule; q.half = {0, halfHeight, 0}; q.radius = r; return q; }
 };
 
+// What a shape looks like, for drawing. The pointers live as long as the shape does.
+struct ShapeView {
+    ShapeType type = ShapeType::Sphere;
+    int body = -1;
+    Vec3 position;            // in the frame of the body
+    Quat rotation;
+    Vec3 half;                // Box; Capsule: half.y = half length of the straight part, along Y
+    float radius = 0;         // Sphere, Capsule
+    Vec3 normal;              // Plane, in the frame of the shape
+    const Hull* hull = nullptr;
+    const TriMesh* mesh = nullptr;
+    const HeightField* field = nullptr;
+    const VoxelGrid* voxels = nullptr;
+    uint8_t material = 0;
+    bool sensor = false;
+    uint64_t userData = 0;
+};
+
 // ---------------------------------------------------------------- joints
 
 // A is mounted on B (or on the world): angle, way, motor speed, limits, spring target and twist are
@@ -276,6 +294,7 @@ public:
     std::vector<int> shapes(int body) const;
     int shapeBody(int shape) const;
     ShapeType shapeKind(int shape) const;
+    bool shape(int shape, ShapeView& out) const;  // false: no such shape
     void setFriction(int shape, float mu);
     void setRestitution(int shape, float e);
     void setSurfaceVelocity(int shape, Vec3 v);

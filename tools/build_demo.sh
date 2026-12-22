@@ -1,0 +1,21 @@
+#!/bin/bash
+# Builds examples/phone into one HTML file that works offline: build/d3physics-demo.html
+# WASM_CXX: a clang that targets wasm32-wasi, e.g. "zig c++ -target wasm32-wasi" or the wasi-sdk's clang++.
+set -e
+cd "$(dirname "$0")/.."
+WASM_CXX=${WASM_CXX:-zig c++ -target wasm32-wasi}
+OUT=build/demo; mkdir -p $OUT
+export WASM_CXX OUT FL="-std=c++20 -O3 -msimd128 -fno-exceptions -fno-rtti -ffp-contract=off -fno-fast-math -Id3core/include -Id3physics/include"
+NEW=$(ls -t $(find d3physics/src/d3 d3physics/include d3core/include -name '*.h') | head -1); export NEW
+(ls d3physics/src/d3/*.cpp d3core/src/*.cpp | grep -v c_api3d; echo examples/phone/demo.cpp) | xargs -P${J:-2} -I{} sh -c 'o=$OUT/$(basename {} .cpp).o; if [ ! -f $o ] || [ {} -nt $o ] || [ $NEW -nt $o ]; then $WASM_CXX $FL -c {} -o $o || exit 255; fi'
+$WASM_CXX -O3 -msimd128 -mexec-model=reactor -Wl,--strip-all,-z,stack-size=1048576 $OUT/*.o -o $OUT/demo.wasm
+python3 - <<'PY'
+import base64, zlib
+html = open('examples/phone/index.html', encoding='utf-8').read()
+wasm = open('build/demo/demo.wasm', 'rb').read()
+raw = zlib.compressobj(9, zlib.DEFLATED, 31)
+packed = raw.compress(wasm) + raw.flush()
+assert html.count('@WASM@') == 1
+open('build/d3physics-demo.html', 'w', encoding='utf-8').write(html.replace('@WASM@', base64.b64encode(packed).decode()))
+print('build/d3physics-demo.html: wasm %d kB, packed %d kB' % (len(wasm) // 1024, len(packed) // 1024))
+PY

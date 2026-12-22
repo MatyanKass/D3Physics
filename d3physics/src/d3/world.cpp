@@ -600,6 +600,19 @@ std::vector<int> World::shapes(int body) const {
 }
 int World::shapeBody(int shape) const { return d_->validShape(shape) ? d_->bodyId(d_->shapes[size_t(slotOf(shape))].body) : -1; }
 ShapeType World::shapeKind(int shape) const { return d_->validShape(shape) ? d_->shapes[size_t(slotOf(shape))].c.type : ShapeType::Sphere; }
+bool World::shape(int shape, ShapeView& out) const {
+    out = {};
+    if (!d_->validShape(shape)) return false;
+    const Shape& s = d_->shapes[size_t(slotOf(shape))];
+    out.type = s.c.type; out.body = d_->bodyId(s.body);
+    out.position = s.userPosition; out.rotation = s.userRotation;
+    if (s.c.type == ShapeType::Box || s.c.type == ShapeType::Capsule) out.half = s.c.half;
+    if (s.c.type == ShapeType::Sphere || s.c.type == ShapeType::Capsule) out.radius = s.c.radius;
+    if (s.c.type == ShapeType::Plane) out.normal = s.planeNormal;
+    out.hull = s.hull.get(); out.mesh = s.mesh.get(); out.field = s.field.get(); out.voxels = s.voxels.get();
+    out.material = s.material; out.sensor = s.sensor; out.userData = s.userData;
+    return true;
+}
 uint8_t World::material(int shape) const { return d_->validShape(shape) ? d_->shapes[size_t(slotOf(shape))].material : uint8_t(0); }
 const VoxelGrid* World::voxels(int shape) const { return d_->validShape(shape) ? d_->shapes[size_t(slotOf(shape))].voxels.get() : nullptr; }
 

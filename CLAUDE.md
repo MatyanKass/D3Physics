@@ -7,6 +7,7 @@
 ## Команды
 - Всё: `cmake -S . -B build && cmake --build build -j4 && ctest --test-dir build -j4 --output-on-failure`
 - Только 3D, быстро: `tools/build3d.sh world3d` (собрать и запустить `tests/test_world3d.cpp`), `-s` ASan+UBSan, `-t` TSan.
+- Демо в браузере: `WASM_CXX="zig c++ -target wasm32-wasi" tools/build_demo.sh` → `build/d3physics-demo.html`.
 - Новые файлы `d3physics/src/d3/*.cpp`, `tests/test_*3d*.cpp`, `bench/bench_*3d*.cpp` CMake находит сам.
 
 ## Законы

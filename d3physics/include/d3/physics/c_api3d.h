@@ -87,6 +87,18 @@ int d3p3_add_box(d3p3_world* w, int body, const d3p3_shape_def* def, float half_
 int d3p3_add_capsule(d3p3_world* w, int body, const d3p3_shape_def* def, float half_height, float radius);  /* along Y */
 int d3p3_add_plane(d3p3_world* w, int body, const d3p3_shape_def* def, float nx, float ny, float nz);         /* static bodies */
 int d3p3_add_geometry(d3p3_world* w, int body, const d3p3_shape_def* def, const d3p3_geometry* g);
+typedef struct d3p3_shape_view {      /* for drawing */
+    int kind;                         /* 0 sphere, 1 box, 2 capsule (along Y), 3 hull, 4 mesh, 5 height field, 6 blocks, 7 plane; -1: no such shape */
+    int body;
+    d3p3_vec position;                /* in the frame of the body */
+    d3p3_quat rotation;
+    d3p3_vec half;                    /* box; capsule: half.y without the caps */
+    float radius;
+    d3p3_vec normal;                  /* plane */
+    int material, sensor;
+} d3p3_shape_view;
+d3p3_shape_view d3p3_shape_get(const d3p3_world* w, int shape);
+int d3p3_shapes(const d3p3_world* w, int body, int* out, int capacity);   /* returns how many the body has */
 void d3p3_shape_destroy(d3p3_world* w, int shape);
 int d3p3_shape_body(const d3p3_world* w, int shape);
 void d3p3_shape_set_surface(d3p3_world* w, int shape, float friction, float restitution);
