@@ -14,7 +14,8 @@
 //
 // Kinetic (EXPERIMENTAL). Global Arrhenius laws, k(T) from a table with 1 K steps. Every group of
 // four cells takes its own small steps: short while the temperature runs away, long before and
-// after. A step is second order and cannot use up more than there is.
+// after. A step is second order and cannot use up more than there is. In a cell with a pilot flame the
+// rates are those of kPilot, since its mean temperature says nothing about the flame inside it.
 #include <algorithm>
 #include <cmath>
 
@@ -28,6 +29,7 @@ namespace {
 constexpr int kTable = 4001;       // 200 .. 4200 K
 constexpr float kTableLow = 200;
 constexpr int kMaxReactions = 32;
+constexpr float kPilot = 1600;     // K, estimate: about where a methane flame goes out
 
 // c^(quarters / 4) by square roots only.
 D3_INLINE F4 power(F4 c, int quarters) {
@@ -209,9 +211,10 @@ void Environment::Data::burn(float dt) {
                     // 1 - 1 / (1 + x + x^2 / 2): like 1 - exp(-x) to second order, below 1 for any x
                     auto used1 = [](F4 x) { return splat(1) - splat(1) / (splat(1) + x * (splat(1) + splat(0.5f) * x)); };
                     F4 w[kMaxReactions], lim[kMaxReactions], v[kMaxChannels], cv;
+                    const F4 pilot = maskz(before > splat(0.999f), splat(kPilot));
                     constexpr int kMost = 64;
                     for (int step = 0; step < kMost && m > 0; ++step) {
-                        const F4 tt = heatNow(s, en, cv);
+                        const F4 tt = max(heatNow(s, en, cv), pilot);
                         rates(s, tt, w, lim);
                         F4 hurry = zero();
                         for (int j = 0; j < m; ++j) {
@@ -237,7 +240,7 @@ void Environment::Data::burn(float dt) {
                             em -= xi * splat(g.du);
                         }
                         F4 cm, wm[kMaxReactions], lm[kMaxReactions];
-                        rates(v, heatNow(v, em, cm), wm, lm);
+                        rates(v, max(heatNow(v, em, cm), pilot), wm, lm);
                         for (int j = 0; j < m; ++j) {
                             const GasReaction& g = *fast[j];
                             F4 now = splat(1e30f);

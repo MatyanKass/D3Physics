@@ -45,7 +45,9 @@ struct alignas(64) Page { float f[kCells]; };
 class PagePool {
 public:
     PagePool() = default;
-    PagePool(const PagePool& o) : free_(o.free_), used_(o.used_) {
+    PagePool(const PagePool& o) : used_(o.used_) {
+        free_.reserve(o.free_.capacity());
+        free_ = o.free_;
         for (const auto& c : o.chunks_) { chunks_.push_back(std::make_unique<Page[]>(kChunk)); std::memcpy(chunks_.back().get(), c.get(), sizeof(Page) * kChunk); }
     }
     PagePool& operator=(const PagePool& o) { if (this != &o) { PagePool t(o); chunks_.swap(t.chunks_); free_.swap(t.free_); used_ = t.used_; } return *this; }
@@ -54,7 +56,14 @@ public:
     int take(float value = 0) {  // serial code only
         int i;
         if (!free_.empty()) { i = free_.back(); free_.pop_back(); }
-        else { if (used_ == int(chunks_.size()) * kChunk) chunks_.push_back(std::make_unique<Page[]>(kChunk)); i = used_++; }
+        else {
+            if (used_ == int(chunks_.size()) * kChunk) {
+                chunks_.push_back(std::make_unique<Page[]>(kChunk));
+                const size_t all = chunks_.size() * size_t(kChunk);  // room for all of them: give() takes no memory
+                if (free_.capacity() < all) free_.reserve(2 * all);
+            }
+            i = used_++;
+        }
         float* f = at(i);
         for (int k = 0; k < kCells; ++k) f[k] = value;
         return i;
@@ -115,6 +124,8 @@ struct Solid {                      // of one brick
     int restless = 0;               // cells that react or dry even at ordinary temperature
     bool authored = false, world = false;  // world: was read from the World
     bool warm = false;
+    bool lively = false;            // something reacted, dried or glowed at the last look
+    uint64_t done = 0;              // tick up to which its heat has been worked out
 };
 
 struct Brick {
@@ -413,6 +424,17 @@ D3_INLINE void zip(F4 even, F4 odd, F4& a, F4& b) {
 #else
     const F4 x = even, y = odd;
     for (int k = 0; k < 2; ++k) { a.v.f[2 * k] = x.v.f[k]; a.v.f[2 * k + 1] = y.v.f[k]; b.v.f[2 * k] = x.v.f[k + 2]; b.v.f[2 * k + 1] = y.v.f[k + 2]; }
+#endif
+}
+D3_INLINE F4 shifted(F4 a, F4 b) {  // a1 a2 a3 b0
+#if D3_SIMD_SSE2
+    F4 r; r.v = _mm_shuffle_ps(a.v, _mm_shuffle_ps(a.v, b.v, 0x0F), 0x89); return r;
+#elif D3_SIMD_NEON
+    F4 r; r.v = vextq_f32(a.v, b.v, 1); return r;
+#elif D3_SIMD_WASM
+    F4 r; r.v = wasm_i32x4_shuffle(a.v, b.v, 1, 2, 3, 4); return r;
+#else
+    F4 r; for (int k = 0; k < 3; ++k) r.v.f[k] = a.v.f[k + 1]; r.v.f[3] = b.v.f[0]; return r;
 #endif
 }
 }  // namespace simd_ext

@@ -279,7 +279,7 @@ static void sameBits() {
         for (int t : {2, 4}) CHECK(busyScene(t, q) == one, "quality %g: %d threads give other bits", double(q), t);
         if (q == 1.0f) {
             std::printf("golden environment hash: 0x%016llx\n", static_cast<unsigned long long>(one));
-            CHECK(one == 0x0ULL, "golden hash changed: 0x%016llx", static_cast<unsigned long long>(one));
+            CHECK(one == 0xc1f033e055bf7b50ULL, "golden hash changed: 0x%016llx", static_cast<unsigned long long>(one));
         }
     }
     Environment e;

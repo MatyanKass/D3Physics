@@ -28,6 +28,9 @@
 //     temperature whether a cell burns; how fast a flame crosses a mixed cloud is a table value, and
 //     at most one cell per tick. A pilot flame once lit in a cloud too lean to burn keeps eating
 //     what drifts through it.
+//   * The kinetic mode works with the mean temperature of a cell: it is right for mixed gas (a cloud,
+//     self-ignition, an engine). A burner or a pool needs ignite(), and only the cells with a pilot
+//     flame and the hot ones above them burn.
 //   * A fire less than about four cells wide mixes too well: its flame is shorter than a real one.
 //   * In a tick of 1/60 s a mixed cell burns first and expands afterwards: a free cloud ends 7 %
 //     below its flame temperature, 2 % with 1/240 s.

@@ -41,10 +41,68 @@ D3_INLINE F4 flux(F4 qm, F4 q0, F4 q1, F4 q2, F4 c, F4 corr, F4 mix) {
     const F4 slope = maskz(up * d > zero(), min(max(mean, -most), most));
     return c * (q + corr * slope) - mix * d;
 }
-D3_INLINE F4 flux1(F4 q0, F4 q1, F4 c, F4 mix) {  // first order
-    return c * select(c > zero(), q0, q1) - mix * (q1 - q0);
-}
 D3_INLINE F4 slopeWeight(F4 c, F4 smooth) { return (select(c > zero(), splat(0.5f), splat(-0.5f)) - splat(0.5f) * c) * smooth; }
+
+// Courant number and flux of the velocity component f through the faces at i, along Dir; the
+// component itself lies along Comp. eddy: mixing by shear, (0.2 h)^2 |du/dx| after Smagorinsky.
+template <int Comp, int Dir, bool Fine> D3_INLINE void windFace(const float* f, const float* vel, int i, F4 kk, F4 mix, F4 eddy, F4 half, F4 most, F4& F, F4& C) {
+    constexpr int sc = kStep[Comp], sd = kStep[Dir];
+    const F4 c = (loadu(vel + i - sc) + loadu(vel + i)) * kk, q0 = loadu(f + i - sd), q1 = loadu(f + i), d = q1 - q0;
+    C = c;
+    const M4 right = c > zero();
+    const F4 q = select(right, q0, q1), m = min(mix + abs(d) * eddy, most);
+    if constexpr (Fine) {
+        const F4 up = select(right, q0 - loadu(f + i - 2 * sd), loadu(f + i + sd) - q1);
+        const F4 cap = min(abs(up), abs(d)) * splat(2.0f), mean = (up + d) * half;
+        const F4 slope = maskz(up * d > zero(), min(max(mean, -cap), cap));
+        F = c * (q + (select(right, half, -half) - half * c) * slope) - m * d;
+    } else F = c * q - m * d;
+}
+struct Wind { float kk, mix, eddy; };
+// One component of the wind after a step, in `out` (and `edge` for upper faces of ours). The fluxes
+// roll along: a row for x, two rows for y, two layers for z, so that everything stays in the cache.
+template <int Comp, bool Fine> void windStep(const float* f, const Local* q, const float* lift, float push, const Wind& a, bool more, float* out, float* edge) {
+    const F4 kk = splat(a.kk), mix = splat(a.mix), eddy = splat(a.eddy), half = splat(0.5f), most = splat(0.12f), pp = splat(push);
+    const float *u = q[0].f, *v = q[1].f, *w = q[2].f;
+    const int nx = Comp == 0 && more ? 9 : 8, ny = Comp == 1 && more ? 9 : 8, nz = Comp == 2 && more ? 9 : 8;
+    F4 FY[2][3], CY[2][3], FZ[2][9][3], CZ[2][9][3];
+    alignas(16) float line[12];
+    auto layer = [&](int z) {
+        for (int y = 0; y < ny; ++y)
+            for (int x = 0; x < nx; x += 4) windFace<Comp, 2, Fine>(f, w, spot(x, y, z), kk, mix, eddy, half, most, FZ[z & 1][y][x >> 2], CZ[z & 1][y][x >> 2]);
+    };
+    auto row = [&](int y, int z) {
+        for (int x = 0; x < nx; x += 4) windFace<Comp, 1, Fine>(f, v, spot(x, y, z), kk, mix, eddy, half, most, FY[y & 1][x >> 2], CY[y & 1][x >> 2]);
+    };
+    layer(0);
+    for (int z = 0; z < nz; ++z) {
+        layer(z + 1);
+        const auto &F0 = FZ[z & 1], &F1 = FZ[(z + 1) & 1], &C0 = CZ[z & 1], &C1 = CZ[(z + 1) & 1];
+        row(0, z);
+        for (int y = 0; y < ny; ++y) {
+            row(y + 1, z);
+            F4 fx, cx;
+            windFace<Comp, 0, Fine>(f, u, spot(0, y, z), kk, mix, eddy, half, most, fx, cx);
+            const F4 *Fy0 = FY[y & 1], *Fy1 = FY[(y + 1) & 1], *Cy0 = CY[y & 1], *Cy1 = CY[(y + 1) & 1];
+            for (int x = 0; x < nx; x += 4) {
+                const int i = spot(x, y, z), j = x >> 2;
+                F4 fn = zero(), cn = zero();
+                if (x < 8) windFace<Comp, 0, Fine>(f, u, i + 4, kk, mix, eddy, half, most, fn, cn);
+                const F4 q0 = loadu(f + i);
+                const F4 dF = (fx - simd_ext::shifted(fx, fn)) + (Fy0[j] - Fy1[j]) + (F0[y][j] - F1[y][j]);
+                const F4 dC = (simd_ext::shifted(cx, cn) - cx) + (Cy1[j] - Cy0[j]) + (C1[y][j] - C0[y][j]);
+                fx = fn; cx = cn;
+                F4 n = q0 + dF + q0 * dC;
+                if (push != 0) n += (loadu(lift + i - kStep[Comp]) + loadu(lift + i)) * pp;
+                store(line + x, n);
+            }
+            if (y < 8 && z < 8) copy8(out + 8 * (y + 8 * z), line);
+            if (nx == 9) edge[y + 8 * z] = line[8];
+            else if (y == 8) copy8(edge + 64 + 8 * z, line);
+            else if (z == 8) copy8(edge + 128 + 8 * y, line);
+        }
+    }
+}
 
 template <class D> void gather(const D& d, const Brick& b, int field, float* q) {
     const float* s[7];
@@ -129,10 +187,12 @@ template <class D> void gatherFaces(const D& d, const Brick& b, Faces& f) {
     const float* oy = d.pool.at(b.cur[kOpenY]);
     const float* oz = d.pool.at(b.cur[kOpenZ]);
     const float* oh = d.pool.at(b.cur[kOpenHi]);
-    for (int r = 0; r < kRows; ++r) { for (int i = 0; i < 8; ++i) f.x[r][i] *= ox[8 * r + i]; f.x[r][8] *= oh[r]; }
+    auto times8 = [](float* a, const float* o) { store(a, load(a) * load(o)); store(a + 4, load(a + 4) * load(o + 4)); };
+    for (int r = 0; r < kRows; ++r) { times8(f.x[r], ox + 8 * r); f.x[r][8] *= oh[r]; }
     for (int z = 0; z < 8; ++z) {
-        for (int y = 0; y < 8; ++y) for (int i = 0; i < 8; ++i) { f.y[y + 9 * z][i] *= oy[8 * (y + 8 * z) + i]; f.z[y + 8 * z][i] *= oz[8 * (y + 8 * z) + i]; }
-        for (int i = 0; i < 8; ++i) { f.y[8 + 9 * z][i] *= oh[64 + 8 * z + i]; f.z[64 + z][i] *= oh[128 + 8 * z + i]; }
+        for (int y = 0; y < 8; ++y) { times8(f.y[y + 9 * z], oy + 8 * (y + 8 * z)); times8(f.z[y + 8 * z], oz + 8 * (y + 8 * z)); }
+        times8(f.y[8 + 9 * z], oh + 64 + 8 * z);
+        times8(f.z[64 + z], oh + 128 + 8 * z);
     }
 }
 
@@ -202,51 +262,13 @@ void Environment::Data::moveAir(float dt) {
             Local q[3], lift;
             for (int c = 0; c < 3; ++c) gatherVelocity(*this, b, c, q[c].f);
             gather(*this, b, kLift, lift.f);
-            const F4 kk = splat(0.5f * k * b.throttle), one = splat(fine ? 1.0f : 0.0f);
-            const F4 eddy = splat(0.04f * k);  // (0.2 h)^2 |du/dx|, after Smagorinsky
+            const Wind wind{0.5f * k * b.throttle, mix, 0.04f * k};
             float* edge = pool.at(b.nxt[kEdge]);
-            alignas(16) float FX[100][12], FY[100][12], FZ[100][12], CX[100][12], CY[100][12], CZ[100][12];
             for (int c = 0; c < 3; ++c) {
                 const bool more = !airAt(b.nb[c == 0 ? 14 : (c == 1 ? 16 : 22)]);  // the upper faces are ours
-                const int nx = c == 0 && more ? 9 : 8, ny = c == 1 && more ? 9 : 8, nz = c == 2 && more ? 9 : 8, sc = kStep[c];
-                const float* f = q[c].f;
-                const float *u = q[0].f, *v = q[1].f, *w = q[2].f;
-                auto face = [&](const float* vel, int i, int sd, float* F, float* C) {
-                    const F4 cc = (loadu(vel + i - sc) + loadu(vel + i)) * kk;
-                    store(C, cc);
-                    const F4 m4 = min(splat(mix) + abs(loadu(f + i) - loadu(f + i - sd)) * eddy, splat(0.12f));
-                    if (fine) store(F, flux(loadu(f + i - 2 * sd), loadu(f + i - sd), loadu(f + i), loadu(f + i + sd), cc, slopeWeight(cc, one), m4));
-                    else store(F, flux1(loadu(f + i - sd), loadu(f + i), cc, m4));
-                };
-                for (int z = 0; z < nz; ++z)
-                    for (int y = 0; y < ny; ++y)
-                        for (int x = 0; x <= nx; x += 4) face(u, spot(x, y, z), kStep[0], &FX[y + 10 * z][x], &CX[y + 10 * z][x]);
-                for (int z = 0; z < nz; ++z)
-                    for (int y = 0; y <= ny; ++y)
-                        for (int x = 0; x < nx; x += 4) face(v, spot(x, y, z), kStep[1], &FY[y + 10 * z][x], &CY[y + 10 * z][x]);
-                for (int z = 0; z <= nz; ++z)
-                    for (int y = 0; y < ny; ++y)
-                        for (int x = 0; x < nx; x += 4) face(w, spot(x, y, z), kStep[2], &FZ[y + 10 * z][x], &CZ[y + 10 * z][x]);
-                float* out = pool.at(b.nxt[c]);
-                const float push = -get(g, c) * sub * 0.5f;
-                for (int z = 0; z < nz; ++z)
-                    for (int y = 0; y < ny; ++y) {
-                        const int r = y + 10 * z;
-                        alignas(16) float line[12];
-                        for (int x = 0; x < nx; x += 4) {
-                            const int i = spot(x, y, z);
-                            const F4 q0 = loadu(f + i);
-                            const F4 dF = (load(FX[r] + x) - loadu(FX[r] + x + 1)) + (load(FY[r] + x) - load(FY[r + 1] + x)) + (load(FZ[r] + x) - load(FZ[r + 10] + x));
-                            const F4 dC = (loadu(CX[r] + x + 1) - load(CX[r] + x)) + (load(CY[r + 1] + x) - load(CY[r] + x)) + (load(CZ[r + 10] + x) - load(CZ[r] + x));
-                            F4 n = q0 + dF + q0 * dC;
-                            if (push != 0) n += (loadu(lift.f + i - sc) + loadu(lift.f + i)) * splat(push);
-                            store(line + x, n);
-                        }
-                        if (y < 8 && z < 8) copy8(out + 8 * (y + 8 * z), line);
-                        if (nx == 9) edge[y + 8 * z] = line[8];
-                        else if (y == 8) copy8(edge + 64 + 8 * z, line);
-                        else if (z == 8) copy8(edge + 128 + 8 * y, line);
-                    }
+                using Step = void (*)(const float*, const Local*, const float*, float, const Wind&, bool, float*, float*);
+                static constexpr Step kSteps[2][3] = {{windStep<0, false>, windStep<1, false>, windStep<2, false>}, {windStep<0, true>, windStep<1, true>, windStep<2, true>}};
+                kSteps[fine][c](q[c].f, q, lift.f, -get(g, c) * sub * 0.5f, wind, more, pool.at(b.nxt[c]), edge);
             }
             if (b.cur[kOpenX] >= 0) {  // no wind through walls
                 for (int c = 0; c < 3; ++c) {
@@ -352,10 +374,13 @@ void Environment::Data::carry(float dt) {
             const bool walls = b.cur[kOpenX] >= 0;
             if (walls) {  // no mixing through walls
                 const float *ox = pool.at(b.cur[kOpenX]), *oy = pool.at(b.cur[kOpenY]), *oz = pool.at(b.cur[kOpenZ]), *oh = pool.at(b.cur[kOpenHi]);
-                for (int r = 0; r < kRows; ++r) { for (int i = 0; i < 8; ++i) mx.x[r][i] = mix * ox[8 * r + i]; mx.x[r][8] = mix * oh[r]; mx.x[r][9] = mx.x[r][10] = mx.x[r][11] = 0; }
+                const F4 m4 = splat(mix);
+                auto share8 = [&](float* a, const float* o) { store(a, m4 * load(o)); store(a + 4, m4 * load(o + 4)); };
+                for (int r = 0; r < kRows; ++r) { share8(mx.x[r], ox + 8 * r); mx.x[r][8] = mix * oh[r]; mx.x[r][9] = mx.x[r][10] = mx.x[r][11] = 0; }
                 for (int z = 0; z < 8; ++z) {
-                    for (int y = 0; y < 8; ++y) for (int i = 0; i < 8; ++i) { mx.y[y + 9 * z][i] = mix * oy[8 * (y + 8 * z) + i]; mx.z[y + 8 * z][i] = mix * oz[8 * (y + 8 * z) + i]; }
-                    for (int i = 0; i < 8; ++i) { mx.y[8 + 9 * z][i] = mix * oh[64 + 8 * z + i]; mx.z[64 + z][i] = mix * oh[128 + 8 * z + i]; }
+                    for (int y = 0; y < 8; ++y) { share8(mx.y[y + 9 * z], oy + 8 * (y + 8 * z)); share8(mx.z[y + 8 * z], oz + 8 * (y + 8 * z)); }
+                    share8(mx.y[8 + 9 * z], oh + 64 + 8 * z);
+                    share8(mx.z[64 + z], oh + 128 + 8 * z);
                 }
             }
             auto fluxes = [&](auto&& keep) {

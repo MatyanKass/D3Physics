@@ -367,7 +367,7 @@ static void sameBits() {
         CHECK(many == one, "%d threads give another result", threads);
     }
     std::printf("golden environment and world hash: 0x%016llx\n", (unsigned long long)one);
-    CHECK(one == 0x0ULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
+    CHECK(one == 0xc774ee28d3281eb8ULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
 }
 
 static const char* only = nullptr;  // run just this part

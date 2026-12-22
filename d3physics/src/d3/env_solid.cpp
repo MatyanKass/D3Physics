@@ -477,10 +477,9 @@ void Environment::Data::heatSolids(float tickDt) {
     if (solidList.empty()) return;
     constexpr int kRest = 32;
     const double hh = double(h), V = cellVolume();
-    const int turn = heatTurn % heatSplit;
-    for (size_t place = 0; place < solidList.size(); ++place) {
-        if (int(place % size_t(heatSplit)) != turn) continue;
-        const int index = solidList[place];
+    // Each brick takes its turn, with the time that has gone by since the last one: every heatSplit
+    // ticks where something burns, half as often where heat only soaks in, seldom where nothing goes on.
+    for (const int index : solidList) {
         Brick& b = at(index);
         Solid& s = solids[size_t(b.solid)];
         if (s.count == 0) continue;
@@ -489,10 +488,15 @@ void Environment::Data::heatSolids(float tickDt) {
             const int n = b.nb[kNb[d]];
             busy = n >= 0 && ((at(n).solid >= 0 && solids[size_t(at(n).solid)].warm) || (at(n).air && at(n).side[d ^ 1] > 0.2f));
         }
-        // rust and drying at ordinary temperature: seldom, in long steps
-        const int due = int((ticks / uint64_t(heatSplit) + uint64_t(uint32_t(b.cx * 7 + b.cy * 3 + b.cz))) % kRest);
-        if (!busy && (s.restless == 0 || !b.air || due != 0)) continue;
-        const float dt = tickDt * float(heatSplit) * (busy ? 1.0f : float(kRest));
+        const uint64_t slot = ticks + uint64_t(uint32_t(b.cx * 7 + b.cy * 3 + b.cz));
+        const bool rests = !busy && s.restless > 0 && b.air;  // rust and drying at ordinary temperature
+        if (!busy && !rests) { s.done = ticks + 1; continue; }
+        const int every = rests ? kRest * heatSplit : (s.lively ? heatSplit : 2 * heatSplit);
+        if (slot % uint64_t(every) != 0) continue;
+        const float dt = tickDt * float(std::min<uint64_t>(ticks + 1 - s.done, uint64_t(every)));
+        s.done = ticks + 1;
+        if (!(dt > 0)) continue;
+        s.lively = false;
         // conduction through the lower faces, from the temperatures of now
         double gain[kCells] = {};
         for (int c = 0; c < kCells; ++c) {
@@ -558,6 +562,7 @@ void Environment::Data::heatSolids(float tickDt) {
                 s.T[c] = coreTemperature(m, s.H[c], l.H, m.skin);
                 outside = l.T - ambientT;
                 if (l.gasMade > 0 || l.burned > 0) s.authored = true;  // no longer what the World says
+                s.lively = s.lively || l.gasMade > 0 || l.burned > 0 || l.wet > 0 || l.glow > 0;
                 if (l.glow > 0) { b.glow += l.glow; b.glowAt += toVec3({double(c & 7), double((c >> 3) & 7), double(c >> 6)}) * l.glow; }
                 if (l.gasMade > 0 && m.def.conductivity < 1) {  // wood crackles, about 20 times per mole of gas
                     uint64_t r = (ticks * 0x9E3779B97F4A7C15ULL) ^ (uint64_t(uint32_t(b.cx)) << 40) ^ (uint64_t(uint32_t(b.cy)) << 20) ^ uint64_t(uint32_t(b.cz)) ^ (uint64_t(c) << 52);
@@ -824,9 +829,14 @@ void Environment::Data::gatherEmitters() {
         for (int c = 0; c < kCells; ++c) if (s.mat[c]) e.temperature = maxf(e.temperature, s.T[c]);
         emitters.push_back(e);
     }
-    bright = emitters;
-    std::stable_sort(bright.begin(), bright.end(), [](const EnvEmitter& a, const EnvEmitter& b) { return a.power > b.power; });
-    if (bright.size() > 8) bright.resize(8);
+    bright.clear();  // the eight strongest, the earlier one first among equals; std::stable_sort would take memory
+    for (const EnvEmitter& e : emitters) {
+        size_t k = bright.size();
+        while (k > 0 && e.power > bright[k - 1].power) --k;
+        if (k >= 8) continue;
+        if (bright.size() == 8) bright.pop_back();
+        bright.insert(bright.begin() + long(k), e);
+    }
 }
 
 }  // namespace d3::phys::dim3
