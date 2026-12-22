@@ -74,7 +74,9 @@ struct ParticleDesc {
 
 struct ParticleParams {
     Vec3 gravity{0, -9.81f, 0};
-    float quality = 1.0f;      // 0..1: iterations 1..2 (solids 2..4); up to 4 sub-steps when something moves fast
+    // 0..1: up to 4 sub-steps when something moves fast; solids 2..4 iterations. Below 0.5 every second sub-step of
+    // water only moves the forces along, at two thirds of the cost; not while a free body that is awake touches it.
+    float quality = 1.0f;
     int iterations = 0;        // 0: from quality
     int maxSubsteps = 0;       // 0: as many as the pressure needs, at any quality (5 cm water: 1 up to 0.3 m deep, 2 at 0.5 m), at most 8
     float travel = 1.0f;       // spacings a particle may move per sub-step
@@ -88,6 +90,7 @@ struct ParticleParams {
 
 struct ParticleStats {
     int particles = 0, awake = 0, substeps = 0, iterations = 0, contacts = 0, bodies = 0;
+    int light = 0;             // of the sub-steps, those with old pressures and neighbours, see quality
     int64_t added = 0, removed = 0, recycled = 0, lost = 0;  // particles, since the beginning: particles = added - the others
     float neighbours = 0;      // mean number
     float maxSpeed = 0;        // m/s
