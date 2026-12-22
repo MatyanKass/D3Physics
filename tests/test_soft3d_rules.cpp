@@ -177,5 +177,12 @@ int main() {
         CHECK(std::fabs(s.vertex(r, 20).y - end.y - 100) < 1e-3, "teleport"); s.step(w, kDt);
         CHECK(std::fabs(s.vertex(r, 0).y - 105) < 1e-3 && std::fabs(s.vertex(r, 20).y - end.y - 100) < 0.05, "the pin stayed behind: %g", s.vertex(r, 0).y);
     }
+    // 7. The World: a force from before the sleep does not act a second time after it.
+    {
+        World w; BodyDef bd; bd.position = {0, 5, 0}; const int b = w.addSphere(bd, 0.2f);
+        const Vec3 up{0, w.mass(b) * 9.81f, 0};
+        w.step(kDt); w.setLinearVelocity(b, {}); w.applyForce(b, up); w.sleep(b); w.step(kDt); w.applyForce(b, up); w.step(kDt);
+        CHECK(length(w.linearVelocity(b)) < 1e-3f, "%g m/s out of the sleep", double(w.linearVelocity(b).y));
+    }
     return finish("soft3d_rules");
 }
