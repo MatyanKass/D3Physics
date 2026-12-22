@@ -294,16 +294,17 @@ void Environment::Data::exchange(Lump& l, const SolidReaction& r, const Exit& x,
 }
 
 // Convection, radiation, drying, charring and burning of a lump that touches `n` air cells.
-// face: area of one contact over the volume of the lump, 1/m.
-void Environment::Data::react(Lump& l, const Exit* exits, int n, double face, float dt) {
+// wall: area over the volume of the lump, 1/m; the exits have shares of it.
+void Environment::Data::react(Lump& l, const Exit* exits, int n, double wall, float dt) {
     const Material& m = *l.m;
     const double V = cellVolume(), dT = double(dt);
     double glow = 0;
     // film coefficients first: they also tell how fast oxygen arrives
-    double film[6] = {};
+    double film[kMostExits] = {};
     for (int k = 0; k < n; ++k) {
         const Exit& x = exits[k];
         const bool grid = airAt(x.brick);
+        const double face = wall * x.share;
         const float Ta = grid ? cur(at(x.brick), kT)[x.cell] : ambientT;
         const float gap = std::fabs(Ta - l.T);
         float v = 0;
@@ -341,7 +342,7 @@ void Environment::Data::react(Lump& l, const Exit* exits, int n, double face, fl
     l.glow = float(glow / dT);
     l.T = float(solidTemperature(m, l.H));
 
-    int out[6], outs = 0;  // cells of the grid
+    int out[kMostExits], outs = 0;  // cells of the grid
     for (int k = 0; k < n; ++k) if (airAt(exits[k].brick)) out[outs++] = k;
     if (outs == 0) return;
 
@@ -360,7 +361,7 @@ void Environment::Data::react(Lump& l, const Exit* exits, int n, double face, fl
                 const Exit& x = exits[out[k]];
                 const Brick& b = at(x.brick);
                 const double now = b.channels >> cH2O & 1u ? double(pool.at(b.cur[channelField(cH2O)])[x.cell]) : 0;
-                want += maxd(full - now, 0) * film[out[k]] / 1200.0 * face * l.scale * dT;
+                want += maxd(full - now, 0) * film[out[k]] / 1200.0 * wall * x.share * l.scale * dT;
             }
         }
         for (int k = 0; k < outs && want > 0; ++k) {
@@ -416,6 +417,7 @@ void Environment::Data::react(Lump& l, const Exit* exits, int n, double face, fl
         } else {
             for (int j = 0; j < outs; ++j) {
                 const Exit& e = exits[out[j]];
+                const double face = wall * e.share;
                 const Brick& b = at(e.brick);
                 double room = least / outs, rate = k, arrives = 1e300;
                 for (const auto& q : r.gasIn) {
@@ -475,7 +477,7 @@ void Environment::Data::heatSolids(float tickDt) {
     if (solidList.empty()) return;
     constexpr int kRest = 32;
     const double hh = double(h), V = cellVolume();
-    const int turn = heatTurn++ % heatSplit;
+    const int turn = heatTurn % heatSplit;
     for (size_t place = 0; place < solidList.size(); ++place) {
         if (int(place % size_t(heatSplit)) != turn) continue;
         const int index = solidList[place];

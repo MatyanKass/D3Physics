@@ -21,6 +21,7 @@ namespace d3::phys::dim3 {
 
 namespace {
 constexpr float kPi = 3.14159265f;
+void put(Vec3& v, int axis, float x) { (axis == 0 ? v.x : axis == 1 ? v.y : v.z) = x; }
 bool goodPoint(const DVec3& p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); }
 DVec3 shapeAt(const Shape& s, const Body& b) { return s.centred ? b.x : moved(b.x, mul(b.R, s.local.p)); }
 Quat shapeTurn(const Shape& s, const Body& b) { return s.centred ? b.q : b.q * s.local.q; }
@@ -324,7 +325,7 @@ void Environment::Data::airToBodies(World& world, float dt) {
             float area = 0;
             for (int i = b.shape; i >= 0; i = w.shapes[size_t(i)].next) area += facing(w.shapes[size_t(i)], b, rel * (1 / speed));
             const float k = 0.5f * ambientRho * cd * area * speed;
-            push += rel * (k / (1 + k * dt * b.invMass));  // never past the speed of the air
+            push += rel * minf(k, 1 / (dt * b.invMass));  // never past the speed of the air
         }
         return finite(push) ? push : Vec3{};
     };
@@ -419,7 +420,13 @@ void Environment::Data::moveBlasts(World* world, float dt) {
         Blast b = blasts[n];
         const float W3 = det::cbrt(b.mass), r0 = b.radius;
         if (b.time == 0) push(EnvEvent::Boom, b.p, blastPressure(W3, maxf(1, W3)), float(b.joules), 0);
-        for (int k = 0; k < 8; ++k) b.radius += sound * std::sqrt(1 + 0.857143f * blastPressure(W3, maxf(b.radius, 0.3f * W3 + 1e-3f)) / ambientP) * dt * 0.125f;
+        // the front slows down fast near the charge: steps of a tenth of the radius
+        float left = dt;
+        for (int k = 0; k < 200 && left > 0; ++k) {
+            const float r = maxf(b.radius, 0.3f * W3 + 1e-3f), speed = sound * std::sqrt(1 + 0.857143f * blastPressure(W3, r) / ambientP), t = k < 199 ? minf(left, 0.1f * r / speed) : left;
+            b.radius += speed * t;
+            left = left - t > 1e-9f ? left - t : 0;
+        }
         b.time += dt;
         const float r1 = b.radius;
         if (world) {
@@ -494,7 +501,7 @@ void Environment::Data::warmBodies(float tickDt, World* world) {
     if (!world || bodyHeat.empty()) return;
     const float dt = tickDt * float(heatSplit);
     const World::Data& w = world->data();
-    const int turn = heatTurn % heatSplit;  // heatSolids has moved it on or not: either way it takes turns
+    const int turn = heatTurn % heatSplit;
     size_t kept = 0;
     for (size_t n = 0; n < bodyHeat.size(); ++n) {
         BodyHeat& b = bodyHeat[n];
@@ -506,23 +513,34 @@ void Environment::Data::warmBodies(float tickDt, World* world) {
             Aabb box;
             for (int i = k->shape; i >= 0; i = w.shapes[size_t(i)].next) box = unite(box, shapeBox(w.shapes[size_t(i)], *k));
             const Vec3 half = (box.hi - box.lo) * 0.5f, mid = center(box);
-            Exit exits[6];
+            Exit exits[kMostExits];
             int count = 0;
+            const double sides = 8 * double(half.x * half.y + half.y * half.z + half.z * half.x);
             for (int d = 0; d < 6; ++d) {
-                const float side = d & 1 ? 1.0f : -1.0f;
-                const Vec3 normal{d >> 1 == 0 ? side : 0, d >> 1 == 1 ? side : 0, d >> 1 == 2 ? side : 0};
-                const float out = get(half, d >> 1);
-                const DVec3 p = moved(DVec3{mid}, normal * (out + 0.5f * h));
-                int64_t q[3];
-                if (!locate(p, q)) continue;
-                if (b.T > ambientT + 60 || b.burning) wakeAir(int(q[0] >> 3), int(q[1] >> 3), int(q[2] >> 3), world);
-                int cell = 0;
-                const int i = findAny(p, cell);
-                if (i >= 0 && !openCell(at(i), cell)) continue;  // lies on something
-                exits[count].brick = i;
-                exits[count].cell = cell;
-                exits[count].normal = normal;
-                exits[count++].at = moved(DVec3{mid}, normal * out);
+                // a big side touches several cells: up to 3 x 3 places on it
+                const int a = d >> 1, u = (a + 1) % 3, v = (a + 2) % 3;
+                const float hu = get(half, u), hv = get(half, v);
+                const int nu = std::clamp(int(std::ceil(2 * hu / h - 0.1f)), 1, 3), nv = std::clamp(int(std::ceil(2 * hv / h - 0.1f)), 1, 3);
+                Vec3 normal;
+                put(normal, a, d & 1 ? 1.0f : -1.0f);
+                const float out = get(half, a);
+                for (int k = 0; k < nu * nv; ++k) {
+                    Vec3 place = normal * out;
+                    put(place, u, hu * (float(2 * (k % nu) + 1) / float(nu) - 1));
+                    put(place, v, hv * (float(2 * (k / nu) + 1) / float(nv) - 1));
+                    const DVec3 p = moved(DVec3{mid}, place + normal * (0.5f * h));
+                    int64_t q[3];
+                    if (!locate(p, q)) continue;
+                    if (b.T > ambientT + 60 || b.burning) wakeAir(int(q[0] >> 3), int(q[1] >> 3), int(q[2] >> 3), world);
+                    int cell = 0;
+                    const int i = findAny(p, cell);
+                    if (i >= 0 && !openCell(at(i), cell)) continue;  // lies on something
+                    exits[count].brick = i;
+                    exits[count].cell = cell;
+                    exits[count].normal = normal;
+                    exits[count].share = sides > 0 ? 4 * double(hu) * double(hv) / sides / (nu * nv) : 1.0 / (6 * nu * nv);
+                    exits[count++].at = moved(DVec3{mid}, place);
+                }
             }
             if (count > 0) {
                 Lump l;
@@ -537,14 +555,14 @@ void Environment::Data::warmBodies(float tickDt, World* world) {
                 soak(l, b.H, depth, dt);
                 l.T = float(solidTemperature(m, l.H));
                 const double was = l.H;
-                react(l, exits, count, double(b.area) / 6 / (double(b.volume) * share), dt);
+                react(l, exits, count, double(b.area) / (double(b.volume) * share), dt);
                 b.H += (l.H - was) * share;
                 l.H += regress(l, b.H);
                 const bool melted = m.latent > 0 && b.H >= m.h1;
                 if (melted && !b.melted) push(EnvEvent::BodyMelted, k->x, 0, 0, b.mat, b.body);
                 b.melted = melted;
                 b.skin = l.H; b.T = l.T; b.wet = l.wet;
-                const bool burns = l.burned > 0 || (l.gasMade > 0 && l.T > 500);
+                const bool burns = l.burned > 0 || (l.gasMade > 0 && l.T > 570);
                 if (burns && !b.burning && !b.burnedOut) push(EnvEvent::BodyIgnited, k->x, l.T, 0, b.mat, b.body);
                 b.burning = burns;
                 if (m.fuel > 0 && !b.burnedOut) {

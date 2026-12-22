@@ -91,7 +91,8 @@ static void adiabatic() {
         CHECK(std::fabs(t1.energy - t0.energy) < 5, "energy drifts by %g J of %g", t1.energy - t0.energy, t1.gasEnergy);
         CHECK(peak > 6e5 && peak < 1.1e6, "peak pressure %g Pa; closed vessels reach 7 to 8 bar over", peak);
     }
-    {   // free cloud: burns at constant pressure
+    double hot[2] = {};
+    for (int fine = 0; fine < 2; ++fine) {  // free cloud: burns at constant pressure
         EnvParams p;
         p.radiantShare = 0;
         p.cellSize = 0.1f;
@@ -99,12 +100,13 @@ static void adiabatic() {
         premix(e, {-0.8, -0.8, -0.8}, {0.8, 0.8, 0.8}, "CH4", 0.2095 / 2 / (1 + 0.2095 / 2));
         for (int i = 0; i < 6; ++i) e.step(kDt);  // the gas that was added needs room
         e.ignite({0, 0, 0}, 0.15f);
-        double hot = 0;
-        for (int i = 0; i < 30; ++i) { e.step(kDt); hot = std::max(hot, double(e.at({0.05, 0.05, 0.05}).temperature)); }
-        std::printf("free cloud: %.0f K in the middle, complete combustion %.0f K, table with dissociation 2226 K; constant volume %.0f K\n", hot, Tp, Tv);
-        CHECK(std::fabs(hot - Tp) < 0.04 * Tp, "flame %g K, by hand %g K", hot, Tp);
-        CHECK(std::fabs(hot - 2226) < 0.08 * 2226, "flame %g K, table 2226 K", hot);
+        for (int i = 0; i < (fine ? 120 : 30); ++i) { e.step(fine ? kDt / 4 : kDt); hot[fine] = std::max(hot[fine], double(e.at({0.05, 0.05, 0.05}).temperature)); }
     }
+    std::printf("free cloud: %.0f K in the middle with ticks of 1/240 s, %.0f K with 1/60 s; complete combustion %.0f K, table with dissociation 2226 K; constant volume %.0f K\n", hot[1], hot[0], Tp, Tv);
+    CHECK(std::fabs(hot[1] - Tp) < 0.04 * Tp, "flame %g K, by hand %g K", hot[1], Tp);
+    CHECK(std::fabs(hot[1] - 2226) < 0.04 * 2226, "flame %g K, table 2226 K", hot[1]);
+    // in a long tick a cell burns first and expands afterwards: colder, as stated in environment.h
+    CHECK(hot[0] < Tp && hot[0] > 0.88 * Tp, "flame %g K with long ticks", hot[0]);
 }
 
 // Methane burns between 5 and 15 % in air. The model only knows the critical flame temperature. A flame

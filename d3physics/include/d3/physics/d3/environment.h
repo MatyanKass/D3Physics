@@ -25,10 +25,16 @@
 //   * Kinetic energy is not part of the energy balance. Air moves at most a few cells per tick
 //     (maxSubsteps); a faster flow is throttled, not wrong in mass or energy.
 //   * The flame is thinner than a cell. The simplified model decides from oxygen, fuel and
-//     temperature whether a cell burns; how fast a flame crosses a mixed cloud is a table value.
+//     temperature whether a cell burns; how fast a flame crosses a mixed cloud is a table value, and
+//     at most one cell per tick. A pilot flame once lit in a cloud too lean to burn keeps eating
+//     what drifts through it.
+//   * A fire less than about four cells wide mixes too well: its flame is shorter than a real one.
+//   * In a tick of 1/60 s a mixed cell burns first and expands afterwards: a free cloud ends 7 %
+//     below its flame temperature, 2 % with 1/240 s.
 //   * The blast of explode() is a formula for open air with shelter behind walls, no reflections.
-//   * Solids that conduct badly (wood) have a skin about a centimetre thick with its own temperature
-//     and one mean temperature behind it; a char layer has no resistance of its own.
+//   * Solids that conduct badly (wood) have a skin a few millimetres thick with its own temperature
+//     and one mean temperature behind it; a char layer has no resistance of its own. Only the skin
+//     reacts. Rust and drying need bricks with air: a sleeping world does not rust.
 //   * Liquids do not flow here: a wet cell dries, a puddle of petrol burns off where it is.
 //
 // Same input, same bits, on x64, arm64 and WebAssembly and with any number of threads.

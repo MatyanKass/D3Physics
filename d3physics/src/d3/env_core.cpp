@@ -262,7 +262,7 @@ bool Environment::Data::wakeAir(int x, int y, int z, World* world, float value) 
         for (int i = 0; i < int(bricks.size()); ++i) {
             const Brick& b = at(i);
             const float v = maxf(b.dev, b.speed / still());
-            if (b.air && !b.keep && !(b.heat > 0) && b.fresh != ticks + 1 && v < least) { least = v; quiet = i; }
+            if (b.air && !b.keep && !(b.heat > 0) && b.fresh != ticks + 1 && (b.fed == 0 || b.fed < ticks) && v < least) { least = v; quiet = i; }
         }
         if (quiet < 0) { ++stats.refused; return false; }
         calmAir(quiet);
@@ -274,6 +274,7 @@ bool Environment::Data::wakeAir(int x, int y, int z, World* world, float value) 
     Brick& b = at(id);
     b.air = true;
     b.fresh = ticks + 1;
+    b.fed = 0;
     b.calm = 0;
     for (int f = 0; f < kDouble; ++f) if (f != kFlame) { b.cur[f] = pool.take(0); b.nxt[f] = pool.take(0); }
     for (int f : {kT, kPE, kLift, kP}) b.cur[f] = pool.take(0);
@@ -506,6 +507,7 @@ void Environment::Data::runStage(int s, float dt, World* world) {
             t0 = Clock::now();
             heatSolids(dt);
             warmBodies(dt, world);
+            ++heatTurn;
             refreshRows();
             gatherEmitters();
             stats.msSolids = since(t0);
@@ -601,6 +603,7 @@ double Environment::Data::release(const DVec3& p, float radius, int ch, double m
         if (!(part > 0)) continue;
         left -= part;
         Brick& b = at(list[size_t(2 * k)]);
+        b.fed = ticks + 1;
         const int c = list[size_t(2 * k + 1)];
         addChannel(b, ch);
         b.present |= 1u << ch;
@@ -697,6 +700,7 @@ void Environment::Data::applySources(float dt) {
             const double each = list.empty() ? 0 : double(s.heat) * double(dt) / cellVolume() / double(list.size() / 2);
             for (size_t i = 0; i < list.size(); i += 2) {
                 Brick& b = at(list[i]);
+                b.fed = ticks + 1;
                 float& e = cur(b, kE)[list[i + 1]];
                 const float old = e;
                 e = maxf(float(double(e) + each), -2e5f);

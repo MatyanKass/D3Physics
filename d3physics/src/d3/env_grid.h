@@ -138,6 +138,7 @@ struct Brick {
     int32_t fade = 0;
     float lastPeak = 0;
     uint64_t fresh = 0;             // tick + 1 in which it was made
+    uint64_t fed = 0;               // tick + 1 in which a source last gave it gas or heat
     float radiant = 0;              // W, left the brick as radiation
     bool read = false;              // the World was asked about walls here
     double out[kMaxChannels] = {}, outE = 0;  // left through missing neighbours in this pass, per m^3 of a cell
@@ -206,7 +207,8 @@ struct Lump {
     double eaten = 0;               // kg per m^3 of an air cell that went into reactions
     float glow = 0;                 // W
 };
-struct Exit { int brick = -1, cell = 0; Vec3 normal; DVec3 at; };  // an air cell that touches it
+struct Exit { int brick = -1, cell = 0; Vec3 normal; DVec3 at; double share = 1; };  // an air cell that touches it; share of the area
+constexpr int kMostExits = 54;      // a body: 3 x 3 places on each of 6 sides
 struct BodyWind { int body = -1; float shelter = 1; };
 
 struct Environment::Data {
