@@ -170,8 +170,13 @@ void World::Data::updatePairs() {
         c.shapeA = a; c.shapeB = b; c.bodyA = sa.body; c.bodyB = sb.body;
         c.friction = std::sqrt(sa.friction * sb.friction);
         c.restitution = maxf(sa.restitution, sb.restitution);
-        auto lever = [&](const Shape& s) { return s.rolling > 0 ? s.rolling * (s.c.radius > 0 ? s.c.radius : bodies[size_t(s.body)].inner) : 0.0f; };
-        c.rolling = maxf(lever(sa), lever(sb));
+        if (const float share = maxf(sa.rolling, sb.rolling); share > 0) {
+            // of the radius of what rolls, whichever of the two it was given to: a ball or capsule, else the smaller solid
+            const float ra = sa.c.radius, rb = sb.c.radius;
+            const float ia = sa.c.type <= ShapeType::Hull ? bodies[size_t(sa.body)].inner : 1e30f, ib = sb.c.type <= ShapeType::Hull ? bodies[size_t(sb.body)].inner : 1e30f;
+            const float r = ra > 0 && rb > 0 ? minf(ra, rb) : (ra > 0 || rb > 0 ? maxf(ra, rb) : minf(ia, ib));
+            c.rolling = share * (r < 1e30f ? r : 0.0f);
+        }
         if (sa.sensor || sb.sensor) c.flags |= kSensor;
         if (sb.c.type == ShapeType::Plane) c.flags |= kPlane;
         if (sb.concave()) {
