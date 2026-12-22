@@ -406,6 +406,7 @@ void World::Data::sleepBody(int slot) {
     if (b.awake < 0) return;
     b.awake = -1;
     b.v = b.w = {};
+    b.force = b.torque = {};  // or a push from before the sleep would act when it wakes
     b.sleepTime = 0;
     untidy = true;
     for (int32_t i = b.shape; i >= 0; i = shapes[size_t(i)].next) {
