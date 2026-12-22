@@ -454,6 +454,7 @@ void ParticleMatter::wake() { std::fill(d_->still.begin(), d_->still.end(), uint
 
 void ParticleMatter::step(float dt, World* world) {
     if (!(dt > 0) || !std::isfinite(dt)) return;
+    dt = minf(dt, 1);  // as the world does
     Data& d = *d_;
     const auto t0 = Clock::now();
     const float quality = unit(params.quality);
