@@ -1,0 +1,165 @@
+// Inside of ParticleMatter. Internal.
+//
+// Units of the solver: displacements per sub-step (m). A pressure p is kept as lam = p * dt^2 / kRef, so that
+// the push between two particles is  dx_i = w_i * sum (lam_i + lam_j) * c_ij * (x_i - x_j)  with w = kRef / density.
+#pragma once
+
+#include <vector>
+
+#include "d3/core/jobs.h"
+#include "d3/physics/d3/particles3d.h"
+#include "d3/physics/d3/world.h"
+#include "world_impl.h"
+
+namespace d3::phys::dim3 {
+
+constexpr float kRef = 1000;       // kg/m^3
+constexpr float kReach = 2.0f;     // radius of the kernel in spacings
+constexpr int kBonds = 18;         // of a jelly particle: the lattice neighbours along edges and face diagonals
+constexpr int kStill = 40;         // steps of rest before sleep
+constexpr int kMaxPlanes = 4;      // walls seen by one particle
+
+using Floats = std::vector<float>;
+
+struct Touch {                     // a particle near a wall: a plane
+    Vec3 n;                        // out of the wall
+    Vec3 arm;                      // from the centre of the body
+    float gap = 0;                 // from the surface to the centre of the particle, at the predicted place
+    Vec3 press;                    // how fast the wall's share of the density falls when the particle moves, 1/m
+    float share = 0;               // of a full neighbourhood that lies in the wall
+    float mu = 0, rough = 0;       // friction of the pair; of the shape
+    Vec3 slide;                    // displacement of the wall in this sub-step
+    int32_t body = -1;             // slot; -1: can not be moved
+    int32_t partner = -1;          // index in Chunk::sums
+};
+struct Bond { int32_t to = -1; float rest = 0; float pull = 0; };  // to: slot id; pull: accumulated, solver units
+struct Partner {                   // a dynamic body
+    int32_t slot = -1;
+    float invMass = 0;
+    Sym3 invI;
+    Vec3 dv, dw;                   // what the matter changed so far
+    Vec3 push, spin;               // impulses of the current iteration, N*s
+    float weight = 0;              // mass of the particles that press on it
+};
+struct Push { int32_t body = -1; Vec3 p, l; float weight = 0; };
+struct Cell { uint32_t key; int32_t start; };
+struct Chunk {
+    std::vector<int32_t> near;     // blocks of 4 neighbours
+    Floats c;                      // 4 per block
+    std::vector<Touch> touches;
+    std::vector<Push> sums;
+    std::vector<int32_t> candidates, shapes;
+    std::vector<int32_t> lifted;   // cells to wake
+    double error = 0;
+    int64_t pairs = 0;
+    int pressed = 0;
+    float speed = 0;
+    bool solid = false;            // some neighbour carries shear stress
+};
+struct Source { DVec3 centre; Vec3 dir, a, b; float radius = 0, speed = 0, way = 0; int matter = 0, perLayer = 0; };
+
+struct ParticleMatter::Data {
+    ParticleDesc desc;
+    ParticleParams* params = nullptr;
+    std::vector<uint8_t> doomed;   // scratch of flow() and sort()
+    Jobs* jobs = nullptr;
+    ParticleStats stats;
+    std::vector<Matter> matters;
+    std::vector<Source> sources;
+
+    // ---- sorted by cell; padded with 4 far away
+    int n = 0;
+    Floats x, y, z;                // relative to the origin
+    Floats vx, vy, vz;
+    Floats lam;
+    Floats stirred, dense;         // for spray: rms velocity difference, m/s; density in shares
+    Floats bears;                  // true pressure / lam, from the neighbours it has
+    Floats calm;                   // lam, averaged over a few sub-steps; as s
+    Floats s[6];                   // shear stress xx yy zz xy xz yz, solver units; only if a solid is there
+    std::vector<uint8_t> mat;
+    std::vector<uint16_t> still;   // steps at rest
+    std::vector<int32_t> id;       // slot
+    std::vector<uint32_t> born;    // order of birth
+    // ---- by slot
+    std::vector<int32_t> where, freeSlots;
+    std::vector<uint32_t> gen;
+    std::vector<Bond> bonds;       // kBonds per slot, once a jelly exists
+    uint32_t births = 0;
+    float lastDt = 0;
+    int64_t steps = 0;
+
+    // ---- scratch of a sub-step
+    Floats ox, oy, oz;             // where the particle came from
+    Floats px, py, pz;             // correction of the predicted place
+    Floats w, diag, err, lost, last;  // err: density error at the predicted place
+    Floats L[6], T[9], shearGain, firm;      // firm: 1 holds, 0 flows
+    // Tuned on still water in a tank, dam breaks and heaps (tests/test_particles3d.cpp):
+    float pressureOmega = 0.6f, shearOmega = 0.1f;   // relaxation
+    float momentum = 1;            // of Nesterov
+    float calmRate = 0.2f;         // per sub-step
+    float firmness = 10;
+    float rowShare = 0.5f;         // of the row sum in the diagonal
+    float bleed = 0.05f;           // share of an old density error undone per sub-step
+    float slack = 0.12f;           // matter with more than this missing falls together freely
+    float hardAt = 0.5f;           // spacings between a wall and the nearest centre
+    float lossGain = 1.4f;         // 1: exact on a lattice
+    float standOff = 0.25f;        // spacings: matter keeps this much too far from floating bodies; measured, taken off again
+    float wallDrag = 1.5f;         // smoothing against walls, times their friction
+    std::vector<int32_t> first, blocks, touchFirst;
+    std::vector<uint8_t> touchCount, asleep;
+    std::vector<uint32_t> keys, keys2;
+    std::vector<int32_t> order, order2;
+    std::vector<Cell> cells;
+    std::vector<uint8_t> cellFlags;
+    std::vector<Chunk> chunks;
+    std::vector<Partner> partners;
+    std::vector<int32_t> partnerOf;
+    Floats tmpF;
+    std::vector<int32_t> tmpI;
+    std::vector<int32_t> fastBodies;
+    struct Held { int32_t body; Vec3 force, torque; bool now; };
+    std::vector<Held> held;        // bodies touched in the last step
+    float h = 0, bodyReach = 0;
+    float sinceStep = 0;           // s, from the start of the step to this sub-step
+    // lost: what the pairs of a particle must carry for the missing ones behind walls
+    // Calibrated once on the lattice, where a particle has no error and pressure passes evenly:
+    float rest = 1;                // sum of the kernel
+    float carry = 1;               // true pressure / lam of the solver
+    float wallAmount = 1;          // density of a full half space, in shares of `rest`
+    float mirror = 2;              // what a wall gives back, in shares of lam
+    void calibrate();
+    bool solids = false, jelly = false;
+
+    Jobs& runner();
+    void resize(int count);
+    int put(Vec3 at, Vec3 v, int matter);
+    void erase(std::vector<uint8_t>& dead);
+    void makeBonds(int from, int to);
+    void flow(float dt);           // sources
+
+    void sort();
+    void sleepCells();
+    void buildLists();
+    void geometry(float dt);
+    void solve(float dt, int iterations);
+    void finish(float dt, const World* world);
+    void findWalls(World::Data* world, float dt);
+    void readBodies(World::Data& world, float dt);
+    void giveBack(World& world, float dt, float share);
+    void spread(bool last, float dt);         // displacements from the stresses
+    void correct(float omega, float beta, float dt);      // stresses from the displacements
+};
+
+// Share of a full neighbourhood behind a plane at distance q*h, for the kernel (1-q)^3; and -d/dq of it.
+inline float wallShare(float q) { const float t = q < 1 ? 1 - q : 0; const float u = t < 1 ? t : 1; const float u2 = u * u; return 30 * u2 * u2 * u * (0.05f - u * (1.0f / 30)); }
+inline float wallSlope(float q) { const float t = q < 1 ? 1 - q : 0; const float u = t < 1 ? t : 1; const float u2 = u * u; return 30 * u2 * u2 * (0.25f - 0.2f * u); }
+
+// The same for a point at the signed distance x*h outside a plane, inside too.
+inline float halfSpace(float q) { return q >= 0 ? wallShare(q) : 1 - wallShare(-q); }
+
+// Next to a wall the neighbours behind it are missing, and with them a share of every force along the wall: the
+// layer would weigh more than its surroundings and creep down for ever. The share, for a wall at distance q*h
+// (the integral of c * t^2 over the half space behind it, t: along the wall).
+inline float wallLoss(float q) { return q < 1 ? 0.5f - q * (1.5f - q * q * (5 - q * (7.5f - q * (4.5f - q)))) : 0; }
+
+}  // namespace d3::phys::dim3
