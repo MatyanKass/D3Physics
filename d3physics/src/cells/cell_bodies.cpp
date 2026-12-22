@@ -18,18 +18,23 @@ void CellBodies::update() {
     }
     // has the set of supporting cells changed? Solid cells rebuild the ground at once; moving powder
     // (a sand pour) at most every powderRebuildEvery frames, so bodies resting elsewhere can sleep
-    StateHash hs, hp;
-    for (int y = 0; y < c_.height(); ++y)
-        for (int x = 0; x < c_.width(); ++x) {
-            const State s = c_.material(c_.get(x, y)).state;
-            hs.u8(s == State::Solid ? 1 : 0);
-            hp.u8(s == State::Powder ? 1 : 0);
-        }
+    const size_t n = size_t(c_.width()) * size_t(c_.height());
+    uint8_t kind[256] = {};
+    for (int m = 0; m < c_.materialCount(); ++m) kind[m] = c_.material(m).state == State::Solid ? 1 : c_.material(m).state == State::Powder ? 2 : 0;
+    bool solids = ground_.size() != n, powders = solids;
+    if (!solids) {
+        const uint8_t* mat = c_.materials();
+        uint8_t seen = 0;  // bit 0: a solid cell came or went, bit 1: a powder cell did
+        for (size_t i = 0; i < n; ++i) seen |= uint8_t(kind[mat[i]] ^ ground_[i]);
+        solids = seen & 1; powders = seen & 2;
+    }
     ++framesSincePowder_;
-    const bool solidChanged = hs.value() != maskHash_;
-    const bool powderChanged = hp.value() != powderHash_ && framesSincePowder_ >= powderRebuildEvery;
+    const bool solidChanged = solids || groundStale_;
+    const bool powderChanged = powders && framesSincePowder_ >= powderRebuildEvery;
     if (terrain_ < 0 || !w_.isAlive(terrain_) || w_.bodyGeneration(terrain_) != terrainGen_ || solidChanged || powderChanged) {
-        maskHash_ = hs.value(); powderHash_ = hp.value(); framesSincePowder_ = 0;
+        framesSincePowder_ = 0; groundStale_ = false;
+        ground_.resize(n);
+        for (size_t i = 0; i < n; ++i) ground_[i] = kind[c_.materials()[i]];
         rebuildTerrain();
     }
     if (mut_ && displace) { displaceCells(); blockedClean_ = false; }
@@ -78,7 +83,7 @@ int CellBodies::makePiece(int x0, int y0, int x1, int y1, const uint8_t* mask) {
     pieces_.push_back(p);
     const int id = int(pieces_.size()) - 1;
     buildPieceBody(id, origin_ + com, 0.0f, Vec2{}, 0.0f);
-    maskHash_ = ~maskHash_;  // the ground changed
+    groundStale_ = true;  // the ground changed
     return id;
 }
 
@@ -153,7 +158,7 @@ bool CellBodies::releasePiece(int id) {
     if (handPiece_ == id) handPiece_ = -1;
     w_.destroyBody(p.body);
     p.body = -1;
-    maskHash_ = ~maskHash_;
+    groundStale_ = true;
     return true;
 }
 
@@ -251,7 +256,7 @@ bool CellBodies::loadPieces(const uint8_t* data, size_t size, std::string* error
         pieces_[i].body = -1;
         buildPieceBody(int(i), got[i].pos, got[i].a, got[i].p.props.fixed ? Vec2{} : got[i].v, got[i].p.props.fixed ? 0.0f : got[i].w);
     }
-    maskHash_ = ~maskHash_;
+    groundStale_ = true;
     return true;
 }
 

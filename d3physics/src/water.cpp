@@ -5,24 +5,38 @@
 
 #include "d3/core/detmath.h"
 #include "d3/core/hash.h"
+#include "d3/core/simd.h"
 
 namespace d3::phys {
 
+using namespace simd;
+
 namespace {
 constexpr float kDry = 1e-5f;  // m: thinner than this is a dry bottom (numerical guard, not a tunable)
+inline float largest(F4 a) { return std::max(std::max(lane(a, 0), lane(a, 1)), std::max(lane(a, 2), lane(a, 3))); }
+inline float smallest(F4 a) { return std::min(std::min(lane(a, 0), lane(a, 1)), std::min(lane(a, 2), lane(a, 3))); }
+constexpr int kFrictionEvery = 5;  // sub-steps: friction follows depth and speed slowly, and costs four divisions
 }
 
 void WaterTank::init(const WaterTankDesc& d) {
     d_ = d;
-    dx_ = d.sizeX / float(d.nx);
-    dz_ = d.sizeZ / float(d.nz);
-    size_t n = size_t(d.nx) * d.nz;
-    h_.assign(n, d.restDepth);
-    u_.assign(size_t(d.nx + 1) * d.nz, 0.0f);
-    w_.assign(size_t(d.nx) * (d.nz + 1), 0.0f);
-    fx_ = u_; fz_ = w_; un_ = u_; wn_ = w_;
-    r_.assign(n, 0.0f); rv_.assign(n, 0.0f); dh_.assign(n, 0.0f);
-    shown_.assign(n, d.restDepth);
+    if (!(d_.sizeX > 0 && d_.sizeX < 1e6f)) d_.sizeX = WaterTankDesc{}.sizeX;
+    if (!(d_.sizeZ > 0 && d_.sizeZ < 1e6f)) d_.sizeZ = WaterTankDesc{}.sizeZ;
+    if (!(d_.restDepth >= 0 && d_.restDepth < 1e4f)) d_.restDepth = WaterTankDesc{}.restDepth;
+    d_.nx = std::clamp(d_.nx, 2, 4096);
+    d_.nz = std::clamp(d_.nz, 2, 4096);
+    dx_ = d_.sizeX / float(d_.nx);
+    dz_ = d_.sizeZ / float(d_.nz);
+    // Rows carry kPad floats in front and enough behind for whole groups of four, so that the loops
+    // need no remainders and may look over the edge.
+    stride_ = size_t(kPad + ((d_.nx + 4) & ~3) + 2 * kPad);
+    const size_t n = stride_ * size_t(d_.nz), faces = stride_ * size_t(d_.nz + 1);
+    h_.assign(n, d_.restDepth);
+    for (std::vector<float>* v : {&r_, &rv_, &dh_, &src_, &nextR_}) v->assign(n, 0.0f);
+    for (std::vector<float>* v : {&u_, &w_, &su_, &sw_, &fu_, &fw_}) v->assign(faces, 0.0f);
+    flux_.assign(stride_ * 8, 0.0f);
+    rowMin_.assign(size_t(d_.nz), d_.restDepth);
+    shown_.assign(size_t(d_.nx) * size_t(d_.nz), d_.restDepth);
     first_ = true;
     maxSpeed_ = 0;
     time_ = 0;
@@ -38,30 +52,29 @@ void WaterTank::reset() { init(d_); }
 
 float WaterTank::volume() const {
     double s = 0;
-    for (float v : h_) s += v;
+    for (int j = 0; j < d_.nz; ++j) for (int i = 0; i < d_.nx; ++i) s += h_[at(i, j)];
     s *= double(dx_) * dz_;
     for (const Droplet& d : drops_) s += 4.18879 * double(d.r) * d.r * d.r;
     return float(s);
 }
 
 float WaterTank::kineticEnergy() const {
-    const int nx = d_.nx, nz = d_.nz;
     double e = 0;
-    for (int j = 0; j < nz; ++j)
-        for (int i = 0; i < nx; ++i) {
-            float uc = 0.5f * (u_[size_t(j) * (nx + 1) + i] + u_[size_t(j) * (nx + 1) + i + 1]);
-            float wc = 0.5f * (w_[size_t(j) * nx + i] + w_[size_t(j + 1) * nx + i]);
-            e += 0.5 * h_[size_t(j) * nx + i] * (uc * uc + wc * wc);
+    for (int j = 0; j < d_.nz; ++j)
+        for (int i = 0; i < d_.nx; ++i) {
+            const float uc = 0.5f * (u_[at(i, j)] + u_[at(i + 1, j)]), wc = 0.5f * (w_[at(i, j)] + w_[at(i, j + 1)]);
+            e += 0.5 * h_[at(i, j)] * (uc * uc + wc * wc);
         }
     return float(e * dx_ * dz_);
 }
 
 void WaterTank::poke(float x, float z, float radius, float depthChange) {
+    if (!(radius > 0) || !std::isfinite(x + z + depthChange)) return;
     const int nx = d_.nx, nz = d_.nz;
     double removed = 0;
     for (int j = 0; j < nz; ++j)
         for (int i = 0; i < nx; ++i) {
-            float px = (i + 0.5f) * dx_ - d_.sizeX * 0.5f - x, pz = (j + 0.5f) * dz_ - d_.sizeZ * 0.5f - z;
+            float px = (float(i) + 0.5f) * dx_ - d_.sizeX * 0.5f - x, pz = (float(j) + 0.5f) * dz_ - d_.sizeZ * 0.5f - z;
             float q = (px * px + pz * pz) / (radius * radius);
             if (q >= 1) continue;
             float k = (1 - q) * (1 - q);
@@ -70,143 +83,213 @@ void WaterTank::poke(float x, float z, float radius, float depthChange) {
             removed += h - nh;
             h = nh;
         }
-    float add = float(removed / double(h_.size()));  // displaced water goes everywhere else
-    for (float& h : h_) h += add;
+    const float add = float(removed / (double(nx) * nz));  // displaced water goes everywhere else
+    for (int j = 0; j < nz; ++j) for (int i = 0; i < nx; ++i) H(i, j) += add;
 }
 
-void WaterTank::substep(float dt, float g, float ax, float az, float yawRate, float yawAccel) {
+// Bottom friction as a damping factor per face for sub-steps of dt; 0 at walls and in the margins.
+void WaterTank::friction(float dt) {
     const int nx = d_.nx, nz = d_.nz;
-    const float hx = d_.sizeX * 0.5f, hz = d_.sizeZ * 0.5f;
-    const float w2 = yawRate * yawRate;
-    // ---- momentum: pressure gradient + body force + advection + friction ----
-    for (int j = 0; j < nz; ++j)
-        for (int i = 1; i < nx; ++i) {
-            float hl = H(i - 1, j), hr = H(i, j);
-            float& u = U(i, j);
-            if (hl <= kDry && hr <= kDry) { un_[size_t(j) * (nx + 1) + i] = 0; continue; }
-            float x = i * dx_ - hx, z = (j + 0.5f) * dz_ - hz;
-            // rotating frame about +Y: centrifugal + Euler (Coriolis is tiny at these speeds, kept anyway)
-            float wc = 0.25f * (W(i - 1, j) + W(i, j) + W(i - 1, j + 1) + W(i, j + 1));
-            float body = ax + w2 * x - yawAccel * z + 2.0f * yawRate * wc;
-            // upwind advection u du/dx + w du/dz
-            float dudx = u > 0 ? (u - U(i - 1, j)) / dx_ : (U(i + 1, j) - u) / dx_;
-            float dudz = 0;
-            if (wc > 0) { if (j > 0) dudz = (u - U(i, j - 1)) / dz_; }
-            else if (j < nz - 1) dudz = (U(i, j + 1) - u) / dz_;
-            float hm = std::max(0.5f * (hl + hr), 1e-3f);
-            float fr = p_.frictionBase + p_.frictionViscous / (hm * hm) + p_.frictionTurbulent * std::fabs(u) / hm;  // viscous bottom + turbulent drag
-            float v = u + dt * (-g * (hr - hl) / dx_ + body - u * dudx - wc * dudz);
-            // a dry cell has nothing to give (water may still flow into it)
-            if (hl <= kDry && v > 0) v = 0;
-            if (hr <= kDry && v < 0) v = 0;
-            un_[size_t(j) * (nx + 1) + i] = v / (1.0f + dt * fr);
+    const F4 half = splat(0.5f), one = splat(1), thin = splat(1e-3f), step = splat(dt);
+    const F4 base = splat(p_.frictionBase), viscous = splat(p_.frictionViscous), turbulent = splat(p_.frictionTurbulent);
+    auto row = [&](const float* hl, const float* hr, const float* v, float* f, int n) {
+        for (int i = 0; i < n; i += 4) {
+            const F4 rh = one / max(half * (loadu(hl + i) + loadu(hr + i)), thin);
+            storeu(f + i, one / (one + step * (base + rh * (viscous * rh + turbulent * abs(loadu(v + i))))));  // viscous bottom + turbulent drag
         }
-    for (int j = 1; j < nz; ++j)
-        for (int i = 0; i < nx; ++i) {
-            float hl = H(i, j - 1), hr = H(i, j);
-            float& w = W(i, j);
-            if (hl <= kDry && hr <= kDry) { wn_[size_t(j) * nx + i] = 0; continue; }
-            float x = (i + 0.5f) * dx_ - hx, z = j * dz_ - hz;
-            float uc = 0.25f * (U(i, j - 1) + U(i + 1, j - 1) + U(i, j) + U(i + 1, j));
-            float body = az + w2 * z + yawAccel * x - 2.0f * yawRate * uc;
-            float dwdz = w > 0 ? (w - W(i, j - 1)) / dz_ : (W(i, j + 1) - w) / dz_;
-            float dwdx = 0;
-            if (uc > 0) { if (i > 0) dwdx = (w - W(i - 1, j)) / dx_; }
-            else if (i < nx - 1) dwdx = (W(i + 1, j) - w) / dx_;
-            float hm = std::max(0.5f * (hl + hr), 1e-3f);
-            float fr = p_.frictionBase + p_.frictionViscous / (hm * hm) + p_.frictionTurbulent * std::fabs(w) / hm;
-            float v = w + dt * (-g * (hr - hl) / dz_ + body - w * dwdz - uc * dwdx);
-            if (hl <= kDry && v > 0) v = 0;
-            if (hr <= kDry && v < 0) v = 0;
-            wn_[size_t(j) * nx + i] = v / (1.0f + dt * fr);
-        }
-    // speed limit keeps the explicit scheme inside its CFL bound whatever the input
-    const float vmax = 0.45f * std::min(dx_, dz_) / dt;
-    float ms = 0;
-    for (int j = 0; j < nz; ++j)
-        for (int i = 1; i < nx; ++i) {
-            float v = clampf(un_[size_t(j) * (nx + 1) + i], -vmax, vmax);
-            U(i, j) = v;
-            ms = std::max(ms, std::fabs(v));
-        }
-    for (int j = 1; j < nz; ++j)
-        for (int i = 0; i < nx; ++i) {
-            float v = clampf(wn_[size_t(j) * nx + i], -vmax, vmax);
-            W(i, j) = v;
-            ms = std::max(ms, std::fabs(v));
-        }
-    maxSpeed_ = ms;
-    // ---- continuity: upwind fluxes, limited so no cell gives away more than it holds ----
+        for (int i = nx; i < nx + kPad; ++i) f[i] = 0;
+    };
     for (int j = 0; j < nz; ++j) {
-        fx_[size_t(j) * (nx + 1)] = fx_[size_t(j) * (nx + 1) + nx] = 0;
-        for (int i = 1; i < nx; ++i) {
-            float u = U(i, j);
-            fx_[size_t(j) * (nx + 1) + i] = u * (u > 0 ? H(i - 1, j) : H(i, j)) * dz_;  // m^3/s
+        row(&h_[at(-1, j)], &h_[at(0, j)], &u_[at(0, j)], &fu_[at(0, j)], nx + 1);
+        fu_[at(0, j)] = 0;
+        if (j > 0) row(&h_[at(0, j - 1)], &h_[at(0, j)], &w_[at(0, j)], &fw_[at(0, j)], nx);
+    }
+}
+
+// Acceleration of every face by what is not pressure: advection (upwind) and the forces of the
+// turning frame about +Y: centrifugal, Euler, and Coriolis (tiny at these speeds, kept anyway).
+void WaterTank::advection(float ax, float az, float yawRate, float yawAccel) {
+    const int nx = d_.nx, nz = d_.nz;
+    const float hx = d_.sizeX * 0.5f, hz = d_.sizeZ * 0.5f, w2 = yawRate * yawRate;
+    const F4 o = zero(), quarter = splat(0.25f), four = splat(4), dx = splat(dx_), ramp = set(0, 1, 2, 3);
+    const F4 idx = splat(1 / dx_), idz = splat(1 / dz_), cor = splat(2 * yawRate), spin = splat(w2), turn = splat(yawAccel);
+    for (int j = 0; j <= nz; ++j) { w_[at(-1, j)] = w_[at(0, j)]; w_[at(nx, j)] = w_[at(nx - 1, j)]; }  // no slope across a wall
+    for (int j = 0; j < nz; ++j) {
+        const float *w0 = &w_[at(0, j)], *w1 = &w_[at(0, j + 1)];
+        const float *u = &u_[at(0, j)], *ub = j > 0 ? &u_[at(0, j - 1)] : u, *ua = j < nz - 1 ? &u_[at(0, j + 1)] : u;
+        float* s = &su_[at(0, j)];
+        const F4 body = splat(ax - yawAccel * ((float(j) + 0.5f) * dz_ - hz) - w2 * hx);
+        F4 fi = ramp;
+        for (int i = 0; i <= nx; i += 4, fi += four) {
+            const F4 c = loadu(u + i), wc = quarter * (loadu(w0 + i - 1) + loadu(w0 + i) + loadu(w1 + i - 1) + loadu(w1 + i));
+            const F4 du = select(c > o, c - loadu(u + i - 1), loadu(u + i + 1) - c) * idx;
+            const F4 dv = select(wc > o, c - loadu(ub + i), loadu(ua + i) - c) * idz;
+            storeu(s + i, body + spin * (fi * dx) + cor * wc - c * du - wc * dv);
+        }
+        if (j == 0) continue;
+        const float *u0 = ub, *w = w0, *wb = &w_[at(0, j - 1)], *wa = w1;
+        s = &sw_[at(0, j)];
+        const F4 push = splat(az + w2 * (float(j) * dz_ - hz) + yawAccel * (0.5f * dx_ - hx));
+        fi = ramp;
+        for (int i = 0; i < nx; i += 4, fi += four) {
+            const F4 c = loadu(w + i), uc = quarter * (loadu(u0 + i) + loadu(u0 + i + 1) + loadu(u + i) + loadu(u + i + 1));
+            const F4 dv = select(c > o, c - loadu(wb + i), loadu(wa + i) - c) * idz;
+            const F4 du = select(uc > o, c - loadu(w + i - 1), loadu(w + i + 1) - c) * idx;
+            storeu(s + i, push + turn * (fi * dx) - cor * uc - c * dv - uc * du);
         }
     }
-    for (int i = 0; i < nx; ++i) {
-        fz_[i] = fz_[size_t(nz) * nx + i] = 0;
-        for (int j = 1; j < nz; ++j) {
-            float w = W(i, j);
-            fz_[size_t(j) * nx + i] = w * (w > 0 ? H(i, j - 1) : H(i, j)) * dx_;
-        }
+}
+
+namespace {
+struct WaveNumbers { F4 dt, gx, gz, vmax, idx, idz; };
+
+// New speeds v and the flux through each face (m/s, already divided by the cell width: a rate of
+// depth) from the depths hl, hr on its two sides. Returns the largest |v|.
+template <bool Dry>
+D3_INLINE F4 faces(const WaveNumbers& q, F4 g, F4 inv, const float* hl, const float* hr, const float* s, const float* f, float* v, float* flux, int n) {
+    const F4 o = zero(), dry = splat(kDry);
+    F4 most = o;
+    for (int i = 0; i < n; i += 4) {
+        const F4 a = loadu(hl + i), b = loadu(hr + i);
+        F4 x = (loadu(v + i) + q.dt * (loadu(s + i) + g * (a - b))) * loadu(f + i);
+        if (Dry) x = select(((a <= dry) & (x > o)) | ((b <= dry) & (x < o)), o, x);  // a dry cell has nothing to give
+        x = clamp(x, -q.vmax, q.vmax);
+        storeu(v + i, x);
+        storeu(flux + i, x * inv * select(x > o, a, b));
+        most = max(most, abs(x));
     }
-    const float cellArea = dx_ * dz_;
-    for (int j = 0; j < nz; ++j)
-        for (int i = 0; i < nx; ++i) {
-            float& fl = fx_[size_t(j) * (nx + 1) + i];
-            float& frr = fx_[size_t(j) * (nx + 1) + i + 1];
-            float& fb = fz_[size_t(j) * nx + i];
-            float& ft = fz_[size_t(j + 1) * nx + i];
-            float out = std::max(0.0f, -fl) + std::max(0.0f, frr) + std::max(0.0f, -fb) + std::max(0.0f, ft);
-            float have = H(i, j) * cellArea / dt;
-            if (out > have && out > 0) {
-                float k = have / out;
-                if (fl < 0) fl *= k;
-                if (frr > 0) frr *= k;
-                if (fb < 0) fb *= k;
-                if (ft > 0) ft *= k;
+    return most;
+}
+}  // namespace
+
+// One sub-step of the long waves: pressure moves the faces, the faces move the water. The three
+// stages (speeds, limiter, depths) follow each other two rows apart, so all of it stays in the
+// first-level cache. last: also write down dh/dt.
+void WaterTank::waveStep(float dt, float g, bool last) {
+    const int nx = d_.nx, nz = d_.nz;
+    // the speed limit keeps the explicit scheme inside its CFL bound whatever the input
+    const float vmax = 0.45f * std::min(dx_, dz_) / dt;
+    const WaveNumbers q{splat(dt), splat(g / dx_), splat(g / dz_), splat(vmax), splat(1 / dx_), splat(1 / dz_)};
+    const F4 o = zero(), one = splat(1), step = splat(dt);
+    float* const fx = flux_.data() + kPad;               // rows j % 4 of the flux along x ...
+    float* const fz = fx + 4 * stride_;                  // ... and along z (face j is below row j)
+    float speed[4] = {}, fast = 0;
+    auto drain = [&](int j) {  // no cell gives away more than it holds
+        const float *h = &h_[at(0, j)];
+        float *x = fx + size_t(j & 3) * stride_, *b = fz + size_t(j & 3) * stride_, *t = fz + size_t((j + 1) & 3) * stride_;
+        float carry = 1;  // the share of the cell to the left
+        for (int i = 0; i <= nx; i += 4) {
+            const F4 l = loadu(x + i), r = loadu(x + i + 1), d = loadu(b + i), u = loadu(t + i), have = loadu(h + i);
+            const F4 out = step * (max(o, -l) + max(o, r) + max(o, -d) + max(o, u));
+            const F4 k = select(out > have, have / out, one);
+            const F4 left = set(carry, lane(k, 0), lane(k, 1), lane(k, 2));
+            carry = lane(k, 3);
+            storeu(b + i, select(d < o, d * k, d));
+            storeu(t + i, select(u > o, u * k, u));
+            // face i belongs to cell i when the water leaves to the left, else to cell i - 1; r above
+            // is still unscaled because the next group is written later
+            storeu(x + i, l * select(l < o, k, left));
+        }
+    };
+    auto fill = [&](int j) {
+        const float *x = fx + size_t(j & 3) * stride_, *b = fz + size_t(j & 3) * stride_, *t = fz + size_t((j + 1) & 3) * stride_;
+        float *h = &h_[at(0, j)], *rate = &dh_[at(0, j)];
+        F4 least = splat(1e30f);
+        for (int i = 0; i < nx; i += 4) {
+            const F4 d = (loadu(x + i) - loadu(x + i + 1)) + (loadu(b + i) - loadu(t + i)), n = max(o, loadu(h + i) + step * d);
+            storeu(h + i, n);
+            least = min(least, n);
+            if (last) storeu(rate + i, d);
+        }
+        rowMin_[size_t(j)] = smallest(least);
+    };
+    std::fill(fz, fz + nx + kPad, 0.0f);  // the wall below row 0
+    for (int j = 0; j < nz + 2; ++j) {
+        if (j < nz) {
+            const float* h = &h_[at(0, j)];
+            const bool dry = rowMin_[size_t(j)] <= kDry;
+            float *x = fx + size_t(j & 3) * stride_, *z = fz + size_t(j & 3) * stride_;
+            float *u = &u_[at(0, j)], *w = &w_[at(0, j)];
+            const F4 mu = dry ? faces<true>(q, q.gx, q.idx, h - 1, h, &su_[at(0, j)], &fu_[at(0, j)], u, x, nx + 1)
+                              : faces<false>(q, q.gx, q.idx, h - 1, h, &su_[at(0, j)], &fu_[at(0, j)], u, x, nx + 1);
+            float mw = 0;
+            if (j > 0) {
+                const float* hb = &h_[at(0, j - 1)];
+                mw = largest(dry || rowMin_[size_t(j) - 1] <= kDry ? faces<true>(q, q.gz, q.idz, hb, h, &sw_[at(0, j)], &fw_[at(0, j)], w, z, nx)
+                                                                    : faces<false>(q, q.gz, q.idz, hb, h, &sw_[at(0, j)], &fw_[at(0, j)], w, z, nx));
             }
+            const float m = largest(mu);
+            fast = std::max(fast, std::max(m, mw));
+            speed[j & 3] = 2 * m / dx_ + mw / dz_;
+            if (j > 0) speed[(j - 1) & 3] += mw / dz_;
+        } else if (j == nz) {
+            std::fill(fz + size_t(j & 3) * stride_, fz + size_t(j & 3) * stride_ + nx + kPad, 0.0f);  // the wall above the last row
         }
-    for (int j = 0; j < nz; ++j)
-        for (int i = 0; i < nx; ++i) {
-            float div = fx_[size_t(j) * (nx + 1) + i + 1] - fx_[size_t(j) * (nx + 1) + i] + fz_[size_t(j + 1) * nx + i] -
-                        fz_[size_t(j) * nx + i];
-            float rate = -div / cellArea;
-            dh_[size_t(j) * nx + i] = rate;
-            H(i, j) = std::max(0.0f, H(i, j) + dt * rate);
-        }
+        // upwind: the outflow of a cell is its own depth times the sum of the speeds; below one cell
+        // per step there is nothing to limit
+        if (j >= 1 && j <= nz && speed[(j - 1) & 3] * dt > 0.999f) drain(j - 1);
+        if (j >= 2) fill(j - 2);
+    }
+    maxSpeed_ = fast;
+}
+
+// Source of the ripples: the part of dh/dt a cell does not share with its neighbourhood (steep fronts,
+// wall slaps).
+void WaterTank::rippleSource() {
+    const int nx = d_.nx, nz = d_.nz;
+    const F4 quarter = splat(0.25f), gain = splat(p_.rippleSource);
+    for (int j = 0; j < nz; ++j) {
+        float* d = &dh_[at(0, j)];
+        d[-2] = d[-1] = d[0];
+        d[nx] = d[nx + 1] = d[nx - 1];
+    }
+    for (int j = 0; j < nz; ++j) {
+        const float *d = &dh_[at(0, j)], *b = &dh_[at(0, std::max(j - 2, 0))], *a = &dh_[at(0, std::min(j + 2, nz - 1))];
+        float* s = &src_[at(0, j)];
+        for (int i = 0; i < nx; i += 4) storeu(s + i, gain * (loadu(d + i) - quarter * (loadu(d + i - 2) + loadu(d + i + 2) + loadu(b + i) + loadu(a + i))));
+    }
 }
 
 void WaterTank::rippleStep(float dt, float jolt) {
     const int nx = d_.nx, nz = d_.nz;
     const float c2 = p_.rippleSpeed * p_.rippleSpeed;
-    auto R = [&](int i, int j) { return r_[size_t(clampf(float(j), 0, float(nz - 1))) * nx + size_t(clampf(float(i), 0, float(nx - 1)))]; };
-    auto DH = [&](int i, int j) { return dh_[size_t(std::clamp(j, 0, nz - 1)) * nx + size_t(std::clamp(i, 0, nx - 1))]; };
-    for (int j = 0; j < nz; ++j)
-        for (int i = 0; i < nx; ++i) {
-            float c = r_[size_t(j) * nx + i];
-            float lap = (R(i - 1, j) + R(i + 1, j) - 2 * c) / (dx_ * dx_) + (R(i, j - 1) + R(i, j + 1) - 2 * c) / (dz_ * dz_);
-            // source: the part of dh/dt its neighbourhood does not share (steep fronts, wall slaps)
-            float src = DH(i, j) - 0.25f * (DH(i - 2, j) + DH(i + 2, j) + DH(i, j - 2) + DH(i, j + 2));
-            float kick = jolt > 0 ? jolt * (rng_.uniform() - 0.5f) : 0.0f;
-            float& v = rv_[size_t(j) * nx + i];
-            v += dt * (c2 * lap + p_.rippleSource * src - p_.rippleRestore * c) + kick;  // weak restoring term keeps the mean at zero
-            v *= 1.0f / (1.0f + dt * p_.rippleDamping);
-        }
+    const F4 kx = splat(c2 / (dx_ * dx_)), kz = splat(c2 / (dz_ * dz_)), restore = splat(p_.rippleRestore), step = splat(dt);
+    const F4 damp = splat(1.0f / (1.0f + dt * p_.rippleDamping)), top = splat(p_.rippleMaxHeight), film = splat(4 * kDry), two = splat(2);
+    if (jolt > 0)
+        for (int j = 0; j < nz; ++j) for (int i = 0; i < nx; ++i) rv_[at(i, j)] += jolt * (rng_.uniform() - 0.5f);
     double mean = 0;
-    for (size_t k = 0; k < r_.size(); ++k) {
-        r_[k] = clampf(r_[k] + dt * rv_[k], -p_.rippleMaxHeight, p_.rippleMaxHeight);
-        if (h_[k] <= 4 * kDry) { r_[k] = 0; rv_[k] = 0; }
-        mean += r_[k];
+    for (int j = 0; j < nz; ++j) {
+        float *r = &r_[at(0, j)], *v = &rv_[at(0, j)], *next = &nextR_[at(0, j)];
+        const float *b = j > 0 ? r - stride_ : r, *a = j < nz - 1 ? r + stride_ : r, *s = &src_[at(0, j)], *h = &h_[at(0, j)];
+        r[-1] = r[0];
+        r[nx] = r[nx - 1];
+        for (int i = 0; i < nx; i += 4) {
+            const F4 c = loadu(r + i), c2x = two * c;
+            const F4 pull = kx * (loadu(r + i - 1) + loadu(r + i + 1) - c2x) + kz * (loadu(b + i) + loadu(a + i) - c2x);
+            const M4 wet = loadu(h + i) > film;
+            const F4 nv = maskz(wet, (loadu(v + i) + step * (pull + loadu(s + i) - restore * c)) * damp);  // the restoring term keeps the mean near zero
+            const F4 nr = maskz(wet, clamp(c + step * nv, -top, top));
+            storeu(v + i, nv);
+            storeu(next + i, nr);
+        }
+        for (int i = nx; i < nx + kPad; ++i) next[i] = v[i] = 0;
+        F4 sum = zero();
+        for (int i = 0; i < nx; i += 4) sum += loadu(next + i);
+        mean += double(lane(sum, 0)) + lane(sum, 1) + lane(sum, 2) + lane(sum, 3);
     }
-    float m = float(mean / double(r_.size()));
-    for (float& r : r_) r -= m;
+    const F4 m = splat(float(mean / (double(nx) * nz)));
+    for (int j = 0; j < nz; ++j) {
+        float* r = &nextR_[at(0, j)];
+        for (int i = 0; i < nx; i += 4) storeu(r + i, loadu(r + i) - m);
+    }
+    r_.swap(nextR_);
 }
 
 void WaterTank::step(float dt, vec3 gravity, float yawRate) {
-    if (dt <= 0) return;
+    if (!(dt > 0)) return;
     dt = std::min(dt, 0.05f);
+    if (!std::isfinite(gravity.x + gravity.y + gravity.z)) gravity = prevG_;  // a broken sensor: go on as before
+    if (!std::isfinite(yawRate)) yawRate = prevYaw_;
     if (first_) { prevG_ = gravity; prevYaw_ = yawRate; first_ = false; }
     // Effective gravity pressing the water onto the bottom. In free fall (or when the
     // container is pulled down faster than gravity) it tends to zero: the heightfield
@@ -221,19 +304,30 @@ void WaterTank::step(float dt, vec3 gravity, float yawRate) {
     prevYaw_ = yawRate;
 
     float hmax = 0;
-    for (float h : h_) hmax = std::max(hmax, h);
+    for (int j = 0; j < d_.nz; ++j) {
+        F4 lo = splat(1e30f), hi = zero();
+        for (int i = 0; i < d_.nx; i += 4) { const F4 h = loadu(&h_[at(i, j)]); lo = min(lo, h); hi = max(hi, h); }
+        rowMin_[size_t(j)] = smallest(lo);
+        hmax = std::max(hmax, largest(hi));
+    }
+    const float cell = std::min(dx_, dz_);
     float c = std::sqrt(g * std::max(hmax, 1e-3f)) + maxSpeed_;
-    float dtMax = p_.cfl * std::min(dx_, dz_) / c;
+    float dtMax = p_.cfl * cell / c;
     int n = std::clamp(int(std::ceil(dt / dtMax)), 1, std::max(d_.maxSubsteps, 1));
     float sdt = std::min(dt / float(n), dtMax);  // past the cap the water runs in slow motion rather than blow up
     lag_ += std::max(0.0f, dt - sdt * float(n));  // ...and says so
     lastSubsteps_ = n;
-    for (int k = 0; k < n; ++k) substep(sdt, g, ax, az, yawRate, yawAccel);
+    for (int k = 0; k < n; ++k) {
+        if (k % kFrictionEvery == 0) friction(sdt);
+        advection(ax, az, yawRate, yawAccel);
+        waveStep(sdt, g, k == n - 1);
+    }
 
     // ripples: fixed small step for the faster of the two wave families
-    float rdtMax = 0.4f * std::min(dx_, dz_) / p_.rippleSpeed;
+    float rdtMax = 0.4f * cell / p_.rippleSpeed;
     int rn = std::clamp(int(std::ceil(dt / rdtMax)), 1, 16);
     float jo = jolt > p_.joltThreshold ? std::min(jolt, 40.0f) * p_.joltGain : 0.0f;  // a jolt roughens the whole surface
+    rippleSource();
     for (int k = 0; k < rn; ++k) rippleStep(dt / float(rn), k == 0 ? jo : 0.0f);
     time_ += dt;
     spray(dt, gravity);
@@ -297,7 +391,7 @@ void WaterTank::spray(float dt, vec3 gravity) {
         for (int i = 0; i + 4 <= nx; i += 4) {
             float rise = 0, depth = 0;
             for (int jj = 0; jj < 4; ++jj)
-                for (int ii = 0; ii < 4; ++ii) { rise += dh_[size_t(j + jj) * nx + i + ii]; depth += H(i + ii, j + jj); }
+                for (int ii = 0; ii < 4; ++ii) { rise += dh_[at(i + ii, j + jj)]; depth += H(i + ii, j + jj); }
             rise *= 1.0f / 16.0f;
             depth *= 1.0f / 16.0f;
             if (rise < p_.sprayRise || depth < p_.sprayMinDepth) continue;
@@ -364,7 +458,7 @@ void WaterTank::spray(float dt, vec3 gravity) {
                 for (int ii = i - rad; ii <= i + rad; ++ii)
                     if (ii >= 0 && jj >= 0 && ii < nx && jj < nz) {
                         H(ii, jj) += vol / (cellArea * float(cnt));
-                        rv_[size_t(jj) * nx + ii] += clampf(d.v.y, -3.0f, 0.0f) * 0.05f * (d.r / 0.003f);
+                        rv_[at(ii, jj)] += clampf(d.v.y, -3.0f, 0.0f) * 0.05f * (d.r / 0.003f);
                     }
             continue;
         }
@@ -374,9 +468,17 @@ void WaterTank::spray(float dt, vec3 gravity) {
 }
 
 void WaterTank::publish() {
-    for (size_t k = 0; k < h_.size(); ++k) {
-        float fade = clampf(h_[k] / 0.004f, 0.0f, 1.0f);  // no ripples on a film of water
-        shown_[k] = clampf(h_[k] + r_[k] * fade, 0.0f, d_.wallHeight);
+    const F4 fade = splat(1 / 0.004f), one = splat(1), top = splat(d_.wallHeight), o = zero();
+    for (int j = 0; j < d_.nz; ++j) {
+        const float *h = &h_[at(0, j)], *r = &r_[at(0, j)];
+        float* out = &shown_[size_t(j) * size_t(d_.nx)];
+        auto surface = [&](int i) {
+            const F4 a = loadu(h + i);
+            return clamp(a + loadu(r + i) * clamp(a * fade, o, one), o, top);  // no ripples on a film of water
+        };
+        int i = 0;
+        for (; i + 4 <= d_.nx; i += 4) storeu(out + i, surface(i));
+        if (i < d_.nx) { const F4 rest = surface(i); for (int k = 0; i < d_.nx; ++i, ++k) out[i] = lane(rest, k); }
     }
 }
 
@@ -394,7 +496,10 @@ void WaterTank::profileX(std::vector<float>& maxOut, std::vector<float>& meanOut
 uint64_t WaterTank::stateHash() const {
     StateHash s;
     s.i32(d_.nx); s.i32(d_.nz);
-    s.f32s(h_); s.f32s(u_); s.f32s(w_); s.f32s(r_); s.f32s(rv_); s.f32s(dh_);
+    for (const std::vector<float>* v : {&h_, &u_, &w_, &r_, &rv_, &dh_}) {  // without the margins
+        const int rows = v == &w_ ? d_.nz + 1 : d_.nz, count = v == &u_ ? d_.nx + 1 : d_.nx;
+        for (int j = 0; j < rows; ++j) for (int i = 0; i < count; ++i) s.f32((*v)[at(i, j)]);
+    }
     s.u64(drops_.size());
     for (const Droplet& d : drops_) {
         s.f32(d.p.x); s.f32(d.p.y); s.f32(d.p.z);
