@@ -879,7 +879,8 @@ bool WaterSurface::Data::levelAt(double x, double z, float& y) const {
 }
 
 // What the dispersion took off the pressure head of a cell in the last step (velocityPass does the same in rows).
-float WaterSurface::Data::correctionAt(size_t c) const {
+float WaterSurface::Data::correctionAt(size_t c, float& blurred) const {
+    blurred = 0;
     if (levels == 0 || !corrected || h[c] <= 0) return 0;
     const int stride1 = stride, j = int(c / size_t(stride1)) - 1, i = int(c % size_t(stride1)) - 4;
     const float ground = float(b[c]) * kMetre, x = (rest[c] - ground) / dx;
@@ -889,16 +890,23 @@ float WaterSurface::Data::correctionAt(size_t c) const {
     static const float even[3] = {3, 4, 1}, odd[3] = {1, 4, 3};
     for (int q = 0; q < 3; ++q) for (int k = 0; k < 3; ++k) blur += ((j & 1) ? odd : even)[q] * ((i & 1) ? odd : even)[k] * l.acc[l.at(i / 2 + k - 1, j / 2 + q - 1)];
     blur *= 1.0f / 64.0f;
-    return t * (surfaceUnits(c) + load[c] - rest[c]) - part[c] * blur;
+    blurred = part[c] * blur;
+    return t * (surfaceUnits(c) + load[c] - rest[c]) - blurred;
 }
 
 // Slope of the pressure head at a cell, central differences; dry neighbours count as level.
-Vec3 WaterSurface::Data::slopeAt(size_t c) const {
+// blurred: the part of it that comes from the blurred surface; y: the head itself.
+Vec3 WaterSurface::Data::slopeAt(size_t c, Vec3& blurred) const {
     const float k = 0.5f / dx;
-    auto y = [&](size_t o) { return surfaceUnits(o) + load[o] - correctionAt(o); };
-    const float mid = y(c);
-    auto side = [&](size_t o) { return h[o] > 0 ? y(o) : mid; };
-    return {k * (side(c + 1) - side(c - 1)), 0, k * (side(c + size_t(stride)) - side(c - size_t(stride)))};
+    float b0, b1[4], y1[4];
+    const float mid = surfaceUnits(c) + load[c] - correctionAt(c, b0);
+    const size_t side[4] = {c + 1, c - 1, c + size_t(stride), c - size_t(stride)};
+    for (int q = 0; q < 4; ++q) {
+        y1[q] = mid; b1[q] = b0;
+        if (h[side[q]] > 0) y1[q] = surfaceUnits(side[q]) + load[side[q]] - correctionAt(side[q], b1[q]);
+    }
+    blurred = {k * (b1[0] - b1[1]), b0, k * (b1[2] - b1[3])};
+    return {k * (y1[0] - y1[1]), mid, k * (y1[2] - y1[3])};
 }
 
 Vec3 WaterSurface::Data::currentAt(double x, double z) const {
@@ -938,6 +946,16 @@ void WaterSurface::step(float dt, World* world) {
     if (!(dt > 0) || !std::isfinite(dt)) return;
     const auto t0 = Clock::now();
     dt = std::min(dt, 0.1f);
+    {   // a wrong number in a parameter would be in every column and body one step later
+        const WaterParams usual;
+        const auto clean = [](float& v, float other, float lo, float hi) { v = clampf(std::isfinite(v) ? v : other, lo, hi); };
+        clean(params.gravity, usual.gravity, 0, 1000); clean(params.density, usual.density, 0, 1e5f);
+        clean(params.bedFriction, usual.bedFriction, 0, 100); clean(params.damping, usual.damping, 0, 1000);
+        clean(params.quality, usual.quality, 0, 1); clean(params.calmFlow, usual.calmFlow, 0, 100);
+        clean(params.formDrag, usual.formDrag, 0, 100); clean(params.skinFriction, usual.skinFriction, 0, 100); clean(params.addedMass, usual.addedMass, 0, 100);
+        clean(params.jetSpeed, usual.jetSpeed, 0, 100); clean(params.jetEnergy, usual.jetEnergy, 0, 1);
+        clean(params.crown, usual.crown, 0, 100); clean(params.dropDrag, usual.dropDrag, 0, 100);
+    }
     ++d.steps;
     d.time += double(dt);
     d.sourcesStep(dt);
@@ -1001,19 +1019,28 @@ void WaterSurface::setGround(std::function<double(double, double)> height) {
     Data& d = *d_;
     d.groundFn = std::move(height);
     if (!d.groundFn) return;
+    bool changed = false;
     for (int j = 0; j < d.nz; ++j)
         for (int i = 0; i < d.nx; ++i) {
             const double y = d.groundFn(d.left() + (double(i) + 0.5) * double(d.dx), d.top() + (double(j) + 0.5) * double(d.dx));
             const size_t c = d.at(i, j);
-            d.b[c] = std::isfinite(y) ? toUnits(y - d.desc.origin.y) : kWall;
+            const int32_t to = std::isfinite(y) ? toUnits(y - d.desc.origin.y) : kWall;
+            if (d.desc.edge != WaterDesc::Sea && to == d.b[c]) continue;  // its waves go on, its calm level stays
+            changed = true;
+            const bool wavy = d.desc.edge != WaterDesc::Sea && d.h[c] > 0 && d.rest[c] != d.surfaceUnits(c);
+            const float move = float(int64_t(to) - d.b[c]) * kMetre;
+            d.b[c] = to;
             if (d.desc.edge == WaterDesc::Sea) {
                 const int32_t was = d.h[c];
                 d.h[c] = depthTo(toUnits(double(d.desc.seaLevel)), d.b[c]);
                 d.inflow += d.h[c] - was;
             }
             fit(d, c);
+            if (wavy) { d.rest[c] += move; d.rest1[c] += move; } else settle(d, c);
         }
-    settleAll(d);
+    if (!changed) return;
+    d.coarseWeights(0, 1);
+    d.balanced = false;
     d.wakeAll();
 }
 void WaterSurface::setGround(int i, int j, double y) {
@@ -1028,26 +1055,62 @@ void WaterSurface::setGround(int i, int j, double y) {
     if (d.h[c] == 0) settle(d, c); else { d.rest[c] += move; d.rest1[c] += move; }
     d.wakeTile(i, j);
 }
+// Called again and again the ground mostly stays: then nothing may change, the waves of the moment are not a calm level.
+// What hangs above the calm level is a roof, not the ground. Rays down find the tops, a ray up the open space under one:
+// solids and one-sided meshes do not answer from the inside, so terrain never counts as a roof.
 void WaterSurface::setGroundFrom(const World& world, double top, double bottom, double otherwise) {
     Data& d = *d_;
     if (!(top > bottom)) return;
-    QueryFilter f;
+    constexpr double kOpen = 0.1;   // m: lower gaps are no room for water
+    constexpr double kUnknown = -1e300;
+    const auto calmAt = [&](int i, int j) {
+        if (i < 0 || j < 0 || i >= d.nx || j >= d.nz || d.h[d.at(i, j)] <= 0) return kUnknown;
+        return d.desc.origin.y + double(d.rest[d.at(i, j)]);
+    };
+    std::vector<double> calm(size_t(d.nx) * size_t(d.nz), kUnknown);
+    for (int j = 0; j < d.nz; ++j)
+        for (int i = 0; i < d.nx; ++i) {
+            double& y = calm[size_t(j) * size_t(d.nx) + size_t(i)];
+            y = calmAt(i, j);
+            if (y == kUnknown) for (int k = 0; k < 9; ++k) y = std::max(y, calmAt(i + k % 3 - 1, j + k / 3 - 1));
+            if (d.desc.edge == WaterDesc::Sea) y = std::max(y, d.desc.origin.y + double(d.desc.seaLevel));
+        }
+    bool changed = false;
+    // the next static surface on the way from one height to another
+    const auto meet = [&](double x, double z, double from, double to, double& y) {
+        QueryFilter f;
+        for (int tries = 0; tries < 8; ++tries) {  // moving bodies are looked through
+            const RayHit hit = world.raycast({x, from, z}, {0, float(to - from), 0}, f);
+            if (!hit.hit) return false;
+            y = from + double(float(to - from)) * double(hit.fraction);
+            if (hit.body == -1 || world.bodyType(hit.body) == BodyType::Static) return true;
+            f.ignoreBody = hit.body;
+            from = y;
+        }
+        return false;
+    };
     for (int j = 0; j < d.nz; ++j)
         for (int i = 0; i < d.nx; ++i) {
             const double x = d.left() + (double(i) + 0.5) * double(d.dx), z = d.top() + (double(j) + 0.5) * double(d.dx);
-            double y = otherwise, from = top;
-            for (int tries = 0; tries < 8; ++tries) {  // moving bodies are looked through
-                const RayHit hit = world.raycast({x, from, z}, {0, float(bottom - from), 0}, f);
-                if (!hit.hit) break;
-                if (hit.body == -1 || world.bodyType(hit.body) == BodyType::Static) { y = double(hit.point.y); break; }
-                f.ignoreBody = hit.body;
-                from = double(hit.point.y);
+            const double level = calm[size_t(j) * size_t(d.nx) + size_t(i)];
+            double y = otherwise, last, next, under;
+            if (meet(x, z, top, bottom, last)) {
+                y = last;
+                for (int k = 0; k < 16 && last - 1e-3 > bottom && meet(x, z, last - 1e-3, bottom, next); ++k) {
+                    if (meet(x, z, next + 1e-3, last, under) && under - next > kOpen) {
+                        if (under < level) break;   // it hangs into the water: no way under it here
+                        y = next;
+                    }
+                    last = next;
+                }
             }
-            f.ignoreBody = -2;
+            if (!std::isfinite(y) || toUnits(y - d.desc.origin.y) == d.b[d.at(i, j)]) continue;
             setGround(i, j, y);
+            changed = true;
         }
-    settleAll(d);
-    d.wakeAll();
+    if (!changed) return;
+    d.coarseWeights(0, 1);
+    d.balanced = false;
 }
 double WaterSurface::ground(int i, int j) const {
     const Data& d = *d_;
@@ -1330,7 +1393,7 @@ size_t WaterSurface::memoryBytes() const {
     size_t s = sizeof(Data);
     auto add = [&](const auto& v) { s += v.capacity() * sizeof(v[0]); };
     add(d.b); add(d.h); add(d.u); add(d.w); add(d.rest); add(d.rest1); add(d.ground); add(d.headShare); add(d.part); add(d.disp); add(d.load); add(d.limit); add(d.touched); add(d.active); add(d.process); add(d.quiet);
-    add(d.speed); add(d.flow); add(d.runs); add(d.edgeU); add(d.edgeW); add(d.edgeH); add(d.sources); add(d.drops); add(d.splashes); add(d.floaters); add(d.floaters2); add(d.columns); add(d.visits);
+    add(d.speed); add(d.flow); add(d.runs); add(d.edgeU); add(d.edgeW); add(d.edgeH); add(d.sources); add(d.drops); add(d.splashes); add(d.floaters); add(d.floaters2); add(d.columns); add(d.carried); add(d.visits);
     for (int l = 0; l < d.levels; ++l) { add(d.level[l].c); add(d.level[l].acc); add(d.level[l].depth); add(d.level[l].weight); }
     for (const auto& v : d.scratch) add(v);
     return s;

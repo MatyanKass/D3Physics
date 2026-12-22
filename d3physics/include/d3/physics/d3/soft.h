@@ -182,7 +182,8 @@ public:
 
     // ---- making things. Rotation and position place the object; numbers stay valid until destroy.
     // A sheet of nx * ny vertices in its XY plane around `position`; vertex (i, j) is j * nx + i,
-    // row 0 is the top (+Y).
+    // row 0 is the top (+Y). All of these return -1 for sizes no solver can hold: edges below 0.1 mm (cloth) or
+    // 0.5 mm (rope), more than 100 km, a mass over 1e12 kg.
     int addCloth(const ClothDef& def, const DVec3& position, Quat rotation, int nx, int ny, float width, float height);
     int addClothMesh(const ClothDef& def, const DVec3& position, Quat rotation, const Vec3* verts, int vertCount, const uint32_t* tris, int triCount);
     int addRope(const RopeDef& def, const DVec3* points, int count);

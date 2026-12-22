@@ -169,7 +169,9 @@ public:
     // The function is kept and asked again when the grid moves (moveTo).
     void setGround(std::function<double(double x, double z)> height);
     void setGround(int i, int j, double worldHeight);                       // one cell
-    // From the static bodies of a world (rays from above; nothing hit: `otherwise`).
+    // From the static bodies of a world (rays from above; nothing hit: `otherwise`). Bridges and ceilings above the calm
+    // level are looked under (without water yet: all with 0.1 m of open space below). May be called again at any time:
+    // where the ground stayed, nothing changes, and no water is lost.
     void setGroundFrom(const World& world, double top, double bottom, double otherwise);
     double ground(int i, int j) const;
 

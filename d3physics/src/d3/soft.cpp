@@ -280,6 +280,8 @@ void SoftWorld::Data::broadphase(World& world, const SoftParams&, float dt) {
             for (int32_t i : hits) {
                 const Shape& s = w.shapes[size_t(i)];
                 if (s.sensor || s.body < 0 || !passes(o.def.filter, s.filter)) continue;
+                // faster than any bullet: it is past before the sub-step ends, and its push would be nonsense
+                if (lengthSq(w.bodies[size_t(s.body)].v) > 3000.0f * 3000.0f) continue;
                 const Body& b = w.bodies[size_t(s.body)];
                 const Vec3 X = between(o.origin, b.x);
                 NearShape g;
@@ -495,6 +497,12 @@ static void heavier(Proxy& b, float most, float turn) {
     limit(b.invI.x, b.realTurn.x, turn); limit(b.invI.y, b.realTurn.y, turn); limit(b.invI.z, b.realTurn.z, turn);
 }
 
+// The same for turning: a stick is pushed at its radius of gyration and at the thickness of the cloth beyond it.
+static float turnLimit(const Proxy& b, float most, float thickness) {
+    const float inv = maxf(b.invI.x, maxf(b.invI.y, b.invI.z)), arm = thickness + (inv > 0 && b.invMass > 0 ? std::sqrt(b.invMass / inv) : 0.0f);
+    return arm > 1e-6f ? most / (arm * arm) : 1e30f;
+}
+
 void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
     const int first = groupStart[size_t(g)], last = groupStart[size_t(g) + 1];
     int n = 1;
@@ -521,17 +529,22 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
             proxies[size_t(l.proxy)].carry(l.part);
         }
         o.loaded.resize(left);
+        for (const Loaded& l : o.loaded) {
+            Proxy& b = proxies[size_t(l.proxy)];
+            const float w = o.w[size_t(l.particle)];
+            if (b.dynamic) heavier(b, w / 2, turnLimit(b, w / 2, o.def.thickness));
+        }
         for (const ContactRun& r : o.runs) {
             Proxy& b = proxies[size_t(r.proxy)];
             if (!b.dynamic) continue;
             float w = 1e30f;
             for (int i = r.first; i < r.first + r.count; ++i) for (int32_t p : o.blocks[size_t(i)].p) if (o.w[size_t(p)] > 0) w = minf(w, o.w[size_t(p)]);
-            heavier(b, w / 2, b.invMass > 0 ? w / 2 * maxf(b.invI.x, maxf(b.invI.y, b.invI.z)) / b.invMass : 1e30f);
+            heavier(b, w / 2, turnLimit(b, w / 2, o.def.thickness));
         }
         for (const PointContact& c : o.points3) {
             Proxy& b = proxies[size_t(c.proxy)];
             const float w = minf(o.w[size_t(c.p[0])], minf(o.w[size_t(c.p[1])], o.w[size_t(c.p[2])]));
-            if (b.dynamic && w > 0) heavier(b, w / 2, w / 2 * maxf(b.invI.x, maxf(b.invI.y, b.invI.z)) / b.invMass);
+            if (b.dynamic && w > 0) heavier(b, w / 2, turnLimit(b, w / 2, o.def.thickness));
         }
         for (Pin& p : o.pins) {
             p.sum = p.force * (dt / float(n));
@@ -616,7 +629,12 @@ void SoftWorld::Data::afterwards(World& world, const SoftParams& p, float dt) {
         const int id = w.bodyId(b.body);
         if (strong) {
             world.applyForce(id, F);
-            world.applyTorque(id, T);
+            // A torque that stays while a stick turns ends up along its thin axis, about which nearly nothing holds it:
+            // sticks and light bodies get their new spin at once.
+            const Vec3 i = body.invI;
+            const bool stick = maxf(i.x, maxf(i.y, i.z)) > 50 * minf(i.x, minf(i.y, i.z));
+            if (stick) world.setAngularVelocity(id, b.w);
+            else world.applyTorque(id, T);
         } else if (b.dynamic) {  // the touch of a light cloth does not keep a body from falling asleep
             body.force += F;
             body.torque += T;
@@ -678,6 +696,7 @@ void SoftWorld::Data::afterwards(World& world, const SoftParams& p, float dt) {
 void SoftWorld::Data::advance(World& world, const SoftParams& p, float dt) {
     using Clock = std::chrono::steady_clock;
     if (!(dt > 0) || !std::isfinite(dt)) return;
+    dt = minf(dt, 1);  // as the world does
     auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<float, std::milli>(b - a).count(); };
     const auto t0 = Clock::now();
     stats = {};
@@ -733,15 +752,19 @@ SoftWorld::SoftWorld(SoftWorld&& o) noexcept = default;
 SoftWorld& SoftWorld::operator=(SoftWorld&& o) noexcept = default;
 
 void SoftWorld::setJobs(Jobs* jobs) { d_->jobs = jobs; }
-void SoftWorld::advance(World& world, float dt) { d_->advance(world, params, dt); }
-void SoftWorld::step(World& world, float dt) { d_->advance(world, params, dt); world.step(dt); }
+void SoftWorld::advance(World& world, float dt) {
+    // a wind of nan would keep everything awake for ever, one of 1e30 m/s ends in nan
+    for (float* v : {&params.wind.x, &params.wind.y, &params.wind.z}) *v = std::isfinite(*v) ? clampf(*v, -1000, 1000) : 0.0f;
+    d_->advance(world, params, dt);
+}
+void SoftWorld::step(World& world, float dt) { advance(world, dt); world.step(dt); }
 
 // ---------------------------------------------------------------- making
 
 namespace {
 bool good(float v) { return v > 0 && std::isfinite(v); }
-bool good(const DVec3& p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); }
-bool good(Quat q) { return std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && std::isfinite(q.w) && q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w > 1e-12f; }
+bool good(const DVec3& p) { return std::fabs(p.x) < 1e12 && std::fabs(p.y) < 1e12 && std::fabs(p.z) < 1e12; }  // squares of distances fit a float
+bool good(Quat q) { return std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && std::isfinite(q.w) && q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w > 1e-12f && q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w < 1e30f; }
 bool good(const SoftDef& d) {
     return d.thickness >= 0 && std::isfinite(d.thickness) && d.friction >= 0 && d.damping >= 0 && d.stretchDamping >= 0 && std::isfinite(d.stretchDamping) && std::isfinite(d.damping) && std::isfinite(d.gravityScale) && std::isfinite(d.drag) && std::isfinite(d.lift);
 }
@@ -758,6 +781,8 @@ bool good(const Vec3* v, int n, const uint32_t* t, int count) {
 
 int SoftWorld::Data::place(Object&& o, const DVec3& position, Quat rotation) {
     const Quat q = normalize(rotation);
+    // float positions: 100 km from its middle a vertex already moves in steps of a centimetre
+    for (int i = 0; i < o.n; ++i) if (!(lengthSq(soft::at(o, i)) < 1e10f)) return -1;
     o.origin = position;
     o.restAt.resize(size_t(o.n));
     for (int i = 0; i < o.n; ++i) { o.restAt[size_t(i)] = soft::at(o, i); setAt(o, i, rotate(q, soft::at(o, i))); }
@@ -767,6 +792,7 @@ int SoftWorld::Data::place(Object&& o, const DVec3& position, Quat rotation) {
         o.lightest = maxf(o.lightest, o.w[size_t(i)]);
         o.mass += 1.0f / o.w[size_t(i)];
     }
+    if (!(o.mass < 1e12f)) return -1;
     o.px = o.sx = o.x; o.py = o.sy = o.y; o.pz = o.sz = o.z;
     o.alive = true;
     o.box = boxAt(o);
@@ -780,6 +806,7 @@ int SoftWorld::Data::place(Object&& o, const DVec3& position, Quat rotation) {
 
 int SoftWorld::addCloth(const ClothDef& d, const DVec3& position, Quat rotation, int nx, int ny, float width, float height) {
     if (nx < 2 || ny < 2 || nx > 4096 || ny > 4096 || !good(width) || !good(height) || !good(d.density) || !good(d.stretch) || !good(position) || !good(rotation) || !good(d)) return -1;
+    if (width < 1e-4f * float(nx - 1) || height < 1e-4f * float(ny - 1)) return -1;  // finer than floats hold beside something of 1 m
     Object o;
     buildSheet(o, d, nx, ny, width, height);
     return d_->place(std::move(o), position, rotation);
@@ -798,7 +825,7 @@ int SoftWorld::addRope(const RopeDef& d, const DVec3* p, int n) {
     for (int i = 0; i < n; ++i) {
         if (!good(p[i])) return -1;
         pts.push_back(between(p[0], p[i]));
-        if (i > 0 && !(lengthSq(pts[size_t(i)] - pts[size_t(i) - 1]) > 1e-12f)) return -1;
+        if (i > 0 && !(lengthSq(pts[size_t(i)] - pts[size_t(i) - 1]) > 2.5e-7f)) return -1;
     }
     Object o;
     buildRope(o, d, pts);

@@ -84,6 +84,7 @@ struct WaterSurface::Data {
         Vec3 v1, w1;              // velocities after the step if nothing but water, gravity and applied forces acts
         float level = 0, slopeX = 0, slopeZ = 0;
         float share = 0;          // submerged share of the volume
+        Vec3 blurred;             // slope, height, slope of the blurred part of the pressure under it
         bool asleep = false;
         WaterSurface::BodyWater out;
     };
@@ -91,6 +92,7 @@ struct WaterSurface::Data {
     std::vector<Floater> floaters2;
     struct Column { float x, z, lo, hi, level; };
     std::vector<Column> columns;
+    std::vector<std::pair<int32_t, int32_t>> carried;  // cell and units, of the dip that goes along with a body
     template <class F> void eachUnder(const Hump& u, F&& fn) const {
         const int i0 = std::max(0, int(std::floor((u.x - double(u.reachX) - left()) / double(dx)))), i1 = std::min(nx - 1, int(std::floor((u.x + double(u.reachX) - left()) / double(dx))));
         const int j0 = std::max(0, int(std::floor((u.z - double(u.reachZ) - top()) / double(dx)))), j1 = std::min(nz - 1, int(std::floor((u.z + double(u.reachZ) - top()) / double(dx))));
@@ -145,13 +147,13 @@ struct WaterSurface::Data {
     int64_t give(int i, int j, int64_t units);  // to one cell, whole units; returns what fitted
     // surface with the hump of displaced water, bilinear over wet cells; false: dry or outside
     bool levelAt(double x, double z, float& y) const;
-    float correctionAt(size_t c) const;
-    Vec3 slopeAt(size_t c) const;
+    float correctionAt(size_t c, float& blurred) const;
+    Vec3 slopeAt(size_t c, Vec3& blurred) const;
     Vec3 currentAt(double x, double z) const;
 
     // bodies (water3d_bodies.cpp)
     void clearLoads();
-    void carryDip(const Hump& from, const Hump& to, float share);
+    void carryDip(const Hump& from, const Hump& to, float share, float g);
     void addLoad(double x, double z, float volumeDisplaced, float headVolume);
     void coupleBodies(const WaterParams& p, const Ocean& ocean, World& world, float dt);
     void splashStep(const WaterParams& p, World* world, float dt);
