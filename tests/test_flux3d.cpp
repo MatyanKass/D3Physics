@@ -18,7 +18,7 @@ using namespace d3;
 using namespace d3::phys::dim3;
 
 static std::atomic<long> g_allocations{0};
-void* operator new(size_t n) { ++g_allocations; if (void* p = std::malloc(n ? n : 1)) return p; throw std::bad_alloc(); }
+void* operator new(size_t n) { ++g_allocations; if (void* p = std::malloc(n ? n : 1)) return p; std::abort(); }
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, size_t) noexcept { std::free(p); }
 

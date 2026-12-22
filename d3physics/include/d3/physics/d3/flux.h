@@ -9,7 +9,8 @@
 //   2. Shadow tables. Light that comes straight from the sun or a lamp is not taken from the
 //      voxels: every shape is drawn into a small table of depths seen from the light, in closed
 //      form. Edges are as sharp as a table cell, 1/r^2 and the cosine law are exact, coloured
-//      glass tints by its true thickness, and moving bodies are redrawn every step.
+//      glass tints by its true thickness. Moving bodies are redrawn every step in the sun table next
+//      to the viewer, every second to fourth step in the far ones, and lamps take turns.
 //   3. Lattice sweeps. Light from surfaces and the sky moves through the voxels layer by layer.
 //      A layer is shifted by whole cells only, so nothing is smeared (no "false scattering") and
 //      energy is neither made nor lost on the way. Empty space costs nothing: only faces with a
@@ -25,12 +26,13 @@
 // ambient cubes (Valve), midpoint shadow maps (A. Woo), Beer-Lambert, Fresnel, Snell, Sabine,
 // Maekawa's formula for barriers, Stefan-Boltzmann. Alternatives that were measured against it:
 // a cell by cell upwind sweep and radiance cascades (https://arxiv.org/abs/2607.20384), see
-// tools/flux_candidates.cpp. Our own arrangement: surfaces on faces with the exact crossing point,
+// tools/flux_candidates.cpp: the upwind sweep gave the same error for ten times the time; our plain,
+// untuned cascades gave more error for more time, which says little about good ones. Our own arrangement: surfaces on faces with the exact crossing point,
 // the sweep that only visits surfaces, and tables for direct light feeding it.
 //
 // Honest limits. Surfaces scatter light evenly (no mirrors, no gloss). Indirect light has the
 // resolution of a cell; openings are rounded to whole cells. Indirect light lags by some tenths of
-// a second, direct light does not. Glass does not bend the light that travels in the sweeps.
+// a second; shadows of lamps lag by a step or more if many lamps are near moving bodies. Glass does not bend the light that travels in the sweeps.
 // Sound: diffraction by a closed formula, no room modes. Not a tool for radiation protection.
 //
 // Units: SI. Light in W/m^2 per channel (red, green, blue, radiant heat); lux() converts.
@@ -118,7 +120,7 @@ struct FluxParams {
     int soundLevel = 0;            // the level whose voxels carry reverberation: coarser for wide halls
     int soundDirections = 2;       // like `directions`
     // live
-    int budget = 700;              // work per update() for the sweeps, about 1 us per unit on a 2 GHz core
+    int budget = 700;              // work per update() for the sweeps, about 2 us per unit on one core of a shared 2 GHz server
     int soundBudget = 250;         // the same for reverberation, used only if a listener is set
     int lampsPerUpdate = 2;        // lamps whose shadows are drawn again per update, in turn. Until its turn a lamp that moved
                                    // keeps shadows seen from where it was: right on the ground, a little late
