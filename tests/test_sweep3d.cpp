@@ -1,0 +1,62 @@
+// Fast bodies: none is held in the air while it topples over a corner, none passes a wall.
+#include "check.h"
+#include "d3/physics/d3/world.h"
+
+using namespace d3;
+using namespace d3::phys::dim3;
+
+int main() {
+    constexpr float dt = 1.0f / 60.0f;
+    Rng r(5);
+    auto any = [&](float s) { const float x = r.range(-s, s), y = r.range(-s, s), z = r.range(-s, s); return Vec3{x, y, z}; };
+
+    // A box tumbling over the ground: its centre must move with the velocity it reports.
+    // The sweep knows nothing of rotation, so a stop at a contact may still cost up to three steps in
+    // a row (1 box of these 200); hanging means longer than that: without the smaller copy it was 399.
+    int frozen = 0;
+    for (int k = 0; k < 200; ++k) {
+        World w;
+        w.params.groundPlane = true;
+        BodyDef d;
+        d.position = {0, double(r.range(1, 3)), 0};
+        const Vec3 axis = any(3);
+        d.rotation = normalize(Quat{axis.x, axis.y, axis.z, 1});
+        d.linearVelocity = any(15);
+        d.linearVelocity.y = -std::fabs(d.linearVelocity.y);
+        d.angularVelocity = any(8);
+        const int id = w.addBox(d, {0.9f, 0.35f, 2.1f});
+        int still = 0, longest = 0;
+        for (int i = 0; i < 400; ++i) {
+            const DVec3 a = w.position(id);
+            w.step(dt);
+            const DVec3 b = w.position(id);
+            const float v = length(w.linearVelocity(id)), moved = length(Vec3{float(b.x - a.x), float(b.y - a.y), float(b.z - a.z)}) / dt;
+            still = v > 1 && moved < 0.1f * v ? still + 1 : 0;
+            longest = std::max(longest, still);
+        }
+        frozen += longest > 5;
+        CHECK(w.position(id).y > 0.3 && w.position(id).y < 2.2, "box %d ends at height %g", k, w.position(id).y);
+    }
+    CHECK(frozen == 0, "%d of 200 boxes hung in the air with a growing velocity", frozen);
+
+    // Thin wall: boxes shot at it at up to 300 m/s, spinning, from any distance (touching too).
+    int through = 0;
+    for (int k = 0; k < 400; ++k) {
+        World w;
+        w.params.gravity = {};
+        BodyDef wall;
+        wall.type = BodyType::Static;
+        w.addBox(wall, {20, 20, 0.05f});
+        BodyDef d;
+        const Vec3 at = any(3), spin = any(20);
+        d.position = {double(at.x), double(at.y), -0.36 - double(k % 4 == 0 ? 0.0f : r.range(0, 6))};
+        d.linearVelocity = {at.y, at.x, r.range(20, 300)};
+        d.angularVelocity = spin;
+        const int id = w.addBox(d, {0.3f, 0.2f, 0.3f});
+        bool out = false;
+        for (int i = 0; i < 60; ++i) { w.step(dt); const DVec3 p = w.position(id); out |= p.z > 0.05 && std::fabs(p.x) < 19 && std::fabs(p.y) < 19; }
+        through += out;
+    }
+    CHECK(through == 0, "%d of 400 boxes went through the wall", through);
+    return finish("sweep3d");
+}
