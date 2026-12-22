@@ -110,6 +110,7 @@ void WaterSurface::Data::init(const WaterDesc& d) {
     h.assign(n, 0);
     for (int j = 0; j < nz; ++j) std::fill_n(b.begin() + std::ptrdiff_t(at(0, j)), nx, 0);
     for (auto* v : {&u, &w, &rest, &rest1, &ground, &headShare, &disp, &load, &part}) v->assign(n, 0.0f);
+    ground.resize(n + 4);  // read in place: the last batch of the last row looks one cell further
     limit.assign(n, 1.0f);
     levels = 0;
     for (int lx = nx, lz = nz; levels < kLevels && (lx > 4 || lz > 4);) {
