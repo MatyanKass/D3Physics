@@ -1019,6 +1019,7 @@ void CellWorld::flowPressure() {
     rowHit_.assign(size_t(h_), 0);
     const int threads = params.threads <= 0 ? hardwareThreads() : params.threads;
     const int bands = std::max(1, std::min(threads, h_ / 16));
+    auto cut = [&](int bi) { return std::min(bi * tilesY_ / bands * kTile, h_); };  // between tiles: a tile's marks have one writer
     // need_: the part of each row whose links may be out of balance (all others carry exactly 0). It
     // grows with the tiles near a change and with every cell whose gas changed.
     if (need_.size() != size_t(h_) || !params.sleep || !gasKnown_) need_.assign(size_t(h_), Span{0, w_});
@@ -1047,7 +1048,7 @@ void CellWorld::flowPressure() {
     const uint8_t* G = gas_.data();
     auto four = [](const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return v; };
     auto links = [&](int bi) {
-        const int y0 = bi * h_ / bands, y1 = (bi + 1) * h_ / bands;
+        const int y0 = cut(bi), y1 = cut(bi + 1);
         const F4 kk = splat(k), o = zero();
         for (int y = y0; y < y1; ++y) {
             const size_t row = size_t(y) * W;
@@ -1107,7 +1108,7 @@ void CellWorld::flowPressure() {
         return y > 0 ? join(c, hitSpan_[size_t(y - 1)]) : c;
     };
     auto apply = [&](int bi) {
-        const int y0 = bi * h_ / bands, y1 = (bi + 1) * h_ / bands;
+        const int y0 = cut(bi), y1 = cut(bi + 1);
         const F4 o = zero();
         for (int y = y0; y < y1; ++y) {
             const Span c = changed(y);
