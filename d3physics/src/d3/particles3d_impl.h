@@ -31,7 +31,7 @@ struct Touch {                     // a particle near a wall: a plane
     float mu = 0, rough = 0;       // friction of the pair; of the shape
     Vec3 slide;                    // displacement of the wall in this sub-step
     int32_t body = -1;             // slot; -1: can not be moved
-    int32_t partner = -1;          // index in Chunk::sums
+    int32_t partner = -1;          // index in the sums of the chunk, later of the slab
 };
 struct Bond { int32_t to = -1; float rest = 0; float pull = 0; };  // to: slot id; pull: accumulated, solver units
 struct Partner {                   // a dynamic body
@@ -44,18 +44,22 @@ struct Partner {                   // a dynamic body
 };
 struct Push { int32_t body = -1; Vec3 p, l; float weight = 0; };
 struct Cell { uint32_t key; int32_t start; };
-struct Chunk {
-    std::vector<int32_t> near;     // blocks of 4 neighbours
+struct Slab {                      // a fixed run of particles, the unit of work of the solver
+    int32_t a = 0, b = 0;          // whole blocks of 4
+    int32_t reach = 0;             // it writes to [a, reach); a: no pairs
+    std::vector<int32_t> near;     // blocks of 4 neighbours that come later
     Floats c;                      // 4 per block
-    std::vector<Touch> touches;
-    std::vector<Push> sums;
-    std::vector<int32_t> candidates, shapes;
-    std::vector<int32_t> lifted;   // cells to wake
+    Floats out;                    // what the pairs give, [block][number][4]
+    std::vector<Push> sums;        // to bodies
+    std::vector<int32_t> candidates;
     double error = 0;
     int64_t pairs = 0;
     int pressed = 0;
-    float speed = 0;
-    bool solid = false;            // some neighbour carries shear stress
+};
+struct Chunk {                     // some cells, the unit of work of the walls
+    std::vector<Touch> touches;
+    std::vector<Push> sums;
+    std::vector<int32_t> shapes;
 };
 struct Source { DVec3 centre; Vec3 dir, a, b; float radius = 0, speed = 0, way = 0; int matter = 0, perLayer = 0; };
 }  // namespace matter
@@ -78,7 +82,7 @@ struct ParticleMatter::Data {
     Floats stirred, dense;         // for spray: rms velocity difference, m/s; density in shares
     Floats bears;                  // true pressure / lam, from the neighbours it has
     Floats calm;                   // lam, averaged over a few sub-steps; as s
-    Floats s[6];                   // shear stress xx yy zz xy xz yz, solver units; only if a solid is there
+    Floats shear[6];               // shear stress xx yy zz xy xz yz, solver units; only if a solid is there
     std::vector<uint8_t> mat;
     std::vector<uint16_t> still;   // steps at rest
     std::vector<int32_t> id;       // slot
@@ -95,7 +99,13 @@ struct ParticleMatter::Data {
     Floats ox, oy, oz;             // where the particle came from
     Floats px, py, pz;             // correction of the predicted place
     Floats w, diag, err, lost, last;  // err: density error at the predicted place
-    Floats L[6], T[9], shearGain, firm;      // firm: 1 holds, 0 flows
+    Floats qx, qy, qz;             // change of velocity by the calming of neighbours
+    Floats evenX, evenY, evenZ;    // where equal pressure everywhere would push it
+    Floats up;                     // 1 awake, 0 asleep; only if somebody sleeps
+    Floats L[6], T[9], shearGain;  // from here on only if a solid is there
+    Floats dx, dy, dz, made;       // v dt + p; density error made by v
+    Floats firm;                   // 1 holds, 0 flows; lives on to the next sub-step
+    std::vector<uint8_t> heavy;    // it or a later neighbour carries shear stress
     // Tuned on still water in a tank, dam breaks and heaps (tests/test_particles3d.cpp):
     float pressureOmega = 0.6f, shearOmega = 0.1f;   // relaxation
     float momentum = 1;            // of Nesterov
@@ -115,6 +125,8 @@ struct ParticleMatter::Data {
     std::vector<Cell> cells;
     std::vector<uint8_t> cellFlags;
     std::vector<Chunk> chunks;
+    std::vector<Slab> slabs;
+    std::vector<Touch> touches;    // of all, by particle
     std::vector<Partner> partners;
     std::vector<int32_t> partnerOf;
     Floats tmpF;
@@ -142,15 +154,14 @@ struct ParticleMatter::Data {
 
     void sort();
     void sleepCells();
-    void buildLists();
-    void geometry(float dt);
+    void buildLists(Vec3 fall, float dt);     // fall: what gravity just added to the speeds
     void solve(float dt, int iterations);
     void finish(float dt, const World* world);
     void findWalls(World::Data* world, float dt);
     void readBodies(World::Data& world, float dt);
     void giveBack(World& world, float dt, float share);
-    void spread(bool last, float dt);         // displacements from the stresses
-    void correct(float omega, float beta, float dt);      // stresses from the displacements
+    void spread(float dt);                    // displacements from the stresses
+    void correct(bool firstTime, float omega, float beta, float dt);  // stresses from the displacements
 };
 
 // Share of a full neighbourhood behind a plane at distance q*h, for the kernel (1-q)^3; and -d/dq of it.

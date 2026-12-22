@@ -77,9 +77,9 @@ void ParticleMatter::Data::resize(int count) {
     auto grow = [&](Floats& v, float far) { if (v.size() < c) v.resize(c + c / 4, far); for (int k = 0; k < 4; ++k) v[size_t(count + k)] = far; };
     for (Floats* v : {&x, &y, &z}) grow(*v, 1e8f);
     for (Floats* v : {&vx, &vy, &vz, &lam, &bears, &stirred, &dense, &w}) grow(*v, 0);
-    if (solids) { grow(calm, 0); for (Floats& v : s) grow(v, 0); }
-    for (Floats* v : {&ox, &oy, &oz, &px, &py, &pz, &diag, &err, &lost, &last}) grow(*v, 0);
-    if (solids) { grow(firm, 0); for (Floats& v : L) grow(v, 0); for (Floats& v : T) grow(v, 0); }
+    if (solids) { grow(calm, 0); for (Floats& v : shear) grow(v, 0); }
+    for (Floats* v : {&ox, &oy, &oz, &px, &py, &pz, &diag, &err, &lost, &last, &qx, &qy, &qz, &evenX, &evenY, &evenZ, &up}) grow(*v, 0);
+    if (solids) { for (Floats* v : {&firm, &shearGain, &dx, &dy, &dz, &made}) grow(*v, 0); for (Floats& v : L) grow(v, 0); for (Floats& v : T) grow(v, 0); if (heavy.size() < c) heavy.resize(c + c / 4); }
     if (mat.size() < c) {
         const size_t to = c + c / 4;
         mat.resize(to); still.resize(to); id.resize(to, -1); born.resize(to); first.resize(to); blocks.resize(to);
@@ -99,7 +99,7 @@ int ParticleMatter::Data::put(Vec3 at, Vec3 v, int matter) {
     const size_t i = size_t(n - 1);
     x[i] = at.x; y[i] = at.y; z[i] = at.z; vx[i] = v.x; vy[i] = v.y; vz[i] = v.z;
     lam[i] = 0; bears[i] = carry; stirred[i] = 0; dense[i] = 1;
-    if (solids) { calm[i] = 0; for (Floats& f : s) f[i] = 0; }
+    if (solids) { calm[i] = 0; firm[i] = 0; for (Floats& f : shear) f[i] = 0; }
     mat[i] = uint8_t(matter); still[i] = 0; id[i] = slot; born[i] = births++; asleep[i] = 0;
     where[size_t(slot)] = int32_t(i);
     ++stats.added;
@@ -123,7 +123,7 @@ void ParticleMatter::Data::erase(std::vector<uint8_t>& dead) {
         }
         if (t != i) {
             x[t] = x[i]; y[t] = y[i]; z[t] = z[i]; vx[t] = vx[i]; vy[t] = vy[i]; vz[t] = vz[i]; lam[t] = lam[i]; bears[t] = bears[i]; stirred[t] = stirred[i]; dense[t] = dense[i];
-            if (solids) { calm[t] = calm[i]; for (Floats& f : s) f[t] = f[i]; }
+            if (solids) { calm[t] = calm[i]; firm[t] = firm[i]; for (Floats& f : shear) f[t] = f[i]; }
             mat[t] = mat[i]; still[t] = still[i]; id[t] = id[i]; born[t] = born[i]; asleep[t] = asleep[i];
             where[size_t(id[t])] = to;
         }
@@ -192,7 +192,7 @@ void ParticleMatter::Data::sort() {
             keys.swap(keys2); order.swap(order2);
         }
         for (Floats* v : {&x, &y, &z, &vx, &vy, &vz, &lam, &bears, &stirred, &dense}) permute(*v, tmpF, order, n);
-        if (solids) { permute(calm, tmpF, order, n); for (Floats& v : s) permute(v, tmpF, order, n); }
+        if (solids) { permute(calm, tmpF, order, n); permute(firm, tmpF, order, n); for (Floats& v : shear) permute(v, tmpF, order, n); }
         permute(id, tmpI, order, n);
         // the small ones share a scratch
         tmpI.resize(size_t(n));
@@ -426,7 +426,7 @@ void ParticleMatter::step(float dt, World* world) {
     if (d.lastDt > 0 && d.lastDt != h) {  // stresses are kept in units of h^2
         const float f = (h / d.lastDt) * (h / d.lastDt);
         for (int i = 0; i < d.n; ++i) d.lam[size_t(i)] *= f;
-        if (d.solids) { for (int i = 0; i < d.n; ++i) d.calm[size_t(i)] *= f; for (Floats& v : d.s) for (int i = 0; i < d.n; ++i) v[size_t(i)] *= f; }
+        if (d.solids) { for (int i = 0; i < d.n; ++i) d.calm[size_t(i)] *= f; for (Floats& v : d.shear) for (int i = 0; i < d.n; ++i) v[size_t(i)] *= f; }
         if (d.jelly) for (Bond& b : d.bonds) b.pull *= f;
     }
     d.lastDt = h;
@@ -457,7 +457,7 @@ void ParticleMatter::step(float dt, World* world) {
         st.msSort += msSince(t); t = Clock::now();
         d.findWalls(wd, h);
         st.msWalls += msSince(t); t = Clock::now();
-        d.buildLists();
+        d.buildLists(g, h);
         st.msLists += msSince(t); t = Clock::now();
         d.solve(h, iterations);
         d.finish(h, world);
@@ -529,13 +529,15 @@ size_t ParticleMatter::memoryBytes() const {
     const Data& d = *d_;
     size_t b = sizeof(Data);
     auto add = [&](const auto& v) { b += v.capacity() * sizeof(v[0]); };
-    for (const Floats* v : {&d.x, &d.y, &d.z, &d.vx, &d.vy, &d.vz, &d.lam, &d.bears, &d.stirred, &d.dense, &d.ox, &d.oy, &d.oz, &d.px, &d.py, &d.pz, &d.w, &d.diag, &d.err, &d.lost, &d.last, &d.calm, &d.firm, &d.shearGain, &d.tmpF}) add(*v);
-    for (const Floats& v : d.s) add(v);
+    for (const Floats* v : {&d.x, &d.y, &d.z, &d.vx, &d.vy, &d.vz, &d.lam, &d.bears, &d.stirred, &d.dense, &d.ox, &d.oy, &d.oz, &d.px, &d.py, &d.pz, &d.w, &d.diag, &d.err, &d.lost, &d.last, &d.calm, &d.firm, &d.shearGain, &d.qx, &d.qy, &d.qz, &d.evenX, &d.evenY, &d.evenZ, &d.up, &d.dx, &d.dy, &d.dz, &d.made, &d.tmpF}) add(*v);
+    for (const Floats& v : d.shear) add(v);
     for (const Floats& v : d.L) add(v);
     for (const Floats& v : d.T) add(v);
     add(d.mat); add(d.still); add(d.id); add(d.born); add(d.where); add(d.freeSlots); add(d.gen); add(d.bonds); add(d.first); add(d.blocks); add(d.touchFirst);
     add(d.touchCount); add(d.asleep); add(d.keys); add(d.keys2); add(d.order); add(d.order2); add(d.cells); add(d.cellFlags); add(d.partnerOf); add(d.tmpI);
-    for (const Chunk& c : d.chunks) { b += sizeof c; add(c.near); add(c.c); add(c.touches); add(c.sums); add(c.candidates); add(c.shapes); }
+    for (const Chunk& c : d.chunks) { b += sizeof c; add(c.touches); add(c.sums); add(c.shapes); }
+    for (const Slab& q : d.slabs) { b += sizeof q; add(q.near); add(q.c); add(q.out); add(q.sums); add(q.candidates); }
+    add(d.touches); add(d.heavy);
     return b;
 }
 uint64_t ParticleMatter::stateHash() const {
@@ -546,7 +548,7 @@ uint64_t ParticleMatter::stateHash() const {
         const size_t i = size_t(k);
         h.i32(d.id[i]); h.i32(d.mat[i]);
         for (float f : {d.x[i], d.y[i], d.z[i], d.vx[i], d.vy[i], d.vz[i], d.lam[i]}) h.f32(f);
-        if (d.solids) for (const Floats& v : d.s) h.f32(v[i]);
+        if (d.solids) for (const Floats& v : d.shear) h.f32(v[i]);
     }
     return h.value();
 }

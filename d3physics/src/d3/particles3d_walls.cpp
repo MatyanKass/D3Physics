@@ -195,6 +195,7 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
     if (chunks.size() < count) chunks.resize(count);
     if (!wd) {
         for (size_t c = 0; c < count; ++c) { chunks[c].touches.clear(); chunks[c].sums.clear(); }
+        touches.clear();
         std::fill(touchCount.begin(), touchCount.begin() + n, uint8_t(0));
         std::fill(lost.begin(), lost.begin() + n, 0.0f);
         return;
@@ -396,9 +397,11 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
             }
         }
     });
-    int touches = 0;
+    touches.clear();
     for (size_t c = 0; c < count; ++c) {
-        touches += int(chunks[c].touches.size());
+        const int32_t before = int32_t(touches.size());
+        if (before) for (int i = cells[c * 24].start; i < cells[std::min((c + 1) * 24, size_t(m))].start; ++i) touchFirst[size_t(i)] += before;
+        touches.insert(touches.end(), chunks[c].touches.begin(), chunks[c].touches.end());
         for (const Push& s : chunks[c].sums) {
             if (partnerOf[size_t(s.body)] >= 0) continue;
             partnerOf[size_t(s.body)] = int32_t(partners.size());
@@ -411,7 +414,7 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
             partners.push_back(q);
         }
     }
-    stats.contacts = touches; stats.bodies = int(partners.size());
+    stats.contacts = int(touches.size()); stats.bodies = int(partners.size());
 }
 
 // The pushes become impulses. A sleeping body only wakes when they no longer hold it still.
