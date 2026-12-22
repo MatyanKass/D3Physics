@@ -472,12 +472,14 @@ void ParticleMatter::step(float dt, World* world) {
     d.flow(dt);
     st.msSort = st.msLists = st.msWalls = st.msSolve = 0;
     st.contacts = 0;
+    World::Data* wd = world ? &world->data() : nullptr;
+    if (wd && params.sleeping) d.checkSupports(*wd);  // before the early way out: all may sleep on a floor that is gone
     if (params.sleeping && d.n > 0 && st.awake == 0 && d.steps > 0 && d.cells.size() > 1 && d.cells.back().start == d.n &&
         std::all_of(d.still.begin(), d.still.begin() + d.n, [](uint16_t s) { return s >= kStill; })) {
         // Everything sleeps: just look for bodies that disturb it. What they touch moves from the next step on.
         d.sinceStep = 0;
-        d.findWalls(world ? &world->data() : nullptr, dt);
-        d.held.clear();
+        d.findWalls(wd, dt);
+
         ++d.steps;
         st.particles = d.n; st.substeps = 0; st.iterations = 0; st.maxSpeed = 0;
         st.msWalls = st.msTotal = msSince(t0);
@@ -515,8 +517,6 @@ void ParticleMatter::step(float dt, World* world) {
         if (d.jelly) for (Bond& b : d.bonds) b.pull *= f;
     }
     d.lastDt = h;
-    World::Data* wd = world ? &world->data() : nullptr;
-    if (wd && params.sleeping) d.checkSupports(*wd);
     for (int k = 0; k < sub && d.n > 0; ++k) {
         auto t = Clock::now();
         // the cells of the last sub-step tell who sleeps; then everything moves to its predicted place
@@ -542,6 +542,7 @@ void ParticleMatter::step(float dt, World* world) {
         }
         st.msSort += msSince(t); t = Clock::now();
         d.findWalls(wd, h);
+        if (wd && params.pushBodies) d.seep(*wd, h);
         st.msWalls += msSince(t); t = Clock::now();
         d.buildLists(g, h, k + 1 == sub);
         st.msLists += msSince(t); t = Clock::now();
@@ -624,7 +625,7 @@ size_t ParticleMatter::memoryBytes() const {
     add(d.touchCount); add(d.asleep); add(d.keys); add(d.keys2); add(d.order); add(d.order2); add(d.cells); add(d.rows); add(d.cellFlags); add(d.partnerOf); add(d.tmpI);
     for (const Chunk& c : d.chunks) { b += sizeof c; add(c.touches); add(c.sums); add(c.shapes); add(c.placed); }
     for (const Slab& q : d.slabs) { b += sizeof q; add(q.near); add(q.c); add(q.out); add(q.sums); add(q.scan); add(q.candidates); }
-    add(d.touches); add(d.heavy); add(d.held); add(d.heldOf);
+    add(d.touches); add(d.heavy); add(d.held); add(d.heldOf); add(d.seeps); add(d.below);
     return b;
 }
 uint64_t ParticleMatter::stateHash() const {
