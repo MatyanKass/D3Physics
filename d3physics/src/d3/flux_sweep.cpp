@@ -14,6 +14,7 @@
 // Two bundles that go opposite ways touch different sides of a probe, so four octants run at once on
 // two sums; the result does not depend on the number of threads.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -83,7 +84,9 @@ void Transport::buildLists(const std::vector<SurfRow>& rows, bool sound) {
     const size_t cells = size_t(n) * size_t(n) * size_t(n);
     f.open.assign(cells, 7);
     f.probe.assign(cells, -1);
-    surfels.clear(); walls.clear(); panes.clear(); pass.clear();
+    surfels.clear(); walls.clear(); panes.clear(); pass.clear(); through.clear();
+    sounding = sound;
+    if (sound) lastIn.assign(size_t(3 * n) * size_t(n), -1);
     const Grid& g = *grid;
     const int step[3] = {1, n, n * n};
 
@@ -149,13 +152,32 @@ void Transport::buildLists(const std::vector<SurfRow>& rows, bool sound) {
                     if (sound) {
                         const size_t at = pass.size();
                         pass.resize(at + size_t(groups), zero());
-                        const float len = maxf(float(c.thick) * (1.0f / 255.0f) * g.h, 0.0f);
-                        if (!sa && !sb && c.flags) {
-                            // mass law: 6 dB per doubling of the thickness; a skin counts with its nominal one
-                            const float ratio = c.thick <= 1 ? 1.0f : len / r.refThickness, loss = ratio > 0 ? 1 / maxf(ratio * ratio, 1e-6f) : 1;
+                        const int32_t index = int32_t(walls.size());
+                        const int c0 = axis1 == 0 ? by * 8 + y : bx * 8 + x, c1 = axis1 == 2 ? by * 8 + y : bz * 8 + z;
+                        int32_t& in = lastIn[size_t((axis1 * n + c1) * n + c0)];
+                        // mass law: 6 dB per doubling of the thickness; a skin counts with its nominal one
+                        auto let = [&](const SurfRow& m, float len) {
+                            const float ratio = maxf(len / m.refThickness, 1e-3f), loss = 1 / (ratio * ratio);
                             alignas(16) float t[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-                            for (int b = 0; b < kBands; ++b) t[b] = minf(1.0f, r.pass[b] * loss);
-                            for (int gg = 0; gg < groups; ++gg) pass[at + size_t(gg)] = load(t + 4 * gg);
+                            for (int b = 0; b < kBands; ++b) t[b] = minf(1 - m.bounce[b], m.pass[b] * loss);  // what goes through is part of what is absorbed
+                            return std::array<F4, 2>{load(t), load(t + 4)};
+                        };
+                        if (w.a >= 0 && w.b >= 0) {
+                            const auto t = let(r, c.thick <= 1 ? r.refThickness : float(c.thick) * (1.0f / 255.0f) * g.h);
+                            for (size_t gg = 0; gg < size_t(groups); ++gg) pass[at + gg] = t[gg];
+                            through.push_back({w.a, w.b, index});
+                        } else if (sb) in = index;
+                        else if (sa && in >= 0 && w.b >= 0 && walls[size_t(in)].a >= 0) {
+                            // a wall that holds the centres of a few cells
+                            const Wall& first = walls[size_t(in)];
+                            const int cells1 = (cell - first.cell) / step[axis1];
+                            if (cells1 <= 4) {
+                                const float len = (float(cells1) + 1 - (float(surfels[size_t(first.a)].t) + float(c.tB)) * (1.0f / 255.0f)) * g.h;
+                                const auto t = let(rows[surfels[size_t(first.a)].surf], len);
+                                for (size_t gg = 0; gg < size_t(groups); ++gg) pass[size_t(in) * size_t(groups) + gg] = pass[at + gg] = t[gg];
+                                through.push_back({first.a, w.b, index});
+                            }
+                            in = -1;
                         }
                     }
                     walls.push_back(w);
@@ -212,9 +234,8 @@ void Transport::beginAxis() {
     auto coord = [&](int32_t cell, int a) { return a == 0 ? cell % n : (a == 1 ? (cell / n) % n : cell / (n * n)); };
     int kindOf[3];
     for (int k = 0; k < 3; ++k) kindOf[A[k]] = k;
-    const bool leaky = !pass.empty();
     for (int k = 0; k < 3; ++k) { l.plain[k].start.assign(size_t(n) + 2, 0); l.special[k].start.assign(size_t(n) + 2, 0); }
-    auto isSpecial = [&](const Wall& w) { return w.glass || w.tilted || (leaky && w.a >= 0 && w.b >= 0); };
+    auto isSpecial = [&](const Wall& w) { return w.glass || w.tilted || sounding; };
     for (const Wall& w : walls) ++(isSpecial(w) ? l.special : l.plain)[kindOf[w.axis]].start[size_t(coord(w.cell, axis)) + 2];
     for (int k = 0; k < 3; ++k) for (auto* s : {&l.plain[k], &l.special[k]}) {
         for (size_t i = 2; i < s->start.size(); ++i) s->start[i] += s->start[i - 1];
@@ -410,8 +431,9 @@ template <int G> void Transport::run(Sweeper& s, int from, int to) {
                 for (int g = 0; g < G; ++g) {
                     F4 o = zero();
                     if (go >= 0) o = (leaves ? shine : gloom)[size_t(go) * G + size_t(g)];
-                    else if (in >= 0) o = shine[size_t(in) * G + size_t(g)];
-                    if (!pass.empty()) o += r[g] * pass[size_t(ev.wall) * G + size_t(g)];
+                    else if (in >= 0 && !sounding) o = shine[size_t(in) * G + size_t(g)];
+                    // sound loses its part on the way into a wall and keeps the rest on the way out
+                    if (sounding) o += in >= 0 ? r[g] * pass[size_t(ev.wall) * G + size_t(g)] : r[g];
                     r[g] = o;
                 }
             }
@@ -601,7 +623,7 @@ bool gather(const Field& f, Vec3 p, int group, F4 out[6]) {
 
 size_t Transport::bytes() const {
     auto of = [](const auto& v) { return v.capacity() * sizeof(v[0]); };
-    size_t b = of(surfels) + of(walls) + of(panes) + of(shine) + of(gloom) + of(pass) + of(sum) + of(record.rays);
+    size_t b = of(surfels) + of(walls) + of(panes) + of(shine) + of(gloom) + of(pass) + of(through) + of(lastIn) + of(sum) + of(record.rays);
     for (const Field* f : {&field, &next}) b += of(f->probe) + of(f->open) + of(f->cut) + of(f->cells) + of(f->e);
     for (const auto& a : acc) b += of(a);
     for (int k = 0; k < 3; ++k) b += of(lists->plain[k].ev) + of(lists->plain[k].start) + of(lists->special[k].ev) + of(lists->special[k].start) + of(lists->out[k]);

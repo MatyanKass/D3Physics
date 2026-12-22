@@ -55,6 +55,48 @@ struct Solid {
     bool sheet() const { return type == ShapeType::Mesh || type == ShapeType::HeightField || type == ShapeType::Voxels; }
 };
 
+// The world boxes of all solids side by side: four are tested at once.
+struct Boxes {
+    std::vector<float> lo[3], hi[3];   // rounded outwards; a dead slot is an empty box
+    static float pad(double v) { return float(std::fabs(v) * 2.4e-7) + 1e-3f; }
+    void resize(size_t n) {
+        n = (n + 3) & ~size_t(3);
+        if (n < lo[0].size()) return;
+        for (int a = 0; a < 3; ++a) { lo[a].resize(n, 3e30f); hi[a].resize(n, -3e30f); }
+    }
+    void reset() { for (int a = 0; a < 3; ++a) { lo[a].clear(); hi[a].clear(); } }
+    void clear(size_t i) { for (int a = 0; a < 3; ++a) { lo[a][i] = 3e30f; hi[a][i] = -3e30f; } }
+    void put(size_t i, const DVec3& l, const DVec3& h) {
+        const double L[3] = {l.x, l.y, l.z}, H[3] = {h.x, h.y, h.z};
+        for (int a = 0; a < 3; ++a) { lo[a][i] = float(L[a]) - pad(L[a]); hi[a][i] = float(H[a]) + pad(H[a]); }
+    }
+    // fn(slot), ascending, for every solid whose box may touch the given one.
+    template <class F> void visit(const DVec3& l, const DVec3& h, F&& fn) const {
+        const F4 lx = simd::splat(float(l.x) - pad(l.x)), ly = simd::splat(float(l.y) - pad(l.y)), lz = simd::splat(float(l.z) - pad(l.z));
+        const F4 hx = simd::splat(float(h.x) + pad(h.x)), hy = simd::splat(float(h.y) + pad(h.y)), hz = simd::splat(float(h.z) + pad(h.z));
+        for (size_t i = 0; i < lo[0].size(); i += 4) {
+            const M4 m = (simd::loadu(&lo[0][i]) <= hx) & (simd::loadu(&hi[0][i]) >= lx) & (simd::loadu(&lo[1][i]) <= hy) & (simd::loadu(&hi[1][i]) >= ly) & (simd::loadu(&lo[2][i]) <= hz) & (simd::loadu(&hi[2][i]) >= lz);
+            for (int b = simd::bits(m), k = 0; b; b >>= 1, ++k) if (b & 1) fn(i + size_t(k));
+        }
+    }
+    // The same for an endless beam along r x u: x0..x1 along r and y0..y1 along u, in metres from `o`.
+    template <class F> void visitBeam(const DVec3& o, Vec3 r, Vec3 u, float x0, float x1, float y0, float y1, F&& fn) const {
+        const F4 half = simd::splat(0.5f), ox = simd::splat(float(o.x)), oy = simd::splat(float(o.y)), oz = simd::splat(float(o.z));
+        const float extra = pad(std::fabs(o.x) + std::fabs(o.y) + std::fabs(o.z)) * 2;
+        auto outside = [&](Vec3 n, float a, float b, F4 cx, F4 cy, F4 cz, F4 ex, F4 ey, F4 ez) {
+            const F4 c = cx * simd::splat(n.x) + cy * simd::splat(n.y) + cz * simd::splat(n.z);
+            const F4 e = ex * simd::splat(std::fabs(n.x)) + ey * simd::splat(std::fabs(n.y)) + ez * simd::splat(std::fabs(n.z));
+            return (c - e > simd::splat(b + extra)) | (c + e < simd::splat(a - extra));
+        };
+        for (size_t i = 0; i < lo[0].size(); i += 4) {
+            const F4 lx = simd::loadu(&lo[0][i]), hx = simd::loadu(&hi[0][i]), ly = simd::loadu(&lo[1][i]), hy = simd::loadu(&hi[1][i]), lz = simd::loadu(&lo[2][i]), hz = simd::loadu(&hi[2][i]);
+            const F4 cx = (lx + hx) * half - ox, cy = (ly + hy) * half - oy, cz = (lz + hz) * half - oz, ex = (hx - lx) * half, ey = (hy - ly) * half, ez = (hz - lz) * half;
+            const M4 out = outside(r, x0, x1, cx, cy, cz, ex, ey, ez) | outside(u, y0, y1, cx, cy, cz, ex, ey, ez) | (hx < lx);
+            for (int b = ~simd::bits(out) & 15, k = 0; b; b >>= 1, ++k) if (b & 1) fn(i + size_t(k));
+        }
+    }
+};
+
 // Four parallel or fanned-out lines against one convex solid. o and d are in the shape frame.
 // Entry t0 and exit t1 (t0 < t1) where the mask is set.
 M4 chord4(const Solid& s, const V3x4& o, const V3x4& d, F4& t0, F4& t1);
@@ -191,6 +233,7 @@ struct Wall {                      // a closed face and its surfels, -1: none
     uint16_t glass;                // 0: opaque, else 1 + index of the pane
     uint8_t axis, tilted;
 };
+struct Through { int32_t a, b, wall; };  // sound: two surfels on the two sides of a wall that lets some through
 struct Pane { alignas(16) float along[4], slant[4]; };  // energy let through when crossed head-on or sideways
 
 // What a finished cycle leaves for the questions: irradiance on six sides of each probe.
@@ -206,6 +249,8 @@ struct Field {
     std::vector<F4> e;             // probe * 6 * groups; sides +x -x +y -y +z -z
     int cellOf(int x, int y, int z) const { return x + n * (y + n * z); }
 };
+// The steps of a slanted surface have more area than the surface: |n|_1 times as much.
+inline float surfelShare(Vec3 n) { return 1.0f / (std::fabs(n.x) + std::fabs(n.y) + std::fabs(n.z)); }
 // Irradiance on a surface with normal n from the six sides.
 F4 evaluate(const F4* six, Vec3 n);
 // Six sides at a point (in cells from the corner), only from cells the point can see. False: nothing there.
@@ -241,7 +286,10 @@ struct Transport {
     std::vector<Pane> panes;
     std::vector<F4> shine;         // radiance leaving each surfel, by group
     std::vector<F4> gloom;         // mean radiance arriving at each surfel
-    std::vector<F4> pass;          // sound: energy let through each wall, by group (empty: opaque)
+    std::vector<F4> pass;          // sound: energy let into each wall, by group
+    std::vector<Through> through;
+    std::vector<int32_t> lastIn;   // while the lists are made: the wall by which a line went into something solid
+    bool sounding = false;
     Field field, next;             // published; being made
     std::vector<F4> acc[kLanes];   // probe (in the order of the main axis) * 6 * groups
     std::vector<F4> sum;           // probe * 6 * groups
@@ -342,22 +390,30 @@ struct Lamp {
 
 struct Glow { int body = -1; Radiant emission; float temperature = 0; uint8_t material = 0; };
 
+enum class Hear : uint8_t { Start, Ear, Lists, Shade, Sweep, Finish, Way };
+
 struct SoundState {
-    bool on = false, fresh = false, ready = false;
+    bool on = false;
     DVec3 at;                      // of the listener
     DVec3 used;                    // where the running cycle believes it to be
-    Transport tr;
+    int body = -2;                 // of the listener: does not muffle
+    Transport tr;                  // over the grid of light level `level`, two groups: eight bands, seven used
     SkyInflow silence;
-    Stage stage = Stage::Start;
+    Hear stage = Hear::Start;
     int cursor = 0, age = 0, level = 0;
-    uint32_t seenBig = 0;
+    int64_t credit = 0;
+    bool asleep = false;
+    uint32_t seenBig = 0, seenSmall = 0;
     Table ear[6];                  // what the listener can see
-    float rt60[kBands] = {}, volume = 0, meanFreePath = 0;
-    std::vector<F4> landed;
-    F4 total[2], lost[2];          // running sums of a cycle
-    // the shortest way through the air from the listener, in cells of the grid
-    std::vector<float> way;
+    std::vector<float> landed;     // per surfel: 1/m^2, straight from a source of 1 W at the listener
+    float rt60[kBands] = {}, volume = 0, meanFreePath = 0, open = 0;
+    // The shortest way through the air from the listener to every cell, for the field `tr.field`.
+    std::vector<uint8_t> toward;   // per cell: which neighbour is nearer to the listener, 255: not reached, 254: here
+    std::vector<uint16_t> way;     // tenths of a cell
+    std::vector<int32_t> ring[18];
     int64_t wayCorner[3] = {0, 0, 0};
+    int32_t wayFrom = -1;
+    int wayCost = 0;
     bool wayValid = false;
 };
 
@@ -384,6 +440,7 @@ struct Flux::Data {
     std::vector<uint8_t> gammaAlive;
 
     std::vector<flux::Solid> solids;   // by shape slot of the World
+    flux::Boxes boxes;
     std::vector<DVec3> seenAt;
     std::vector<Quat> seenTurn;
     std::vector<int32_t> stillFor;     // updates without motion
@@ -393,6 +450,7 @@ struct Flux::Data {
     std::vector<std::unique_ptr<flux::Level>> levels;
     flux::SoundState sound;
     uint32_t bigChange = 1, smallChange = 1;
+    uint32_t bigShape = 1, smallShape = 1;  // the same without what concerns light only
     int updates = 0, cycles = 0, lampCursor = 0;
     DVec3 viewer, lastViewer;
     Vec3 speed;                        // m per update
@@ -402,7 +460,7 @@ struct Flux::Data {
     // flux_shapes.cpp
     void sync(const World& w, bool everything);
     void solidChanged(const flux::Solid& s);    // marks everything fixed that depends on this shape
-    template <class F> void alongSegment(const DVec3& a, Vec3 d, int ignoreBody, F&& fn) const;
+    template <class F> void alongSegment(const DVec3& a, Vec3 d, int ignoreBody, F&& fn, int ignoreToo = -2) const;
     simd::F4 transmit(const DVec3& a, const DVec3& b, int ignoreBody) const;
 
     // flux.cpp
@@ -420,26 +478,30 @@ struct Flux::Data {
     // flux_sound.cpp
     int64_t soundWork(int64_t budget);
     void restartSound();
+    void finishSound();
+    int spreadWay(int steps);                   // returns the cells looked at, 0: done
+    float speedOfSound = 343.2f;
 };
 
 // Everything solid on the way from a to a + d: fn(row of the material, metres inside, cosine at the
 // entry). Shapes that contain an end count with the part between the ends. Overlapping shapes count twice.
-template <class F> void Flux::Data::alongSegment(const DVec3& a, Vec3 d, int ignoreBody, F&& fn) const {
+template <class F> void Flux::Data::alongSegment(const DVec3& a, Vec3 d, int ignoreBody, F&& fn, int ignoreToo) const {
     using namespace flux;
     const float len = length(d);
     if (!(len > 1e-6f)) return;
     const DVec3 b = moved(a, d);
-    const double lx = std::fmin(a.x, b.x), hx = std::fmax(a.x, b.x), ly = std::fmin(a.y, b.y), hy = std::fmax(a.y, b.y), lz = std::fmin(a.z, b.z), hz = std::fmax(a.z, b.z);
-    for (const Solid& s : solids) {
-        if (!s.alive || s.lo.x > hx || s.hi.x < lx || s.lo.y > hy || s.hi.y < ly || s.lo.z > hz || s.hi.z < lz || (s.body == ignoreBody && ignoreBody >= -1)) continue;
+    const DVec3 low{std::fmin(a.x, b.x), std::fmin(a.y, b.y), std::fmin(a.z, b.z)}, high{std::fmax(a.x, b.x), std::fmax(a.y, b.y), std::fmax(a.z, b.z)};
+    boxes.visit(low, high, [&](size_t slot) {
+        const Solid& s = solids[slot];
+        if (!s.alive || (s.body >= 0 && (s.body == ignoreBody || s.body == ignoreToo))) return;
         if (!s.sheet()) {
             float t0, t1;
-            if (!chord(s, a, d, t0, t1)) continue;
+            if (!chord(s, a, d, t0, t1)) return;
             const float e = maxf(t0, 0), f = minf(t1, 1);
-            if (!(e < f)) continue;
+            if (!(e < f)) return;
             const Vec3 p = tmul(s.R, between(s.at, a) + d * (t0 > 0 ? t0 : t1));
             fn(s.surf, (f - e) * len, std::fabs(dot(normalAt(s, p), d)) / len);
-            continue;
+            return;
         }
         // a skin: an entry and the exit after it are one body, a lonely crossing is a wall of nominal thickness
         const Vec3 o = tmul(s.R, between(s.at, a)), l = tmul(s.R, d);
@@ -457,7 +519,7 @@ template <class F> void Flux::Data::alongSegment(const DVec3& a, Vec3 d, int ign
             from = t + 1e-4f / len;
         }
         if (entry >= 0) fn(surf, minf((1 - entry) * len, rows[surf].refThickness), cosine);
-    }
+    });
 }
 
 }  // namespace d3::phys::dim3

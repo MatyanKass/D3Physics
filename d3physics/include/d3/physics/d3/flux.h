@@ -115,10 +115,13 @@ struct FluxParams {
     int directions = 4;            // per 1/24 of the sphere and cycle: 1..8. 4 = 96 directions
     int sunTable = 512;            // cells of the sun's shadow tables per side, one per level
     int lampTable = 128;           // cells per side and face: 1 face for spots up to 45 degrees, 6 otherwise
+    int soundLevel = 0;            // the level whose voxels carry reverberation: coarser for wide halls
+    int soundDirections = 2;       // like `directions`
     // live
     int budget = 1000;             // work per update() for the sweeps, about 1 us per unit on a 2 GHz core
     int soundBudget = 250;         // the same for reverberation, used only if a listener is set
     int lampsPerUpdate = 4;        // lamps whose shadows are drawn again per update
+    float airAbsorption = 1;       // factor on the absorption of sound by air at 20 degC, 70 % humidity
     float ambientTemperature = 293.15f;  // K
     int movingAverage = 3;         // cycles averaged while something moves: more = calmer, slower
     int settleCycles = 12;         // cycles averaged before a still scene falls asleep
@@ -142,23 +145,27 @@ struct EnergyBooks {
     Radiant escaped;    // out of the level minus into it
 };
 
-// What a listener hears of a source. Gains are of energy, relative to the source at 1 m in the open.
+// What a listener hears of a source. Gains are of energy, relative to the source at 1 m in the open:
+// 1/r^2 without anything in between. The amplitude is their square root.
 struct SoundPath {
-    bool reached = false;          // false: nothing but what comes through walls
+    bool reached = false;          // false: no way through the air was found, only through walls
     float distance = 0;            // m, the straight line
-    float pathLength = 0;          // m, the shortest way through openings
-    float delay = 0;               // s, of the first sound that is not muffled by walls
-    Vec3 direction;                // from the listener to where the sound seems to come from
-    float occlusion[kBands] = {};  // 0 open .. 1 silent: straight sound lost, amplitude: use as a filter
-    float direct[kBands] = {};     // energy straight and through walls
-    float around[kBands] = {};     // energy around corners (diffraction)
-    float reverb[kBands] = {};     // energy of the reverberation
+    float pathLength = 0;          // m, the shortest way through the air
+    float delay = 0;               // s, along that way
+    Vec3 direction;                // from the listener to where the sound seems to come from; zero: from everywhere
+    float direct[kBands] = {};     // straight, through walls if there are any
+    float around[kBands] = {};     // around corners (diffraction); 0 if the line of sight is free
+    float reverb[kBands] = {};     // of the reverberation
+    float occlusion[kBands] = {};  // 0 open .. 1 silent: amplitude of direct + around that is missing against
+                                   // the same distance in the open. Use 1 - occlusion as a filter.
 };
 struct RoomSound {
     float rt60[kBands] = {};       // s, reverberation time where the listener is
-    float volume = 0;              // m^3 of air that hears the listener well
-    float meanFreePath = 0;        // m
-    bool ready = false;            // the first estimate is finished
+    float volume = 0;              // m^3 of air filled by the sound
+    float meanFreePath = 0;        // m between two reflections
+    float open = 0;                // share of the losses that leaves into the open: 1 under a free sky, where
+                                   // rt60 means little and the reverberation is faint
+    bool ready = false;            // the first estimates are finished
 };
 
 // The layout of the light field for a graphics card, see shaders/flux_sample.glsl.
@@ -219,9 +226,10 @@ public:
     float doseRate(const DVec3& p) const;                   // Gy/s
 
     // ---- sound
-    void setListener(const DVec3& p);    // starts to work on reverberation around this point
+    // Starts to work on reverberation around this point. `body`: the listener's own, it muffles nothing.
+    void setListener(const DVec3& p, int body = -2);
     void clearListener();
-    SoundPath soundPath(const DVec3& source) const;
+    SoundPath soundPath(const DVec3& source, int sourceBody = -2) const;
     RoomSound room() const;
     float temperatureC = 20;             // of the air: speed of sound
 

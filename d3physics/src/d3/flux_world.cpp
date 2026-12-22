@@ -53,7 +53,7 @@ static bool same(Quat a, Quat b) { return a.x == b.x && a.y == b.y && a.z == b.z
 void Flux::Data::sync(const World& w, bool everything) {
     const World::Data& d = w.data();
     const size_t count = d.shapes.size();
-    if (solids.size() < count) { solids.resize(count); seenAt.resize(count); seenTurn.resize(count); stillFor.resize(count, 0); }
+    if (solids.size() < count) { solids.resize(count); seenAt.resize(count); seenTurn.resize(count); stillFor.resize(count, 0); boxes.resize(count); }
     bool listStale = false;
 
     auto surfOf = [&](const Shape& s, int body, bool& own) {
@@ -68,8 +68,9 @@ void Flux::Data::sync(const World& w, bool everything) {
         if (!there) {
             if (!o.alive) return;
             if (o.fixed) solidChanged(o); else listStale = true;
-            ++smallChange;
+            ++smallChange; ++smallShape;
             o = Solid{};
+            boxes.clear(size_t(slot));
             return;
         }
         const Body& b = d.bodies[size_t(s->body)];
@@ -91,6 +92,7 @@ void Flux::Data::sync(const World& w, bool everything) {
         if (!born && o.fixed) solidChanged(o);       // where it was
         if (born && o.alive && !o.fixed) listStale = true;
         describe(d, *s, b, o);
+        boxes.put(size_t(slot), o.lo, o.hi);
         o.alive = true; o.gen = s->gen; o.shape = slot; o.surf = surf; o.ownSurf = own;
         seenAt[size_t(slot)] = b.x; seenTurn[size_t(slot)] = b.q;
         stillFor[size_t(slot)] = 0;
@@ -98,8 +100,8 @@ void Flux::Data::sync(const World& w, bool everything) {
         if (fixed) solidChanged(o);
         if (fixed != o.fixed || (born && !fixed)) listStale = true;
         o.fixed = fixed;
-        ++smallChange;
-        if (nowStatic) ++bigChange;
+        ++smallChange; ++smallShape;
+        if (nowStatic) { ++bigChange; ++bigShape; }
         for (auto& l : levels) l->sunMovingStale = true;
         for (Lamp& l : lamps) if (l.alive) l.movingStale = true;
     };

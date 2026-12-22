@@ -80,6 +80,8 @@ void Flux::Data::build() {
     p.directions = std::clamp(p.directions, 1, 8);
     p.sunTable = std::clamp(p.sunTable, 32, 4096);
     p.lampTable = std::clamp(p.lampTable, 16, 2048);
+    p.soundLevel = std::clamp(p.soundLevel, 0, p.levels - 1);
+    p.soundDirections = std::clamp(p.soundDirections, 1, 8);
     built = p;
     levels.clear();
     float h = p.cellSize;
@@ -103,7 +105,7 @@ void Flux::Data::build() {
         }
     }
     for (Lamp& l : lamps) l.stale = true;
-    solids.clear(); seenAt.clear(); seenTurn.clear(); stillFor.clear(); moving.clear();
+    solids.clear(); seenAt.clear(); seenTurn.clear(); stillFor.clear(); moving.clear(); boxes.reset();
     scan = 0;
     restartSound();
     started = false;
@@ -152,7 +154,7 @@ void Flux::Data::updateRows() {
     }
     if (was != clear) for (auto& l : levels) { std::fill(l->grid.dirty.begin(), l->grid.dirty.end(), uint8_t(1)); l->grid.anyDirty = true; l->sunPlaced = false; }
     for (Lamp& l : lamps) if (was != clear) l.stale = true;
-    ++bigChange;
+    ++bigChange; ++bigShape;
 }
 
 // ---------------------------------------------------------------- direct light
@@ -181,14 +183,20 @@ void Flux::Data::drawLamp(Lamp& l) {
         const int all[4] = {0, 0, t.n, t.n};
         if (l.stale) { t.clearFixed(all); t.anyGlass = false; }
         t.clearMoving();
-        auto draw = [&](const Solid& s, bool m) {
-            if (!s.alive || (d.body >= 0 && s.body == d.body)) return;
-            const double r = double(range);
-            if (s.lo.x > l.at.x + r || s.hi.x < l.at.x - r || s.lo.y > l.at.y + r || s.hi.y < l.at.y - r || s.lo.z > l.at.z + r || s.hi.z < l.at.z - r) return;
-            t.draw(s, rows, m, all);
-        };
-        if (l.stale) for (const Solid& s : solids) if (s.fixed) draw(s, false);
-        for (int32_t m : moving) draw(solids[size_t(m)], true);
+        const auto own = [&](const Solid& s) { return d.body >= 0 && s.body == d.body; };
+        // the box around the pyramid of the window
+        double lo[3], hi[3];
+        const double at0[3] = {l.at.x, l.at.y, l.at.z};
+        for (int a = 0; a < 3; ++a) {
+            const float c = range * get(t.f, a), e = range * t.half * (std::fabs(get(t.r, a)) + std::fabs(get(t.u, a)));
+            lo[a] = at0[a] + double(minf(0, c - e)); hi[a] = at0[a] + double(maxf(0, c + e));
+        }
+        if (l.stale) boxes.visit({lo[0], lo[1], lo[2]}, {hi[0], hi[1], hi[2]}, [&](size_t k) { const Solid& s = solids[k]; if (s.alive && s.fixed && !own(s)) t.draw(s, rows, false, all); });
+        for (int32_t m : moving) {
+            const Solid& s = solids[size_t(m)];
+            if (!s.alive || own(s) || s.lo.x > hi[0] || s.hi.x < lo[0] || s.lo.y > hi[1] || s.hi.y < lo[1] || s.lo.z > hi[2] || s.hi.z < lo[2]) continue;
+            t.draw(s, rows, true, all);
+        }
         ++stats.tables;
     }
     l.stale = l.movingStale = false;
@@ -233,7 +241,7 @@ void Flux::Data::drawTables(bool all) {
             const int q[4] = {l.sunRects[i], l.sunRects[i + 1], l.sunRects[i + 2], l.sunRects[i + 3]};
             if (q[0] >= q[2] || q[1] >= q[3]) continue;
             t.clearFixed(q);
-            for (const Solid& s : solids) if (s.alive && s.fixed) t.draw(s, rows, false, q);
+            boxes.visitBeam(t.origin, t.r, t.u, float(q[0]) * t.cell, float(q[2]) * t.cell, float(q[1]) * t.cell, float(q[3]) * t.cell, [&](size_t k) { if (solids[k].alive && solids[k].fixed) t.draw(solids[k], rows, false, q); });
         }
         l.sunRects.clear();
         if (l.sunMovingStale) {
@@ -389,9 +397,10 @@ void Flux::Data::finishCycle(Level& l, int index) {
         for (size_t i = 0; i < t.surfels.size(); ++i) {
             const Surfel& s = t.surfels[i];
             const SurfRow& r = rows[s.surf];
-            const F4 in = l.landed[i] + evaluate(&t.sum[size_t(now.probe[size_t(s.cell)]) * 6], unpackNormal(s.normal));
-            emitted += load(r.emit) + l.landed[i];
-            absorbed += (splat(1.0f) - load(r.albedo)) * in;
+            const Vec3 normal = unpackNormal(s.normal);
+            const F4 share = splat(surfelShare(normal)), in = l.landed[i] + evaluate(&t.sum[size_t(now.probe[size_t(s.cell)]) * 6], normal);
+            emitted += (load(r.emit) + l.landed[i]) * share;
+            absorbed += (splat(1.0f) - load(r.albedo)) * in * share;
         }
         const double mean = (t.weight[0] + t.weight[1] + t.weight[2] + t.weight[3] + t.weight[4] + t.weight[5]) / 6;
         l.books.emitted = radiant(emitted * splat(area));
@@ -634,7 +643,7 @@ int Flux::addGammaSource(const GammaSource& s) {
 void Flux::removeGammaSource(int id) { if (id >= 0 && size_t(id) < d_->gammas.size()) d_->gammaAlive[size_t(id)] = 0; }
 
 static bool rebuilt(const FluxParams& a, const FluxParams& b) {
-    return a.cells != b.cells || a.levels != b.levels || a.ratio != b.ratio || a.cellSize != b.cellSize || a.directions != b.directions || a.sunTable != b.sunTable || a.lampTable != b.lampTable;
+    return a.cells != b.cells || a.levels != b.levels || a.ratio != b.ratio || a.cellSize != b.cellSize || a.directions != b.directions || a.sunTable != b.sunTable || a.lampTable != b.lampTable || a.soundLevel != b.soundLevel || a.soundDirections != b.soundDirections;
 }
 
 static void carryLamps(Flux::Data& d, const World& w) {
@@ -696,7 +705,13 @@ void Flux::update(const World& w, const DVec3& viewer) {
     for (const auto& l : d.levels) d.stats.sleeping += l->asleep;
     d.stats.work = int(used);
     const auto t2 = Clock::now();
-    if (d.sound.on) d.stats.work += int(d.soundWork(std::clamp(params.soundBudget, 1, 1000000)));
+    if (d.sound.on) {
+        SoundState& s = d.sound;
+        d.speedOfSound = 331.3f * std::sqrt(maxf(0.1f, 1 + temperatureC / 273.15f));
+        const int64_t part = std::clamp(params.soundBudget, 1, 1000000);
+        s.credit = std::min(s.credit + part, 2 * part);
+        if (s.credit > 0) { const int64_t did = d.soundWork(s.credit); s.credit -= did; d.stats.work += int(did); }
+    }
     ++d.updates;
     d.stats.cycles = d.cycles;
     d.stats.surfels = d.stats.probes = 0;
@@ -722,7 +737,7 @@ void Flux::settle(const World& w, const DVec3& viewer, int count) {
             while (d.cycles == before) { d.work(i, 1000000000); if (d.levels[size_t(i)]->asleep) break; }
             d.levels[size_t(i)]->credit = 0;
         }
-        if (d.sound.on) d.soundWork(1000000000);
+        if (d.sound.on) { d.soundWork(1000000000); d.sound.credit = 0; }
     }
 }
 
@@ -977,7 +992,9 @@ size_t Flux::memoryBytes() const {
     size_t b = sizeof(Data);
     for (const auto& l : d_->levels) b += sizeof(Level) + l->grid.bytes() + l->light.bytes() + l->sun.bytes() + l->landed.capacity() * sizeof(F4);
     for (const Lamp& l : d_->lamps) { b += sizeof(Lamp); for (const Table& t : l.face) b += t.bytes(); }
-    b += d_->sound.tr.bytes() + d_->sound.way.capacity() * 4;
+    b += d_->sound.tr.bytes() + d_->sound.way.capacity() * 3 + d_->sound.landed.capacity() * 4;
+    for (const auto& r : d_->sound.ring) b += r.capacity() * 4;
+    for (int a = 0; a < 3; ++a) b += (d_->boxes.lo[a].capacity() + d_->boxes.hi[a].capacity()) * 4;
     for (const Table& t : d_->sound.ear) b += t.bytes();
     return b + d_->solids.capacity() * (sizeof(Solid) + sizeof(DVec3) + sizeof(Quat) + 4) + d_->rows.capacity() * sizeof(SurfRow);
 }
@@ -994,7 +1011,7 @@ uint64_t Flux::stateHash() const {
         if (d_->sunOn) { h.f32s(l->sun.depth); h.f32s(l->sun.moving); }
     }
     for (const Lamp& l : d_->lamps) for (int i = 0; i < l.faces; ++i) { h.f32s(l.face[i].depth); h.f32s(l.face[i].moving); }
-    if (d_->sound.on) { hashField(h, d_->sound.tr.field); for (float r : d_->sound.rt60) h.f32(r); h.f32s(d_->sound.way); }
+    if (d_->sound.on) { hashField(h, d_->sound.tr.field); for (float r : d_->sound.rt60) h.f32(r); for (uint16_t w : d_->sound.way) h.i32(w); }
     return h.value();
 }
 
@@ -1017,6 +1034,9 @@ void Flux::registerProperties(PropertyRegistry& reg, const std::string& prefix) 
     whole("sunTable", &params.sunTable, "1", 32, 4096, "Cells per side of the sun's shadow tables", O::Tuned, B);
     whole("lampTable", &params.lampTable, "1", 16, 2048, "Cells per side of a lamp's shadow tables", O::Tuned, B);
     whole("budget", &params.budget, "1", 1, 1000000, "Work per update for light, about 1 microsecond of a 2 GHz core per unit", O::Tuned, L);
+    whole("soundLevel", &params.soundLevel, "1", 0, 4, "Level whose voxels carry reverberation: coarser for halls wider than the finest", O::Tuned, B);
+    whole("soundDirections", &params.soundDirections, "1", 1, 8, "Directions per 1/24 of the sphere and cycle for reverberation", O::Tuned, B);
+    reg.addFloat(prefix + "airAbsorption", &params.airAbsorption, "1", 0, 100, "Factor on the absorption of sound by air (1: 20 degC, 70 % humidity, ISO 9613-2)", O::Measured, L);
     whole("soundBudget", &params.soundBudget, "1", 1, 1000000, "Work per update for reverberation", O::Tuned, L);
     whole("lampsPerUpdate", &params.lampsPerUpdate, "1", 1, 1000, "Lamps whose shadows are drawn again per update", O::Tuned, L);
     reg.addFloat(prefix + "ambientTemperature", &params.ambientTemperature, "K", 1, 5000, "Temperature of the surroundings; heat radiation is counted from it", O::Measured, B);
