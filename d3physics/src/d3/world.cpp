@@ -178,15 +178,20 @@ float World::Data::sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, boo
                 m.at = moved(at, d);
                 m.move = move - d;
             }
-            RayCastOut r;
-            if (!castShape(m, t, tb, best, r)) return best;
-            if (r.fraction <= 0) {
-                // It touches already: sliding along must stay free, going through must not. So ask
-                // with a smaller copy, which is still clear of the surface.
-                m.shrink = 0.7f;
-                if (!castShape(m, t, tb, best, r) || r.fraction <= 0) return best;
+            // What was close at the start of the step is a contact, and the solver takes care of it:
+            // stopping the body there again would freeze whatever rolls or topples over an edge (the
+            // sweep knows nothing of its rotation). So only a smaller copy must stay outside, and if
+            // that touches too, the middle.
+            for (float size : {1.0f, 0.7f, 0.02f}) {
+                RayCastOut r;
+                m.shrink = size;
+                if (!castShape(m, t, tb, best, r)) return best;
+                const float into = -dot(r.normal, m.move);
+                if (r.fraction > 0 && into <= params->linearSlop) return best;  // it slides along
+                if (r.fraction <= 0 || (size == 1 && r.fraction * into <= params->speculativeDistance)) continue;
+                best = minf(best, r.fraction);
+                break;
             }
-            best = minf(best, r.fraction);
             return maxf(best, 1e-30f);
         };
         const Aabb box = boxOf(s.c, at, turn);

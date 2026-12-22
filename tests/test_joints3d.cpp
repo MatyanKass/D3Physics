@@ -654,7 +654,7 @@ static void determinism() {
     CHECK(h[0] == h[1] && h[0] == h[2], "joints: 1, 2 and 4 threads give different bits");
     CHECK(h[0] == h[3], "joints: a snapshot goes on differently");
     std::printf("3D joints hash: 0x%016llx\n", (unsigned long long)h[0]);
-    CHECK(h[0] == 0xb4d695d51d27ab08ULL, "joints: hash differs from golden");
+    CHECK(h[0] == 0x59db3c120947aa22ULL, "joints: hash differs from golden");
 }
 
 int main() {
