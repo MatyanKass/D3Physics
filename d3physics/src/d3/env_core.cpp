@@ -181,7 +181,9 @@ void Environment::Data::setup(const EnvParams& p) {
     add("ice", 2.2f, 917, 2090, 0.95f, {}, 273.15f, 3.34e5f, 0.6f, 4186);
     add("petrol", 0.13f, 703, 2230, 0.9f, {{"petrol", 1}});
     add("propellant", 0.2f, 1000, 1200, 0.9f, {{"propellant", 1}});
-    add("thermic mix", 1.0f, 2000, 900, 0.8f, {{"thermic mix", 1}});
+    // Thermic mix. Heat capacity: melting of the products spread over the range up to 3000 K; near 3130 K
+    // the iron boils and holds the temperature. Both from handbook heats, by memory.
+    add("thermic mix", 1.0f, 2000, 1270, 0.8f, {{"thermic mix", 1}}, 3130, 3.2e6f);
     add("copper", 390, 8960, 385, 0.6f, {}, 1358, 2.05e5f, 170, 490);
     add("iron", 80, 7870, 449, 0.7f, {{"iron", 1}}, 1811, 2.47e5f, 35, 820);
     for (uint8_t& m : worldMaterial) m = kEnvStone;
@@ -639,7 +641,7 @@ void Environment::ignite(const DVec3& p, float radius) {
             Solid& s = d.solids[size_t(b.solid)];
             const Material& m = d.materials[s.mat[c]];
             const double H = d.solidEnthalpy(m, 620);  // wood lights at about this with a pilot flame
-            if (m.reactions.empty() || s.skin[c] >= d.solidEnthalpy(m, 500)) return;
+            if (m.reactions.empty() || m.vapour || s.skin[c] >= d.solidEnthalpy(m, 500)) return;
             d.addedEnergy += (H - s.skin[c]) * m.skin * d.cellVolume();
             s.H[c] += (H - s.skin[c]) * m.skin;
             s.skin[c] = H;
@@ -825,7 +827,7 @@ EnvTotals Environment::totals() const {
             const Solid& s = d.solids[size_t(b.solid)];
             const int water = d.chem.findSubstance("water");
             for (int c = 0; c < kCells; ++c) {
-                if (water >= 0) n[size_t(water)] += double(s.wet[c]);
+                if (water >= 0) n[size_t(water)] += s.wet[c];
                 if (!s.mat[c]) continue;
                 solid += s.H[c];
                 const Material& m = d.materials[s.mat[c]];
@@ -901,7 +903,7 @@ uint64_t Environment::stateHash() const {
     for (int i : d.solidList) {
         const Solid& s = d.solids[size_t(d.at(i).solid)];
         h.i32(d.at(i).cx); h.i32(d.at(i).cy); h.i32(d.at(i).cz);
-        for (int c = 0; c < kCells; ++c) { h.u8(s.mat[c]); if (s.mat[c]) { f64(s.H[c]); f64(s.skin[c]); } h.f32(s.wet[c]); }
+        for (int c = 0; c < kCells; ++c) { h.u8(s.mat[c]); if (s.mat[c]) { f64(s.H[c]); f64(s.skin[c]); } if (s.wet[c] > 0) f64(s.wet[c]); }
         for (double a : s.amount) f64(a);
     }
     for (const BodyHeat& b : d.bodyHeat) { h.i32(b.body); f64(b.H); f64(b.skin); for (double a : b.amount) f64(a); }

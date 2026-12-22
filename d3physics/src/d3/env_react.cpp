@@ -272,8 +272,8 @@ void Environment::Data::burn(float dt) {
                         alive[j] = alive[j] & enough;
                         can = can | alive[j];
                         hot = hot | (alive[j] & (temp >= splat(g.ignition)));
-                        // a front needs a mixture, not a trace: a quarter of the leanest that could burn alone
-                        speed = max(speed, maskz(alive[j] & (lim[j] * du >= need * splat(0.25f)), splat(g.speed)));
+                        // a front runs only through a mixture that can heat itself to a flame
+                        speed = max(speed, maskz(alive[j] & (lim[j] * du >= need), splat(g.speed)));
                     }
                     F4 near;
                     {

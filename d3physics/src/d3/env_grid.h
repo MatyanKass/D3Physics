@@ -91,6 +91,8 @@ struct Material {
     std::vector<double> amount;     // mol/m^3 of a fresh cell
     std::vector<int> reactions;     // of the chemistry
     int water = -1;                 // index in parts, or -1
+    bool restless = false;          // rusts or evaporates at ordinary temperature
+    bool vapour = false;            // gives off gas at ordinary temperature: a match lights that, not the liquid
     bool damp = false;              // the water sits in the pores of something else
     double fuel = 0;                // kg/m^3 of fresh combustible parts
     std::vector<uint8_t> isFuel;    // by part
@@ -105,11 +107,11 @@ struct Solid {                      // of one brick
     double H[kCells];               // J/m^3 above T0 in the state that is stable there
     double skin[kCells];            // J/m^3 of the skin, see react() in env_solid.cpp
     float T[kCells];                // behind the skin
-    float wet[kCells];              // mol of water per m^3 of cell on the surface (whole quanta)
+    double wet[kCells];             // mol of water per m^3 of cell on the surface (whole quanta; too many for a float)
     std::vector<double> amount;     // parts x cells, mol/m^3, whole quanta
     int parts = 0;
     int count = 0;                  // solid cells
-    int reactive = 0;               // cells whose material has reactions or water on it
+    int restless = 0;               // cells that react or dry even at ordinary temperature
     bool authored = false, world = false;  // world: was read from the World
     bool warm = false;
 };
@@ -181,7 +183,8 @@ struct BodyHeat {
     uint8_t mat = 0;
     float area = 0, volume = 0, extent = 0;
     double H = 0, skin = 0;         // J/m^3 of the layer and of its skin
-    float T = 293.15f, wet = 0, thickness = 0;
+    float T = 293.15f, thickness = 0;
+    double wet = 0;
     bool burning = false, melted = false, burnedOut = false;
     std::vector<double> amount;     // mol/m^3 of the layer
 };
@@ -191,7 +194,9 @@ struct Lump {
     double* amount = nullptr;       // of part k: amount[k * stride], mol per m^3 of the lump
     int stride = 1;
     double H = 0;                   // J per m^3 of the skin
-    float T = 0, wet = 0;           // wet: mol per m^3 of an air cell
+    float T = 0;
+    double wet = 0;                 // mol per m^3 of an air cell
+    uint64_t seed = 0;              // for rounding amounts to quanta
     float depth = 0;                // of the skin, m
     double scale = 1, whole = 1;    // volumes of the skin and of the lump / volume of an air cell
     double gasMade = 0, burned = 0; // mol, J per m^3 of an air cell
@@ -345,6 +350,7 @@ struct Environment::Data {
     // ---- env_solid.cpp
     int newSolid(Brick& b);
     void setCell(Brick& b, int cell, uint8_t material, float temperature);
+    double gasIn(const Brick& b, int cell) const;  // mol/m^3 of everything the air carries there
     double heatAir(Brick& b, int cell, double joulesPerM3);
     void exchange(Lump& l, const SolidReaction& r, const Exit& x, double extent);
     void react(Lump& l, const Exit* exits, int n, double face, float dt);
@@ -409,6 +415,21 @@ D3_INLINE void zip(F4 even, F4 odd, F4& a, F4& b) {
 // Rounds to whole quanta: exact in IEEE arithmetic for |x| < 128.
 D3_INLINE float quantized(float x) { return (x + 384.0f) - 384.0f; }
 inline double maxd(double a, double b) { return a > b ? a : b; }
+// Share of a cell or layer that is its skin, see env_solid.cpp.
+constexpr float kSkin = 0.015f, kThinnest = 0.002f;  // m^2 K/W, m
+inline double skinShare(float k, float depth) { const float d = maxf(kSkin * k, kThinnest); return d < 0.5f * depth ? double(d) / double(depth) : 1.0; }
+constexpr double kFullCell = 448;  // mol/m^3 of gas; above 512 a float no longer holds every quantum
+// x in whole quanta, up or down by a throw of dice, so that the mean is right however small x is;
+// never more than `most`. The dice are a hash: the same on every machine.
+inline double diceQuanta(double x, double most, uint64_t& seed) {
+    seed += 0x9E3779B97F4A7C15ULL;
+    uint64_t r = seed;
+    r = (r ^ (r >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    r = (r ^ (r >> 27)) * 0x94D049BB133111EBULL;
+    r ^= r >> 31;
+    const double q = std::floor(x * 32768.0 + double(r >> 12) / 4503599627370496.0), top = std::floor(most * 32768.0);
+    return (q < top ? q : top) / 32768.0;
+}
 inline double wholeQuanta(double x) { return std::floor(x * 32768.0 + 0.5) / 32768.0; }
 
 // The cell of the point itself and all whose centre is within the radius; wakes the air there if asked to.

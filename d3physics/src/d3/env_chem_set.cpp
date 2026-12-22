@@ -90,7 +90,7 @@ reaction soot + O2 -> CO2 | A ~1e6 | Ea ~160 | order soot 1 O2 1 | ignite ~1000 
 
 # ---- inside solids, mol of reaction per m^3 and s
 reaction cellulose -> 3 char + 2 CO + CH4 + 3 H2O | A 2.8e19 | Ea 242 | source Bradbury et al., products chosen to balance with 22 % char
-reaction petrol -> petrol vapour | A ~1e6 | Ea ~45 | source boils near 400 K
+reaction petrol -> petrol vapour | A ~7e3 | Ea 41.6 | source heat of evaporation; A gives 2 g/(m^2 s) from a pool at 293 K
 reaction propellant -> 2 CO2 + N2 + soot | A ~1e14 | Ea ~150 | source invented
 reaction thermic mix -> alumina + 2 iron | A ~1e12 | Ea ~250 | source invented rate
 reaction limestone -> quicklime + CO2 | A ~1e10 | Ea ~200

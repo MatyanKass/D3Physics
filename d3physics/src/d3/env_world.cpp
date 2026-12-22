@@ -528,8 +528,9 @@ void Environment::Data::warmBodies(float tickDt, World* world) {
                 Lump l;
                 l.m = &m;
                 l.amount = b.amount.data();
-                const double depth = double(b.volume) / double(b.area), skin = maxd(0.08 * double(m.k), 0.002), share = skin < 0.5 * depth ? skin / depth : 1;
+                const double depth = double(b.volume) / double(b.area), share = skinShare(m.k, float(depth));
                 l.H = b.skin; l.wet = b.wet;
+                l.seed = (ticks * 0xD1342543DE82EF95ULL) ^ (uint64_t(uint32_t(b.body)) << 32) ^ 0x5bd1e995u;
                 l.depth = float(depth * share);
                 l.whole = double(b.volume) / cellVolume();
                 l.scale = l.whole * share;

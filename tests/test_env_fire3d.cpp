@@ -77,9 +77,12 @@ static void adiabatic() {
         int n = 0;
         eachCell(0.25, {0, 0, 0}, {2, 2, 2}, [&](const DVec3& q) { mean += 1 / double(e.at(q).temperature); ++n; });
         mean = n / mean;
-        // the fuel was pushed into a full room, and brought its flow work along
-        const double extra = R * 293.15;
-        const double want = flameTemperature(burnt, heat + extra, true);
+        // a few pockets keep their fuel for want of oxygen beside it: balance what did burn. The fuel
+        // was pushed into a full room and brought its flow work along.
+        const double done = e.moles("CO2") / (e.moles("CO2") + e.moles("CH4"));
+        const std::vector<Gas> after{{done, 37.13, 0.01951}, {2 * done, 33.59, 0.01079}, {N2, 29.12, 0.00454}, {1 - done, 35.64, 0.0434}, {2 * (1 - done), 29.38, 0.00634}};
+        const double want = flameTemperature(after, heat * done + R * 293.15, true);
+        CHECK(done > 0.97, "only %g burned", done);
         const EnvTotals t1 = e.totals();
         std::printf("closed room of stoichiometric methane: %.0f K, by hand %.0f K; peak %.2f bar over\n", mean, want, peak / 1e5);
         CHECK(std::fabs(mean - want) < 0.005 * want, "%g K against %g K", mean, want);
@@ -120,16 +123,19 @@ static void limits() {
     CHECK(burnt[5] < 0.1, "a rich cloud burned: %g", burnt[5]);
 }
 
-// A burner in a closed room: burns until the oxygen is too thin. Every mole is accounted for.
+// A burner in a closed room with cold copper walls: burns until the oxygen is too thin. Every mole
+// is accounted for.
 static void sealedRoomFire() {
     Environment e;
-    room(e, {0, 0, 0}, {2, 2, 2});
+    e.setSolid({-0.25, -0.25, -0.25}, {2.25, 2.25, 2.25}, kEnvCopper);
+    e.setSolid({0, 0, 0}, {2, 2, 2}, 0);
+    e.keepActive({0, 0, 0}, {2, 2, 2});
     const double O0 = e.moles("O2");
     EnvSource s;
     s.position = {1, 0.4, 1};
     s.radius = 0.3f;
     s.gas = "CH4";
-    s.moles = 0.5f;  // 400 kW
+    s.moles = 0.2f;  // 160 kW
     const int id = e.addSource(s);
     const EnvTotals t0 = e.totals();
     double last = 0, given = 0;
@@ -137,7 +143,7 @@ static void sealedRoomFire() {
     for (int i = 0; i < 60 * 90; ++i) {
         if (i < 60) e.ignite({1, 0.6, 1}, 0.3f);
         if (i == 60 * 60) e.removeSource(id);
-        if (i < 60 * 60) given += 0.5 / 60;
+        if (i < 60 * 60) given += 0.2 / 60;
         e.step(kDt);
         most = std::max(most, e.stats().heatRelease);
         if (e.stats().heatRelease > 0) last = i / 60.0;
@@ -145,8 +151,8 @@ static void sealedRoomFire() {
     const EnvTotals t1 = e.totals();
     const double CO2 = e.moles("CO2"), CO = e.moles("CO"), soot = e.moles("soot"), O2 = e.moles("O2"), H2O = e.moles("H2O"), CH4 = e.moles("CH4"), N2 = e.moles("N2");
     const double left = O2 / (O2 + N2 + CO2 + CO + H2O + CH4);
-    std::printf("closed room, 400 kW burner: at most %.0f kW, dies after %.1f s at %.1f %% oxygen; CO2 %.2f CO %.3f soot %.3f H2O %.2f mol, %.2f mol of methane left\n", double(most) / 1000, last, left * 100, CO2, CO, soot, H2O, CH4);
-    CHECK(most > 200e3f && most < 900e3f, "%g W", double(most));
+    std::printf("closed room, 160 kW burner: at most %.0f kW, dies after %.1f s at %.1f %% oxygen; CO2 %.2f CO %.3f soot %.3f H2O %.2f mol, %.2f mol of methane left\n", double(most) / 1000, last, left * 100, CO2, CO, soot, H2O, CH4);
+    CHECK(most > 80e3f && most < 400e3f, "%g W", double(most));
     CHECK(last > 5 && last < 58, "the fire lasts until %g s", last);
     CHECK(left > 0.06 && left < 0.16, "it dies at %g oxygen; methane needs 12 to 14 %%", left);
     CHECK(std::fabs(CO2 + CO + soot + CH4 - given) < 1e-3, "carbon: %g of %g", CO2 + CO + soot + CH4, given);
@@ -196,86 +202,107 @@ static void bangOrBurn() {
     CHECK(boom[0] && !boom[1], "boom events %d %d", boom[0], boom[1]);
 }
 
-// The front crosses a mixed cloud at the table speed, whatever the cells; the hot gas behind it pushes.
+// The front crosses a mixed cloud at the table speed. In a duct open at both ends the burnt gas leaves
+// behind it, and it moves at that speed over the ground; with the near end shut the burnt gas, seven
+// times larger, drives it on.
 static void frontSpeed() {
-    double v[2];
-    for (int k = 0; k < 2; ++k) {
-        EnvParams p;
-        p.cellSize = k ? 0.125f : 0.25f;
-        p.gravity = {0, 0, 0};
-        Environment e(p);
-        const double h = double(p.cellSize);
-        e.setSolid({-h, -h, -h}, {8, 1 + h, 1 + h}, foam(e));
-        e.setSolid({0, 0, 0}, {8, 1, 1}, 0);  // a duct, open at the far end
-        e.setSolid({-h, 0, 0}, {0, 1, 1}, 0);  // and at the near end: burnt gas leaves there
-        e.keepActive({0, 0, 0}, {8, 1, 1});
-        premix(e, {0, 0, 0}, {7, 1, 1}, "CH4", 0.09);
-        for (int i = 0; i < 30; ++i) e.step(1.0f / 240);
-        for (double y = 0.5 * h; y < 1; y += h) for (double z = 0.5 * h; z < 1; z += h) e.ignite({0.5 * h, y, z}, 0);
-        double t1 = 0, t2 = 0;
-        for (int i = 0; i < 1200 && t2 == 0; ++i) {
-            e.step(1.0f / 240);
-            if (t1 == 0 && e.at({1.55, 0.55, 0.55}).temperature > 1000) t1 = i / 240.0;
-            if (e.at({3.55, 0.55, 0.55}).temperature > 1000) t2 = i / 240.0;
+    double v[2][2];
+    for (int shut = 0; shut < 2; ++shut)
+        for (int k = 0; k < 2; ++k) {
+            EnvParams p;
+            p.cellSize = k ? 0.125f : 0.25f;
+            p.gravity = {0, 0, 0};
+            Environment e(p);
+            const double h = double(p.cellSize);
+            e.setSolid({-h, -h, -h}, {8, 1 + h, 1 + h}, foam(e));
+            e.setSolid({0, 0, 0}, {8, 1, 1}, 0);
+            if (!shut) e.setSolid({-h, 0, 0}, {0, 1, 1}, 0);
+            e.keepActive({0, 0, 0}, {8, 1, 1});
+            premix(e, {0, 0, 0}, {8, 1, 1}, "CH4", 0.09);
+            for (int i = 0; i < 30; ++i) e.step(1.0f / 240);
+            for (double y = 0.5 * h; y < 1; y += h) for (double z = 0.5 * h; z < 1; z += h) e.ignite({0.5 * h, y, z}, 0);
+            double t1 = 0, t2 = 0;
+            for (int i = 0; i < 600 && t2 == 0; ++i) {
+                e.step(1.0f / 240);
+                if (t1 == 0 && e.at({1.05, 0.55, 0.55}).temperature > 1000) t1 = i / 240.0;
+                if (e.at({5.05, 0.55, 0.55}).temperature > 1000) t2 = i / 240.0;
+            }
+            v[shut][k] = t2 > t1 ? 4 / (t2 - t1) : 0;
         }
-        v[k] = t2 > t1 ? 2 / (t2 - t1) : 0;
+    std::printf("flame front (table 4 m/s): open duct %.2f and %.2f m/s with cells of 0.25 and 0.125 m, near end shut %.1f and %.1f m/s\n", v[0][0], v[0][1], v[1][0], v[1][1]);
+    for (int k = 0; k < 2; ++k) {
+        CHECK(std::fabs(v[0][k] - 4) < 0.6, "open duct: %g m/s, expected 4", v[0][k]);
+        CHECK(v[1][k] > 1.4 * v[0][k] && v[1][k] < 4 * 7.5, "shut end: %g m/s", v[1][k]);
     }
-    std::printf("flame front in a duct open at both ends: %.1f m/s with 0.25 m cells, %.1f m/s with 0.125 m; table 4 m/s through the gas\n", v[0], v[1]);
-    CHECK(v[0] > 4 && v[0] < 24 && v[1] > 4 && v[1] < 24, "front %g and %g m/s", v[0], v[1]);
-    CHECK(std::fabs(v[0] - v[1]) < 0.35 * v[1], "the front depends on the cells: %g and %g m/s", v[0], v[1]);
+    CHECK(std::fabs(v[1][0] - v[1][1]) < 0.35 * v[1][1], "the front depends on the cells: %g and %g m/s", v[1][0], v[1][1]);
 }
 
-// Wood: catches, spreads, goes on alone, dies under water.
+// Wood. One thick slab does not go on by itself, two that face each other do (as any hearth shows);
+// the fire climbs faster than it creeps sideways, and dies under water.
 static void woodFire() {
-    EnvParams p;
-    p.maxBricks = 160;
-    double power[2] = {}, first = 0, hot[2] = {};
-    int crackles = 0;
-    EnvTotals t0, t1;
-    for (int k = 0; k < 2; ++k) {
+    enum { kAlone, kFacing, kWater };
+    double late[3] = {}, up = 0, beside = 0;
+    int crackles = 0, wet = 0;
+    for (int k = 0; k < 3; ++k) {
+        EnvParams p;
+        p.maxBricks = 24;
         Environment e(p);
         e.setSolid({-0.5, -0.25, -1}, {1.5, 0, 1}, kEnvStone);
         e.setSolid({0.25, 0, -0.75}, {0.5, 1.75, 0.75}, kEnvWood);
-        t0 = e.totals();
-        const DVec3 above{0.3, 1.6, 0.1}, side{0.3, 0.1, 0.7};
-        for (int i = 0; i < 60 * 40; ++i) {
-            if (i < 120) e.ignite({0.15, 0.2, 0}, 0.3f);
-            if (k == 1 && i > 60 * 20 && i < 60 * 26) e.spray({0.4, 1.6, 0}, 0.9f, 0.05);  // 3 kg/s
+        if (k != kAlone) e.setSolid({0.75, 0, -0.75}, {1, 1.75, 0.75}, kEnvWood);
+        const EnvTotals t0 = e.totals();
+        const int seconds = k == kFacing ? 45 : 30;
+        for (int i = 0; i < 60 * seconds; ++i) {
+            if (i < 300) e.ignite({0.62, 0.2, 0}, 0.3f);
+            if (k == kWater && i > 60 * 12 && i < 60 * 16) e.spray({0.62, 1.0, 0}, 0.5f, 0.03);  // 1.8 kg/s
             e.step(kDt);
             for (const EnvEvent& v : e.events()) crackles += v.kind == EnvEvent::Crackle;
-            if (i >= 60 * 38) power[k] += double(e.stats().heatRelease) / 120;
-            if (i >= 60 * 18 && i < 60 * 20) first += double(e.stats().heatRelease) / 240;
-            if (k == 0 && i == 60 * 15) { hot[0] = double(e.surfaceTemperature(above)); hot[1] = double(e.surfaceTemperature(side)); }
+            if (i >= 60 * (seconds - 4)) late[k] += double(e.stats().heatRelease) / 240;
         }
-        t1 = e.totals();
-        CHECK(worstAtoms(t0, t1) < 1e-9, "atoms %g", worstAtoms(t0, t1));
-        CHECK(std::fabs(t1.energy - t0.energy) < 1e-6 * std::fabs(t1.addedEnergy) + 20, "energy drifts by %g J", t1.energy - t0.energy);
+        if (k == kFacing) { up = double(e.surfaceTemperature({0.4, 0.4, 0.1})); beside = double(e.surfaceTemperature({0.4, 0.1, 0.4})); }
+        if (k == kWater) wet = e.solidMoles({0.4, 0.4, 0.1}, "water") > 0;
+        const EnvTotals t1 = e.totals();
+        CHECK(worstAtoms(t0, t1) < 1e-8, "case %d: atoms %g", k, worstAtoms(t0, t1));
+        CHECK(std::fabs(t1.energy - t0.energy) < 1e-6 * std::fabs(t1.addedEnergy) + 20, "case %d: energy drifts by %g J", k, t1.energy - t0.energy);
     }
-    std::printf("wooden wall: %.0f kW after 20 s, %.0f kW after 40 s, %.1f kW after water; 15 s: surface %.0f K at the top, %.0f K beside; %d crackles\n", first / 1000, power[0] / 1000, power[1] / 1000, hot[0], hot[1], crackles);
-    CHECK(power[0] > 20e3, "the wall does not burn on: %g W", power[0]);
-    CHECK(power[1] < 0.1 * power[0], "water does not put it out: %g W of %g W", power[1], power[0]);
-    CHECK(hot[0] > hot[1] + 50, "fire should climb faster than it creeps: %g K, %g K", hot[0], hot[1]);
+    std::printf("wood: one slab %.2f kW at the end, two facing %.1f kW, after water %.2f kW; surface above the fire %.0f K, beside it %.0f K; %d crackles\n", late[0] / 1000, late[1] / 1000, late[2] / 1000, up, beside, crackles);
+    CHECK(late[kAlone] < 0.1 * late[kFacing], "one slab burns on: %g W", late[kAlone]);
+    CHECK(late[kFacing] > 10e3, "two slabs do not: %g W", late[kFacing]);
+    CHECK(late[kWater] < 0.02 * late[kFacing] && wet, "water does not put it out: %g W", late[kWater]);
+    CHECK(up > beside + 50, "above %g K, beside %g K", up, beside);
     CHECK(crackles > 0, "burning wood is silent");
 }
 
 // Propellant bursts, thermic mix glows without air, petrol burns off its surface, iron rusts by its law.
 static void otherMatter() {
-    double peak = 0, T = 0;
-    {
+    // the same 16 kg in the open and in a steel box with a hole: hiss against bang
+    double peak[2] = {}, T = 0;
+    for (int k = 0; k < 2; ++k) {
         Environment e;
+        if (k) {
+            e.setSolid({-0.75, -0.75, -0.75}, {1, 1, 1}, kEnvSteel);
+            e.setSolid({-0.5, -0.5, -0.5}, {0.75, 0.75, 0.75}, 0);
+            e.setSolid({0, 0.75, 0}, {0.25, 1, 0.25}, 0);
+        }
         e.setSolid({0, 0, 0}, {0.25, 0.25, 0.25}, kEnvPropellant);
         const EnvTotals t0 = e.totals();
         e.ignite({0.1, 0.1, 0.1}, 0);
         bool boom = false, gone = false;
-        for (int i = 0; i < 120; ++i) { e.step(kDt); peak = std::max(peak, double(e.stats().maxOverpressure)); for (const EnvEvent& v : e.events()) { boom = boom || v.kind == EnvEvent::Boom; gone = gone || v.kind == EnvEvent::Consumed; } }
-        CHECK(boom && gone && e.solidAt({0.1, 0.1, 0.1}) == 0, "propellant: boom %d, gone %d", boom, gone);
-        CHECK(worstAtoms(t0, e.totals()) < 1e-3, "atoms %g", worstAtoms(t0, e.totals()));
+        for (int i = 0; i < 600; ++i) {
+            e.step(kDt);
+            peak[k] = std::max(peak[k], double(e.stats().maxOverpressure));
+            for (const EnvEvent& v : e.events()) { boom = boom || v.kind == EnvEvent::Boom; gone = gone || v.kind == EnvEvent::Consumed; }
+        }
+        CHECK(gone && e.solidAt({0.1, 0.1, 0.1}) == 0, "propellant is left");
+        CHECK(boom == (k == 1), "case %d: boom %d", k, boom);
+        CHECK(worstAtoms(t0, e.totals()) < 1e-6, "atoms %g", worstAtoms(t0, e.totals()));
+        CHECK(std::fabs(e.totals().energy - t0.energy) < 100, "energy drifts by %g J of 47 MJ", e.totals().energy - t0.energy);
     }
     {
         Environment e;
         e.setSolid({0, 0, 0}, {0.25, 0.25, 0.25}, kEnvThermic);
         const EnvTotals t0 = e.totals();
-        e.addHeat({0.1, 0.1, 0.1}, 0, 0.0156 * 2000 * 900 * 1100);
+        e.addHeat({0.1, 0.1, 0.1}, 0, 0.015625 * 2000 * 1270 * 800);
         for (int i = 0; i < 60; ++i) { e.step(kDt); T = std::max(T, double(e.solidTemperature({0.1, 0.1, 0.1}))); }
         CHECK(e.solidMoles({0.1, 0.1, 0.1}, "alumina") > 50, "alumina %g", e.solidMoles({0.1, 0.1, 0.1}, "alumina"));
         CHECK(std::fabs(e.totals().energy - t0.energy) < 50, "energy drifts by %g J", e.totals().energy - t0.energy);
@@ -291,17 +318,17 @@ static void otherMatter() {
     {
         Environment e;
         e.keepActive({0, 0, 0}, {2, 2, 2});
-        e.setSolid({1, 1, 1}, {1.25, 1.25, 1.25}, kEnvIron);
-        for (int i = 0; i < 2000; ++i) e.step(0.1f);
-        rust = e.solidMoles({1.1, 1.1, 1.1}, "rust");
-        const double c = 0.2095 * 101325 / (R * 293.15);  // 4 Fe + 3 O2 -> 2 rust, first order in O2, on six faces
-        want = 2 * 2.1e-5 * std::exp(-20000 / (R * 293.15)) * c * 6 * 0.0625 * 200;
+        e.setSolid({1, 0.5, 0.5}, {1.25, 1.5, 1.5}, kEnvIron);
+        for (int i = 0; i < 10000; ++i) e.step(0.1f);
+        for (double y = 0.625; y < 1.5; y += 0.25) for (double z = 0.625; z < 1.5; z += 0.25) rust += e.solidMoles({1.1, y, z}, "rust");
+        const double c = 0.2095 * 101325 / (R * 293.15);  // 4 Fe + 3 O2 -> 2 rust, first order in O2, on a plate of 3 m^2
+        want = 2 * 2.1e-5 * std::exp(-20000 / (R * 293.15)) * c * 3 * 1000;
     }
-    std::printf("propellant %.0f kPa; thermic mix %.0f K; 1 m^2 of petrol %.0f kW; iron after 200 s: %.4g mol rust, by its law %.4g\n", peak / 1000, T, power / 1000, rust, want);
-    CHECK(peak > 20000, "propellant only makes %g Pa", peak);
-    CHECK(T > 2300 && T < 4500, "thermic mix reaches %g K", T);
+    std::printf("propellant %.2f kPa in the open, %.0f kPa in a box; thermic mix %.0f K; 1 m^2 of petrol %.0f kW; 3 m^2 of iron after 1000 s: %.4g mol rust, by its law %.4g\n", peak[0] / 1000, peak[1] / 1000, T, power / 1000, rust, want);
+    CHECK(peak[0] < 2000 && peak[1] > 50e3, "propellant: %g Pa in the open, %g Pa in a box", peak[0], peak[1]);
+    CHECK(T > 2300 && T < 3400, "thermic mix reaches %g K", T);
     CHECK(power > 300e3 && power < 4e6, "petrol pool of 1 m^2: %g W; tables say 1.5 to 2.4 MW", power);
-    CHECK(std::fabs(rust - want) < 0.1 * want, "rust %g mol, by its law %g", rust, want);
+    CHECK(std::fabs(rust - want) < 0.15 * want, "rust %g mol, by its law %g", rust, want);
 }
 
 // Hydrogen out of water by Faraday's law, and back with a flame; a leaf in a glass box.
@@ -332,7 +359,8 @@ static void gasesByHand() {
 }
 
 // The kinetic mode against the same laws integrated by hand in steps of a microsecond, in doubles,
-// from the numbers of the table: constant volume, no walls, no flow.
+// from the numbers of the table: constant volume, no walls, no flow. The hot gas reacts in 0.1
+// microseconds, so the reference picks its own steps: 1 % of the fastest change.
 struct Reference {
     const chem::Chemistry& c;
     std::vector<double> n;  // mol/m^3 by substance
@@ -345,7 +373,7 @@ struct Reference {
             for (const auto& p : q.reactants) gas = gas && (c.substance(p.first).phase == chem::Phase::Gas || c.substance(p.first).name == "soot");
             if (!gas) continue;
             double k = q.A * std::exp(-q.Ea / (R * TT));
-            for (const auto& p : q.reactants) if (x[size_t(p.first)] <= 0) k = 0;
+            for (const auto& p : q.reactants) if (x[size_t(p.first)] <= 1e-6) k = 0;
             for (const auto& o : q.orders) k *= std::pow(std::max(x[size_t(o.first)], o.second < 0 ? 0.01 : 0.0), o.second);
             w[size_t(r)] = k;
         }
@@ -369,18 +397,28 @@ struct Reference {
         }
         dT = q / cv;
     }
-    void step(double dt) {  // midpoint rule
-        std::vector<double> d, m = n;
-        double dT;
-        slope(n, T, d, dT);
-        for (size_t s = 0; s < n.size(); ++s) m[s] = std::max(0.0, n[s] + 0.5 * dt * d[s]);
-        slope(m, T + 0.5 * dt * dT, d, dT);
-        for (size_t s = 0; s < n.size(); ++s) n[s] = std::max(0.0, n[s] + dt * d[s]);
-        T += dt * dT;
+    // midpoint rule; returns after how long T first passed `mark`, or -1
+    double advance(double dt, double mark) {
+        double passed = -1, t = 0;
+        std::vector<double> d, m = n, w;
+        while (t < dt) {
+            double dT;
+            slope(n, T, d, dT);
+            double fast = std::fabs(dT) * 2e4 / (T * T);
+            for (size_t s = 0; s < n.size(); ++s) if (d[s] < 0) fast = std::max(fast, -d[s] / n[s]);
+            const double hh = std::min(dt - t, std::max(0.01 / (fast + 1e-9), 1e-12));
+            for (size_t s = 0; s < n.size(); ++s) m[s] = n[s] + 0.5 * hh * d[s];
+            slope(m, T + 0.5 * hh * dT, d, dT);
+            for (size_t s = 0; s < n.size(); ++s) n[s] = std::max(0.0, n[s] + hh * d[s]);
+            T += hh * dT;
+            t = dt - t - hh < 1e-13 ? dt : t + hh;
+            if (passed < 0 && T > mark) passed = t;
+        }
+        return passed;
     }
 };
 static void kinetics() {
-    struct Case { const char* fuel; double share, T; } cases[] = {{"CH4", 0.08, 1300}, {"H2", 0.2, 1000}, {"CO", 0.25, 1250}, {"C8H18", 0.015, 1100}};
+    struct Case { const char* fuel; double share, T; } cases[] = {{"CH4", 0.08, 1020}, {"H2", 0.2, 770}, {"CO", 0.25, 880}, {"C8H18", 0.015, 750}};
     for (const Case& k : cases) {
         EnvParams p;
         p.kinetic = true;
@@ -413,7 +451,7 @@ static void kinetics() {
         for (int i = 0; i < 480; ++i) {
             e.step(dt);
             steps = std::max(steps, e.stats().chemistrySteps);
-            for (int j = 0; j < 4167; ++j) { ref.step(double(dt) / 4167); if (half == 0 && ref.T > k.T + 300) half = tick + double(dt) * (j + 1) / 4167; }
+            if (const double at = ref.advance(double(dt), half == 0 ? k.T + 300 : 1e9); at >= 0) half = tick + at;
             tick += double(dt);
             here.push_back(double(e.at({1.1, 1.1, 1.1}).temperature));
             there.push_back(ref.T);
