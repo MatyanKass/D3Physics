@@ -712,6 +712,11 @@ void World::setTransform(int b, const DVec3& position, Quat rotation) {
     d_->wakeTouching(slot);  // they may have lost their support
     setCore(d_->bodies[size_t(slot)], position, sane(rotation));
     d_->refreshBoxes(slot);
+    for (int32_t e = d_->bodies[size_t(slot)].joints; e >= 0;) {
+        Joint& j = d_->joints[size_t(e >> 1)];
+        j.closing = true;
+        e = (e & 1) ? j.nextB : j.nextA;
+    }
 }
 void World::moveTo(int b, const DVec3& position, Quat rotation, float dt) {
     Body* p = d_->get(b);
@@ -1113,6 +1118,7 @@ uint64_t World::stateHash() const {
         for (float x : j.mem.row) h.f32(x);
         h.f32(j.mem.lower); h.f32(j.mem.upper); h.f32(j.mem.motor); h.f32(j.mem.spring); h.f32(j.mem.cone); h.f32(j.mem.twistLower); h.f32(j.mem.twistUpper);
         vec(j.mem.turn);
+        if (j.closing) h.u8(2);
     }
     for (int32_t ci : d.awakeContacts) {
         const Contact& c = d.contacts[size_t(ci)];

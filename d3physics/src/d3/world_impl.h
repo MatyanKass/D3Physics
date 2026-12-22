@@ -185,6 +185,7 @@ struct Joint {
     DVec3 worldPoint;               // b = -1: where the anchor is
     float length = 0;
     float steer = 0;                // Wheel: turned about the suspension axis
+    bool closing = true;            // made, moved or limited anew and not in place yet: it closes at a bounded speed
     JointMemory mem;
     float force = 0, torque = 0;    // of the last step
     Vec3 onB, turnA, turnB;         // mean force on B, mean torques about the centres of mass
@@ -200,10 +201,12 @@ inline Vec3 massAlong(float inv, uint8_t locked) { return {(locked & 1) ? 0 : in
 // one body and a hinge has no soft corner.
 struct JointRow { Vec3 n, a, b; };
 struct JointPush { Vec3 P, T, A, B; };  // force on B, pure torque on B, torques about both centres
+struct JointReach { float way = 0, turn = 0; };  // m, rad
 struct JointWork {
     int32_t joint = -1, a = 0, b = 0;  // a, b: indices into the state
     int32_t rows = 0;
     const JointDef* def = nullptr;
+    bool closing = false;
     float mA = 0, mB = 0;           // inverse masses
     bool locks = false;             // some of these are 0:
     Vec3 alongA, alongB;            // the same by world axis
@@ -297,6 +300,7 @@ struct World::Data {
     struct ContactChunk { std::vector<int32_t> gone, wake, live; int full = 0; };
     std::vector<ContactChunk> contactChunks;
     std::vector<JointWork> jointWork, jointSorted;    // by colour
+    JointReach jointReach;                            // the largest errors that count in this step
     std::vector<int32_t> jointColor;                  // where each colour starts
 
     Jobs& runner() const;
@@ -346,6 +350,7 @@ struct World::Data {
 
     // ---- joints (joints.cpp)
     int newJoint(const JointDef& def);
+    Soft jointSoft(float h) const;
     void prepareJoints(float h);
     void warmJoints(bool first);
     void moveJoints();                    // the bodies moved: new levers
