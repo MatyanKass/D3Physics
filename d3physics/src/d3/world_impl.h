@@ -29,6 +29,23 @@ constexpr int kSlotMask = (1 << kSlotBits) - 1;
 inline int slotOf(int id) { return id & kSlotMask; }
 inline int makeId(int slot, uint32_t gen) { return int((gen & 0x7FFu) << kSlotBits) | slot; }
 
+// ---------------------------------------------------------------- what numbers make sense
+//
+// Checked at the door, so that the solver need not: a NaN that gets in would reach every neighbour.
+constexpr double kFarthest = 1e9;   // m from the origin; bodies stop there
+constexpr float kLargest = 1e6f;    // m, sizes and offsets of shapes; kg/m^3 for densities
+constexpr float kSmallest = 1e-6f;  // m
+inline bool sound(Vec3 v) { return finite(v); }
+inline bool sound(const DVec3& p) { return std::fabs(p.x) <= kFarthest && std::fabs(p.y) <= kFarthest && std::fabs(p.z) <= kFarthest; }  // false for NaN
+inline bool soundSize(float v) { return v >= kSmallest && v <= kLargest; }
+inline bool soundOffset(Vec3 v) { return std::fabs(v.x) <= kLargest && std::fabs(v.y) <= kLargest && std::fabs(v.z) <= kLargest; }
+inline Quat sane(Quat q) {  // unit length; nonsense becomes "not turned"
+    const float l2 = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+    return l2 > 1e-30f && l2 < 1e30f ? normalize(q) : Quat{};
+}
+inline float within(float v, float lo, float hi, float otherwise) { return v != v ? otherwise : clampf(v, lo, hi); }
+inline float notNegative(float v) { return within(v, 0, kLargest, 0); }  // friction and the like: 0 and up
+
 struct Shape {
     Convex c;                       // sphere, box, capsule, hull
     Transform local;                // in the core frame of the body
@@ -78,9 +95,12 @@ struct Body {
     Vec3 inertia;
     float gravityScale = 1, linearDamping = 0, angularDamping = 0;
     float sleepTime = 0;
+    DVec3 restX;                    // where it was when sleepTime began
+    Quat restQ;
     Vec3 force, torque;             // for the next step
     Vec3 center;                    // core frame seen from the body frame
     Quat axes;
+    float strain = 0;               // N*m, force of the joints times their levers in the last step
     float uneven = 0;               // how different the principal inertias are, 0 = a ball
     Vec3 lastForce;                 // what the user applied in the last step (for the read-outs)
     int32_t shape = -1;             // first one
@@ -188,10 +208,13 @@ struct JointWork {
     float error[6];                 // of the position
     float factor[21];               // L D L^T of the effective mass, packed by rows, 1/D on the diagonal
     JointRow axis, spin;            // the free direction; Wheel: also the spin
-    float axisMass = 0, spinMass = 0, value = 0;  // value: angle, way or length
+    float axisMass = 0, spinMass = 0;  // what a push along them moves
+    float springMass = 0;           // the same if the locked rows hold: what a spring swings
+    float value = 0;                // angle, way or length
     JointRow cone, twist;           // Ball
     float coneMass = 0, twistMass = 0, coneAngle = 0, twistAngle = 0;
-    Sym3 turnMass;                  // of the free rotation: springs of Ball and Weld, Motor
+    Sym3 turnMass;                  // of the free rotation; springs of Ball and Weld: springMass of it
+    float stiff = 0;                // of the spring, see below
     Vec3 turnError;
     Vec3 seenA, seenB;              // rotation of the bodies when the rows were made
     JointMemory m;
@@ -262,6 +285,8 @@ struct World::Data {
     std::vector<int32_t> parent, list, list2, fastBodies;
     std::vector<uint8_t> marks;
     std::vector<std::vector<int32_t>> listChunks, fastChunks;
+    Vec3 shiftKinematic, shiftAll;                    // the farthest any (kinematic) body went in this step, per axis
+    std::vector<int32_t> sweptIn;                     // per chunk
     struct ContactChunk { std::vector<int32_t> gone, wake, live; int full = 0; };
     std::vector<ContactChunk> contactChunks;
     std::vector<JointWork> jointWork, jointSorted;    // by colour
@@ -271,14 +296,16 @@ struct World::Data {
 
     // ---- bodies and shapes (body.cpp)
     int newBody(const BodyDef& def);
-    int newShape(int body, const ShapeDef& def, Shape&& s);
+    // `tail`: for many shapes at once. The mass and the boxes are left to the caller, who ends with
+    // updateMass(body) and refreshBoxes(body, first new shape). Holds the last shape of the body, -1 at first.
+    int newShape(int body, const ShapeDef& def, Shape&& s, int32_t* tail = nullptr);
     void freeShape(int shape);
     void freeBody(int body);
     void updateMass(int body);
-    void refreshBoxes(int body);          // recomputes the fat boxes now (teleport, new shape)
+    void refreshBoxes(int body, int32_t from = -1);  // recomputes the fat boxes now (teleport, new shape); from: this shape and the later ones
     void syncGround();
-    bool valid(int id) const { const int s = slotOf(id); return id >= 0 && size_t(s) < bodies.size() && bodies[size_t(s)].alive && makeId(s, bodies[size_t(s)].gen) == id; }
-    bool validShape(int id) const { const int s = slotOf(id); return id >= 0 && size_t(s) < shapes.size() && shapes[size_t(s)].body >= 0 && makeId(s, shapes[size_t(s)].gen) == id; }
+    bool valid(int id) const { const int s = slotOf(id); return id >= 0 && s != groundBody && size_t(s) < bodies.size() && bodies[size_t(s)].alive && makeId(s, bodies[size_t(s)].gen) == id; }
+    bool validShape(int id) const { const int s = slotOf(id); return id >= 0 && s != groundShape && size_t(s) < shapes.size() && shapes[size_t(s)].body >= 0 && makeId(s, shapes[size_t(s)].gen) == id; }
     int bodyId(int slot) const { return slot == groundBody || slot < 0 ? -1 : makeId(slot, bodies[size_t(slot)].gen); }
     int shapeId(int slot) const { return slot == groundShape || slot < 0 ? -1 : makeId(slot, shapes[size_t(slot)].gen); }
     Body* get(int id) { return valid(id) ? &bodies[size_t(slotOf(id))] : nullptr; }
@@ -286,7 +313,7 @@ struct World::Data {
 
     // ---- sleeping
     void wakeBody(int slot);              // with its island
-    void wakeTouching(int slot);
+    void wakeTouching(int slot);          // the neighbours: what touches it or is joined to it
     void sleepBody(int slot);             // only this one; tidy() afterwards
     void tidy();                          // drops dead entries, restores the order
     void updateSleep(float dt);
@@ -308,7 +335,7 @@ struct World::Data {
     void addPositions(float h);
     void finishBodies(float dt);
     void stopCrews();
-    float sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, bool amongMoving) const;
+    float sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, bool amongMoving, Vec3* along = nullptr) const;
 
     // ---- joints (joints.cpp)
     int newJoint(const JointDef& def);

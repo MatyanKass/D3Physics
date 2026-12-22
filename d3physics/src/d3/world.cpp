@@ -15,12 +15,42 @@ inline Vec3 v3(const float* p) { return {p[0], p[1], p[2]}; }
 inline void put(float* p, Vec3 v) { p[0] = v.x; p[1] = v.y; p[2] = v.z; }
 inline Vec3 without(Vec3 v, uint8_t locked) { return {(locked & 1) ? 0 : v.x, (locked & 2) ? 0 : v.y, (locked & 4) ? 0 : v.z}; }
 inline Vec3 capped(Vec3 v, float most) {
-    const float l2 = lengthSq(v);
+    float l2 = lengthSq(v);
+    if (!(l2 < 1e30f)) {  // the square may not fit into a float
+        v = finite(v) ? v * 1e-20f : Vec3{};
+        l2 = lengthSq(v);
+        return l2 > 0 ? v * (most / std::sqrt(l2)) : v;
+    }
     return l2 > most * most ? v * (most / std::sqrt(l2)) : v;
 }
 constexpr float kAhead = 4;          // steps
 constexpr int kRenew = 2;           // a new tree when 1/kRenew of the boxes left their place
 constexpr float kMostTurn = 2.0e4f;  // rad/s, only to keep numbers finite
+
+// Anybody may write anything into the parameters.
+void tame(WorldParams& p) {
+    static const WorldParams usual;
+    if (!finite(p.gravity)) p.gravity = usual.gravity;
+    p.substeps = std::clamp(p.substeps, 1, 64);
+    if (!(std::fabs(p.groundHeight) <= kLargest)) p.groundHeight = usual.groundHeight;
+    auto fix = [](float& v, float lo, float hi, float otherwise) { v = within(v, lo, hi, otherwise); };
+    fix(p.contactHertz, 0, 1e6f, usual.contactHertz);
+    fix(p.contactDampingRatio, 0, 1e6f, usual.contactDampingRatio);
+    fix(p.contactPushout, 0, 1e6f, usual.contactPushout);
+    fix(p.linearSlop, 0, 1, usual.linearSlop);
+    fix(p.speculativeDistance, 0, 10, usual.speculativeDistance);
+    fix(p.restitutionThreshold, 0, 1e30f, usual.restitutionThreshold);
+    fix(p.groundFriction, 0, kLargest, usual.groundFriction);
+    fix(p.groundRestitution, 0, kLargest, usual.groundRestitution);
+    fix(p.jointHertz, 0, 1e6f, usual.jointHertz);
+    fix(p.jointDampingRatio, 0, 1e6f, usual.jointDampingRatio);
+    fix(p.sleepLinear, 0, 1e6f, usual.sleepLinear);
+    fix(p.sleepAngular, 0, 1e6f, usual.sleepAngular);
+    fix(p.timeToSleep, 0, 1e30f, usual.timeToSleep);
+    fix(p.fastFraction, 0, 1e6f, usual.fastFraction);
+    fix(p.hitSpeed, 0, 1e30f, usual.hitSpeed);
+    fix(p.maxLinearSpeed, 1e-3f, 1e6f, usual.maxLinearSpeed);
+}
 }  // namespace
 
 Jobs& World::Data::runner() const { return jobs ? *jobs : alone(); }
@@ -46,16 +76,31 @@ void World::Data::prepareBodies(float dt, float h) {
             f.I = {};
             f.invMass = 0;
             b.spins = false;
+            const float strain = b.strain;
+            b.strain = 0;
             b.lastForce = b.force;
-            if (b.type != BodyType::Dynamic) { put(s.v, b.v); put(s.w, b.w); continue; }
+            if (b.type != BodyType::Dynamic) {  // goes wherever it is told, however fast, as long as the numbers last
+                b.v = capped(b.v, float(kFarthest) / dt);
+                b.w = capped(b.w, maxf(kMostTurn, 4 / dt));
+                put(s.v, b.v);
+                put(s.w, b.w);
+                continue;
+            }
             if (b.lockLinear | b.lockAngular) { b.v = without(b.v, b.lockLinear); b.w = without(b.w, b.lockAngular); }
             b.v = capped(b.v, p.maxLinearSpeed);
             Vec3 w = capped(b.w, kMostTurn);
-            if (b.uneven == 0) f.I = {b.invI.x, b.invI.x, b.invI.x, 0, 0, 0};
+            // A light body between strong pulls: when it turns, their levers change, which acts like a
+            // spring of `strain` N*m/rad. A spring faster than the sub-step explodes, so the body
+            // resists as if it were just heavy enough to turn (a diagonal bound of the geometric stiffness).
+            const float least = strain * h * h;
+            auto held = [&](float inv) { return inv * least > 1 ? 1 / least : inv; };
+            const Vec3 invI{held(b.invI.x), held(b.invI.y), held(b.invI.z)};
+            const bool strained = invI.x < b.invI.x || invI.y < b.invI.y || invI.z < b.invI.z;
+            if (b.uneven == 0) f.I = {invI.x, invI.x, invI.x, 0, 0, 0};
             else {
                 // The spin of an uneven body changes by itself while its angular momentum L stays:
                 // take the orientation half way through the step and the spin that L gives there.
-                if (p.gyroscopic && lengthSq(w) * b.uneven * dt > 1e-5f && !b.lockAngular) {
+                if (p.gyroscopic && !strained && lengthSq(w) * b.uneven * dt > 1e-5f && !b.lockAngular) {
                     const Vec3 l = tmul(b.R, w), L = mul(b.R, Vec3{l.x / b.invI.x, l.y / b.invI.y, l.z / b.invI.z});
                     for (int it = 0; it < 2; ++it) {
                         f.R = toMat3(turned(b.q, w * (0.5f * dt)));
@@ -63,19 +108,19 @@ void World::Data::prepareBodies(float dt, float h) {
                     }
                     b.spins = true;
                 }
-                f.I = turnedDiagonal(f.R, b.invI);
+                f.I = turnedDiagonal(f.R, invI);
             }
             if (b.lockAngular) {
                 if (b.lockAngular & 1) f.I.xx = f.I.xy = f.I.xz = 0;
                 if (b.lockAngular & 2) f.I.yy = f.I.xy = f.I.yz = 0;
                 if (b.lockAngular & 4) f.I.zz = f.I.xz = f.I.yz = 0;
             }
-            f.invMass = b.invMass;
+            f.invMass = b.lockLinear == 7 ? 0 : b.invMass;  // locked all round: as heavy as the world
             put(s.v, b.v);
             put(s.w, w);
             const float kv = 1.0f / (1.0f + h * b.linearDamping), kw = 1.0f / (1.0f + h * b.angularDamping);
-            put(d.dv, without((p.gravity * b.gravityScale + b.force * b.invMass) * (h * kv), b.lockLinear));
-            put(d.dw, mul(f.I, b.torque) * (h * kw));
+            put(d.dv, without(capped((p.gravity * b.gravityScale + b.force * b.invMass) * (h * kv), p.maxLinearSpeed), b.lockLinear));
+            put(d.dw, capped(mul(f.I, b.torque) * (h * kw), kMostTurn));
             d.dv[3] = kv;
             d.dw[3] = kw;
         }
@@ -118,8 +163,9 @@ void World::Data::addPositions(float h) {
     });
 }
 
-// Which share of `move` can the body go before it hits something? 1: all of it.
-float World::Data::sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, bool amongMoving) const {
+// Which share of `move` can the body go before it hits something? 1: all of it. `along`: how the
+// obstacle moves in this step.
+float World::Data::sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, bool amongMoving, Vec3* along) const {
     const Body& b = bodies[size_t(slot)];
     float best = 1;
     for (int32_t i = b.shape; i >= 0; i = shapes[size_t(i)].next) {
@@ -132,10 +178,11 @@ float World::Data::sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, boo
             const Body& tb = bodies[size_t(t.body)];
             if (t.sensor || !shouldCollide(i, o)) return best;
             Moving m{&s.c, at, turn, move, 1};
+            Vec3 d;
             if (amongMoving) {
                 // doors and lifts stop every fast body, other bodies only a bullet; seen from the obstacle
                 if (tb.type == BodyType::Dynamic && (!b.bullet || tb.bullet)) return best;
-                const Vec3 d = v3(state[size_t(tb.awake) + 1].dp);
+                d = v3(state[size_t(tb.awake) + 1].dp);
                 m.at = moved(at, d);
                 m.move = move - d;
             }
@@ -143,23 +190,26 @@ float World::Data::sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, boo
             // stopping the body there again would freeze whatever rolls or topples over an edge (the
             // sweep knows nothing of its rotation). So only a smaller copy must stay outside, and if
             // that touches too, the middle.
-            for (float size : {1.0f, 0.7f, 0.02f}) {
+            for (float size : {1.0f, 0.7f, 0.001f}) {
                 RayCastOut r;
                 m.shrink = size;
                 if (!castShape(m, t, tb, best, r)) return best;
-                const float into = -dot(r.normal, m.move);
-                if (r.fraction > 0 && into <= params->linearSlop) return best;  // it slides along
-                if (r.fraction <= 0 || (size == 1 && r.fraction * into <= params->speculativeDistance)) continue;
+                const float into = -dot(r.normal, m.move);  // 0 when they overlap for good: then it must get out by itself
+                const bool last = size < 0.1f;
+                if ((r.fraction > 0 || last) && into <= params->linearSlop) return best;  // it slides along
+                if (!last && (r.fraction <= 0 || (size == 1 && r.fraction * into <= params->speculativeDistance))) continue;
                 best = minf(best, r.fraction);
+                if (along) *along = d;
                 break;
             }
             return maxf(best, 1e-30f);
         };
         const Aabb box = boxOf(s.c, at, turn);
         const Vec3 o = center(box), e = (box.hi - box.lo) * 0.5f;
-        if (amongMoving) moving.ray(o, move, best, e, visit);
+        // a plane may be moving, too: then another thread is just placing it, and it waits for the second pass
+        for (int32_t p : planes) if ((bodies[size_t(shapes[size_t(p)].body)].awake >= 0) == amongMoving) visit(p);
+        if (amongMoving) moving.ray(o, move, best, e + (b.bullet ? shiftAll : shiftKinematic), visit);
         else {
-            for (int32_t p : planes) visit(p);
             still.ray(o, move, best, e, visit);
         }
     }
@@ -172,10 +222,13 @@ void World::Data::finishBodies(float dt) {
     constexpr int kGrain = 64;
     const int chunks = (n + kGrain - 1) / kGrain;
     if (int(listChunks.size()) < chunks) { listChunks.resize(size_t(chunks)); fastChunks.resize(size_t(chunks)); }
-    const float lin2 = p.sleepLinear * p.sleepLinear, ang2 = p.sleepAngular * p.sleepAngular;
+    const float lin2 = p.sleepLinear * p.sleepLinear * dt * dt, ang2 = p.sleepAngular * p.sleepAngular * dt * dt;
+    const float steps = maxf(p.timeToSleep, dt) / dt, window = steps * steps;
+    constexpr float kRattle = 25;  // 5 times the threshold speed, squared
     auto place = [&](Body& b, const DVec3& from, Quat q, Vec3 dp, Vec3 dr, float share) {
         b.share = share;
         b.x = moved(from, share < 1 ? dp * share : dp);
+        if (!sound(b.x)) b.x = from;  // the end of the world
         b.q = turned(q, share < 1 ? dr * share : dr);
         b.R = toMat3(b.q);
     };
@@ -194,7 +247,7 @@ void World::Data::finishBodies(float dt) {
             out.push_back(i);
         }
     };
-    std::vector<int> sweptIn(size_t(chunks), 0);
+    sweptIn.assign(size_t(chunks), 0);
     runner().chunks(n, kGrain, [&](int chunk, int first, int last, int) {
         std::vector<int32_t>& out = listChunks[size_t(chunk)];
         std::vector<int32_t>& later = fastChunks[size_t(chunk)];
@@ -203,9 +256,13 @@ void World::Data::finishBodies(float dt) {
         for (int k = first; k < last; ++k) {
             const int slot = awakeBodies[size_t(k)];
             Body& b = bodies[size_t(slot)];
-            const BodyState& s = state[size_t(k) + 1];
+            BodyState& s = state[size_t(k) + 1];
             Vec3 dp = v3(s.dp), dr = v3(s.dr), v = v3(s.v), w = v3(s.w);
-            if (!finite(dp) || !finite(dr) || !finite(v) || !finite(w)) dp = dr = v = w = {};  // a broken number must not spread
+            if (!(lengthSq(dp) + lengthSq(dr) + lengthSq(v) + lengthSq(w) < 1e30f)) {  // a broken number must not spread
+                dp = dr = v = w = {};
+                put(s.dp, dp);  // others look here in the second pass
+                put(s.dr, dr);
+            }
             b.force = b.torque = {};
             if (b.type != BodyType::Dynamic) {
                 place(b, b.x, b.q, dp, dr, 1);
@@ -222,19 +279,27 @@ void World::Data::finishBodies(float dt) {
                 if (lengthSq(dp) > limit * limit) {
                     share = sweepBody(slot, from, q, dp, false);
                     ++sweptIn[size_t(chunk)];
-                    if (b.bullet || kinematics > 0) later.push_back(k);
+                    if (b.bullet || kinematics > 0) { s.dp[3] = share; later.push_back(k); }
                 }
             }
             place(b, from, q, dp, dr, share);
-            b.v = capped(v, p.maxLinearSpeed);
+            b.v = without(capped(v, p.maxLinearSpeed), b.lockLinear);
             if (b.spins) {  // back to the spin that this angular momentum means in the new orientation
                 const Vec3 l = tmul(b.R, mul(fixed[size_t(k) + 1].R, Vec3{L.x / b.invI.x, L.y / b.invI.y, L.z / b.invI.z}));
                 w = mul(b.R, dim3::mul(l, b.invI));
             }
             b.w = w;
-            const float w2 = lengthSq(w);
-            const bool calm = lengthSq(v) < lin2 && w2 < ang2 && w2 * b.outer * b.outer < 4 * lin2;
-            b.sleepTime = calm ? b.sleepTime + dt : 0;
+            // Still is what gets nowhere: since it was last disturbed it went less than a body at the
+            // threshold speed goes in timeToSleep. The speed itself says little in a wedged pile, where a
+            // body may rattle within a tenth of a millimetre, or have a speed left over from the last pass
+            // of the solver that the next sub-step takes away again, for ever. It only must not be large.
+            const Vec3 gone = between(b.restX, b.x);
+            const Quat turn = conj(b.restQ) * b.q;
+            const float w2 = lengthSq(dr), t2 = 4 * (turn.x * turn.x + turn.y * turn.y + turn.z * turn.z), o2 = b.outer * b.outer * 0.25f;
+            const bool calm = lengthSq(dp) < kRattle * lin2 && w2 < kRattle * ang2 && w2 * o2 < kRattle * lin2 &&
+                              lengthSq(gone) < lin2 * window && t2 < ang2 * window && t2 * o2 < lin2 * window;
+            if (calm) b.sleepTime += dt;
+            else { b.sleepTime = 0; b.restX = b.x; b.restQ = b.q; }
             boxes(b, out);
         }
     });
@@ -255,18 +320,32 @@ void World::Data::finishBodies(float dt) {
     if (renew) moving.rebuild(&runner());
 
     // second pass for what may hit something that moves; one after another, in order
+    shiftKinematic = shiftAll = {};
+    bool some = false;
+    for (int c = 0; c < chunks; ++c) some = some || !fastChunks[size_t(c)].empty();
+    if (some)  // the boxes in the tree are those after the step: look as far around as they may have come from
+        for (int k = 0; k < n; ++k) {
+            const Vec3 d = v3(state[size_t(k) + 1].dp), a{std::fabs(d.x), std::fabs(d.y), std::fabs(d.z)};
+            if (!finite(a)) continue;
+            shiftAll = vmax(shiftAll, a);
+            if (bodies[size_t(awakeBodies[size_t(k)])].type == BodyType::Kinematic) shiftKinematic = vmax(shiftKinematic, a);
+        }
     for (int c = 0; c < chunks; ++c)
         for (int32_t k : fastChunks[size_t(c)]) {
             const int slot = awakeBodies[size_t(k)];
             Body& b = bodies[size_t(slot)];
-            const Vec3 dr = v3(state[size_t(k) + 1].dr);
-            // where it started: undo what was done
-            const Vec3 dp = v3(state[size_t(k) + 1].dp);
+            // the way that is left after the first pass; from where it started
+            const float gone = state[size_t(k) + 1].dp[3];
+            const Vec3 dp = v3(state[size_t(k) + 1].dp) * gone, dr = v3(state[size_t(k) + 1].dr) * gone;
             const Quat q = turned(b.q, -dr);
             const DVec3 from = moved(b.x, -dp);
-            const float share = sweepBody(slot, from, q, dp, true);
+            Vec3 along;
+            const float share = sweepBody(slot, from, q, dp, true, &along);
             if (share >= 1) continue;
             place(b, from, q, dp, dr, share);
+            // the obstacle has already gone on to its place at the end of the step and takes the body along
+            along = along * (1 - share);
+            b.x = moved(b.x, along * sweepBody(slot, b.x, b.q, along, false));
             list.clear();
             boxes(b, list);
             for (int32_t i : list) { moving.move(shapes[size_t(i)].leaf, shapes[size_t(i)].fat); queueShape(i); }
@@ -310,7 +389,9 @@ void World::Data::stopCrews() {
 
 void World::Data::step(float dt) {
     using Clock = std::chrono::steady_clock;
-    if (!(dt > 0) || !std::isfinite(dt)) return;
+    if (!(dt > 1e-6f)) return;
+    dt = minf(dt, 1);
+    tame(*params);
     auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<float, std::milli>(b - a).count(); };
     const auto t0 = Clock::now();
     stats = {};
@@ -356,6 +437,7 @@ void World::Data::step(float dt) {
 
     finishBodies(dt);
     stopCrews();
+    for (const JointBreakEvent& e : breaks) unlinkJoint(slotOf(e.joint));  // only now: it may wake a body that has no state in this step
     contactEvents();
     updateSleep(dt);
     tidy();
@@ -405,7 +487,7 @@ void World::step(float dt) { d_->step(dt); }
 // ---------------------------------------------------------------- bodies and shapes
 
 int World::createBody(const BodyDef& def) { const int s = d_->newBody(def); return s < 0 ? -1 : d_->bodyId(s); }
-void World::destroyBody(int b) { if (d_->valid(b) && slotOf(b) != d_->groundBody) d_->freeBody(slotOf(b)); }
+void World::destroyBody(int b) { if (d_->valid(b)) d_->freeBody(slotOf(b)); }
 bool World::alive(int b) const { return d_->valid(b); }
 int World::bodyCount() const { return d_->bodyCount; }
 std::vector<int> World::bodies() const {
@@ -428,47 +510,49 @@ int attach(World::Data& d, int body, const ShapeDef& def, Shape&& s) {
     const int slot = slotOf(body);
     // a surface has no volume: nothing that is moved by forces can be made of it
     if (s.c.type > ShapeType::Hull && d.bodies[size_t(slot)].type == BodyType::Dynamic) return -1;
-    return d.shapeId(d.newShape(slot, def, std::move(s)));
+    const int made = d.newShape(slot, def, std::move(s));
+    return made < 0 ? -1 : d.shapeId(made);
 }
 }  // namespace
 
 int World::attachSphere(int body, const ShapeDef& def, float r) {
-    if (!good(r)) return -1;
+    if (!soundSize(r)) return -1;
     Shape s; s.c.type = ShapeType::Sphere; s.c.radius = r;
     return attach(*d_, body, def, std::move(s));
 }
 int World::attachBox(int body, const ShapeDef& def, Vec3 h) {
-    if (!good(h.x) || !good(h.y) || !good(h.z)) return -1;
+    if (!soundSize(h.x) || !soundSize(h.y) || !soundSize(h.z)) return -1;
     Shape s; s.c.type = ShapeType::Box; s.c.half = h;
     return attach(*d_, body, def, std::move(s));
 }
 int World::attachCapsule(int body, const ShapeDef& def, float half, float r) {
-    if (!good(r) || !(half >= 0)) return -1;
+    if (!soundSize(r) || !(half >= 0 && half <= kLargest)) return -1;
     Shape s; s.c.type = half > 0 ? ShapeType::Capsule : ShapeType::Sphere; s.c.half = {0, half, 0}; s.c.radius = r;
     return attach(*d_, body, def, std::move(s));
 }
 int World::attachHull(int body, const ShapeDef& def, std::shared_ptr<const Hull> hull) {
-    if (!hull || hull->verts.size() < 4) return -1;
+    if (!hull || hull->verts.size() < 4 || !soundOffset(hull->bounds.lo) || !soundOffset(hull->bounds.hi) || !(hull->innerRadius >= 0.1f * kSmallest)) return -1;
     Shape s; s.c.type = ShapeType::Hull; s.hull = std::move(hull); s.c.hull = s.hull.get();
     return attach(*d_, body, def, std::move(s));
 }
 int World::attachMesh(int body, const ShapeDef& def, std::shared_ptr<const TriMesh> mesh) {
-    if (!mesh || mesh->triangleCount() == 0) return -1;
+    if (!mesh || mesh->triangleCount() == 0 || !soundOffset(mesh->bounds.lo) || !soundOffset(mesh->bounds.hi)) return -1;
     Shape s; s.c.type = ShapeType::Mesh; s.mesh = std::move(mesh);
     return attach(*d_, body, def, std::move(s));
 }
 int World::attachHeightField(int body, const ShapeDef& def, std::shared_ptr<const HeightField> field) {
-    if (!field || field->nx < 2 || field->nz < 2) return -1;
+    if (!field || field->nx < 2 || field->nz < 2 || !soundSize(field->cell) || !soundOffset({float(field->nx) * field->cell, field->lo, float(field->nz) * field->cell}) || !(field->hi <= kLargest)) return -1;
     Shape s; s.c.type = ShapeType::HeightField; s.field = std::move(field);
     return attach(*d_, body, def, std::move(s));
 }
 int World::attachVoxels(int body, const ShapeDef& def, std::shared_ptr<const VoxelGrid> grid) {
-    if (!grid || grid->solid.size() < size_t(grid->nx) * size_t(grid->ny) * size_t(grid->nz) || grid->solid.empty()) return -1;
+    if (!grid || grid->nx < 1 || grid->ny < 1 || grid->nz < 1 || !soundSize(grid->cell) || !soundOffset(Vec3{float(grid->nx), float(grid->ny), float(grid->nz)} * grid->cell)) return -1;
+    if (grid->solid.size() < size_t(grid->nx) * size_t(grid->ny) * size_t(grid->nz)) return -1;
     Shape s; s.c.type = ShapeType::Voxels; s.voxels = std::move(grid);
     return attach(*d_, body, def, std::move(s));
 }
 int World::attachPlane(int body, const ShapeDef& def, Vec3 normal) {
-    if (lengthSq(normal) == 0 || !finite(normal) || !d_->valid(body) || d_->bodies[size_t(slotOf(body))].type != BodyType::Static) return -1;
+    if (!(lengthSq(normal) > 0) || !std::isfinite(lengthSq(normal)) || !d_->valid(body) || d_->bodies[size_t(slotOf(body))].type != BodyType::Static) return -1;
     Shape s; s.c.type = ShapeType::Plane; s.planeNormal = normalize(normal);
     return attach(*d_, body, def, std::move(s));
 }
@@ -489,7 +573,7 @@ int World::addPlane(const BodyDef& given, Vec3 normal) { BodyDef def = given; de
 #undef D3_ADD
 
 void World::detachShape(int shape) {
-    if (!d_->validShape(shape) || slotOf(shape) == d_->groundShape) return;
+    if (!d_->validShape(shape)) return;
     const int body = d_->shapes[size_t(slotOf(shape))].body;
     d_->wakeBody(body);
     d_->freeShape(slotOf(shape));
@@ -527,9 +611,9 @@ void remix(World::Data& d, int shape) {
 }
 }  // namespace
 
-void World::setFriction(int shape, float mu) { if (d_->validShape(shape)) { d_->shapes[size_t(slotOf(shape))].friction = maxf(mu, 0); remix(*d_, slotOf(shape)); } }
-void World::setRestitution(int shape, float e) { if (d_->validShape(shape)) { d_->shapes[size_t(slotOf(shape))].restitution = maxf(e, 0); remix(*d_, slotOf(shape)); } }
-void World::setSurfaceVelocity(int shape, Vec3 v) { if (d_->validShape(shape)) { d_->shapes[size_t(slotOf(shape))].surfaceVelocity = v; remix(*d_, slotOf(shape)); } }
+void World::setFriction(int shape, float mu) { if (d_->validShape(shape)) { d_->shapes[size_t(slotOf(shape))].friction = notNegative(mu); remix(*d_, slotOf(shape)); } }
+void World::setRestitution(int shape, float e) { if (d_->validShape(shape)) { d_->shapes[size_t(slotOf(shape))].restitution = notNegative(e); remix(*d_, slotOf(shape)); } }
+void World::setSurfaceVelocity(int shape, Vec3 v) { if (d_->validShape(shape) && sound(v)) { d_->shapes[size_t(slotOf(shape))].surfaceVelocity = v; remix(*d_, slotOf(shape)); } }
 void World::setFilter(int shape, const Filter& f) {
     if (!d_->validShape(shape)) return;
     const int slot = slotOf(shape);
@@ -578,7 +662,7 @@ Vec3 World::velocityAt(int b, const DVec3& at) const { const Body* p = d_->get(b
 float World::mass(int b) const { const Body* p = d_->get(b); return p ? p->mass : 0; }
 void World::setMass(int b, float kg) {
     Body* p = d_->get(b);
-    if (!p || p->mass <= 0 || !good(kg)) return;
+    if (!p || p->mass <= 0 || !(kg >= 1e-12f && kg <= 1e15f)) return;
     const float k = kg / p->mass;
     for (int32_t s = p->shape; s >= 0; s = d_->shapes[size_t(s)].next) d_->shapes[size_t(s)].density *= k;
     d_->updateMass(slotOf(b));
@@ -595,24 +679,25 @@ void World::setAngularVelocity(int b, Vec3 w) {
     if (lengthSq(w) > 0 || p->awake >= 0) { d_->wakeBody(slotOf(b)); d_->get(b)->w = w; }
 }
 void World::setTransform(int b, const DVec3& position, Quat rotation) {
-    if (!d_->valid(b)) return;
+    if (!d_->valid(b) || !sound(position)) return;
     const int slot = slotOf(b);
-    if (d_->bodies[size_t(slot)].type == BodyType::Static) d_->wakeTouching(slot); else d_->wakeBody(slot);
-    setCore(d_->bodies[size_t(slot)], position, normalize(rotation));
+    d_->wakeBody(slot);
+    d_->wakeTouching(slot);  // they may have lost their support
+    setCore(d_->bodies[size_t(slot)], position, sane(rotation));
     d_->refreshBoxes(slot);
 }
 void World::moveTo(int b, const DVec3& position, Quat rotation, float dt) {
     Body* p = d_->get(b);
-    if (!p || p->type != BodyType::Kinematic || !(dt > 0)) return;
-    const Quat target = normalize(normalize(rotation) * p->axes);
-    const Vec3 way = between(p->x, moved(position, rotate(normalize(rotation), p->center)));
+    if (!p || p->type != BodyType::Kinematic || !(dt > 0) || !sound(position)) return;
+    const Quat target = normalize(sane(rotation) * p->axes);
+    const Vec3 way = between(p->x, moved(position, rotate(sane(rotation), p->center)));
     Quat t = target * conj(p->q);
     if (t.w < 0) t = {-t.x, -t.y, -t.z, -t.w};
     const Vec3 a{t.x, t.y, t.z};
     const float s = length(a);
     const Vec3 w = s > 1e-9f ? a * (2.0f * det::atan2(s, t.w) / (s * dt)) : a * (2.0f / dt);
     const Vec3 v = way * (1.0f / dt);
-    if (lengthSq(v) + lengthSq(w) == 0 && p->awake < 0) return;
+    if ((lengthSq(v) + lengthSq(w) == 0 && p->awake < 0) || !finite(v) || !finite(w)) return;
     d_->wakeBody(slotOf(b));
     p = d_->get(b);
     p->v = v;
@@ -621,7 +706,7 @@ void World::moveTo(int b, const DVec3& position, Quat rotation, float dt) {
 BodyType World::bodyType(int b) const { const Body* p = d_->get(b); return p ? p->type : BodyType::Static; }
 void World::setBodyType(int b, BodyType type) {
     Body* p = d_->get(b);
-    if (!p || p->type == type) return;
+    if (!p || p->type == type || type > BodyType::Kinematic) return;
     Data& d = *d_;
     const int slot = slotOf(b);
     if (type == BodyType::Dynamic)
@@ -630,7 +715,7 @@ void World::setBodyType(int b, BodyType type) {
     while (d.bodies[size_t(slot)].contacts >= 0) d.destroyContact(d.bodies[size_t(slot)].contacts >> 1, true);
     Body& q = d.bodies[size_t(slot)];
     const bool was = q.type != BodyType::Static, is = type != BodyType::Static;
-    if (was && !is) d.sleepBody(slot);
+    if (was && !is) { d.sleepBody(slot); d.tidy(); }  // off the list of the awake now, or it may get there twice
     q.type = type;
     if (!was && is) { q.v = q.w = {}; d.wakeBody(slot); }
     d.updateMass(slot);
@@ -639,8 +724,8 @@ void World::setBodyType(int b, BodyType type) {
 ShapeType World::shapeType(int b) const { const Body* p = d_->get(b); return p && p->shape >= 0 ? d_->shapes[size_t(p->shape)].c.type : ShapeType::Sphere; }
 Vec3 World::halfExtents(int b) const { const Body* p = d_->get(b); return p && p->shape >= 0 ? d_->shapes[size_t(p->shape)].c.half : Vec3{}; }
 float World::radius(int b) const { const Body* p = d_->get(b); return p && p->shape >= 0 ? d_->shapes[size_t(p->shape)].c.radius : 0; }
-void World::setGravityScale(int b, float s) { if (d_->valid(b)) { d_->bodies[size_t(slotOf(b))].gravityScale = s; d_->wakeBody(slotOf(b)); } }
-void World::setDamping(int b, float linear, float angular) { if (Body* p = d_->get(b)) { p->linearDamping = maxf(linear, 0); p->angularDamping = maxf(angular, 0); } }
+void World::setGravityScale(int b, float s) { if (d_->valid(b) && std::isfinite(s)) { d_->bodies[size_t(slotOf(b))].gravityScale = s; d_->wakeBody(slotOf(b)); } }
+void World::setDamping(int b, float linear, float angular) { if (Body* p = d_->get(b)) { p->linearDamping = notNegative(linear); p->angularDamping = notNegative(angular); } }
 uint64_t World::userData(int b) const { const Body* p = d_->get(b); return p ? p->userData : 0; }
 void World::setUserData(int b, uint64_t v) { if (Body* p = d_->get(b)) p->userData = v; }
 Aabb World::bounds(int b) const {
@@ -688,36 +773,41 @@ int World::awakeCount() const {
 void World::applyForce(int b, Vec3 f, const DVec3& at) {
     Body* p = d_->get(b);
     if (!p || p->type != BodyType::Dynamic) return;
+    const Vec3 force = p->force + f, torque = p->torque + cross(between(p->x, at), f);
+    if (!finite(force) || !finite(torque)) return;
     d_->wakeBody(slotOf(b));
     p = d_->get(b);
-    p->force += f;
-    p->torque += cross(between(p->x, at), f);
+    p->force = force;
+    p->torque = torque;
 }
-void World::applyForce(int b, Vec3 f) { if (const Body* p = d_->get(b)) applyForce(b, f, p->x); }
+void World::applyForce(int b, Vec3 f) { if (const Body* p = d_->get(b)) applyForce(b, f, DVec3(p->x)); }
 void World::applyTorque(int b, Vec3 t) {
     Body* p = d_->get(b);
-    if (!p || p->type != BodyType::Dynamic) return;
+    if (!p || p->type != BodyType::Dynamic || !finite(p->torque + t)) return;
     d_->wakeBody(slotOf(b));
     d_->get(b)->torque += t;
 }
 void World::applyImpulse(int b, Vec3 j, const DVec3& at) {
     Body* p = d_->get(b);
     if (!p || p->type != BodyType::Dynamic) return;
+    const Vec3 v = p->v + j * p->invMass, w = p->w + mul(turnedDiagonal(p->R, p->invI), cross(between(p->x, at), j));
+    if (!finite(v) || !finite(w)) return;
     d_->wakeBody(slotOf(b));
     p = d_->get(b);
-    p->v += j * p->invMass;
-    p->w += mul(turnedDiagonal(p->R, p->invI), cross(between(p->x, at), j));
+    p->v = v;
+    p->w = w;
 }
 void World::applyAngularImpulse(int b, Vec3 j) {
     Body* p = d_->get(b);
     if (!p || p->type != BodyType::Dynamic) return;
+    const Vec3 w = p->w + mul(turnedDiagonal(p->R, p->invI), j);
+    if (!finite(w)) return;
     d_->wakeBody(slotOf(b));
-    p = d_->get(b);
-    p->w += mul(turnedDiagonal(p->R, p->invI), j);
+    d_->get(b)->w = w;
 }
 void World::explode(const DVec3& center, float radius, float impulse, const QueryFilter& filter) {
     Data& d = *d_;
-    if (!good(radius)) return;
+    if (!good(radius) || !sound(center) || !std::isfinite(impulse)) return;
     const Vec3 c = toVec3(center), e{radius, radius, radius};
     std::vector<int32_t> found;
     auto see = [&](int32_t i) {
