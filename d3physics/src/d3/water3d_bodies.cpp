@@ -427,6 +427,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
                 k.r[q] += target * j[q];
             }
         };
+        constexpr float creep = 0.005f;  // m/s: below this drag grows linearly, so that slow bodies do come to rest
         auto resistAll = [&](Vec3 at, float a) { resist(at, {1, 0, 0}, a); resist(at, {0, 1, 0}, a); resist(at, {0, 0, 1}, a); };
         for (int32_t s = b.shape; s >= 0; s = wd.shapes[size_t(s)].next) {
             const Shape& sh = wd.shapes[size_t(s)];
@@ -445,8 +446,8 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
                     const float v = length(b.v + cross(b.w, at.p) - water), re = maxf(2 * r * v * 1e6f, 1e-3f);
                     // White, Viscous Fluid Flow: 24/Re + 6/(1 + sqrt Re) + 0.4
                     const float cd = 24.0f / re + 6.0f / (1.0f + std::sqrt(re)) + 0.4f;
-                    resistAll(sub.center, 0.5f * rho * p.formDrag * cd * 3.14159265f * r * r * (sub.volume / whole) * maxf(v, 1e-4f));
-                    const float spin = 0.5f * rho * p.skinFriction * 12.566f * r * r * r * r * r * (length(b.w) + 0.02f) * 0.6f * (sub.volume / whole);
+                    resistAll(sub.center, 0.5f * rho * p.formDrag * cd * 3.14159265f * r * r * (sub.volume / whole) * (v + creep));
+                    const float spin = 0.5f * rho * p.skinFriction * 12.566f * r * r * r * r * r * (length(b.w) + 0.2f) * 0.6f * (sub.volume / whole);
                     k.a[3][3] += spin; k.a[4][4] += spin; k.a[5][5] += spin;
                 }
             } else if (sh.c.type == ShapeType::Capsule) {
@@ -460,12 +461,14 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
                     const Vec3 vn = v - e * dot(v, e);
                     Vec3 t1, t2;
                     basis(e, t1, t2);
-                    const float an = 0.5f * rho * p.formDrag * (1.1f * 4 * r * half + 0.45f * 3.14159265f * r * r) * share * (length(vn) + 1e-3f);
-                    const float aa = 0.5f * rho * (p.formDrag * 0.45f * 3.14159265f * r * r + p.skinFriction * 12.566f * r * half) * share * (std::fabs(dot(v, e)) + 1e-3f);
+                    const float an = 0.5f * rho * p.formDrag * (1.1f * 4 * r * half + 0.45f * 3.14159265f * r * r) * share * (length(vn) + creep);
+                    const float aa = 0.5f * rho * (p.formDrag * 0.45f * 3.14159265f * r * r + p.skinFriction * 12.566f * r * half) * share * (std::fabs(dot(v, e)) + creep);
                     resist(sub.center, t1, an); resist(sub.center, t2, an); resist(sub.center, e, aa);
                     const float l = half + r, wt = length(b.w - e * dot(b.w, e)), swing = 0.5f * rho * p.formDrag * 1.1f * 2 * r * l * l * l * l * 0.5f * share * (wt + 0.02f);
                     const Sym3 turn{swing * (1 - e.x * e.x), swing * (1 - e.y * e.y), swing * (1 - e.z * e.z), -swing * e.x * e.y, -swing * e.x * e.z, -swing * e.y * e.z};
                     addSym(k, 3, turn);
+                    const float roll = 0.5f * rho * p.skinFriction * 12.566f * half * r * r * r * r * share * (std::fabs(dot(b.w, e)) + 0.2f);
+                    addSym(k, 3, Sym3{roll * e.x * e.x, roll * e.y * e.y, roll * e.z * e.z, roll * e.x * e.y, roll * e.x * e.z, roll * e.y * e.z});
                 }
             } else {
                 BoxHullStorage storage;
@@ -482,7 +485,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
                             const float vn = dot(vr, nf);
                             // pressure 0.8 in front, suction 0.35 behind: a cube gets the 1.15 of the tables... of its area
                             resist(c, nf, 0.5f * rho * p.formDrag * (vn > 0 ? 0.8f : 0.35f) * area * std::fabs(vn));
-                            resistAll(c, 0.5f * rho * p.skinFriction * area * (length(vr) + 1e-3f));
+                            resistAll(c, 0.5f * rho * p.skinFriction * area * (length(vr) + creep));
                         }
                     });
             }
@@ -539,7 +542,13 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             if (waterline > 0) extraForce = clampf(wanted, -plain.y, rho * g * (bodyVolume - volume));
         }
         const Vec3 lift = plain + Vec3{0, extraForce, 0};
-        const Vec3 liftTorque = cross(centre, plain) + extraTorque;
+        Vec3 liftTorque = cross(centre, plain) + extraTorque;
+        // pressure on a ball goes through its centre, on a round rod through its axis: it can not spin them
+        const Shape& only = wd.shapes[size_t(b.shape)];
+        if (only.next < 0 && (only.c.type == ShapeType::Sphere || only.c.type == ShapeType::Capsule)) {
+            const Vec3 through = cross(rotate(b.q, only.local.p), lift), e = rotate(b.q * only.local.q, Vec3{0, 1, 0});
+            liftTorque = only.c.type == ShapeType::Sphere ? through : liftTorque - e * dot(liftTorque - through, e);
+        }
         Vec3 hydro;                    // on the body, without the lift
         float braked = 0;              // its vertical part that the water feels as pressure: drag and slamming
 
@@ -575,6 +584,8 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
                 f.v1 = v1 - guess * (dt / m);
                 f.w1 = w1 - mul(turnedDiagonal(b.R, {b.inertia.x > 0 ? 1 / b.inertia.x : 0.0f, b.inertia.y > 0 ? 1 / b.inertia.y : 0.0f, b.inertia.z > 0 ? 1 / b.inertia.z : 0.0f}), guessTurn) * dt;
                 f.solved = true;
+                // slow at the turning point of a swing is not at rest
+                if (lengthSq(v1 - b.v) > 0.0025f * dt * dt) b.sleepTime = 0;
                 b.force += force;
                 b.torque += torque;
                 hydro = force - lift;
@@ -733,9 +744,11 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
         }
     for (const Visit& v : visits) {
         forces(v);
-        // a sleeper keeps the level it fell asleep with
+        // a sleeper keeps the level it fell asleep with, and reports the forces that hold it there
         const Floater* old = v.old >= 0 ? &floaters2[size_t(v.old)] : nullptr;
-        if (old && old->asleep && !v.moves && !floaters.empty() && floaters.back().body == v.slot) { floaters.back().level = old->level; floaters.back().out = old->out; }
+        if (!old || v.moves || floaters.empty() || floaters.back().body != v.slot) continue;
+        if (old->asleep) floaters.back().level = old->level;
+        floaters.back().out = old->out;
     }
 }
 

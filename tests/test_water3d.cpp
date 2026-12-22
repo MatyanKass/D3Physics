@@ -131,17 +131,21 @@ static void riversAndVessels() {
     s.setSourceRate(0, 0);
     const int64_t v = s.volumeUnits();
     CHECK(std::fabs(double(v) * s.unitVolume() - 40.0 * 20) < 0.02, "source gave %.3f m^3 of 800", double(v) * s.unitVolume());
-    for (int i = 0; i < 3600; ++i) s.step(kDt);
+    for (int i = 0; i < 7200; ++i) s.step(kDt);
     const double l = s.sample(-12, 0).surface, r = s.sample(10, 0).surface;
     CHECK(std::fabs(l - r) < 0.002 && s.volumeUnits() == v, "vessels: levels %.4f and %.4f", l, r);
     // level from the volume: 16x16x3 + 8x12x2 + 10x2x1.5 = 990 when full to y = 0; areas 256 + 96 + 20 (cells: channel 11 x 2)
     double full = 0, area = 0;
     for (int j = 0; j < 48; ++j) for (int i = 0; i < 96; ++i) if (s.ground(i, j) < 0) { full -= 0.25 * s.ground(i, j); area += 0.25; }
     CHECK(std::fabs(l - (800 - full) / area) < 0.002, "vessels: level %.4f, from the volume %.4f", l, (800 - full) / area);
-    // a drain takes everything it can reach and not more
+    // A drain takes everything it can reach: in the end only what lies below the sill of the channel is left
+    // in the other basin, 96 m^2 x 0.5 m, and films.
     s.addSource({-12, 0, 0}, 3, -200);
-    for (int i = 0; i < 1800; ++i) s.step(kDt);
-    CHECK(s.volume() >= 0 && s.volume() < 160 && s.volumeUnits() == s.inflowUnits(), "drain left %.1f m^3", s.volume());
+    s.params.damping = 0; s.params.bedFriction = 0.002f;
+    for (int i = 0; i < 7200; ++i) s.step(kDt);
+    double kept = 0;  // two minutes in, the channel still runs a little
+    for (int j = 0; j < 48; ++j) for (int i = 60; i < 96; ++i) if (s.ground(i, j) == -2.0) kept += 0.25 * double(s.depth(i, j));
+    CHECK(kept > 48 && kept < 62 && s.volume() < kept + 12 && s.volumeUnits() == s.inflowUnits(), "drain left %.1f m^3, %.1f behind the sill (48)", s.volume(), kept);
 }
 
 static void energyAndMass() {
