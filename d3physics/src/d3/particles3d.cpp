@@ -78,7 +78,7 @@ void ParticleMatter::Data::resize(int count) {
     for (Floats* v : {&vx, &vy, &vz, &lam, &bears, &stirred, &dense, &w}) grow(*v, 0);
     if (solids) { grow(calm, 0); for (Floats& v : shear) grow(v, 0); }
     for (Floats* v : {&ox, &oy, &oz, &px, &py, &pz, &diag, &err, &lost, &last, &qx, &qy, &qz, &evenX, &evenY, &evenZ, &up}) grow(*v, 0);
-    if (solids) { for (Floats* v : {&firm, &shearGain, &dx, &dy, &dz, &made}) grow(*v, 0); for (Floats& v : L) grow(v, 0); for (Floats& v : T) grow(v, 0); if (heavy.size() < c) heavy.resize(c + c / 4); }
+    if (solids) { for (Floats* v : {&firm, &shearGain, &dx, &dy, &dz, &made, &rawX, &rawY, &rawZ, &gone}) grow(*v, 0); for (Floats& v : L) grow(v, 0); for (Floats& v : T) grow(v, 0); if (heavy.size() < c) heavy.resize(c + c / 4); }
     if (mat.size() < c) {
         const size_t to = c + c / 4;
         mat.resize(to); still.resize(to); id.resize(to, -1); born.resize(to); first.resize(to); blocks.resize(to);
@@ -552,7 +552,7 @@ size_t ParticleMatter::memoryBytes() const {
     const Data& d = *d_;
     size_t b = sizeof(Data);
     auto add = [&](const auto& v) { b += v.capacity() * sizeof(v[0]); };
-    for (const Floats* v : {&d.x, &d.y, &d.z, &d.vx, &d.vy, &d.vz, &d.lam, &d.bears, &d.stirred, &d.dense, &d.ox, &d.oy, &d.oz, &d.px, &d.py, &d.pz, &d.w, &d.diag, &d.err, &d.lost, &d.last, &d.calm, &d.firm, &d.shearGain, &d.qx, &d.qy, &d.qz, &d.evenX, &d.evenY, &d.evenZ, &d.up, &d.record, &d.dx, &d.dy, &d.dz, &d.made, &d.tmpF}) add(*v);
+    for (const Floats* v : {&d.x, &d.y, &d.z, &d.vx, &d.vy, &d.vz, &d.lam, &d.bears, &d.stirred, &d.dense, &d.ox, &d.oy, &d.oz, &d.px, &d.py, &d.pz, &d.w, &d.diag, &d.err, &d.lost, &d.last, &d.calm, &d.firm, &d.shearGain, &d.qx, &d.qy, &d.qz, &d.evenX, &d.evenY, &d.evenZ, &d.up, &d.record, &d.dx, &d.dy, &d.dz, &d.made, &d.rawX, &d.rawY, &d.rawZ, &d.gone, &d.tmpF}) add(*v);
     for (const Floats& v : d.shear) add(v);
     for (const Floats& v : d.L) add(v);
     for (const Floats& v : d.T) add(v);

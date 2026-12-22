@@ -339,21 +339,22 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt, bool forReaders) {
 }
 
 // Where the stresses push the particles; then the walls have the last word.
-void ParticleMatter::Data::spread(float dt) {
+void ParticleMatter::Data::spread(float dt, bool shearToo) {
+    const bool rise = solids && !shearToo;  // only what the pressures changed by comes on top
     const float hard = hardAt * desc.spacing, volume = desc.spacing * desc.spacing * desc.spacing;
     const int count = int(slabs.size());
     runner().chunks(count, 1, [&](int si, int, int, int) {
         Slab& s = slabs[size_t(si)];
         if (!s.used) return;
         float* const out = fresh<3>(s) - std::ptrdiff_t(s.a) * 3;
-        const float *const X = x.data(), *const Y = y.data(), *const Z = z.data(), *const P = lam.data(), *const values = s.c.data();
+        const float *const X = x.data(), *const Y = y.data(), *const Z = z.data(), *const P = rise ? gone.data() : lam.data(), *const values = s.c.data();
         const int32_t* const lists = s.near.data();
-        const bool some = solids;
+        const bool some = solids && shearToo;
         for (int i = s.a; i < std::min(s.b, n); ++i) {
             const size_t p = size_t(i);
             const int k = blocks[p];
             if (!k) continue;
-            const F4 xi = splat(x[p]), yi = splat(y[p]), zi = splat(z[p]), li = splat(lam[p]);
+            const F4 xi = splat(x[p]), yi = splat(y[p]), zi = splat(z[p]), li = splat(P[p]);
             F4 sx = zero(), sy = zero(), sz = zero();
             const int32_t* near = lists + first[p];
             const float* co = values + size_t(first[p]) * 4;
@@ -393,7 +394,12 @@ void ParticleMatter::Data::spread(float dt) {
         for (Push& q : s.sums) { q.p = q.l = {}; q.weight = 0; }
         settle<3>(slabs, si, [&](int b, const F4* sum) {
             const F4 wb = loadu(&w[size_t(b)]);
-            storeu(&px[size_t(b)], sum[0] * wb); storeu(&py[size_t(b)], sum[1] * wb); storeu(&pz[size_t(b)], sum[2] * wb);
+            F4 all[3] = {sum[0], sum[1], sum[2]};
+            if (solids) {
+                float* const raw[3] = {&rawX[size_t(b)], &rawY[size_t(b)], &rawZ[size_t(b)]};
+                for (int k = 0; k < 3; ++k) { if (rise) all[k] += loadu(raw[k]); storeu(raw[k], all[k]); }
+            }
+            storeu(&px[size_t(b)], all[0] * wb); storeu(&py[size_t(b)], all[1] * wb); storeu(&pz[size_t(b)], all[2] * wb);
             for (int i = b; i < std::min(b + 4, n); ++i) {
                 const size_t p = size_t(i);
                 if (asleep[p]) { px[p] = py[p] = pz[p] = 0; continue; }
@@ -467,7 +473,7 @@ void ParticleMatter::Data::spread(float dt) {
 }
 
 // The stresses answer to the errors that are left.
-void ParticleMatter::Data::correct(bool firstTime, float omega, float beta, float dt) {
+void ParticleMatter::Data::correct(bool firstTime, bool shearToo, float omega, float beta, float dt) {
     struct Rule { float yield, friction, thick, tension; bool carries; };
     Rule rules[256];
     const float unit = dt * dt / kRef;
@@ -483,7 +489,7 @@ void ParticleMatter::Data::correct(bool firstTime, float omega, float beta, floa
         float* const out = fresh<K>(s) - std::ptrdiff_t(s.a) * K;
         const float *const X = x.data(), *const Y = y.data(), *const Z = z.data(), *const Ex = evenX.data(), *const Ey = evenY.data(), *const Ez = evenZ.data(), *const values = s.c.data();
         const int32_t* const lists = s.near.data();
-        const float *const ax = stress ? dx.data() : px.data(), *const ay = stress ? dy.data() : py.data(), *const az = stress ? dz.data() : pz.data();
+        const float *const ax = solids ? dx.data() : px.data(), *const ay = solids ? dy.data() : py.data(), *const az = solids ? dz.data() : pz.data();
         for (int i = s.a; i < std::min(s.b, n); ++i) {
             const size_t p = size_t(i);
             const int k = blocks[p];
@@ -528,10 +534,11 @@ void ParticleMatter::Data::correct(bool firstTime, float omega, float beta, floa
             for (int k = 0; k < K; ++k) store(sum[k], sums[k]);
             for (int l = 0; l < 4 && b + l < n; ++l) {
                 const size_t p = size_t(b + l);
-                if (asleep[p]) continue;
+                if (asleep[p]) { if (solids) gone[p] = 0; continue; }
                 const Rule& rule = rules[mat[p]];
                 float now = err[p] - sum[0][l];
-                if constexpr (stress) now += made[p] - (sum[G][l] + sum[G + 4][l] + sum[G + 8][l]);
+                if (solids) now += made[p];
+                if constexpr (stress) now -= sum[G][l] + sum[G + 4][l] + sum[G + 8][l];
                 const Vec3 at{px[p], py[p], pz[p]};
                 float rows = row ? sum[G - 1][l] : 0;
                 for (int q = 0; q < touchCount[p]; ++q) {
@@ -553,6 +560,7 @@ void ParticleMatter::Data::correct(bool firstTime, float omega, float beta, floa
                 if (value > 0) { s.error += double(std::fabs(now)); ++s.pressed; }
                 lam[p] = maxf(-rule.tension, value + beta * (value - last[p]));  // Nesterov: goes on in the same direction
                 last[p] = value;
+                if (solids) gone[p] = lam[p] - before;  // spread() has used `before`
                 if constexpr (stress) {
                     if (!rule.carries) continue;
                     float v[9];
@@ -603,16 +611,18 @@ void ParticleMatter::Data::correct(bool firstTime, float omega, float beta, floa
         runner().chunks(count, 1, [&](int si, int, int, int) { each(withStress, withRow, si); });
     };
     using Yes = std::true_type; using No = std::false_type;
-    if (solids) { if (firstTime) walk(Yes{}, Yes{}); else walk(Yes{}, No{}); }
+    if (solids && shearToo) { if (firstTime) walk(Yes{}, Yes{}); else walk(Yes{}, No{}); }
     else { if (firstTime) walk(No{}, Yes{}); else walk(No{}, No{}); }
 }
 
 void ParticleMatter::Data::solve(float dt, int iterations) {
     for (int k = 0; k < iterations; ++k) {
-        spread(dt);
-        correct(k == 0, pressureOmega, k + 1 < iterations ? momentum * float(k + 1) / float(k + 4) : 0, dt);
+        // Shear costs three times the work of pressure and changes slowly: every second time is enough.
+        const auto shearAt = [&](int q) { return solids && (iterations - 1 - q) % shearEvery == 0; };
+        spread(dt, k == 0 || shearAt(k - 1));
+        correct(k == 0, shearAt(k), pressureOmega, k + 1 < iterations ? momentum * float(k + 1) / float(k + 4) : 0, dt);
     }
-    spread(dt);
+    spread(dt, true);
     // friction goes by the pressure of the last moments: every dip of the noise would cost stress for good
     if (solids) for (int i = 0; i < n; ++i) if (!asleep[size_t(i)]) calm[size_t(i)] += calmRate * (lam[size_t(i)] - calm[size_t(i)]);
     double error = 0;

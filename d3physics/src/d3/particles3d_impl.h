@@ -107,10 +107,12 @@ struct ParticleMatter::Data {
     Floats up;                     // 1 awake, 0 asleep; only if somebody sleeps
     Floats L[6], T[9], shearGain;  // from here on only if a solid is there
     Floats dx, dy, dz, made;       // v dt + p; density error made by v
+    Floats rawX, rawY, rawZ, gone; // solids: the last pushes before the walls; what the pressure changed by since
     Floats firm;                   // 1 holds, 0 flows; lives on to the next sub-step
     std::vector<uint8_t> heavy;    // it or a later neighbour carries shear stress
     // Tuned on still water in a tank, dam breaks and heaps (tests/test_particles3d.cpp):
-    float pressureOmega = 0.6f, shearOmega = 0.1f;   // relaxation
+    float pressureOmega = 0.6f, shearOmega = 0.22f;   // relaxation
+    int shearEvery = 2;            // iterations per update of the shear stress
     float momentum = 1;            // of Nesterov
     float calmRate = 0.2f;         // per sub-step
     float firmness = 10;
@@ -167,8 +169,8 @@ struct ParticleMatter::Data {
     void findWalls(World::Data* world, float dt);
     void readBodies(World::Data& world, float dt);
     void giveBack(World& world, float dt, float share);
-    void spread(float dt);                    // displacements from the stresses
-    void correct(bool firstTime, float omega, float beta, float dt);  // stresses from the displacements
+    void spread(float dt, bool shearToo);     // displacements from the stresses
+    void correct(bool firstTime, bool shearToo, float omega, float beta, float dt);  // stresses from the displacements
 };
 
 // Share of a full neighbourhood behind a plane at distance q*h, for the kernel (1-q)^3; and -d/dq of it.
