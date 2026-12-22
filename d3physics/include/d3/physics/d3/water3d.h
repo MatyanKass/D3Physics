@@ -5,9 +5,9 @@
 //
 //   * Waves of the right speed at any depth. The pressure is passed through a small image pyramid whose
 //     weights are fitted to omega^2 = g k tanh(k h) (Airy), so short waves on deep water disperse: a
-//     stone makes rings, a boat a wake. Phase speeds are within 5% for waves longer than 4 cells (plain
-//     shallow water is off by 60% at a depth of 2 cells and by 500% at 32). It costs about as much as a
-//     blur, and it also removes the time step limit of deep water: one step per frame is enough.
+//     stone makes rings, a boat a wake. Phase speeds are within 3% from 8 cells wavelength on; waves of
+//     4 cells run up to 12% too fast. It costs about a quarter of the flow step, and it removes the time
+//     step limit of deep water: one step per frame is enough.
 //     In shallow water the filter is the identity: flows, dam breaks, bores and run-up are those of the
 //     shallow-water equations (staggered momentum-conserving upwind scheme after Stelling & Duinmeijer
 //     2003, https://doi.org/10.1002/fld.537).
@@ -24,7 +24,11 @@
 //
 // Limits, honestly: one surface height per cell, so no overturning breakers, no tunnels, no waterfalls
 // with air behind them (use particles there); currents are depth averages; a wave shorter than 2 cells
-// does not exist; heights within +-1900 m of `origin`; depth beyond 120 cells counts as 120.
+// does not exist; heights within +-1900 m of `origin`; depth beyond 120 cells counts as 120. The filter does
+// not know about land: two basins closer than their own size feel a little of each other's swell. Without any
+// damping waves of centimetres grow by about 0.3% per second; the default damping is several times that.
+// Floating things rock and lift with every wave but surge too little in short waves on deep water. Forces on
+// a body belong before water.step(): thrust given later is shared with the carried water one step late.
 //
 // Units: SI. Y is up. Same input, same bits, on every CPU and with any number of threads.
 #pragma once
@@ -90,7 +94,7 @@ struct WaterParams {
     float gravity = 9.81f;        // m/s^2
     float density = 1000.0f;      // kg/m^3
     float bedFriction = 0.004f;   // quadratic: tau = this * rho * v^2
-    float damping = 0.04f;        // 1/s, of all motion (tuned: waves in a pool die within a minute or two)
+    float damping = 0.04f;        // 1/s, of all motion (waves in a pool die within a minute or two); a Sea starts with 0.005
     float quality = 1.0f;         // 0..1; < 0.5: the grid steps every second call; < 0.2: also no dispersion
     int maxSubsteps = 4;          // only fast shallow flow needs more than one
     bool dispersion = true;

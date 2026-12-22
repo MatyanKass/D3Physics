@@ -266,7 +266,7 @@ void WaterSurface::Data::downPass(const Run& r, float* s, bool ones) {
     float* e[6];
     for (int k = 0; k < 6; ++k) e[k] = s + size_t(k) * w4 + 4;
     float* v0 = s + 6 * w4 + 4;
-    const F4 idx = splat(1.0f / dx), m = splat(kMetre);
+    const F4 m = splat(kMetre);
     auto make = [&](int j, float* out) {
         j = mirrored(j, nz);
         const size_t c = at(0, j);
@@ -659,7 +659,7 @@ void WaterSurface::Data::flowStep(const WaterParams& p, const Ocean& ocean, floa
     eachRun([&](const Run& r, float* s) { depthPass(r, s, dt, deepest); });
     if (anyFast) std::fill(limit.begin(), limit.end(), 1.0f);
     ++flowSteps;
-    if (desc.edge == WaterDesc::Sea) seaEdges(p, ocean, dt);
+    if (desc.edge == WaterDesc::Sea) seaEdges(ocean, dt);
 }
 
 void WaterSurface::Data::sleepTiles(const WaterParams& p, float dt) {
@@ -678,7 +678,7 @@ void WaterSurface::Data::sleepTiles(const WaterParams& p, float dt) {
 
 // A belt along the edge in which the water is led to what the ocean does there: waves run in and what
 // comes from inside goes out without coming back.
-void WaterSurface::Data::seaEdges(const WaterParams& p, const Ocean& ocean, float dt) {
+void WaterSurface::Data::seaEdges( const Ocean& ocean, float dt) {
     const int belt = std::min(24, std::min(nx, nz) / 6);
     const float shortest = 6.0f * dx, idx = 1.0f / dx;
     const int32_t calm = int32_t(double(desc.seaLevel) * 1048576.0);
@@ -686,12 +686,9 @@ void WaterSurface::Data::seaEdges(const WaterParams& p, const Ocean& ocean, floa
     // scratch rows: height, u, w
     float *ez = eta.data(), *eu = ez + stride, *ew = eu + stride;
     const double t = time;
-    (void)p;
     auto line = [&](int j, int from, int to) {
         const size_t c = at(0, j);
         for (int i = from; i < to; ++i) ez[i] = eu[i] = ew[i] = 0;
-        const float x = float((double(j) + 0.5) * double(dx) + top());
-        (void)x;
         for (const OceanWave& o : ocean.waves) {
             if (!(o.k > 0) || 6.2831853f / o.k < shortest) continue;
             const double kx = double(o.k * o.dirX), kz = double(o.k * o.dirZ);
@@ -852,6 +849,7 @@ WaterSurface::WaterSurface(const WaterDesc& desc) : d_(std::make_unique<Data>())
     static Jobs single(1);
     d_->init(desc);
     d_->jobs = &single;
+    if (d_->desc.edge == WaterDesc::Sea) params.damping = 0.005f;  // swell has to cross the patch
     if (d_->desc.edge == WaterDesc::Sea) fill(d_->desc.origin.y + double(d_->desc.seaLevel));
 }
 WaterSurface::~WaterSurface() = default;

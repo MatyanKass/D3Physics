@@ -132,7 +132,7 @@ struct WaterSurface::Data {
     void velocityPass(const Run& r, float* s, const WaterParams& p, float dt, bool dispersion, float deepest);
     void limitPass(const Run& r, float* s, float dt, float deepest);
     void depthPass(const Run& r, float* s, float dt, float deepest);
-    void seaEdges(const WaterParams& p, const Ocean& ocean, float dt);
+    void seaEdges(const Ocean& ocean, float dt);
     void sleepTiles(const WaterParams& p, float dt);
     void sourcesStep(float dt);
     void moveDrops(const WaterParams& p, const Ocean& ocean, float dt);
