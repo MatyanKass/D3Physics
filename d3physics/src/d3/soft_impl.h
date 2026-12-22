@@ -8,12 +8,12 @@
 // once; then contacts. Velocities are what the positions did.
 //
 // Rigid bodies take part through proxies: copies that move through the sub-steps, take the impulses
-// at once, and hand their sum to the world as a force. How a light particle carries a heavy body:
-// while the threads are solved, a particle that is pinned to a body or pressed by it weighs as much
-// as its share of the body, so the threads feel the full load in one go. The impulse they gave is
-// then split between the particle and the body; the sum is conserved exactly. Under pressure the
-// borrowed weight differs by direction: along the normal the whole share, along the surface as much
-// as friction allows. Written W = ws * 1 - s * s^T, with ws and s (sx, sy, sz of the load) per particle.
+// at once, and hand their sum to the world as a force. How a light sheet carries a heavy body: a
+// particle that is pinned to a body or pressed by it is "bound" to it while the constraints are
+// solved. Lines of threads are solved together with the body, see soft_couple.cpp. For all other
+// constraints a bound particle weighs as much as its share of the body: along the normal the whole
+// share, along the surface as much as friction allows. Written W = ws * 1 - s * s^T, with ws and
+// s (lx, ly, lz) per particle.
 #pragma once
 
 #include <cstddef>
@@ -103,16 +103,18 @@ struct Pin {
     int32_t proxy = -1;
     Vec3 from, to;                // world pins: walks there, relative to the origin
     Vec3 now, sum, total;         // the anchor in this sub-step; N*s of the last one, of the step
-    Vec3 push;                    // what the chains pull, N*s*h
-    float felt = 0;               // inverse mass the chains see: of the holder
+    Vec3 push;                    // what the chains pull, N*s*h (pins of the world)
 };
 struct Tether { int32_t particle, anchor; float length; };
 
 // ---------------------------------------------------------------- contacts, found once per step
 
-struct Touch { int32_t particle, proxy; Vec3 n; float offset, slack, mu; };  // n: core frame of the body; dot(n, y) >= offset
+// The plane dot(n, y) >= offset, in the core frame of the body. Balls and capsules do not turn their
+// surface when they roll, so for them the distance is taken anew in every sub-step: offset is the
+// distance from the centre (the axis), n only tells the side (world axes).
+struct Touch { int32_t particle, near; Vec3 n; float offset, slack, mu; };
 struct alignas(16) ContactBlock { int32_t p[4]; float nx[4], ny[4], nz[4], offset[4], slack[4], mu[4]; };
-struct ContactRun { int32_t proxy, first, count; };         // blocks of one body, particles all different
+struct ContactRun { int32_t proxy, round, first, count; };  // round: index in `near`, -1: flat shapes of the body.         // blocks of one body, particles all different
 // A point of a body (corner, centre of a ball) against a triangle of the surface.
 struct PointContact { int32_t p[3]; float w[3]; int32_t proxy; Vec3 local; float reach, side, slack, mu; };
 
@@ -129,20 +131,37 @@ struct Proxy {
     Sym3 invIw;
     Vec3 J, L;                    // N*s, N*m*s about the centre, of the whole step
     Vec3 dJ, dL;                  // not applied yet
-    float load = 0, loadNext = 0;  // how many particles share it
+    // Its mass is shared out in proportion to what every particle or pin carried last time: then all
+    // of them move as far as the body itself. Sum of that, N*s, and how many there are.
+    float load = 0, loadNext = 0;
+    int32_t loads = 0, loadsNext = 0;
 };
 struct NearShape {
     int32_t shape = -1, proxy = -1;
     Vec3 p, move, spin;           // pose relative to the object's origin; velocity at p
     Mat3 R;
     Aabb box;                     // relative to the origin, over the whole step
+    Vec3 local, axis;             // the centre and, times half the length, the axis of a capsule in the core frame
+    bool round = false;           // ball or capsule
     float mu = 0, small = 0;      // small: motion per step beyond this needs a ray
 };
 struct BodyMemory { int32_t body = -1; Vec3 v, dv; };  // id; velocity seen last time, what we added
 
-// n: out of the body, world axes. part: 1, or the weight of a corner under a point of a body.
-// wn, wt: inverse masses along n and along the surface. start: where the pair would go by itself.
-struct Loaded { int32_t particle, proxy; Vec3 n; float part = 1, mu = 0; int32_t body = -1; float wn = 0, wt = 0; Vec3 start{}; };
+// n: out of the body, world axes. part: N*s it carried in the last sub-step. The surface: like a
+// Touch (flat: the plane; round: offset is the distance from the axis); offset < 0: not known.
+struct Loaded { int32_t particle, proxy; Vec3 n; float part = 0, mu = 0; int32_t body = -1, round = -1, shape = -1; Vec3 local; float offset = -1; };
+struct Bound {                // a loaded particle or one pinned to a body, within a sub-step
+    int32_t particle = 0, proxy = 0, pin = -1, round = -1;
+    Vec3 n;                   // out of the body; 0: held in all directions
+    Vec3 r, local;            // from the centre of the body, world axes; core frame
+    float mu = 0;
+    float wt = 0;             // inverse mass along the surface, with the drag; 0: sticks
+    float ws = 0, wn = 0;     // with a share of the body: along the surface, along n
+    Vec3 start;               // where it would go by itself
+    Vec3 u;                   // motion with the body in the lines that are being solved
+    Vec3 P, J;                // for the body: N*s*h, not handed over yet; N*s, sum
+};
+struct BodySum { double K[36], F[6]; };
 struct Pair { int32_t a, b; };
 struct Push { Vec3 J, L; int32_t count = 0; };
 
@@ -228,17 +247,20 @@ struct Object {
     std::vector<std::vector<Touch>> found[2];   // per chunk
     AVec<ContactBlock> blocks;
     std::vector<ContactRun> runs, keys;
-    std::vector<int32_t> keyOf;                   // by proxy
+    std::vector<int32_t> keyOf;                   // by near shape
     std::vector<std::vector<Triangle>> triScratch;  // per chunk
     std::vector<int32_t> held;                    // number of its pin + 1; 0: free. Contacts leave pinned ones alone
-    std::vector<Loaded> keep;
+    std::vector<Loaded> keep, before;
+    std::vector<Bound> bound;
+    std::vector<int32_t> boundOf, lineGroups;     // by particle, -1: free; groups with bound particles
+    std::vector<Pair> lines;                      // (proxy, group)
+    std::vector<BodySum> sums;
     std::vector<Loaded> loaded;                   // particles that weigh as much as their share of a body
     std::vector<std::vector<Loaded>> pressed;     // per chunk, for the next sub-step
     AVec<float> press;                            // m: friction not used up yet, as motion of the particle under the load
     AVec<float> into;                             // N*s: pressed by it, in this sub-step
     AVec<float> grip;                             // kg borrowed along the surface; < 0: not known yet
     AVec<float> lx, ly, lz;                       // s of W = ws - s s^T, zero without a load
-    AVec<float> full[6];                          // only of a coarse copy: 1 / W, xx yy zz xy xz yz, kg
     std::vector<Push> pushes;                     // per chunk
     std::vector<PointContact> points3;
     std::vector<Aabb> clusters;
@@ -252,7 +274,6 @@ struct Object {
 
 struct Node { F4 x, y, z, w, nx, ny, nz, m, inv, r, low, gx, gy, gz; };  // a chain while it is solved
 
-struct NodeW { F4 w[6], m[6], a[6], b[9]; };  // the same under loads: W, 1 / W, scratch
 
 struct Step {                     // what the solvers of one group need
     std::vector<Proxy>* proxies = nullptr;
@@ -288,7 +309,7 @@ TetMesh meshTets(const Vec3* v, int n, const uint32_t* t, int count, float cell)
 // ---------------------------------------------------------------- soft_solve.cpp
 
 void moveFree(Object& o, const Step& s, float h, const Runner& run);
-struct Scratch { AVec<Node> node; AVec<NodeW> mass; };   // per worker
+struct Scratch { AVec<Node> node; AVec<float> bay; };   // per worker
 void solveInside(Object& o, const Step& s, float h, const Runner& run, std::vector<Scratch>& scratch, bool odd);
 // Lets the soft forces on pinned particles show as displacement, then hands over to the chains.
 void settlePins(Object& o);
@@ -296,11 +317,18 @@ void finishVelocities(Object& o, const Step& s, float h, const Runner& run);
 void updateNormals(Object& o, const Runner& run);
 void flow(Object& o, float dt);                        // plastic
 
+// ---------------------------------------------------------------- soft_couple.cpp
+
+void takeLoads(Object& o, const Step& s, float h);      // binds; before the constraints
+void settleLoads(Object& o, const Step& s, float h);    // before the lines
+void solveBound(Object& o, ChainSet& c, const Step& s, float h, const Runner& run, std::vector<Scratch>& scratch);
+void handOver(Object& o, const Step& s, float h);
+void passLoads(Object& o, const Step& s, float h);      // after them
+size_t baySize(int points);                             // of Scratch::bay
+
 // ---------------------------------------------------------------- soft_contact.cpp
 
 void findContacts(Object& o, const Step& s, const Runner& run);
-void takeLoads(Object& o, const Step& s, float h);                         // before the constraints: borrowed masses
-void passLoads(Object& o, const Step& s, float h);                 // after them: the bodies get their part
 void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run);
 void findSelf(Object& o);
 void solveSelf(Object& o, float h);
@@ -313,6 +341,12 @@ inline Vec3 speed(const Object& o, int i) { return {o.vx[size_t(i)], o.vy[size_t
 inline void setAt(Object& o, int i, Vec3 p) { o.x[size_t(i)] = p.x; o.y[size_t(i)] = p.y; o.z[size_t(i)] = p.z; }
 inline void setSpeed(Object& o, int i, Vec3 v) { o.vx[size_t(i)] = v.x; o.vy[size_t(i)] = v.y; o.vz[size_t(i)] = v.z; }
 
+// From the axis of a ball or a capsule to x, both relative to the origin of the object.
+inline Vec3 fromAxis(const NearShape& g, const Proxy& b, Vec3 X, Vec3 x) {
+    const Vec3 d = x - X - mul(b.R, g.local), a = mul(b.R, g.axis);
+    const float l2 = lengthSq(a);
+    return l2 > 0 ? d - a * clampf(dot(d, a) / l2, -1, 1) : d;
+}
 // Moves a proxy by an impulse that acts at the lever r, within a sub-step of h.
 inline void push(Proxy& b, Vec3 J, Vec3 L, float h) {
     b.J += J;
@@ -324,6 +358,11 @@ inline void push(Proxy& b, Vec3 J, Vec3 L, float h) {
     b.x = moved(b.x, dv * h);
     b.q = integrate(b.q, dw * h);
     b.R = toMat3(b.q);
+}
+// Share of the body for one that carried `part`; the shares add up to 1. Newcomers begin with a little.
+inline float shareOf(const Proxy& b, float part) {
+    const float many = float(b.loads > 1 ? b.loads : 1), some = 0.25f * b.load / many + 1e-12f;
+    return minf(1.0f, (part + some) / (b.load + some * many));
 }
 // Inverse mass of the body for a push along the unit vector n at the lever r.
 inline float feel(const Proxy& b, Vec3 r, Vec3 n) {

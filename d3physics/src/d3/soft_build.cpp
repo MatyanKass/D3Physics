@@ -173,6 +173,7 @@ void allocate(Object& o, int n) {
     for (AVec<float>* a : {&o.x, &o.y, &o.z, &o.px, &o.py, &o.pz, &o.vx, &o.vy, &o.vz, &o.w, &o.ws, &o.nx, &o.ny, &o.nz, &o.area, &o.sx, &o.sy, &o.sz, &o.press, &o.into, &o.lx, &o.ly, &o.lz}) a->assign(size, 0.0f);
     o.grip.assign(size, -1.0f);
     o.held.assign(size, 0);
+    o.boundOf.assign(size, -1);
 }
 
 void trianglesAround(Object& o) {
@@ -347,7 +348,6 @@ void buildCoarse(Object& o, const ClothDef& d) {
     const float lx = length(at(o, 1) - at(o, 0)), ly = length(at(o, nx) - at(o, 0));
     threads(cx, cy, 1, cx, o.lineX, o.lineY, ly, lx);
     threads(cy, cx, cx, 1, o.lineY, o.lineX, lx, ly);
-    for (AVec<float>& a : c.full) a.assign(c.x.size(), 0.0f);
     mapGroups(c);
     o.coarse.push_back(std::move(c));
 }
@@ -373,7 +373,7 @@ void cutCoarse(Object& o) {
                     if (rest < 0 || a < 0) continue;
                     const int from = o.lineY[size_t(a / cx)] * o.gridX + o.lineX[size_t(a % cx)], to = o.lineY[size_t(b / cx)] * o.gridX + o.lineX[size_t(b % cx)];
                     const int step = set == 0 ? o.gridX : 1;
-                    for (int i = from; i < to; i += step) if (!alive(i, i + step)) { rest = -1; break; }
+                    for (int i = from; i < to; i += step) if (!alive(i, i + step)) { rest = -1e30f; break; }
                 }
 }
 

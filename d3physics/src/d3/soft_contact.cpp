@@ -376,28 +376,31 @@ void findContacts(Object& o, const Step& s, const Runner& run) {
                 if (q.near < 0) break;
                 const NearShape& g = o.near[size_t(q.near)];
                 const Proxy& body = (*s.proxies)[size_t(g.proxy)];
-                o.found[l][size_t(c)].push_back({i, g.proxy, tmul(body.R, q.n), q.plane - dot(q.n, between(o.origin, body.x)), maxf(0, q.plane - dot(q.n, at(o, i))), g.mu});
+                const float slack = maxf(0, q.plane - dot(q.n, at(o, i)));
+                if (g.round) o.found[l][size_t(c)].push_back({i, q.near, q.n, s.world->shapes[size_t(g.shape)].c.radius + o.def.thickness, slack, g.mu});
+                else o.found[l][size_t(c)].push_back({i, q.near, tmul(body.R, q.n), q.plane - dot(q.n, between(o.origin, body.x)), slack, g.mu});
             }
         }
     });
     // Blocks of one body each: moving bodies first, so that the ground has the last word.
     o.keys.clear();
+    o.keyOf.resize(o.near.size());
     for (int pass = 0; pass < 2; ++pass)
-        for (const NearShape& g : o.near) {
-            const bool dynamic = (*s.proxies)[size_t(g.proxy)].dynamic;
-            if (dynamic != (pass == 0)) continue;
-            if (std::find_if(o.keys.begin(), o.keys.end(), [&](const ContactRun& r) { return r.proxy == g.proxy; }) != o.keys.end()) continue;
-            for (int l = 1; l >= 0; --l) o.keys.push_back({g.proxy, 0, l});  // first: contacts for now; count: the layer
+        for (size_t i = 0; i < o.near.size(); ++i) {
+            const NearShape& g = o.near[i];
+            if ((*s.proxies)[size_t(g.proxy)].dynamic != (pass == 0)) continue;
+            const int32_t round = g.round ? int32_t(i) : -1;
+            const auto it = round >= 0 ? o.keys.end() : std::find_if(o.keys.begin(), o.keys.end(), [&](const ContactRun& r) { return r.proxy == g.proxy && r.round < 0; });
+            o.keyOf[i] = int32_t(it - o.keys.begin());
+            if (it == o.keys.end()) for (int l = 0; l < 2; ++l) o.keys.push_back({g.proxy, round, 0, 0});  // first: contacts for now
         }
-    if (o.keyOf.size() < s.proxies->size()) o.keyOf.resize(s.proxies->size());
-    for (size_t k = 0; k < o.keys.size(); k += 2) o.keyOf[size_t(o.keys[k].proxy)] = int32_t(k);
-    auto keyOf = [&](const Touch& c, int l) -> ContactRun& { return o.keys[size_t(o.keyOf[size_t(c.proxy)] + (1 - l))]; };
+    auto keyOf = [&](const Touch& c, int l) -> ContactRun& { return o.keys[size_t(o.keyOf[size_t(c.near)] + (1 - l))]; };
     for (int l = 0; l < 2; ++l) for (int c = 0; c < chunks; ++c) for (const Touch& k : o.found[l][size_t(c)]) { ++keyOf(k, l).first; ++o.contactCount; }
     int blocks = 0;
     for (ContactRun& k : o.keys) {
         const int count = k.first;
         k.first = blocks * 4;
-        if (count > 0) o.runs.push_back({k.proxy, blocks, (count + 3) / 4});
+        if (count > 0) o.runs.push_back({k.proxy, k.round, blocks, (count + 3) / 4});
         blocks += (count + 3) / 4;
     }
     o.blocks.resize(size_t(blocks));
@@ -416,75 +419,6 @@ void findContacts(Object& o, const Step& s, const Runner& run) {
     o.contactCount += int(o.points3.size());
 }
 
-// ---------------------------------------------------------------- loads
-
-void takeLoads(Object& o, const Step& s, float h) {
-    for (Loaded& l : o.loaded) {
-        const Proxy& b = (*s.proxies)[size_t(l.proxy)];
-        const size_t i = size_t(l.particle);
-        const Vec3 r = at(o, l.particle) - between(o.origin, b.x), u = b.v + cross(b.w, r), v = speed(o, l.particle);
-        const float w = o.w[i], many = maxf(1.0f, b.load) / l.part, least = 1e-4f * w;
-        const float f = feel(b, r, l.n) * many;
-        l.wn = maxf(w * f / (w + f), least);
-        // along the surface: what friction has allowed so far, at most the whole share
-        const float side = b.dynamic ? (b.invMass + lengthSq(r) * maxf(b.invI.x, maxf(b.invI.y, b.invI.z))) * many : 0.0f;
-        l.wt = maxf(w * side / (w + side), l.wn);
-        if (!(l.mu > 0)) l.wt = w;
-        else if (o.grip[i] >= 0) l.wt = maxf(l.wt, w / (1 + w * o.grip[i]));
-        // the pair moves on with its common momentum
-        const float a = l.wt / w;
-        l.start = before(o, l.particle) + (u + (v - u) * a + l.n * (dot(v - u, l.n) * (l.wn / w - a))) * h;
-        setAt(o, l.particle, l.start);
-        const float c = std::sqrt(maxf(0, l.wt - l.wn));
-        o.ws[i] = l.wt;
-        o.lx[i] = l.n.x * c; o.ly[i] = l.n.y * c; o.lz[i] = l.n.z * c;
-        for (ChainSet& set : o.chains) if (set.groupOf[i] >= 0) set.heavy[size_t(set.groupOf[i])] = 1;
-    }
-}
-
-void passLoads(Object& o, const Step& s, float h) {
-    if (o.loaded.empty()) return;
-    // The threads gave the pair "particle + share of the body" the impulse P = D / W. The particle
-    // takes what its own change of motion is worth, the body gets the rest: J.
-    const float most = 0.1f * o.cell;
-    for (const Loaded& l : o.loaded) {
-        Proxy& b = (*s.proxies)[size_t(l.proxy)];
-        const size_t i = size_t(l.particle);
-        const float w = o.w[i], ih = 1.0f / h;
-        const Vec3 D = at(o, l.particle) - l.start, v = speed(o, l.particle), old = before(o, l.particle);
-        const Vec3 P = D * (1.0f / l.wt) + l.n * (dot(D, l.n) * (1.0f / l.wn - 1.0f / l.wt));
-        Vec3 end = at(o, l.particle);
-        const auto rest = [&] { return P * ih + (v - (end - old) * ih) * (1.0f / w); };
-        const auto giveIn = [&](Vec3 d) { const float len = length(d); end += len > most ? d * (most / len) : d; };
-        Vec3 J = rest();
-        const float into = -dot(J, l.n);
-        if (into <= 0) {  // pulled off: let go, but not farther than the threads can answer for
-            giveIn(J * (h * w));
-            o.into[i] = o.press[i] = 0;
-        } else {
-            const Vec3 side = J + l.n * into;
-            const float t = length(side), limit = l.mu * into, had = maxf(1.0f / l.wt - 1.0f / w, 0.05f / w);
-            if (t > limit) giveIn(side * ((1 - limit / t) * h * w));
-            o.grip[i] = limit < 2 * t ? had * (limit / t) : 2 * had;
-            o.into[i] = into;
-            o.press[i] = l.mu > 0 ? maxf(0, limit - t) / l.mu * h * w : 0.0f;
-        }
-        J = rest();
-        setAt(o, l.particle, end);
-        b.dJ += J;
-        b.dL += cross(end - between(o.origin, b.x), J);
-        o.ws[i] = w;
-        o.lx[i] = o.ly[i] = o.lz[i] = 0;
-        for (ChainSet& set : o.chains) if (set.groupOf[i] >= 0) set.heavy[size_t(set.groupOf[i])] = 0;
-    }
-    for (const Loaded& l : o.loaded) {
-        Proxy& b = (*s.proxies)[size_t(l.proxy)];
-        if (b.dJ.x == 0 && b.dJ.y == 0 && b.dJ.z == 0) continue;
-        push(b, b.dJ, b.dL, h);
-        b.dJ = b.dL = {};
-    }
-}
-
 // ---------------------------------------------------------------- solving
 
 void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run) {
@@ -500,13 +434,29 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
         const Vec3 X = between(o.origin, b.x);
         const V3x4 X4 = splat3(X.x, X.y, X.z), V = splat3(b.v.x, b.v.y, b.v.z), W = splat3(b.w.x, b.w.y, b.w.z);
         const V3x4 cx = splat3(b.R.cx.x, b.R.cx.y, b.R.cx.z), cy = splat3(b.R.cy.x, b.R.cy.y, b.R.cy.z), cz = splat3(b.R.cz.x, b.R.cz.y, b.R.cz.z);
+        const bool round = c.round >= 0;
+        Vec3 C = X, A;
+        if (round) { C = X + mul(b.R, o.near[size_t(c.round)].local); A = mul(b.R, o.near[size_t(c.round)].axis); }
+        const V3x4 C4 = splat3(C.x, C.y, C.z), A4 = splat3(A.x, A.y, A.z);
+        const F4 ia = splat(lengthSq(A) > 0 ? 1.0f / lengthSq(A) : 0.0f);
         const int chunks = (c.count + 63) / 64;
         if (int(o.pushes.size()) < chunks) o.pushes.resize(size_t(chunks));
         if (int(o.pressed.size()) < chunks) o.pressed.resize(size_t(chunks));
         auto depthOf = [&](const ContactBlock& k, bool row, V3x4& x, V3x4& n) {
             x = row ? V3x4{loadu(&o.x[size_t(k.p[0])]), loadu(&o.y[size_t(k.p[0])]), loadu(&o.z[size_t(k.p[0])])} : V3x4{pick(o.x.data(), k.p), pick(o.y.data(), k.p), pick(o.z.data(), k.p)};
-            n = cx * load(k.nx) + cy * load(k.ny) + cz * load(k.nz);
-            return load(k.offset) - dot(n, x - X4) - max(zero4, load(k.slack) - up);
+            n = {load(k.nx), load(k.ny), load(k.nz)};
+            const V3x4 r = x - C4;
+            F4 d;
+            if (round) {
+                const V3x4 v = r - A4 * clamp(dot(r, A4) * ia, zero4 - one, one);
+                const F4 l = sqrt(dot(v, v));
+                n = select(dot(v, n) > l * splat(0.1f), v * (one / max(l, tiny)), n);  // on the wrong side: the side it came from
+                d = dot(v, n);
+            } else {
+                n = cx * n.x + cy * n.y + cz * n.z;
+                d = dot(n, r);
+            }
+            return load(k.offset) - d - max(zero4, load(k.slack) - up);
         };
         auto inRow = [](const int32_t* i) { return i[1] == i[0] + 1 && i[2] == i[0] + 2 && i[3] == i[0] + 3; };
         float share = 1;
@@ -523,7 +473,7 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
             });
             int m = 0;
             for (int k = 0; k < chunks; ++k) m += o.pushes[size_t(k)].count;
-            share = maxf(maxf(1.0f, float(m)), b.load);
+            share = float(std::max({1, m, b.loads}));
         }
         const F4 im = splat(b.invMass * share), Ixx = splat(b.invIw.xx * share), Iyy = splat(b.invIw.yy * share), Izz = splat(b.invIw.zz * share);
         const F4 Ixy = splat(b.invIw.xy * share), Ixz = splat(b.invIw.xz * share), Iyz = splat(b.invIw.yz * share);
@@ -569,7 +519,7 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
                     L = L - cross(lever, give);
                 }
                 const int load = !carries ? 0 : (b.dynamic ? bits(hit) : bits(d > splat(heavy)));
-                if (load) for (int l = 0; l < 4; ++l) if (((load >> l) & 1) && q.p[l] != none) o.pressed[size_t(k)].push_back({q.p[l], c.proxy, {lane(n.x, l), lane(n.y, l), lane(n.z, l)}, 1, q.mu[l]});
+                if (load) for (int l = 0; l < 4; ++l) if (((load >> l) & 1) && q.p[l] != none) o.pressed[size_t(k)].push_back({q.p[l], c.proxy, {lane(n.x, l), lane(n.y, l), lane(n.z, l)}, 0, q.mu[l], -1, c.round, round ? o.near[size_t(c.round)].shape : -1, {q.nx[l], q.ny[l], q.nz[l]}, q.offset[l]});
             }
             auto sum = [](V3x4 v) { alignas(16) float t[3][4]; store(t[0], v.x); store(t[1], v.y); store(t[2], v.z); return Vec3{t[0][0] + t[0][1] + t[0][2] + t[0][3], t[1][0] + t[1][1] + t[1][2] + t[1][3], t[2][0] + t[2][1] + t[2][2] + t[2][3]}; };
             o.pushes[size_t(k)] = {sum(J), sum(L), 0};
@@ -599,7 +549,7 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
             sum += c.w[j] * c.w[j] * w[j];
             if (o.w[i] > 0) pushed += o.press[i] / o.w[i] * c.w[j];
         }
-        const float wb = feel(b, lever, n) * maxf(1.0f, b.load);
+        const float wb = feel(b, lever, n) * float(std::max(1, b.loads));
         if (!(sum + wb > 0)) continue;
         const float lam = depth / (sum + wb);
         Vec3 P = n * lam;                                  // on the body; minus that on the cloth
@@ -611,31 +561,36 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
         for (int j = 0; j < 3; ++j) setAt(o, c.p[j], p[j] - P * (c.w[j] * w[j]));
         push(b, P * (1.0f / h), cross(lever, P) * (1.0f / h), h);
         if (b.dynamic && o.pressed.empty()) o.pressed.resize(1);
-        if (b.dynamic) for (int j = 0; j < 3; ++j) if (!o.held[size_t(c.p[j])] && c.w[j] > 0.02f && (j == 0 || c.p[j] != c.p[j - 1])) o.pressed[0].push_back({c.p[j], c.proxy, -n, minf(1.0f, c.w[j]), c.mu});
+        if (b.dynamic) for (int j = 0; j < 3; ++j) if (!o.held[size_t(c.p[j])] && c.w[j] > 0.02f && (j == 0 || c.p[j] != c.p[j - 1])) o.pressed[0].push_back({c.p[j], c.proxy, -n, 0, c.mu, -1, -1, -1, {}, -1});
     }
     // Who carries what in the next sub-step: those that touch, and those that still press.
     o.keep.clear();
     for (const Loaded& l : o.loaded) {
         const size_t i = size_t(l.particle);
         const bool stays = o.into[i] > 0 && ((*s.proxies)[size_t(l.proxy)].dynamic || o.into[i] * o.w[i] * h > 0.5f * heavy);
-        o.press[i] = o.into[i] = 0;
         if (stays) o.keep.push_back(l);;
     }
-    for (const Loaded& l : o.loaded) o.into[size_t(l.particle)] = -1;     // was one
+    o.before.swap(o.loaded);
+    for (const Loaded& l : o.before) o.press[size_t(l.particle)] = 0;
     o.loaded.clear();
     const auto add = [&](const Loaded& l) {
         const size_t i = size_t(l.particle);
         if (o.press[i] != 0) return;
         o.press[i] = 1;
-        if (!(o.into[i] < 0)) o.grip[i] = -1;
         o.loaded.push_back(l);
         o.loaded.back().body = s.world->bodyId((*s.proxies)[size_t(l.proxy)].body);
-        (*s.proxies)[size_t(l.proxy)].loadNext += l.part;
+        o.loaded.back().part = o.into[i];
+        (*s.proxies)[size_t(l.proxy)].loadNext += o.into[i];
+        ++(*s.proxies)[size_t(l.proxy)].loadsNext;
     };
     for (const auto& p : o.pressed) for (const Loaded& l : p) add(l);
     for (const Loaded& l : o.keep) { add(l); }
-    for (const Loaded& l : o.keep) o.into[size_t(l.particle)] = 0;
-    for (const Loaded& l : o.loaded) o.press[size_t(l.particle)] = o.into[size_t(l.particle)] = 0;
+    for (const Loaded& l : o.before) {
+        const size_t i = size_t(l.particle);
+        if (o.press[i] == 0) o.grip[i] = -1;
+        o.into[i] = 0;
+    }
+    for (const Loaded& l : o.loaded) o.press[size_t(l.particle)] = 0;
 }
 
 // ---------------------------------------------------------------- itself
