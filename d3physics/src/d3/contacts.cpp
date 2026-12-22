@@ -107,7 +107,7 @@ bool World::Data::shouldCollide(int i, int j) const {
     if (a.sensor || b.sensor) {
         if (a.sensor && b.sensor) return false;
         if ((a.sensor ? B : A).type == BodyType::Static) return false;  // a trigger looks for things that move
-        if (a.concave() && b.concave()) return false;
+        if (a.c.type > ShapeType::Hull && b.c.type > ShapeType::Hull) return false;  // two surfaces have no inside to meet in
     } else if (A.type != BodyType::Dynamic && B.type != BodyType::Dynamic) return false;
     if (!passes(a.filter, b.filter)) return false;
     // joined bodies ignore each other unless the joint says otherwise
