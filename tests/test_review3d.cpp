@@ -363,5 +363,24 @@ int main() {
         go(false);
         CHECK(seen(1.7f) && length(between(c.position(), w.worldPosition(body)) - Vec3{0, 0.9f + c.def.skin, 0}) < 1e-3f, "the proxy is not where the character is");
     }
+    // A structure with one impossible piece is built without it, as attachBox() would refuse it. A piece of 1e20 m
+    // made the whole world nan.
+    for (int kind = 0; kind < 4; ++kind) {
+        World w;
+        w.params.groundPlane = true;
+        Fracture f(w);
+        BodyDef b;
+        b.position = {0, 0.51, 0};  // a fall from higher up would break it
+        std::vector<PieceDef> p(2);
+        p[0].half = kind == 0 ? Vec3{1e20f, 1e20f, 1e20f} : kind == 1 ? Vec3{1, 1e-9f, 1} : Vec3{1, 1, 1};
+        p[0].position = {kind == 2 ? 1e25f : 0, kind == 3 ? std::nanf("") : 0, 0};
+        p[1].half = {0.5f, 0.5f, 0.5f};
+        const int id = f.addStructure(b, p, {});
+        BodyDef d;
+        d.position = {3, 6, 0};
+        const int ball = w.addSphere(d, 0.3f);
+        for (int i = 0; i < 120; ++i) { w.step(dt); f.step(dt); }
+        CHECK(id >= 0 && w.shapes(id).size() == 1 && std::fabs(w.position(id).y - 0.5f) < 0.02f && std::fabs(w.position(ball).y - 0.3f) < 0.02f, "impossible piece %d: id %d with %zu shapes at %g, the ball ends at %g", kind, id, w.shapes(id).size(), w.position(id).y, w.position(ball).y);
+    }
     return finish("review3d");
 }
