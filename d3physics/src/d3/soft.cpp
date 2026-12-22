@@ -499,7 +499,7 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
         o.dt = dt;
         findContacts(o, s, run);
         const World::Data& w = *s.world;
-        if (o.simple) o.selfPairs.clear(); else findSelf(o);
+        if (o.simple) o.selfPairs.clear(); else findSelf(o, run);
         // the loads go on from the last step, if the bodies are still near
         size_t left = 0;
         for (Loaded l : o.loaded) {
@@ -1047,7 +1047,7 @@ size_t SoftWorld::memoryBytes() const {
         for (const ChainSet& c : o.chains) { add(c.groups); add(c.index); add(c.edges); add(c.pull); add(c.longer); add(c.slack); }
         add(o.pairs.blocks); add(o.bends.blocks); add(o.tets.blocks); add(o.plastic);
         add(o.tris); add(o.shown); add(o.triDead); add(o.triStart); add(o.triList); add(o.restAt); add(o.pins); add(o.tethers); add(o.held);
-        add(o.near); add(o.blocks); add(o.runs); add(o.loaded); add(o.keep); add(o.before); add(o.bound); add(o.boundOf); add(o.carries); add(o.lines); add(o.lineGroups); add(o.sums); add(o.movers); add(o.betweens); add(o.points3); add(o.clusters); add(o.selfPairs); add(o.cellStart); add(o.cellItem); add(o.cellKey);
+        add(o.near); add(o.blocks); add(o.runs); add(o.loaded); add(o.keep); add(o.before); add(o.bound); add(o.boundOf); add(o.carries); add(o.lines); add(o.lineGroups); add(o.sums); add(o.movers); add(o.betweens); add(o.points3); add(o.clusters); add(o.selfPairs); add(o.sorted); for (const auto& f : o.selfFound) add(f); add(o.cellStart); add(o.cellItem); add(o.cellKey);
         for (const auto& f : o.found) for (const auto& v : f) add(v);
         for (const auto& v : o.pressed) add(v);
         for (const auto& v : o.triScratch) add(v);

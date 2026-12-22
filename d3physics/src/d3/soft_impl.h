@@ -295,6 +295,8 @@ struct Object {
     std::vector<PointContact> points3;
     std::vector<Aabb> clusters;
     std::vector<Pair> selfPairs;
+    std::vector<std::vector<Pair>> selfFound;     // per chunk
+    AVec<float> sorted;                           // x y z and the place in the rest shape, cell after cell
     std::vector<int32_t> cellStart, cellItem;
     std::vector<uint32_t> cellKey;
     int32_t contactCount = 0;
@@ -374,7 +376,7 @@ size_t baySize(int points);                             // of LineScratch::bay
 
 void findContacts(Object& o, const Step& s, const Runner& run);
 void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run);
-void findSelf(Object& o);
+void findSelf(Object& o, const Runner& run);
 void solveSelf(Object& o, float h);
 
 // ---------------------------------------------------------------- small helpers

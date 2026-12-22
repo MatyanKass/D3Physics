@@ -123,7 +123,7 @@ int main() {
         for (int i = 0; i < 120; ++i) s.step(w, kDt);
         CHECK(a.s.stateHash() == one, "without jobs: other bits");
         CHECK(s.stateHash() == one && w.stateHash() == world, "a snapshot goes on differently");
-        const uint64_t golden = 0xa65d5e8720f68b0eULL;
+        const uint64_t golden = 0xa229ad19d42d93aeULL;
         CHECK(one == golden, "hash differs from golden");
     }
     {
