@@ -465,7 +465,7 @@ int64_t Flux::Data::work(int index, int64_t budget) {
             break;
         }
         case Stage::Refresh:
-            if (l.cursor < l.grid.bn) { used += 1 + l.grid.refresh(solids, l.cursor++) * 2; break; }
+            if (l.cursor < l.grid.bn) { used += 1 + l.grid.refresh(solids, boxes, l.cursor++) * 2; break; }
             l.stage = Stage::Lists;
             break;
         case Stage::Lists:

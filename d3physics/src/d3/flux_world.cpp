@@ -52,7 +52,7 @@ static bool same(Quat a, Quat b) { return a.x == b.x && a.y == b.y && a.z == b.z
 
 void Flux::Data::sync(const World& w, bool everything) {
     const World::Data& d = w.data();
-    const size_t count = d.shapes.size();
+    const size_t count = d.shapes.size() + 1;  // 0 is the ground plane of the World, i the shape i - 1
     if (solids.size() < count) { solids.resize(count); seenAt.resize(count); seenTurn.resize(count); stillFor.resize(count, 0); boxes.resize(count); }
     bool listStale = false;
 
@@ -61,9 +61,27 @@ void Flux::Data::sync(const World& w, bool everything) {
         own = false;
         return uint16_t(s.material);
     };
+    {   // ---- the ground plane
+        Solid& o = solids[0];
+        const double y = double(w.params.groundHeight);
+        if (w.params.groundPlane != o.alive || (o.alive && o.at.y != y)) {
+            if (o.alive) solidChanged(o);
+            o = Solid{};
+            boxes.clear(0);
+            if (w.params.groundPlane) {
+                o.type = ShapeType::Plane; o.at = {0, y, 0}; o.normal = {0, 1, 0};
+                o.lo = {-1e12, -1e12, -1e12}; o.hi = {1e12, y, 1e12};
+                o.alive = o.fixed = true;
+                boxes.put(0, o.lo, o.hi);
+                solidChanged(o);
+            }
+            ++smallChange; ++bigChange; ++smallShape; ++bigShape;
+        }
+    }
     auto look = [&](int slot) {
+        if (slot == 0) return;
         Solid& o = solids[size_t(slot)];
-        const Shape* s = size_t(slot) < count ? &d.shapes[size_t(slot)] : nullptr;
+        const Shape* s = size_t(slot) < count ? &d.shapes[size_t(slot) - 1] : nullptr;
         const bool there = s && s->body >= 0 && !s->sensor;
         if (!there) {
             if (!o.alive) return;

@@ -151,7 +151,7 @@ struct Grid {
     void moveTo(const int64_t c[3]);                          // new bricks become dirty
     void markDirty(const DVec3& lo, const DVec3& hi);
     // Stamps dirty bricks of one plane bz again from the fixed solids; returns the bricks done.
-    int refresh(const std::vector<Solid>& solids, int bz);
+    int refresh(const std::vector<Solid>& solids, const Boxes& boxes, int bz);
     void beginMoving();                                       // forget moving shapes
     void stampMoving(const Solid& s);
     size_t bytes() const;
@@ -439,7 +439,7 @@ struct Flux::Data {
     std::vector<GammaSource> gammas;
     std::vector<uint8_t> gammaAlive;
 
-    std::vector<flux::Solid> solids;   // by shape slot of the World
+    std::vector<flux::Solid> solids;   // 0: the ground plane of the World, i: its shape slot i - 1
     flux::Boxes boxes;
     std::vector<DVec3> seenAt;
     std::vector<Quat> seenTurn;

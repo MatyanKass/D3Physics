@@ -115,7 +115,7 @@ void Grid::markDirty(const DVec3& lo, const DVec3& hi) {
     }
 }
 
-int Grid::refresh(const std::vector<Solid>& solids, int bz) {
+int Grid::refresh(const std::vector<Solid>& solids, const Boxes& boxes, int bz) {
     int lo[2] = {bn, bn}, hi[2] = {-1, -1};
     for (int by = 0; by < bn; ++by) for (int bx = 0; bx < bn; ++bx)
         if (dirty[size_t(brickSlot(bx, by, bz))]) { lo[0] = std::min(lo[0], bx); lo[1] = std::min(lo[1], by); hi[0] = std::max(hi[0], bx); hi[1] = std::max(hi[1], by); }
@@ -127,7 +127,10 @@ int Grid::refresh(const std::vector<Solid>& solids, int bz) {
         fixedPage[slot] = kEmptyBrick;
     }
     const Region r{{lo[0] * 8, lo[1] * 8, bz * 8}, {hi[0] * 8 + 8, hi[1] * 8 + 8, bz * 8 + 8}, false};
-    for (const Solid& s : solids) if (s.alive && s.fixed) stamp(s, r);
+    const DVec3 o = cornerPoint();
+    const float m = 2 * h;  // lines between centres reach out of the region
+    boxes.visit(moved(o, Vec3{float(r.lo[0]) * h - m, float(r.lo[1]) * h - m, float(r.lo[2]) * h - m}), moved(o, Vec3{float(r.hi[0]) * h + m, float(r.hi[1]) * h + m, float(r.hi[2]) * h + m}),
+                [&](size_t k) { if (solids[k].alive && solids[k].fixed) stamp(solids[k], r); });
     for (int by = lo[1]; by <= hi[1]; ++by) for (int bx = lo[0]; bx <= hi[0]; ++bx) {
         int32_t& code = fixedPage[size_t(brickSlot(bx, by, bz))];
         if (code < 0) continue;
