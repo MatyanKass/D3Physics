@@ -447,6 +447,7 @@ static void longSteps() {
     ClothDef heavy;
     heavy.density = 1e30f;
     CHECK(s.addCloth(ClothDef{}, {}, Quat{}, 8, 8, 1e9f, 1) == -1 && s.addCloth(heavy, {}, Quat{}, 8, 8, 1, 1) == -1, "a cloth of a million km, or of 1e30 kg");
+    CHECK(s.addSoftBox(SoftBodyDef{}, {}, Quat{}, {3e-7f, 0.3f, 0.3f}, 2, 2, 2) == -1, "a jelly of 0.6 um");
 }
 
 static void whole() {

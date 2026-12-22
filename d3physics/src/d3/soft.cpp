@@ -902,6 +902,7 @@ bool good(const SoftBodyDef& d) { return good(static_cast<const SoftDef&>(d)) &&
 
 int SoftWorld::addSoftBox(const SoftBodyDef& d, const DVec3& position, Quat rotation, Vec3 half, int nx, int ny, int nz) {
     if (!good(d) || !good(half.x) || !good(half.y) || !good(half.z) || nx < 1 || ny < 1 || nz < 1 || nx > 256 || ny > 256 || nz > 256 || !good(position) || !good(rotation)) return -1;
+    if (2 * minf(half.x / float(nx), minf(half.y / float(ny), half.z / float(nz))) < 1e-4f) return -1;  // cells this flat turn inside out
     const TetMesh m = boxTets(half, nx, ny, nz);
     Object o;
     buildTets(o, d, m.verts, m.tets);
