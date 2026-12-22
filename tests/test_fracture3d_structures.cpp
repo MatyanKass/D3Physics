@@ -340,7 +340,7 @@ int main() {
         std::printf("fracture3d structures hash: 0x%016" PRIx64 "\n", a);
         CHECK(a == run(2), "2 threads differ from 1");
         CHECK(a == run(4), "4 threads differ from 1");
-        const uint64_t golden = 0x0ULL;
+        const uint64_t golden = 0x00a97e995d1c3eadULL;
         CHECK(a == golden, "hash differs from golden");
     }
     return finish("fracture3d_structures");

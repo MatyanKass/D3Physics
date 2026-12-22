@@ -75,7 +75,7 @@ enum BuiltinFracture {
 struct FractureParams {
     bool enabled = true;
     int maxPiecesPerHit = 32;      // -1: as many as the energy pays for (at most 4096)
-    int maxPiecesPerStep = 128;    // cells made in one step, the rest waits; -1: no limit
+    int maxPiecesPerStep = 64;     // cells made in one step, the rest waits; -1: no limit
     int maxDebris = 400;           // moving bodies made by breaking; the oldest sleeping, then the smallest go first; -1: no limit
     int maxShapes = 256;           // of one body; a structure with more is not cut any finer, only its bonds break; -1: no limit
     int maxGeneration = 4;         // a piece of a piece of a piece ...; -1: no limit

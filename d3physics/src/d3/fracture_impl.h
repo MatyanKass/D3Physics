@@ -63,13 +63,22 @@ public:
     void evaluate(std::vector<Bond>& bonds, const std::vector<FractureMaterial>& mats, float strength) const;  // fills Bond::load
     double residual() const { return start_ > 0 ? std::sqrt(rz_ / start_) : 0; }
     size_t bytes() const;
+    double tolerance = 1e-7;               // of the energy of the error: stresses to a few tenths of a percent
 
 private:
     struct Beam { int32_t a, b; int32_t bond; V ra, rb; double k; double rr[6]; };  // rr: xx yy zz xy xz yz
     void multiply(const std::vector<double>& x, std::vector<double>& y) const;
     void precondition(const std::vector<double>& r, std::vector<double>& z) const;
     void factor();
+    void coarse();
     int n_ = 0;
+    // The slow part of the error is large regions that move as a whole. They are caught by a second,
+    // tiny problem: the pieces in a few groups, each group rigid.
+    int groups_ = 0;                           // 0: not worth it
+    std::vector<int32_t> group_;               // of each piece
+    std::vector<V> arm_, center_;              // from the middle of the group to the piece; centres of the pieces
+    std::vector<double> chol_;                 // 6 groups squared, lower triangle, inverse diagonal
+    mutable std::vector<double> small_;
     std::vector<Beam> beams_;
     std::vector<int32_t> order_, rank_;        // elimination order, and the place of each piece in it
     std::vector<int32_t> first_, item_;        // beams of each piece

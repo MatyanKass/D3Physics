@@ -1,4 +1,5 @@
-// Forces inside a structure: conjugate gradients on rigid pieces joined by short beams.
+// Forces inside a structure: conjugate gradients on rigid pieces joined by short beams, with an
+// incomplete elimination from the far ends to the supports and a small rigid-group problem on top.
 #include <algorithm>
 
 #include "fracture_impl.h"
@@ -110,7 +111,74 @@ void StressSolver::build(const std::vector<Piece>& pieces, const std::vector<Bon
         m.rr[0] = m.rr[1] = m.rr[2] = r;
         beams_.push_back(m);
     }
+    center_.resize(size_t(n));
+    for (int i = 0; i < n; ++i) center_[size_t(i)] = toV(pieces[size_t(i)].center);
     factor();
+    coarse();
+}
+
+void StressSolver::coarse() {
+    constexpr int kGroups = 16;
+    groups_ = 0;
+    if (n_ < 3 * kGroups || beams_.size() <= size_t(n_)) return;  // without loops the elimination is exact already
+    // seeds spread evenly over the way from the supports outwards, and every piece to the nearest
+    const int k = kGroups;
+    group_.assign(size_t(n_), -1);
+    std::vector<int32_t> walk;
+    walk.reserve(size_t(n_));
+    for (int g = 0; g < k; ++g) { const int32_t i = order_[size_t((2 * g + 1) * n_ / (2 * k))]; group_[size_t(i)] = g; walk.push_back(i); }
+    for (size_t h = 0; h < walk.size(); ++h) {
+        const int i = walk[h];
+        for (int q = first_[size_t(i)]; q < first_[size_t(i) + 1]; ++q) {
+            const Beam& m = beams_[size_t(item_[size_t(q)])];
+            const int o = m.a == i ? m.b : m.a;
+            if (o >= 0 && group_[size_t(o)] < 0) { group_[size_t(o)] = group_[size_t(i)]; walk.push_back(o); }
+        }
+    }
+    for (int32_t& g : group_) if (g < 0) g = 0;
+    std::vector<V> mid(size_t(k), V{});
+    std::vector<int> count(size_t(k), 0);
+    for (int i = 0; i < n_; ++i) { mid[size_t(group_[size_t(i)])] += center_[size_t(i)]; ++count[size_t(group_[size_t(i)])]; }
+    for (int g = 0; g < k; ++g) mid[size_t(g)] = mid[size_t(g)] * (1.0 / std::max(1, count[size_t(g)]));
+    arm_.resize(size_t(n_));
+    for (int i = 0; i < n_; ++i) arm_[size_t(i)] = center_[size_t(i)] - mid[size_t(group_[size_t(i)])];
+    // the stiffness between the groups: the beams that cross, with longer arms
+    const size_t n = size_t(k) * 6;
+    chol_.assign(n * n, 0);
+    for (const Beam& m : beams_) {
+        const int ga = group_[size_t(m.a)], gb = m.b >= 0 ? group_[size_t(m.b)] : -1;
+        if (ga == gb) continue;
+        const V r[2] = {arm_[size_t(m.a)] + m.ra, m.b >= 0 ? arm_[size_t(m.b)] + m.rb : V{}};
+        const int g[2] = {ga, gb};
+        for (int x = 0; x < 2; ++x)
+            for (int y = 0; y < 2; ++y) {
+                if (g[x] < 0 || g[y] < 0) continue;
+                const double sign = x == y ? 1 : -1;
+                for (int c = 0; c < 6; ++c) {
+                    double e[6] = {};
+                    e[c] = 1;
+                    const V u = (at3(e) + cross(at3(e + 3), r[y])) * (sign * m.k), t = cross(r[x], u) + mulS(m.rr, at3(e + 3)) * sign;
+                    double* col = &chol_[size_t(g[x]) * 6 * n + size_t(g[y]) * 6 + size_t(c)];
+                    col[0] += u.x; col[n] += u.y; col[2 * n] += u.z; col[3 * n] += t.x; col[4 * n] += t.y; col[5 * n] += t.z;
+                }
+            }
+    }
+    for (size_t i = 0; i < n; ++i) {
+        double* a = &chol_[i * n];
+        const double own = a[i];
+        for (size_t j = 0; j < i; ++j) {
+            const double* b = &chol_[j * n];
+            double s = a[j];
+            for (size_t q = 0; q < j; ++q) s -= a[q] * b[q];
+            a[j] = s * b[j];
+        }
+        double s = own;
+        for (size_t q = 0; q < i; ++q) s -= a[q] * a[q];
+        if (!(s > 1e-10 * own)) return;  // a group that hangs on nothing
+        a[i] = 1 / std::sqrt(s);
+    }
+    groups_ = k;
+    small_.resize(n);
 }
 
 void StressSolver::factor() {
@@ -197,6 +265,22 @@ void StressSolver::precondition(const std::vector<double>& r, std::vector<double
         mul66(&inv_[size_t(i) * 36], s, t);
         for (int c = 0; c < 6; ++c) z[size_t(i) * 6 + size_t(c)] += t[c];
     }
+    if (!groups_) return;
+    const size_t n = size_t(groups_) * 6;
+    std::fill(small_.begin(), small_.end(), 0.0);
+    for (int i = 0; i < n_; ++i) {
+        const V f = at3(&r[size_t(i) * 6]);
+        double* s = &small_[size_t(group_[size_t(i)]) * 6];
+        add3(s, f);
+        add3(s + 3, at3(&r[size_t(i) * 6 + 3]) + cross(arm_[size_t(i)], f));
+    }
+    for (size_t i = 0; i < n; ++i) { const double* a = &chol_[i * n]; double s = small_[i]; for (size_t j = 0; j < i; ++j) s -= a[j] * small_[j]; small_[i] = s * a[i]; }
+    for (size_t i = n; i-- > 0;) { const double* a = &chol_[i * n]; const double s = small_[i] *= a[i]; for (size_t j = 0; j < i; ++j) small_[j] -= a[j] * s; }
+    for (int i = 0; i < n_; ++i) {
+        const double* s = &small_[size_t(group_[size_t(i)]) * 6];
+        add3(&z[size_t(i) * 6], at3(s) + cross(at3(s + 3), arm_[size_t(i)]));
+        add3(&z[size_t(i) * 6 + 3], at3(s + 3));
+    }
 }
 
 void StressSolver::start() {
@@ -220,7 +304,7 @@ void StressSolver::start() {
         rz_ = start_;
     }
     p_ = z_;
-    solved_ = !(start_ > 0) || rz_ <= 1e-6 * start_;
+    solved_ = !(start_ > 0) || rz_ <= tolerance * start_;
 }
 
 int StressSolver::iterate(int most) {
@@ -241,7 +325,7 @@ int StressSolver::iterate(int most) {
         for (size_t i = 0; i < n; ++i) p_[i] = z_[i] + b * p_[i];
         ++done;
         ++iterations_;
-        solved_ = rz_ <= 1e-6 * start_ || iterations_ > 4 * n_ + 50;
+        solved_ = rz_ <= tolerance * start_ || iterations_ > 4 * n_ + 50;
     }
     return done;
 }
@@ -271,7 +355,8 @@ void StressSolver::evaluate(std::vector<Bond>& bonds, const std::vector<Fracture
 
 size_t StressSolver::bytes() const {
     return beams_.capacity() * sizeof(Beam) + (order_.capacity() + rank_.capacity() + first_.capacity() + item_.capacity()) * 4 +
-           (inv_.capacity() + x_.capacity() + r_.capacity() + z_.capacity() + p_.capacity() + q_.capacity() + f_.capacity()) * 8;
+           (inv_.capacity() + x_.capacity() + r_.capacity() + z_.capacity() + p_.capacity() + q_.capacity() + f_.capacity() + chol_.capacity() + small_.capacity()) * 8 +
+           group_.capacity() * 4 + (arm_.capacity() + center_.capacity()) * sizeof(V);
 }
 
 }  // namespace d3::phys::dim3

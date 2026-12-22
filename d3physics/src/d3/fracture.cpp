@@ -1192,6 +1192,7 @@ void Fracture::Data::setLoads(Object& o) {
 
 void Fracture::Data::solveAll(Object& o) {
     if (o.solver.empty()) o.solver.emplace_back();
+    o.solver[0].tolerance = 1e-9;
     o.solver[0].build(o.pieces, o.bonds, materials);
     setLoads(o);
     o.solver[0].iterate(1 << 20);

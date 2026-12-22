@@ -383,7 +383,7 @@ int main() {
         CHECK(a.world == b.world && a.fracture == b.fracture, "2 threads differ from 1");
         CHECK(a.world == c.world && a.fracture == c.fracture, "4 threads differ from 1");
         CHECK(a.world == d.world && a.fracture == d.fracture, "a copy goes on differently");
-        const uint64_t golden = 0x0ULL;
+        const uint64_t golden = 0x2a7332783ba96eceULL;
         CHECK((a.world ^ (a.fracture << 1)) == golden, "hash 0x%016" PRIx64 " differs from golden", a.world ^ (a.fracture << 1));
     }
     // 12. Nonsense is refused and does no harm.
