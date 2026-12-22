@@ -408,7 +408,7 @@ void ParticleMatter::step(float dt, World* world) {
     const auto t0 = Clock::now();
     const float quality = unit(params.quality);
     ParticleStats& st = d.stats;
-    if (!d.solids) for (const Matter& m : d.matters) if (m.solid()) d.solids = true;  // changed through a property
+    if (!d.solids) for (const Matter& m : d.matters) if (m.solid() && !d.solids) { d.solids = true; d.resize(d.n); }  // changed through a property
     d.flow(dt);
     st.msSort = st.msLists = st.msWalls = st.msSolve = 0;
     st.contacts = 0;

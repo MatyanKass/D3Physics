@@ -295,6 +295,13 @@ static void misuse() {
     for (int i = 0; i < p.count(); ++i) fine &= finite(p.velocity(i)) && length(p.velocity(i)) < 100;
     CHECK(fine && p.count() == 50, "50 particles at one point");
     CHECK(p.indexOf(-1) == -1 && p.indexOf(123456) == -1 && p.idOf(-1) == -1 && p.position(999).y == 0 && !p.awake(-3), "reads outside");
+    // water turns into sand through a property, while the sub-steps change too
+    ParticleMatter q; q.addBox({0, 0, 0}, {1, 1, 1}, q.addMatter(Matter::water()));
+    PropertyRegistry reg; q.registerProperties(reg, "p.");
+    q.step(kDt);
+    reg.find("p.matter0.friction")->set(0.6f); reg.find("p.quality")->set(0);
+    q.step(kDt); q.step(kDt);
+    CHECK(q.matter(0).friction == 0.6f && finite(q.momentum()), "property");
     p.clear(); p.step(kDt); p.removeBox({-1, -1, -1}, {1, 1, 1});
     CHECK(p.count() == 0, "cleared");
 }
