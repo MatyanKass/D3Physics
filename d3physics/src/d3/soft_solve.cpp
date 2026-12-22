@@ -739,11 +739,21 @@ void settleDown(Object& o, const Runner& run) {
     });
 }
 
-void finishVelocities(Object& o, const Step&, float h, const Runner& run) {
-    const F4 k = splat(1.0f / h);
+void slowDown(Object& o, const Runner& run) {
+    const F4 left = splat(1 - o.settle);
+    run.chunks((o.n + 3) & ~3, kFree, [&](int, int b, int e, int) {
+        for (size_t i = size_t(b); i < size_t(e); i += 4) { store(&o.vx[i], load(&o.vx[i]) * left); store(&o.vy[i], load(&o.vy[i]) * left); store(&o.vz[i], load(&o.vz[i]) * left); }
+    });
+}
+
+void finishVelocities(Object& o, const Step& s, float h, const Runner& run) {
+    const F4 k = splat(1.0f / h), top = splat(s.params->maxSpeed), top2 = top * top, one = splat(1);
     run.chunks((o.n + 3) & ~3, kFree, [&](int, int b, int e, int) {
         for (size_t i = size_t(b); i < size_t(e); i += 4) {
-            const V3x4 v = (load3(o.x, o.y, o.z, i) - load3(o.px, o.py, o.pz, i)) * k;
+            V3x4 v = (load3(o.x, o.y, o.z, i) - load3(o.px, o.py, o.pz, i)) * k;
+            const F4 v2 = dot(v, v);
+            const M4 fast = v2 > top2;  // a correction of centimetres in a very short step
+            if (any(fast)) v = v * select(fast & (load(&o.w[i]) > zero()), top / sqrt(max(v2, one)), one);
             store(&o.vx[i], v.x); store(&o.vy[i], v.y); store(&o.vz[i], v.z);
         }
     });

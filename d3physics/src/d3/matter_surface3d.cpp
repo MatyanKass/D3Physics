@@ -291,15 +291,15 @@ constexpr int kPath[6][4] = {{0, 1, 3, 7}, {0, 2, 6, 7}, {0, 4, 5, 7}, {0, 5, 1,
 // two inside: p, q | r, s in even order
 constexpr int kPairs[6][4] = {{0, 1, 2, 3}, {0, 2, 3, 1}, {0, 3, 1, 2}, {1, 2, 0, 3}, {1, 3, 2, 0}, {2, 3, 0, 1}};
 constexpr int kSingle[4][4] = {{0, 1, 2, 3}, {1, 0, 3, 2}, {2, 0, 1, 3}, {3, 0, 2, 1}};
-constexpr int tetMask(int in, const int* tet) { int m = 0; for (int k = 0; k < 4; ++k) m |= (in >> tet[k] & 1) << k; return m; }
-constexpr int bitsOf(int m) { int n = 0; for (; m; m &= m - 1) ++n; return n; }
+int tetMask(int in, const int* tet) { int m = 0; for (int k = 0; k < 4; ++k) m |= (in >> tet[k] & 1) << k; return m; }
+int bitsOf(int m) { int n = 0; for (; m; m &= m - 1) ++n; return n; }
 struct TriangleTable { uint8_t of[256] = {}; };
-constexpr TriangleTable countTriangles() {  // a named function: MSVC dies of a lambda with a struct of its own here
+TriangleTable countTriangles() {  // when the program starts: MSVC dies of doing it while it compiles (C1001)
     TriangleTable t;
     for (int in = 0; in < 256; ++in) for (const auto& tet : kPath) { const int n = bitsOf(tetMask(in, tet)); t.of[in] = uint8_t(t.of[in] + (n == 2 ? 2 : n == 1 || n == 3)); }
     return t;
 }
-constexpr TriangleTable kTriangles = countTriangles();  // of a cell, by which of its corners are inside
+const TriangleTable kTriangles = countTriangles();  // of a cell, by which of its corners are inside
 constexpr int kPad = kB + 3;  // a brick with one node more below and two above
 constexpr int kStep[3] = {1, kPad, kPad * kPad};
 int cornerSigns(const float* f) {

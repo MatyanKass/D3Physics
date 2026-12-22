@@ -22,7 +22,14 @@
 // Honest limits
 //   * Particles have a thickness; edges against edges are not tested, so a sharp rim smaller than a
 //     cell of the cloth can poke through. Corners, small balls and capsules against cloth are tested.
-//   * Soft objects do not collide with each other; one cloth may collide with itself.
+//   * Soft objects against each other: points against triangles both ways, ropes also against edges and
+//     other ropes. Two sheets do not test edges against edges: where both have cells much wider than
+//     they are thick, a corner may poke through. A cloth may collide with itself; a rope and a solid
+//     do not. Strands touch no other soft thing, and objects tied to the same body ignore each other.
+//     Two of them keep the greater thickness of the two, two ropes the sum of their radii.
+//   * Soft against soft holds at 10 m/s, for a rope 45 times as heavy as the sheet per point and 1 cm
+//     thick; faster than that, or thinner, it may go through. Where they press hard or come fast the
+//     sub-steps get finer for all that touch, up to 2 * loadSubsteps times: such a pile is dear.
 //   * The rigid bodies feel the soft ones as a force spread over the next step.
 //   * A tear opens a gap one cell wide.
 //   * Energy is slowly lost (implicit integration).
@@ -31,9 +38,11 @@
 //     something hits it at 40 m/s.
 //   * A thing that hardly moves any more is calmed down and falls asleep within some seconds, a few
 //     mm from where it would have come to rest after minutes (switch off: allowSleep = false).
-//   * Rope over a post: slips and sticks by turns; over many weights the mean speed is 10 to 30 %
-//     below the capstan formula with a load of 3 to 3.8 times the other, up to a half below beyond.
-//     It holds up to four fifths of the greatest load; above that it creeps by some cm/s.
+//   * Rope over a post, against the capstan formula: holds up to 0.9 of the greatest load, creeps by cm/s from
+//     there to 1.1 of it, and slides right beyond: the speed after 1 s is within 15 %. Later in the slide the
+//     acceleration is 5 to 15 % low, up to a third just above 1.1.
+//   * What hangs on or bounces on threads loses energy slowly: a ball on a cloth held at its corners jumps
+//     for some 20 s. Damping of the body (BodyDef::linearDamping) or of the cloth ends it sooner.
 //   * A body lighter than twice a particle that touches it or is pinned to it is moved as if it had
 //     that weight, and the soft thing feels that weight: a lantern of 50 g on a rope of 250 g per
 //     piece hangs and swings, but pulls too hard. Thinner or more pieces, if it matters.
@@ -60,7 +69,7 @@ enum class SoftKind : uint8_t { Cloth, Rope, Strands, Body };
 
 struct SoftParams {
     int substeps = 4;              // per step at quality 1
-    int loadSubsteps = 4;          // up to so many times more for cloth that carries bodies much heavier than itself, lines between two moving bodies (twice), stiff solids; 1: never
+    int loadSubsteps = 4;          // up to so many times more for cloth that carries bodies much heavier than itself, lines between two moving bodies (twice), soft things that press each other (twice), stiff solids; 1: never
     float quality = 1.0f;          // 0..1 for everything; each object has its own on top (they multiply)
     Vec3 wind;                     // m/s
     float airDensity = 1.2f;       // kg/m^3; 0: no air at all

@@ -19,7 +19,9 @@ static constexpr int kQuick = 4;                   // cycles after a big change 
 
 static float ms(Clock::time_point t) { return std::chrono::duration<float, std::milli>(Clock::now() - t).count(); }
 static float finiteOr(float v, float d) { return std::isfinite(v) ? v : d; }
-static Radiant clean(Radiant r) { return {finiteOr(r.r, 0), finiteOr(r.g, 0), finiteOr(r.b, 0), finiteOr(r.heat, 0)}; }
+static float power(float v) { return clampf(finiteOr(v, 0), -1e15f, 1e15f); }  // beyond any lamp, and sums and squares of it still fit a float
+static float kelvin(float v, float d) { return clampf(finiteOr(v, d), 0, 1e5f); }
+static Radiant clean(Radiant r) { return {power(r.r), power(r.g), power(r.b), power(r.heat)}; }
 static bool finite(const DVec3& p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); }
 
 FluxMaterial fluxMaterial(const Material& m) {
@@ -125,7 +127,7 @@ void Flux::Data::updateRows() {
     std::vector<uint8_t> was;
     was.swap(clear);
     clear.assign(rows.size(), 0);
-    const double t0 = double(params->ambientTemperature), base = t0 * t0 * t0 * t0;
+    const double t0 = double(kelvin(params->ambientTemperature, 293.15f)), base = t0 * t0 * t0 * t0;
     for (size_t i = 0; i < rows.size(); ++i) {
         FluxMaterial m = materials[i < 256 ? i : 0];
         SurfRow& r = rows[i];
@@ -676,7 +678,7 @@ void Flux::setMaterial(uint8_t index, const FluxMaterial& m) {
     FluxMaterial& o = d_->materials[index];
     o = m;
     o.albedo = clean(o.albedo); o.emission = clean(o.emission); o.absorption = clean(o.absorption);
-    o.temperature = finiteOr(o.temperature, 0); o.gamma = finiteOr(o.gamma, 0); o.ior = finiteOr(o.ior, 1.5f); o.wallThickness = finiteOr(o.wallThickness, 0.1f);
+    o.temperature = kelvin(o.temperature, 0); o.gamma = finiteOr(o.gamma, 0); o.ior = finiteOr(o.ior, 1.5f); o.wallThickness = finiteOr(o.wallThickness, 0.1f);
     for (int b = 0; b < kBands; ++b) { o.soundAbsorption[b] = finiteOr(o.soundAbsorption[b], 0.05f); o.soundLossDb[b] = finiteOr(o.soundLossDb[b], 20); }
     d_->rowsStale = true;
 }
@@ -685,16 +687,18 @@ const FluxMaterial& Flux::material(uint8_t index) const { return d_->materials[i
 void Flux::setBodyGlow(int body, Radiant emission, float temperatureK) {
     if (body < 0) return;
     emission = clean(emission);
-    if (!std::isfinite(temperatureK)) temperatureK = 0;
+    temperatureK = kelvin(temperatureK, 0);
     for (Glow& g : d_->glows) if (g.body == body) {
         g.emission = emission; g.temperature = temperatureK;
         d_->rowsStale = true;
         return;
     }
+    Glow n;
+    n.body = body; n.emission = emission; n.temperature = temperatureK;
+    d_->rowsStale = true;
+    for (Glow& g : d_->glows) if (g.body < 0) { g = n; return; }
     if (d_->glows.size() >= 60000) return;
-    Glow g;
-    g.body = body; g.emission = emission; g.temperature = temperatureK;
-    d_->glows.push_back(g);
+    d_->glows.push_back(n);
     d_->rowsStale = true;
 }
 
@@ -808,7 +812,7 @@ static void carryLamps(Flux::Data& d, const World& w) {
 static void nameGlows(Flux::Data& d, const World& w) {
     for (Glow& g : d.glows) {
         const uint8_t was = g.material;
-        if (!w.alive(g.body)) continue;
+        if (!w.alive(g.body)) { g.body = -1; continue; }  // the place is free again
         const World::Data& wd = w.data();
         const int32_t s = wd.bodies[size_t(slotOf(g.body))].shape;
         if (s >= 0) g.material = wd.shapes[size_t(s)].material;
@@ -939,7 +943,7 @@ float Flux::plantLight(const DVec3& p) const {
 float Flux::heating(const DVec3& p, Vec3 n, uint8_t material, float t) const {
     const FluxMaterial& m = d_->materials[material];
     const Radiant e = irradiance(p, n);
-    const double t0 = double(params.ambientTemperature), T = double(t);
+    const double t0 = double(kelvin(params.ambientTemperature, 293.15f)), T = double(kelvin(t, 0));
     const float own = float(kStefan * (T * T * T * T - t0 * t0 * t0 * t0));
     return (1 - m.albedo.r) * e.r + (1 - m.albedo.g) * e.g + (1 - m.albedo.b) * e.b + (1 - m.albedo.heat) * (e.heat - own);
 }

@@ -123,11 +123,11 @@ int main() {
         for (int i = 0; i < 120; ++i) s.step(w, kDt);
         CHECK(a.s.stateHash() == one, "without jobs: other bits");
         CHECK(s.stateHash() == one && w.stateHash() == world, "a snapshot goes on differently");
-        const uint64_t golden = 0x352a8dddbc81bea6ULL;
+        const uint64_t golden = 0xe539d6a5fd00be92ULL;
         CHECK(one == golden, "hash differs from golden");
     }
     {
-        const uint64_t one = otherScene(1), golden = 0xc94d32f583fb3413ULL;
+        const uint64_t one = otherScene(1), golden = 0xc40b367128b96a49ULL;
         std::printf("other scene hash: 0x%016" PRIx64 "\n", one);
         CHECK(one == otherScene(2) && one == otherScene(4), "other scene: other bits with threads");
         CHECK(one == golden, "other scene: hash differs from golden");
@@ -164,6 +164,18 @@ int main() {
         bd.type = BodyType::Dynamic; bd.position = {5, 1, 0}; w.addSphere(bd, 0.1f);
         bool woke = false; for (int i = 0; i < 60; ++i) { s.step(w, kDt); woke = woke || s.isAwake(g); }
         CHECK(woke, "a falling ball does not wake the cloth");
+    }
+    // The same for soft objects that lie on each other.
+    {
+        World w; w.params.groundPlane = true; SoftWorld s; s.params.enableSleep = false;
+        s.addSoftBox({}, {0, 0.2, 0}, {}, {0.15f, 0.15f, 0.15f}, 4, 4, 4);
+        s.addCloth({}, {0, 0.4, 0}, kFlat, 17, 17, 0.6f, 0.6f);
+        s.addRope({}, DVec3{-0.1, 0.5, 0}, DVec3{0.1, 0.5, 0.01}, 10);
+        for (int i = 0; i < 600; ++i) s.step(w, kDt);
+        int64_t most = 0, with = 0;
+        for (int i = 0; i < 200; ++i) { const int64_t n = g_news; s.step(w, kDt); const int64_t d = g_news - n; most = std::max(most, d); with += d > 0; }
+        std::printf("soft things on each other: %d contacts, allocations in %lld of 200 steps, at most %lld\n", s.stats().contacts, static_cast<long long>(with), static_cast<long long>(most));
+        CHECK(with <= 4, "%lld steps with allocations", static_cast<long long>(with));
     }
     // 4. Quality: less work, frozen at 0.
     {
