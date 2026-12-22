@@ -555,7 +555,8 @@ void World::setAngularVelocity(int b, Vec3 w) {
 void World::setTransform(int b, const DVec3& position, Quat rotation) {
     if (!d_->valid(b)) return;
     const int slot = slotOf(b);
-    if (d_->bodies[size_t(slot)].type == BodyType::Static) d_->wakeTouching(slot); else d_->wakeBody(slot);
+    d_->wakeBody(slot);
+    d_->wakeTouching(slot);  // they may have lost their support
     setCore(d_->bodies[size_t(slot)], position, normalize(rotation));
     d_->refreshBoxes(slot);
 }

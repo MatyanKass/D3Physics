@@ -190,6 +190,7 @@ int World::Data::newBody(const BodyDef& def) {
 
 int World::Data::newShape(int body, const ShapeDef& def, Shape&& made) {
     int slot;
+    wakeBody(body);  // its weight and balance change
     if (!freeShapes.empty()) { slot = freeShapes.back(); freeShapes.pop_back(); }
     else { slot = int(shapes.size()); shapes.push_back({}); }
     const uint32_t gen = shapes[size_t(slot)].gen;
@@ -273,6 +274,7 @@ void World::Data::freeBody(int slot) {
 
 // The infinite floor of WorldParams is an ordinary static body that nobody sees.
 void World::Data::syncGround() {
+    auto wakeAll = [&] { for (size_t i = 0; i < bodies.size(); ++i) if (bodies[i].alive && bodies[i].type == BodyType::Dynamic && bodies[i].awake < 0) wakeBody(int(i)); };
     if (!params->groundPlane) {
         if (groundBody >= 0) { freeBody(groundBody); groundBody = groundShape = -1; ++bodyCount; }
         return;
@@ -288,8 +290,7 @@ void World::Data::syncGround() {
         Shape s; s.c.type = ShapeType::Plane; s.planeNormal = {0, 1, 0};
         groundShape = newShape(groundBody, sd, std::move(s));
         --bodyCount;
-        // sleepers that hang in the new ground wake up
-        for (size_t i = 0; i < bodies.size(); ++i) if (bodies[i].alive && bodies[i].type == BodyType::Dynamic && bodies[i].awake < 0) wakeBody(int(i));
+        wakeAll();  // some may hang in the new ground
     }
     Body& g = bodies[size_t(groundBody)];
     Shape& s = shapes[size_t(groundShape)];
@@ -298,7 +299,7 @@ void World::Data::syncGround() {
     g.x.y = double(params->groundHeight);
     s.friction = params->groundFriction;
     s.restitution = params->groundRestitution;
-    wakeTouching(groundBody);
+    if (movedNow) wakeAll(); else wakeTouching(groundBody);
     for (int32_t e = g.contacts; e >= 0;) {
         Contact& c = contacts[size_t(e >> 1)];
         c.friction = std::sqrt(shapes[size_t(c.shapeA)].friction * s.friction);
@@ -339,6 +340,13 @@ void World::Data::wakeBody(int slot) {
             }
             e = (e & 1) ? c.nextB : c.nextA;
         }
+        // what hangs on a lift must follow it; dynamic partners are in the ring already
+        if (b.type == BodyType::Kinematic)
+            for (int32_t e = b.joints; e >= 0;) {
+                const Joint& j = joints[size_t(e >> 1)];
+                wakeBody((e & 1) ? j.a : j.b);
+                e = (e & 1) ? j.nextB : j.nextA;
+            }
         at = next;
     } while (at >= 0 && at != slot);
 }
@@ -349,6 +357,11 @@ void World::Data::wakeTouching(int slot) {
         const Contact& c = contacts[size_t(e >> 1)];
         if ((c.flags & kTouching) && !(c.flags & kSensor)) hit.push_back((e & 1) ? c.bodyA : c.bodyB);
         e = (e & 1) ? c.nextB : c.nextA;
+    }
+    for (int32_t e = bodies[size_t(slot)].joints; e >= 0;) {
+        const Joint& j = joints[size_t(e >> 1)];
+        hit.push_back((e & 1) ? j.a : j.b);
+        e = (e & 1) ? j.nextB : j.nextA;
     }
     for (int32_t b : hit) wakeBody(b);
 }

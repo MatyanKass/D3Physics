@@ -281,7 +281,7 @@ struct World::Data {
 
     // ---- sleeping
     void wakeBody(int slot);              // with its island
-    void wakeTouching(int slot);
+    void wakeTouching(int slot);          // the neighbours: what touches it or is joined to it
     void sleepBody(int slot);             // only this one; tidy() afterwards
     void tidy();                          // drops dead entries, restores the order
     void updateSleep(float dt);
