@@ -416,6 +416,9 @@ void World::Data::step(float dt) {
 
     syncGround();
     tidy();
+    // waking bodies between the steps must not allocate: these lists can never outgrow the scene
+    still.makeRoom(); moving.makeRoom();
+    awakeBodies.reserve(bodies.capacity()); awakeContacts.reserve(contacts.capacity()); seekers.reserve(shapes.capacity());
     if (still.wear() > still.count() / 4 + 32) still.rebuild(&runner());
     updatePairs();
     const auto t1 = Clock::now();

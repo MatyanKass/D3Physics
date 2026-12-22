@@ -24,6 +24,8 @@ public:
     static constexpr int32_t kNone = INT32_MIN;  // an empty child slot
 
     int insert(const Aabb& box, int32_t user);
+    /// Makes room so that removing any number of leaves allocates nothing.
+    void makeRoom() { freeLeaves_.reserve(leaves_.capacity()); freeNodes_.reserve(nodes_.capacity()); }
     void remove(int leaf);
     void move(int leaf, const Aabb& box);
     // Only grows the boxes on the way up: quick, but the tree gets worse until the next rebuild().

@@ -513,7 +513,7 @@ int main() {
                     for (size_t k = 0; k < c.size(); ++k) { const float a = float(i / 50) * 1.7f + float(k); c[k].input.move = {det::cos(a), 0, det::sin(a)}; c[k].input.jump = (i + int(k) * 7) % 100 > 90; }
                     const size_t before = gNews;
                     updateCharacters(q, c.data(), int(c.size()), kDt, threads > 1 ? &jobs : nullptr);
-                    if (threads == 1 && i >= 300) asked += gNews - before;
+                    if (threads == 1 && i >= from + 2 && i >= 202) asked += gNews - before;  // also right after a copy, which has no room to spare
                     q.step(kDt);
                 }
             };
