@@ -444,10 +444,35 @@ int main() {
             CHECK(g_allocations - before <= 8, "%ld allocations in 200 updates", g_allocations - before);
         }
         CHECK(hash[0] == hash[1] && hash[0] == hash[2], "threads: %016" PRIx64 " %016" PRIx64 " %016" PRIx64, hash[0], hash[1], hash[2]);
-        constexpr uint64_t kGolden = 0x0ull;
+        constexpr uint64_t kGolden = 0xc00fecc48d133f5full;
         CHECK(hash[0] == kGolden, "golden hash: %016" PRIx64, hash[0]);
     }
-    // 17. Wrong input does no harm.
+    // 17. The bridge for other engines: geometry, light and sound through the interfaces alone.
+    {
+        World w; Flux f;
+        w.params.groundPlane = true;
+        f.params.levels = 1; f.params.cells = 32;
+        const int b = block(w, {3, 1, 0}, {0.5f, 1, 2}, kConcrete);
+        const WorldGeometry3D geometry(w, builtinMaterials(), kBuiltinMaterialCount);
+        const IGeometrySource3D& g = geometry;
+        const float right[3] = {5, 0, 0}, down[3] = {0, -4, 0}, upward[3] = {0, 1, 0};
+        const GeometryHit3D h = g.raycast({0, 1, 0}, right), floor = g.raycast({0, 1, 0}, down);
+        CHECK(h.hit && std::fabs(h.point.x - 2.5) < 1e-5 && h.normal[0] == -1 && h.body == b && h.material == &builtinMaterials()[kConcrete], "ray at the box: x = %g, body %d", h.point.x, h.body);
+        CHECK(floor.hit && floor.body == -1 && std::fabs(floor.point.y) < 1e-5 && !g.raycast({0, 1, 0}, upward).hit, "ray at the ground");
+        CHECK(g.pointInside({3, 1, 0}) && !g.pointInside({0, 1, 0}), "inside and outside");
+        LampDef l; l.position = {0, 2, 0}; l.intensity = {8, 8, 8, 0};
+        f.addLamp(l);
+        f.setListener3D({0, 1, 0});
+        f.settle(w, {0, 0, 0}, 4);
+        const ILightProvider3D& light = f;
+        const ISoundPathProvider3D& sound = f;
+        const LightSample3D e = light.light({0, 0, 0}, upward);
+        CHECK(e.irradiance[1] > 2 && std::fabs(e.illuminance - 683 * e.irradiance[1]) < 1, "light through the bridge: %g W/m^2, %g lx", e.irradiance[1], e.illuminance);
+        const SoundArrival3D a = sound.soundPath3D({0, 1, 2}), c = sound.soundPath3D({5, 1, 0});
+        CHECK(std::fabs(a.direct[2] - 0.5f) < 1e-3f && std::fabs(a.delay - 2 / 343.2f) < 1e-4f && a.direction[2] == 1 && a.occlusion[2] == 0, "sound through the bridge: %g after %g s", a.direct[2], a.delay);
+        CHECK(c.occlusion[5] > 0.8f && c.delay > 5 / 343.2f && c.direct[0] > c.direct[5], "behind the box: %g of the low, %g of the high bands", c.direct[0], c.direct[5]);
+    }
+    // 18. Wrong input does no harm.
     {
         const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
         Town t(nullptr, true);

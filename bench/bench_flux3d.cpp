@@ -83,5 +83,27 @@ int main(int argc, char**) {
         std::printf("%3d^3, 3 levels, %d thread(s): first %7.1f ms, all levels once %6.1f ms | driving: mean %.2f median %.2f p99 %.2f max %.2f ms (tables %.2f), processor time %.2f, work %.0f, %d cycles in 600 steps | %d surfels %d probes %.1f MB\n", cells, threads,
                     load, full, sum / 600, s[300], s[594], s[599], tables / 600, cpu / 600, work / 600, f.stats().cycles, f.stats().surfels, f.stats().probes, double(f.memoryBytes()) / 1048576);
     }
+    // ---- the same with a listener in the car: reverberation at its own budget; one question about a source
+    if (argc <= 1) {
+        World w; Flux f;
+        const std::vector<int> cars = town(w, f);
+        DVec3 eye{12, 2, -60};
+        f.setListener(eye);
+        f.settle(w, eye, 1);
+        double sound = 0, ask = 0;
+        for (int i = 0; i < 600; ++i) {
+            for (size_t c = 0; c < cars.size(); ++c) { const DVec3 p = w.worldPosition(cars[c]); w.setTransform(cars[c], {p.x, p.y, p.z + 0.25}, Quat{}); }
+            eye.z += 0.25;
+            f.setListener(eye, cars[0]);
+            f.update(w, eye);
+            sound += double(f.stats().msSound);
+            const auto t = Clock::now();
+            float all = 0;
+            for (int k = 0; k < 16; ++k) all += f.soundPath(w.worldPosition(cars[size_t(k)]), cars[size_t(k)]).direct[3] + f.soundPath({eye.x - 8 - k, 1.5, eye.z + 3 * k - 20}).around[3];
+            ask += ms(t) / 32;
+            if (all < 0) return 1;
+        }
+        std::printf(" 64^3 with a listener: %.2f ms per step for reverberation, %.1f us per question about a source\n", sound / 600, ask / 600 * 1000);
+    }
     return 0;
 }

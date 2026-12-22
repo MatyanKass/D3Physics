@@ -105,6 +105,7 @@ struct Tracer {
     Radiant tint(int i, float len, float c) const {
         const FluxMaterial& m = s.materials[size_t(f[size_t(i)].material)];
         const float r = fresnel(c, m.ior), t = (1 - r) / (1 + r);
+        len *= c / std::sqrt(1 - (1 - c * c) / (m.ior * m.ior));  // the bent way inside
         return {t * std::exp(-m.absorption.r * len), t * std::exp(-m.absorption.g * len), t * std::exp(-m.absorption.b * len), t * std::exp(-m.absorption.heat * len)};
     }
     Radiant visible(Vec3 o, Vec3 d, float far) const {  // d unit
@@ -119,7 +120,7 @@ struct Tracer {
     }
     Radiant skyAt(Vec3 d) const {
         auto mix = [](Radiant a, Radiant b, float t) { return a * (1 - t) + b * t; };
-        return d.y >= 0 ? mix(s.sky.horizon, s.sky.zenith, d.y) : mix(s.sky.horizon, s.sky.ground, std::min(1.0f, -d.y * 8));
+        return d.y >= 0 ? mix(s.sky.horizon, s.sky.zenith, d.y) : s.sky.ground;
     }
     Radiant direct(Vec3 p, Vec3 n) const {
         Radiant e;
