@@ -47,11 +47,42 @@ bool closest(Vec3 p, Vec3 a, Vec3 b, Vec3 c, Vec3 nn, float inv, float (&w)[3]) 
     return false;
 }
 
-// Vertices of r.points against the surface or the pieces of r.solid.
-void lookAround(const Room& r) {
+// Nearest places of the pieces p, p + d1 and a, a + d2.
+void nearest(Vec3 p, Vec3 d1, Vec3 a, Vec3 d2, float& s, float& u) {
+    const Vec3 g = p - a;
+    const float A = maxf(lengthSq(d1), 1e-20f), E = maxf(lengthSq(d2), 1e-20f), f = dot(d2, g), C = dot(d1, g), B = dot(d1, d2), den = A * E - B * B;
+    s = den > 1e-6f * A * E ? clampf((B * f - C * E) / den, 0, 1) : 0.5f;
+    u = clampf((B * s + f) / E, 0, 1);
+    s = clampf((B * u - C) / A, 0, 1);
+    u = clampf((B * s + f) / E, 0, 1);
+}
+
+// A rope lies on one side of a sheet. Where a point of it was thrown through, its neighbours know better:
+// Object::outward, by vertex of the rope, zero where nothing is known.
+void agree(const Room& r) {
+    Object& o = r.own;
+    const int n = r.points->n;
+    o.known.assign(size_t(n), -1);
+    o.outward.assign(size_t(n), {});
+    for (size_t q = 0; q < o.heldOver; ++q) {
+        const Meeting& m = o.meetings[q];
+        if (m.near && !m.line && m.points == r.pointsAt && m.solid == r.solidAt) o.known[size_t(m.i[0])] = int32_t(q);
+    }
+    for (int i = 0; i < n; ++i) {
+        if (o.known[size_t(i)] < 0) continue;
+        const Vec3 own = o.meetings[size_t(o.known[size_t(i)])].n;
+        int votes = 0;
+        for (int k = std::max(0, i - 3); k <= std::min(n - 1, i + 3); ++k) if (o.known[size_t(k)] >= 0) votes += dot(own, o.meetings[size_t(o.known[size_t(k)])].n) >= 0 ? 1 : -1;
+        o.outward[size_t(i)] = votes < 0 ? -own : own;
+    }
+}
+
+// Vertices of r.points against the surface of r.solid; or, pieces: those of a rope against those of another
+// rope or against the edges of the surface.
+void lookAround(const Room& r, bool pieces) {
     Object& o = r.own;
     const Object &P = *r.points, &T = *r.solid;
-    const bool line = isRope(T), pieces = line && isRope(P);  // pieces: of a rope against a rope
+    const bool line = isRope(T);
     const float half = pieces ? 0.75f * P.cell : 0.0f;     // the middle of a piece stands for it
     // ---- the points in question, and how fast they come
     o.cellItem.clear();
@@ -76,19 +107,18 @@ void lookAround(const Room& r) {
     Vec3 mean;
     for (int32_t i : o.cellItem) mean += speedOf(i);
     mean = mean * (1.0f / float(o.cellItem.size()));
-    float fastP = 0, fastT = 0;
+    float fast = 0;
     bool any = false;
     for (int i = 0; i < T.n; ++i) {
         const Vec3 x = at(T, i) + r.fromSolid;
         if (x.x < wide.lo.x || x.x > wide.hi.x || x.y < wide.lo.y || x.y > wide.hi.y || x.z < wide.lo.z || x.z > wide.hi.z) continue;
         o.inside[size_t(i)] = 1;
         any = true;
-        fastT = maxf(fastT, lengthSq(speed(T, i) - mean));
     }
     if (!any) return;
     Vec3 lo{1e30f, 1e30f, 1e30f}, hi = -lo;
-    for (int32_t i : o.cellItem) { const Vec3 x = place(i); lo = vmin(lo, x); hi = vmax(hi, x); fastP = maxf(fastP, lengthSq(speedOf(i) - mean)); }
-    const float around = r.reach + r.margin + half + (std::sqrt(fastP) + std::sqrt(fastT)) * r.dt;
+    for (int32_t i : o.cellItem) { const Vec3 x = place(i); lo = vmin(lo, x); hi = vmax(hi, x); fast = maxf(fast, lengthSq(speedOf(i) - mean)); }
+    const float around = r.reach + r.margin + half + std::sqrt(fast) * r.dt;  // of a triangle that moves like the points do on average
     if (!finite(lo) || !finite(hi) || !finite(Vec3{around, 0, 0})) return;
     // ---- the points in a grid, cell after cell along x
     const size_t n = o.cellItem.size();
@@ -120,27 +150,64 @@ void lookAround(const Room& r) {
         o.order[to] = o.cellItem[q];
         X[to] = x.x; Y[to] = x.y; Z[to] = x.z;
     }
-    // which way out it was for those that touched in the last step
+    // which way out it was for those that touched, or nearly, when they looked around before
     o.known.assign(size_t(P.n), -1);
     for (size_t q = 0; q < o.meetings.size() && q < o.heldOver; ++q) {
-        const Meeting& m = o.meetings[q];
-        if (m.pressed && m.points == r.pointsAt && m.solid == r.solidAt) o.known[size_t(m.i[0])] = int32_t(q);
+        Meeting& m = o.meetings[q];
+        if (!m.near || m.line != pieces || m.points != r.pointsAt || m.solid != r.solidAt) continue;
+        m.next = o.known[size_t(m.i[0])];
+        o.known[size_t(m.i[0])] = int32_t(q);
     }
+    if (pieces) o.latest.assign(size_t(P.n), -1);
     o.nearest.assign(n, 1e30f);
     o.best.resize(n);
     // ---- every triangle against the points around it; every point keeps the first one it meets
     const bool closed = T.kind == SoftKind::Body;           // it has an inside, and its triangles look out of it
     const float inner = r.reach + 0.5f * T.cell;
+    // a piece of a rope against a piece or an edge from corner f to corner g; more: another piece goes on at its end
+    const auto alongside = [&](Meeting m, int f, int g, Vec3 a, Vec3 b, bool more) {
+        const int i = m.i[0], from = m.j[f], to = m.j[g];
+        const Vec3 p = at(P, i) + r.fromPoints, d1 = at(P, i + 1) + r.fromPoints - p, d2 = b - a;
+        float s, u;
+        nearest(p, d1, a, d2, s, u);
+        if ((s >= 1 && i + 2 < P.n) || (u >= 1 && more)) return;  // one per joint
+        const Vec3 go = (speed(P, i) * (1 - s) + speed(P, i + 1) * s - speed(T, from) * (1 - u) - speed(T, to) * u) * r.dt;
+        const Vec3 away = p + d1 * s - a - d2 * u;
+        float dist = length(away);
+        if (dist - r.reach > r.margin && dist - r.reach > r.margin + length(go)) return;
+        Vec3 dir = dist > 1e-9f ? away * (1.0f / dist) : Vec3{0, 1, 0}, out;
+        const bool sheet = !line && !closed;
+        if (sheet) out = o.outward[size_t(i)] + o.outward[size_t(i + 1)];
+        if (closed) out = Vec3{T.nx[size_t(from)], T.ny[size_t(from)], T.nz[size_t(from)]} + Vec3{T.nx[size_t(to)], T.ny[size_t(to)], T.nz[size_t(to)]};
+        // Two sides of a loop pull in opposite ways: only what is known of these two. Around an end it may have gone.
+        else if (lengthSq(out) < 1 && s > 0 && s < 1 && u > 0 && u < 1) for (int32_t q = o.known[size_t(i)]; q >= 0; q = o.meetings[size_t(q)].next) {
+            const Meeting& was = o.meetings[size_t(q)];
+            if ((was.j[0] == from && was.j[1] == to) || (was.j[0] == to && was.j[1] == from)) out = was.n;
+        }
+        if (dot(dir, out) < -0.3f && dist < inner) { dir = -dir; dist = -dist; }
+        const float gap = dist - r.reach, close = -dot(dir, go);
+        if (gap > r.margin + maxf(0, close)) return;
+        // an edge between two triangles comes twice
+        for (int32_t q = o.latest[size_t(i)]; q >= 0; q = o.meetings[size_t(q)].next) if (o.meetings[size_t(q)].j[0] == to && o.meetings[size_t(q)].j[1] == from) return;
+        m.j[0] = from; m.j[1] = m.j[2] = to;
+        m.u = s; m.w[0] = 1 - u; m.w[1] = u; m.w[2] = 0;
+        m.n = dir; m.side = 0; m.close = close;
+        m.slack = maxf(0, -gap);
+        m.next = o.latest[size_t(i)];
+        o.latest[size_t(i)] = int32_t(o.meetings.size());
+        o.meetings.push_back(m);
+    };
     for (int t = 0; t < faces; ++t) {
         const int j[3] = {int(T.shown[size_t(t) * per]), int(T.shown[size_t(t) * per + 1]), int(T.shown[size_t(t) * per + per - 1])};
         if (!(o.inside[size_t(j[0])] | o.inside[size_t(j[1])] | o.inside[size_t(j[2])])) continue;
         const Vec3 a = at(T, j[0]) + r.fromSolid, b = at(T, j[1]) + r.fromSolid, c = at(T, j[2]) + r.fromSolid;
-        const Vec3 low = vmin(a, vmin(b, c)) - Vec3{around, around, around}, high = vmax(a, vmax(b, c)) + Vec3{around, around, around};
+        const Vec3 a1 = a + (speed(T, j[0]) - mean) * r.dt, b1 = b + (speed(T, j[1]) - mean) * r.dt, c1 = c + (speed(T, j[2]) - mean) * r.dt;
+        const Vec3 low = vmin(vmin(a, vmin(b, c)), vmin(a1, vmin(b1, c1))) - Vec3{around, around, around}, high = vmax(vmax(a, vmax(b, c)), vmax(a1, vmax(b1, c1))) + Vec3{around, around, around};
         if (high.x < lo.x || low.x > hi.x || high.y < lo.y || low.y > hi.y || high.z < lo.z || low.z > hi.z) continue;
         Vec3 nn = cross(b - a, c - a);
         const float len2 = lengthSq(nn);
-        if (!line && !(len2 > 1e-20f)) continue;
-        const float inv = line ? 0.0f : 1.0f / std::sqrt(len2);
+        if (!pieces && !(len2 > 1e-20f)) continue;
+        const float inv = pieces ? 0.0f : 1.0f / std::sqrt(len2);
         nn = nn * inv;
         const Vec3 vt = line ? (speed(T, j[0]) + speed(T, j[1])) * 0.5f : (speed(T, j[0]) + speed(T, j[1]) + speed(T, j[2])) * (1.0f / 3);
         const int x0 = cellOf(low.x, lo.x, cx), x1 = cellOf(high.x, lo.x, cx), y0 = cellOf(low.y, lo.y, cy), y1 = cellOf(high.y, lo.y, cy), z0 = cellOf(low.z, lo.z, cz), z1 = cellOf(high.z, lo.z, cz);
@@ -163,31 +230,16 @@ void lookAround(const Room& r) {
                     m.i[0] = i; m.i[1] = pieces ? i + 1 : i;
                     for (int e = 0; e < 3; ++e) m.j[e] = j[e];
                     m.reach = r.reach; m.mu = r.mu;
-                    const int32_t before = o.known[size_t(i)];
-                    const Vec3 out = before >= 0 ? o.meetings[size_t(before)].n : Vec3{};
+                    m.line = pieces;
+                    if (pieces) {
+                        if (line) alongside(m, 0, 1, a, b, t + 1 < faces);
+                        else { alongside(m, 0, 1, a, b, false); alongside(m, 1, 2, b, c, false); alongside(m, 2, 0, c, a, false); }
+                        continue;
+                    }
+                    // what lies against a solid is outside of it; else what was known
+                    const Vec3 out = P.kind == SoftKind::Body ? Vec3{-P.nx[size_t(i)], -P.ny[size_t(i)], -P.nz[size_t(i)]} : (isRope(P) ? o.outward[size_t(i)] : o.known[size_t(i)] >= 0 ? o.meetings[size_t(o.known[size_t(i)])].n : Vec3{});
                     float key;
-                    if (line) {
-                        // nearest places of two pieces, or of a point and a piece
-                        const Vec3 p = at(P, i) + r.fromPoints, d1 = pieces ? at(P, i + 1) + r.fromPoints - p : Vec3{}, d2 = b - a, g = p - a;
-                        const float A = lengthSq(d1), E = maxf(lengthSq(d2), 1e-20f), f = dot(d2, g), C = dot(d1, g), B = dot(d1, d2), den = A * E - B * B;
-                        float s = pieces && den > 1e-6f * A * E ? clampf((B * f - C * E) / den, 0, 1) : (pieces ? 0.5f : 0.0f);
-                        float u = clampf((B * s + f) / E, 0, 1);
-                        if (pieces) { s = clampf((B * u - C) / maxf(A, 1e-20f), 0, 1); u = clampf((B * s + f) / E, 0, 1); }
-                        const Vec3 away = p + d1 * s - a - d2 * u;
-                        float dist = length(away);
-                        Vec3 dir = dist > 1e-9f ? away * (1.0f / dist) : Vec3{0, 1, 0};
-                        if (dot(dir, out) < -0.3f && dist < 2 * r.reach) { dir = -dir; dist = -dist; }
-                        const float gap = dist - r.reach;
-                        if (gap > r.margin + maxf(0, -dot(dir, v))) continue;
-                        m.u = s; m.w[0] = 1 - u; m.w[1] = u; m.w[2] = 0;
-                        m.n = dir; m.side = 0; m.slack = maxf(0, -gap);
-                        if (pieces) {  // several of them may count for one piece: keep all, but one per joint
-                            if ((s >= 1 && i + 2 < P.n) || (u >= 1 && t + 1 < faces)) continue;
-                            o.meetings.push_back(m);
-                            continue;
-                        }
-                        key = dist;
-                    } else {
+                    {
                         const Vec3 p{X[me], Y[me], Z[me]};
                         const float h = dot(nn, p - a), facing = dot(nn, out);
                         const float side = closed || (std::fabs(facing) > 0.3f && std::fabs(h) < inner ? facing > 0 : h >= 0) ? 1.0f : -1.0f, gap = side * h - r.reach, close = -side * dot(nn, v);
@@ -199,6 +251,7 @@ void lookAround(const Room& r) {
                         const float dist = length(away);
                         if (!above && (dist > r.reach + r.margin || side * h < 0)) continue;
                         m.u = 0;
+                        m.close = close;
                         m.side = above ? int8_t(side) : int8_t(0);
                         m.n = above || !(dist > 1e-9f) ? nn * side : away * (1.0f / dist);
                         m.slack = above ? maxf(0, -gap) : (when == 0 ? maxf(0, r.reach - dist) : 0.0f);
@@ -223,71 +276,112 @@ bool canMeet(const Object& a, const Object& b) {
     return true;
 }
 
-void findMeetings(Object& o, int self, const Step& s) {
+void findMeetings(Object& o, int self, const Step& s, float dt) {
     o.heldOver = o.meetings.size();
+    o.hit = 0;
     for (const int32_t other : o.company) {
         const Object& b = (*s.objects)[size_t(other)];
         const Vec3 way = between(o.origin, b.origin);
         const Aabb there{b.box.lo + way, b.box.hi + way};
-        Room r{o, &o, &b, self, other, {}, way, o.box, there, 0, 0, o.dt, 0};
+        Room r{o, &o, &b, self, other, {}, way, o.box, there, 0, 0, dt, 0};
         if (!overlap(o.box, there)) continue;
         const float d = o.def.thickness, e = b.def.thickness;
         r.reach = isRope(o) && isRope(b) ? d + e : maxf(d, e);  // the thickness of a rope is its radius
-        r.margin = 0.25f * r.reach + length(s.gravity) * o.dt * o.dt + 0.002f;
+        r.margin = 0.25f * r.reach + length(s.gravity) * dt * dt + 0.002f;
         r.mu = std::sqrt(maxf(o.def.friction, 0) * maxf(b.def.friction, 0));
-        lookAround(r);
-        if (isRope(o) && isRope(b)) continue;
-        std::swap(r.points, r.solid);
-        std::swap(r.pointsAt, r.solidAt);
-        std::swap(r.fromPoints, r.fromSolid);
-        std::swap(r.boxOfPoints, r.boxOfSolid);
-        lookAround(r);
+        const auto swap = [&] {
+            std::swap(r.points, r.solid);
+            std::swap(r.pointsAt, r.solidAt);
+            std::swap(r.fromPoints, r.fromSolid);
+            std::swap(r.boxOfPoints, r.boxOfSolid);
+        };
+        if (isRope(o) && isRope(b)) lookAround(r, true);
+        else if (isRope(o) || isRope(b)) {
+            if (isRope(b)) swap();
+            agree(r);
+            lookAround(r, false);
+            lookAround(r, true);
+        } else {
+            lookAround(r, false);
+            swap();
+            lookAround(r, false);
+        }
     }
     o.meetings.erase(o.meetings.begin(), o.meetings.begin() + std::ptrdiff_t(o.heldOver));
-    o.contactCount += int(o.meetings.size());
+    for (const Meeting& m : o.meetings) o.hit = maxf(o.hit, m.close / m.reach);
 }
 
-// One after another; every second time backwards, so that no end of the list has the last word.
-void solveMeetings(Object& o, const Step& s, float h, int sub) {
-    std::vector<Object>& all = *s.objects;
-    const float raise = s.params->pushout * h * float(sub + 1);
-    const size_t count = o.meetings.size();
-    for (size_t k = 0; k < count; ++k) {
-        Meeting& m = o.meetings[sub & 1 ? count - 1 - k : k];
-        Object &P = all[size_t(m.points)], &T = all[size_t(m.solid)];
-        const float wp[2] = {1 - m.u, m.u};
-        const Vec3 p[2] = {at(P, m.i[0]), at(P, m.i[1])}, t[3] = {at(T, m.j[0]), at(T, m.j[1]), at(T, m.j[2])};
-        const Vec3 away = between(T.origin, P.origin) + p[0] * wp[0] + p[1] * wp[1] - t[0] * m.w[0] - t[1] * m.w[1] - t[2] * m.w[2];
-        Vec3 n = m.n;
+namespace {
+
+// What does not take part in this step (it sleeps) is as firm as the world.
+float inverse(const Object& o, int i) { return !o.active || o.held[size_t(i)] ? 0.0f : o.w[size_t(i)]; }
+
+struct Facing {
+    Object &P, &T;
+    float wp[2];             // shares of the two ends
+    Vec3 p[2], t[3], n;
+    float a[2], b[3];        // what a unit of push does to each particle: share * inverse mass
+    float wP = 0, wT = 0;    // inverse masses of the two places
+    float depth = -1e30f;
+
+    Facing(std::vector<Object>& all, Meeting& m, float raise)
+        : P(all[size_t(m.points)]), T(all[size_t(m.solid)]), p{at(P, m.i[0]), at(P, m.i[1])}, t{at(T, m.j[0]), at(T, m.j[1]), at(T, m.j[2])}, n(m.n) {
+        const Vec3 way = between(T.origin, P.origin);
+        if (m.line) {  // they slide along each other
+            nearest(p[0] + way, p[1] - p[0], t[0], t[1] - t[0], m.u, m.w[1]);
+            m.w[0] = 1 - m.w[1];
+        }
+        wp[0] = 1 - m.u; wp[1] = m.u;
+        for (int e = 0; e < 2; ++e) { a[e] = wp[e] * inverse(P, m.i[e]); wP += wp[e] * a[e]; }
+        for (int e = 0; e < 3; ++e) { b[e] = m.w[e] * inverse(T, m.j[e]); wT += m.w[e] * b[e]; }
+        const Vec3 away = way + p[0] * wp[0] + p[1] * wp[1] - t[0] * m.w[0] - t[1] * m.w[1] - t[2] * m.w[2];
         if (m.side != 0) {
             const Vec3 c = cross(t[1] - t[0], t[2] - t[0]);
             const float l = length(c);
-            if (!(l > 1e-12f)) continue;
+            if (!(l > 1e-12f)) return;
             n = c * (float(m.side) / l);
         } else {
             const float l = length(away);
             if (dot(away, n) > 0.1f * l) n = away * (1.0f / l);
+            m.n = n;
         }
-        const float depth = m.reach - dot(n, away) - maxf(0, m.slack - raise);
-        if (!(depth > 0)) continue;
-        m.pressed = true;
-        // what does not take part in this step (it sleeps) is as firm as the world
-        const auto inverse = [](const Object& q, int i) { return !q.active || q.held[size_t(i)] ? 0.0f : q.w[size_t(i)]; };
-        float a[2], b[3], sum = 0;
-        for (int e = 0; e < 2; ++e) { a[e] = wp[e] * inverse(P, m.i[e]); sum += wp[e] * a[e]; }
-        for (int e = 0; e < 3; ++e) { b[e] = m.w[e] * inverse(T, m.j[e]); sum += m.w[e] * b[e]; }
-        if (!(sum > 0)) continue;
+        depth = m.reach - dot(n, away) - maxf(0, m.slack - raise);
+    }
+    void pushPoint(const Meeting& m, Vec3 v) {
+        for (int e = 0; e < 2; ++e) if (a[e] > 0) setAt(P, m.i[e], at(P, m.i[e]) + v * a[e]);
+    }
+    void pushSolid(const Meeting& m, Vec3 v) {
+        for (int e = 0; e < 3; ++e) if (b[e] > 0) setAt(T, m.j[e], at(T, m.j[e]) + v * b[e]);
+    }
+};
+
+}  // namespace
+
+// One after another; every second time backwards, so that no end of the list has the last word.
+void solveMeetings(Object& o, const Step& s, float h, int sub, int since) {
+    const float raise = s.params->pushout * h * float(since + 1);
+    const size_t count = o.meetings.size();
+    for (size_t k = 0; k < count; ++k) {
+        Meeting& m = o.meetings[sub & 1 ? count - 1 - k : k];
+        Facing c(*s.objects, m, raise);
+        const float sum = c.wP + c.wT;
+        if (!(sum > 0) || !(c.depth > -1e29f)) continue;
+        m.near = c.depth > -m.reach;
+        if (!(c.depth > 0)) continue;
+        const auto feels = [](Object& q, int32_t other) { if (q.active && std::find(q.felt.begin(), q.felt.end(), other) == q.felt.end()) q.felt.push_back(other); };
+        feels(c.P, m.solid);
+        feels(c.T, m.points);
+        const float load = c.depth / sum;                    // N*s*h
+        o.jolt = maxf(o.jolt, load * maxf(maxf(c.a[0], c.a[1]), maxf(c.b[0], maxf(c.b[1], c.b[2]))) / m.reach);
         Vec3 slip;
-        if (P.active) for (int e = 0; e < 2; ++e) slip += (p[e] - before(P, m.i[e])) * wp[e];
-        if (T.active) for (int e = 0; e < 3; ++e) slip -= (t[e] - before(T, m.j[e])) * m.w[e];
-        slip -= n * dot(slip, n);
+        if (c.P.active) for (int e = 0; e < 2; ++e) slip += (c.p[e] - before(c.P, m.i[e])) * c.wp[e];
+        if (c.T.active) for (int e = 0; e < 3; ++e) slip -= (c.t[e] - before(c.T, m.j[e])) * m.w[e];
+        slip -= c.n * dot(slip, c.n);
         const float l = length(slip);
-        Vec3 push = n * depth;
-        if (l > 1e-12f) push -= slip * minf(1.0f, m.mu * depth / l);
-        push = push * (1.0f / sum);                          // N*s*h, on the point
-        if (m.u == 0) { if (a[0] > 0) setAt(P, m.i[0], p[0] + push * a[0]); }
-        else for (int e = 0; e < 2; ++e) if (a[e] > 0) setAt(P, m.i[e], p[e] + push * a[e]);
-        for (int e = 0; e < 3; ++e) if (b[e] > 0) setAt(T, m.j[e], t[e] - push * b[e]);
+        Vec3 push = c.n * load;                              // on the point
+        if (l > 1e-12f) push -= slip * minf(1.0f / sum, m.mu * load / l);
+        c.pushPoint(m, push);
+        c.pushSolid(m, -push);
     }
 }
 

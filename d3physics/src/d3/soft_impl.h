@@ -198,10 +198,13 @@ struct Meeting {
     int32_t points, solid;        // where the two are in SoftWorld::Data::objects
     int32_t i[2], j[3];
     float u, w[3];
+    float close;                  // m: how much nearer they would come during the step
     Vec3 n;                       // from the surface to the point when it was found
     float reach, slack, mu;       // m: distance to keep; how much of it was missing already
     int8_t side = 0;              // +-1: along the normal of the triangle; 0: along the line between the two
-    bool pressed = false;         // at least once in this step
+    bool near = false;            // in the last sub-step
+    bool line = false;            // two pieces, not a point and a triangle
+    int32_t next = -1;            // another one of the same point, in the search
 };
 
 // ---------------------------------------------------------------- an object
@@ -324,10 +327,15 @@ struct Object {
     std::vector<std::vector<Pair>> selfFound;     // per chunk
     // Other soft objects. The one that takes part and comes first in the list keeps the pair.
     std::vector<int32_t> company;                 // the others: numbers in SoftWorld::Data::objects
+    std::vector<int32_t> felt;                    // those it pressed in this step
     std::vector<Meeting> meetings, best;
+    float hit = 0;                                // how far the fastest of them come, / thickness
+    float jolt = 0;                               // the farthest a particle was pushed in a sub-step, / thickness
+    float crowd = 1;                              // so many times finer steps because of that
     std::vector<float> nearest;
     std::vector<uint8_t> inside;
-    std::vector<int32_t> order, known;
+    std::vector<int32_t> order, known, latest;
+    std::vector<Vec3> outward;
     size_t heldOver = 0;                          // so many of the meetings are from the last step
     bool ready = false;                           // could fall asleep
     AVec<float> sorted;                           // x y z and the place in the rest shape, cell after cell
@@ -392,6 +400,7 @@ void solveInside(Object& o, const Step& s, float h, const Runner& run, std::vect
 // Lets the soft forces on pinned particles show as displacement, then hands over to the chains.
 void settlePins(Object& o);
 void settleDown(Object& o, const Runner& run);
+void slowDown(Object& o, const Runner& run);    // the same for things that press others: they keep their weight
 void dampInside(Object& o, float dt);
 void finishVelocities(Object& o, const Step& s, float h, const Runner& run);
 void updateNormals(Object& o, const Runner& run);
@@ -417,8 +426,8 @@ void solveSelf(Object& o, float h);
 // ---------------------------------------------------------------- soft_meet.cpp
 
 bool canMeet(const Object& a, const Object& b);
-void findMeetings(Object& o, int self, const Step& s);  // self: its number in Step::objects
-void solveMeetings(Object& o, const Step& s, float h, int sub);
+void findMeetings(Object& o, int self, const Step& s, float dt);  // self: its number in Step::objects; dt: how far ahead
+void solveMeetings(Object& o, const Step& s, float h, int sub, int since);  // since: sub-steps after the search
 
 // ---------------------------------------------------------------- small helpers
 

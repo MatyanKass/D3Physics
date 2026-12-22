@@ -739,6 +739,13 @@ void settleDown(Object& o, const Runner& run) {
     });
 }
 
+void slowDown(Object& o, const Runner& run) {
+    const F4 left = splat(1 - o.settle);
+    run.chunks((o.n + 3) & ~3, kFree, [&](int, int b, int e, int) {
+        for (size_t i = size_t(b); i < size_t(e); i += 4) { store(&o.vx[i], load(&o.vx[i]) * left); store(&o.vy[i], load(&o.vy[i]) * left); store(&o.vz[i], load(&o.vz[i]) * left); }
+    });
+}
+
 void finishVelocities(Object& o, const Step&, float h, const Runner& run) {
     const F4 k = splat(1.0f / h);
     run.chunks((o.n + 3) & ~3, kFree, [&](int, int b, int e, int) {
