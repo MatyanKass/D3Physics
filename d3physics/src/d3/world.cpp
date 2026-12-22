@@ -656,6 +656,18 @@ void remix(World::Data& d, int shape) {
 }
 }  // namespace
 
+void World::Data::resizeCapsule(int shape, float half, float radius) {
+    Shape& s = shapes[size_t(shape)];
+    const ShapeType was = s.c.type;
+    s.c.type = half > 0 ? ShapeType::Capsule : ShapeType::Sphere;
+    s.c.half = {0, half, 0};
+    s.c.radius = radius;
+    updateMass(s.body);
+    std::vector<int32_t> drop;  // the shapes of a contact are sorted by type
+    eachContactOf(*this, shape, [&](Contact& c, int ci) { c.flags &= ~uint32_t(kKnown); if (was != s.c.type) drop.push_back(ci); });
+    for (int32_t c : drop) destroyContact(c, true);
+}
+
 void World::setFriction(int shape, float mu) { if (d_->validShape(shape)) { d_->shapes[size_t(slotOf(shape))].friction = notNegative(mu); remix(*d_, slotOf(shape)); } }
 void World::setRestitution(int shape, float e) { if (d_->validShape(shape)) { d_->shapes[size_t(slotOf(shape))].restitution = notNegative(e); remix(*d_, slotOf(shape)); } }
 void World::setSurfaceVelocity(int shape, Vec3 v) { if (d_->validShape(shape) && sound(v)) { d_->shapes[size_t(slotOf(shape))].surfaceVelocity = v; remix(*d_, slotOf(shape)); } }

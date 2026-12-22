@@ -1,6 +1,7 @@
 // D3 Physics 3D: faults that a reader of the core found. Each block failed before its fix.
 #include "check.h"
 #include "../d3physics/src/d3/world_impl.h"
+#include "d3/physics/d3/character.h"
 #include "d3/physics/d3/fracture.h"
 #include "d3/physics/d3/vehicle.h"
 #include "d3/physics/d3/world.h"
@@ -340,6 +341,27 @@ int main() {
             const float end = 0.5f * float(n - 1) * cell * 1.001f;
             CHECK(!rayCast(*field, {end, 1, 0.1f}, {0, -2, 0}, 1, c) && !rayCast(*field, {0.1f, 1, -end}, {0, -2, 0}, 1, c), "a ray beside the field hits it");
         }
+    }
+    // Who crouches behind a wall cannot be seen over it: the body that others see is as tall as the character.
+    {
+        World w;
+        w.params.groundPlane = true;
+        CharacterDef cd;
+        Character c(w, cd, {0, 0, 0});
+        auto seen = [&](float y) { return w.raycast({-5, y, 0}, {10, 0, 0}).hit; };
+        auto go = [&](bool crouch) { c.input.crouch = crouch; for (int i = 0; i < 30; ++i) { c.update(w, dt); w.step(dt); } };
+        go(false);
+        const int body = c.proxy();
+        CHECK(seen(1.7f) && seen(0.2f), "standing: not seen");
+        go(true);
+        CHECK(!seen(1.2f) && seen(1.0f) && seen(0.2f), "crouched: seen at 1.2 m %d, at 1 m %d, at 0.2 m %d", seen(1.2f), seen(1.0f), seen(0.2f));
+        go(false);
+        CHECK(seen(1.7f) && !seen(1.9f) && c.proxy() == body, "standing again: not seen");
+        c.def.crouchHeight = 0.6f;  // a ball
+        go(true);
+        CHECK(!seen(0.7f) && seen(0.5f), "a crouched ball: wrong height");
+        go(false);
+        CHECK(seen(1.7f) && length(between(c.position(), w.worldPosition(body)) - Vec3{0, 0.9f + c.def.skin, 0}) < 1e-3f, "the proxy is not where the character is");
     }
     return finish("review3d");
 }

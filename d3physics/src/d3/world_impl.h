@@ -313,6 +313,7 @@ struct World::Data {
     void freeShape(int shape);
     void freeBody(int body);
     void updateMass(int body);
+    void resizeCapsule(int shape, float half, float radius);  // slot; the caller moves the body or refreshes its boxes
     void refreshBoxes(int body, int32_t from = -1);  // recomputes the fat boxes now (teleport, new shape); from: this shape and the later ones
     void syncGround();
     bool valid(int id) const { const int s = slotOf(id); return id >= 0 && s != groundBody && size_t(s) < bodies.size() && bodies[size_t(s)].alive && makeId(s, bodies[size_t(s)].gen) == id; }
