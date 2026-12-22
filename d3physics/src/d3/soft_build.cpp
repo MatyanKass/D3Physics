@@ -572,7 +572,9 @@ void buildTets(Object& o, const SoftBodyDef& d, const std::vector<Vec3>& v, cons
     o.closed = true;
     const float nu = clampf(d.poisson, 0.0f, 0.49f);
     o.mu = d.young / (2 * (1 + nu));
-    o.lambda = d.young * nu / ((1 + nu) * (1 - 2 * nu)) + o.mu;  // this form of the energy needs the extra mu
+    o.lambda = d.young * nu / ((1 + nu) * (1 - 2 * nu));
+    o.young = d.young;
+    o.density = d.density;
     o.yield = d.yield;
     o.creep = d.creep;
     o.maxPlastic = d.maxPlastic;
@@ -590,10 +592,11 @@ void buildTets(Object& o, const SoftBodyDef& d, const std::vector<Vec3>& v, cons
               const Vec3 r[3] = {cross(e2, e3) * k, cross(e3, e1) * k, cross(e1, e2) * k};  // rows of the inverse
               for (int j = 0; j < 3; ++j) for (int i = 0; i < 3; ++i) b.d[3 * j + i][l] = get(r[i], j);
               b.volume[l] = det / 6.0f;
+              b.q[3][l] = 1;
               for (int j = 0; j < 4; ++j) mass[size_t(b.p[j][l])] += d.density * det / 24.0f;
               sum += det;
           },
-          [&](TetBlock& b, int l) { for (int j = 0; j < 4; ++j) b.p[j][l] = none; });
+          [&](TetBlock& b, int l) { for (int j = 0; j < 4; ++j) b.p[j][l] = none; b.q[3][l] = 1; });
     masses(o, mass);
     o.restVolume = sum / 6.0f;
     o.cell = det::cbrt(sum / float(m));

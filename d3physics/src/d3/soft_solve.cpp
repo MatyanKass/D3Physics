@@ -395,14 +395,14 @@ void solveBends(Object& o, float h, const Runner& run) {
 template <bool Heavy>
 void solveTets(Object& o, float h, const Runner& run) {
     const float ih2 = 1.0f / (h * h);
-    const F4 softMu = splat(ih2 / o.mu), softLa = splat(ih2 / o.lambda), rest = splat(1.0f + o.mu / o.lambda);
-    const F4 tiny = splat(1e-20f), none = zero(), one = splat(1);
+    const F4 softMu = splat(ih2 / (2 * o.mu)), softLa = splat(ih2 / maxf(o.lambda, 1e-6f * o.mu));
+    const F4 tiny = splat(1e-20f), none = zero(), one = splat(1), two = splat(2);
     const int last = int(o.x.size()) - 1;
     for (int c = 0; c < o.tets.colors(); ++c) {
         const int first = o.tets.start[size_t(c)], count = o.tets.start[size_t(c) + 1] - first;
         run.chunks(count, 32, [&](int, int b, int e, int) {
             for (int i = first + b; i < first + e; ++i) {
-                const TetBlock& t = o.tets.blocks[size_t(i)];
+                TetBlock& t = o.tets.blocks[size_t(i)];
                 V3x4 p[4], F[3];
                 F4 w[4], d[9];
                 for (int j = 0; j < 4; ++j) take(o, t.p[j], false, p[j], w[j]);
@@ -411,13 +411,30 @@ void solveTets(Object& o, float h, const Runner& run) {
                 for (int j = 0; j < 3; ++j) F[j] = e1 * d[3 * j] + e2 * d[3 * j + 1] + e3 * d[3 * j + 2];
                 const F4 volume = load(t.volume), iv = one / max(volume, tiny);
                 const M4 on = volume > none;
-                // shape: |F|; size: det F
-                const F4 r = sqrt(dot(F[0], F[0]) + dot(F[1], F[1]) + dot(F[2], F[2])), ir = one / max(r, tiny);
+                // the rotation nearest to F, from that of the last sub-step
+                F4 qx = load(t.q[0]), qy = load(t.q[1]), qz = load(t.q[2]), qw = load(t.q[3]);
+                V3x4 R[3];
+                for (int turn = 0;; ++turn) {
+                    R[0] = {one - two * (qy * qy + qz * qz), two * (qx * qy + qw * qz), two * (qx * qz - qw * qy)};
+                    R[1] = {two * (qx * qy - qw * qz), one - two * (qx * qx + qz * qz), two * (qy * qz + qw * qx)};
+                    R[2] = {two * (qx * qz + qw * qy), two * (qy * qz - qw * qx), one - two * (qx * qx + qy * qy)};
+                    if (turn == 2) break;
+                    const F4 along = max(abs(dot(R[0], F[0]) + dot(R[1], F[1]) + dot(R[2], F[2])), splat(1e-6f));
+                    const V3x4 g = (cross(R[0], F[0]) + cross(R[1], F[1]) + cross(R[2], F[2])) * (splat(0.75f) / along);
+                    const F4 nx = qx + g.x * qw + g.y * qz - g.z * qy, ny = qy + g.y * qw + g.z * qx - g.x * qz;
+                    const F4 nz = qz + g.z * qw + g.x * qy - g.y * qx, nw = qw - g.x * qx - g.y * qy - g.z * qz;
+                    const F4 il = one / sqrt(nx * nx + ny * ny + nz * nz + nw * nw);
+                    qx = nx * il; qy = ny * il; qz = nz * il; qw = nw * il;
+                }
+                store(t.q[0], qx); store(t.q[1], qy); store(t.q[2], qz); store(t.q[3], qw);
+                // shape: |F - R|; size: det F
+                const V3x4 D[3] = {F[0] - R[0], F[1] - R[1], F[2] - R[2]};
+                const F4 r = sqrt(dot(D[0], D[0]) + dot(D[1], D[1]) + dot(D[2], D[2])), ir = one / max(r, splat(1e-12f));
                 const V3x4 co[3] = {cross(F[1], F[2]), cross(F[2], F[0]), cross(F[0], F[1])};
-                const F4 size = dot(F[0], co[0]) - rest;
+                const F4 size = dot(F[0], co[0]) - one;
                 V3x4 a[4], v[4];
                 for (int k = 0; k < 3; ++k) {
-                    a[k + 1] = (F[0] * d[k] + F[1] * d[3 + k] + F[2] * d[6 + k]) * ir;
+                    a[k + 1] = (D[0] * d[k] + D[1] * d[3 + k] + D[2] * d[6 + k]) * ir;
                     v[k + 1] = co[0] * d[k] + co[1] * d[3 + k] + co[2] * d[6 + k];
                 }
                 a[0] = splat3(0, 0, 0) - (a[1] + a[2] + a[3]);

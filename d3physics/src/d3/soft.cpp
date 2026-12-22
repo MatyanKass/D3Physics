@@ -114,11 +114,13 @@ int SoftWorld::Data::proxyFor(World& world, int slot, float dt) {
     p.x = b.x; p.q = b.q; p.R = b.R;
     if (b.awake >= 0) { p.v = b.v; p.w = b.w; }
     if (b.type == BodyType::Dynamic) {
-        p.dynamic = b.awake >= 0 && b.lockLinear == 0 && b.lockAngular == 0;
+        p.dynamic = b.awake >= 0 && (b.lockLinear != 7 || b.lockAngular != 7);
+        p.open = {b.lockLinear & 1 ? 0.0f : 1.0f, b.lockLinear & 2 ? 0.0f : 1.0f, b.lockLinear & 4 ? 0.0f : 1.0f};
+        p.lockTurn = b.lockAngular;
         p.asleep = b.awake < 0;
         p.invMass = b.invMass;
         p.invI = b.invI;
-        p.invIw = turnedDiagonal(b.R, b.invI);
+        p.invIw = spinResponse(p);
     }
     if (p.dynamic) {
         // What the world will do to it: what it did last time (free fall: gravity; on the floor: nothing).
@@ -138,6 +140,7 @@ int SoftWorld::Data::proxyFor(World& world, int slot, float dt) {
             }
             if (!rests) p.a = g;
         }
+        p.a = times(p.a, p.open);
     }
     proxies.push_back(p);
     return at;
@@ -190,6 +193,8 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
             o.dt = o.debt;
         } else o.dt = dt;
         o.debt = 0;
+        // Sound must not run much farther than half a cell per sub-step, or stiff material gives way.
+        if (o.kind == SoftKind::Body) o.strain = o.dt / (float(std::max(1, p.substeps)) * q * 0.4f * o.cell) * std::sqrt(o.young / o.density);
         o.steps = std::clamp(int(std::ceil(float(std::max(1, p.substeps)) * q)) * std::clamp(int(std::ceil(o.strain)), 1, std::max(1, p.loadSubsteps)), 1, 64);
         o.active = true;
         o.moved = o.spread = 0;
@@ -514,7 +519,7 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
             b.x = moved(b.x, b.v * h);
             b.q = integrate(b.q, b.w * h);
             b.R = toMat3(b.q);
-            if (b.dynamic) b.invIw = turnedDiagonal(b.R, b.invI);
+            if (b.dynamic) b.invIw = spinResponse(b);
             b.load = b.loadNext;
             b.loads = b.loadsNext;
             b.loadNext = 0;
@@ -577,7 +582,7 @@ void SoftWorld::Data::afterwards(World& world, const SoftParams& p, float dt) {
             body.force += F;
             body.torque += T;
         }
-        if (b.dynamic) memoryNext.push_back({id, body.v, F * (dt * b.invMass)});
+        if (b.dynamic) memoryNext.push_back({id, body.v, times(F, b.open) * (dt * b.invMass)});
     }
     std::sort(memoryNext.begin(), memoryNext.end(), [](const BodyMemory& a, const BodyMemory& b) { return a.body < b.body; });
     memory.swap(memoryNext);
@@ -1058,6 +1063,7 @@ uint64_t SoftWorld::stateHash() const {
         h.f32(o.strain);
         h.u64(o.shown.size());
         for (float v : o.plastic) h.f32(v);
+        for (const TetBlock& t : o.tets.blocks) for (const auto& q : t.q) for (float v : q) h.f32(v);
         h.f32(o.still); h.f32(o.settle); h.f32(o.debt); h.f32(o.twist);
         for (const Pin& p : o.pins) { h.i32(p.particle); h.i32(p.body); h.f32(p.force.x); h.f32(p.force.y); h.f32(p.force.z); }
     }

@@ -305,6 +305,15 @@ bool solve6(double* A, double* f) {
     }
     return true;
 }
+// Mass and inertia of a body on the diagonal of a 6x6 system; a locked axis is as heavy as the world.
+void addMass(double* A, const Proxy& b) {
+    const auto inertia = [](float inv) { return 1.0f / maxf(inv, 1e-9f); };
+    const Sym3 I = turnedDiagonal(b.R, {inertia(b.invI.x), inertia(b.invI.y), inertia(b.invI.z)});
+    const float it[9] = {I.xx, I.xy, I.xz, I.xy, I.yy, I.yz, I.xz, I.yz, I.zz}, open[3] = {b.open.x, b.open.y, b.open.z};
+    for (int i = 0; i < 3; ++i) A[i * 7] += open[i] > 0 ? double(inertia(b.invMass)) : 1e12;
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) A[(i + 3) * 6 + j + 3] += double(it[i * 3 + j]);
+    for (int i = 0; i < 3; ++i) if ((b.lockTurn >> i) & 1) A[(i + 3) * 7] += 1e12;
+}
 
 }  // namespace
 
@@ -350,11 +359,7 @@ void solveBound(Object& o, ChainSet& s, bool crossed, const Step& st, float h, c
                     for (int i = 0; i < 6; ++i) q[i] += o.sums[size_t(c)].F[i];
                 }
                 for (int i = 0; i < 6; ++i) for (int j = 0; j < i; ++j) A[i * 6 + j] = A[j * 6 + i] = 0.5 * (A[i * 6 + j] + A[j * 6 + i]);
-                const auto inertia = [](float inv) { return 1.0f / maxf(inv, 1e-9f); };
-                const Sym3 I = turnedDiagonal(b.R, {inertia(b.invI.x), inertia(b.invI.y), inertia(b.invI.z)});
-                for (int i = 0; i < 3; ++i) A[i * 7] += double(inertia(b.invMass));
-                const float it[9] = {I.xx, I.xy, I.xz, I.xy, I.yy, I.yz, I.xz, I.yz, I.zz};
-                for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) A[(i + 3) * 6 + j + 3] += double(it[i * 3 + j]);
+                addMass(A, b);
                 if (solve6(A, q)) {
                     const Vec3 move{float(q[0]), float(q[1]), float(q[2])}, turn{float(q[3]), float(q[4]), float(q[5])};
                     for (Bound& p : o.bound) if (p.proxy == body) p.u = move + cross(turn, p.r);
@@ -418,7 +423,7 @@ void giveBack(Object& o, const ChainSet& s, const Step& st, float h) {
     const auto bodies = [&](auto&& f) {   // each once
         for (size_t k = 0; k < o.bound.size(); ++k) {
             Proxy& b = proxies[size_t(o.bound[k].proxy)];
-            bool first = b.dynamic && b.invMass > 0;
+            bool first = b.dynamic && b.invMass > 0 && b.open.x * b.open.y * b.open.z > 0;
             for (size_t j = 0; j < k && first; ++j) first = o.bound[j].proxy != o.bound[k].proxy;
             if (first) f(b);
         }
@@ -448,7 +453,7 @@ void takeLoads(Object& o, const Step& s, float h) {
         const Vec3 v = speed(o, particle), old = before(o, particle);
         b.r = at(o, particle) - between(o.origin, body.x);
         Vec3 go;
-        if (pin >= 0) go = o.pins[size_t(pin)].now - old;
+        if (pin >= 0) go = o.chains.empty() ? v * h : o.pins[size_t(pin)].now - old;  // without lines: see weldPins
         else {
             const Vec3 u = body.v + cross(body.w, b.r);
             // a newcomer that arrives sliding must not stop the line it is part of
@@ -496,6 +501,32 @@ void takeLoads(Object& o, const Step& s, float h) {
 }
 
 // What the shares of the body got from everything but the lines.
+// Pinned particles move with their body as one rigid thing: Bound::u is the motion of the body that
+// takes up all their momentum, (K + sum m G^T G) (u, turn) = sum m G^T gap. Lines see to this themselves.
+static void weldPins(Object& o, const std::vector<Proxy>& proxies) {
+    for (size_t k = 0; k < o.bound.size(); ++k) {
+        const int proxy = o.bound[k].proxy;
+        const Proxy& b = proxies[size_t(proxy)];
+        bool first = o.bound[k].pin >= 0 && b.dynamic;
+        for (size_t j = 0; j < k && first; ++j) first = o.bound[j].pin < 0 || o.bound[j].proxy != proxy;
+        if (!first) continue;
+        double A[36] = {}, q[6] = {};
+        addMass(A, b);
+        for (const Bound& p : o.bound) {
+            if (p.pin < 0 || p.proxy != proxy) continue;
+            const Vec3 r = mul(b.R, p.local), away = at(o, p.particle) - between(o.origin, b.x) - r, turn = cross(r, away);
+            const double m = 1.0 / double(o.w[size_t(p.particle)]), x = double(r.x), y = double(r.y), z = double(r.z);
+            const double G[3][6] = {{1, 0, 0, 0, z, -y}, {0, 1, 0, -z, 0, x}, {0, 0, 1, y, -x, 0}};  // u + turn x r
+            for (const auto& g : G) for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) A[i * 6 + j] += m * g[i] * g[j];
+            const Vec3 part[2] = {away, turn};
+            for (int i = 0; i < 6; ++i) { const Vec3& v = part[i / 3]; q[i] += m * double(i % 3 == 0 ? v.x : (i % 3 == 1 ? v.y : v.z)); }
+        }
+        if (!solve6(A, q)) continue;
+        const Vec3 u{float(q[0]), float(q[1]), float(q[2])}, turn{float(q[3]), float(q[4]), float(q[5])};
+        for (Bound& p : o.bound) if (p.pin >= 0 && p.proxy == proxy) p.u = u + cross(turn, mul(b.R, p.local));
+    }
+}
+
 void settleLoads(Object& o, const Step& s, float h) {
     if (o.bound.empty()) return;
     std::vector<Proxy>& proxies = *s.proxies;
@@ -508,11 +539,13 @@ void settleLoads(Object& o, const Step& s, float h) {
         o.lx[i] = o.ly[i] = o.lz[i] = 0;
     }
     // everyone moved as if it had its share for itself; now back to where the body really is
-    for (Bound& b : o.bound) b.local = tmul(proxies[size_t(b.proxy)].R, b.r);
+    for (Bound& b : o.bound) b.local = b.pin >= 0 && o.chains.empty() ? o.pins[size_t(b.pin)].local : tmul(proxies[size_t(b.proxy)].R, b.r);
     handOver(o, s, h);
+    for (Bound& b : o.bound) b.u = {};
+    if (o.chains.empty()) weldPins(o, proxies);
     for (Bound& b : o.bound) {
         const Proxy& body = proxies[size_t(b.proxy)];
-        const Vec3 x = at(o, b.particle), gap = between(o.origin, body.x) + mul(body.R, b.local) - x;
+        const Vec3 x = at(o, b.particle), gap = between(o.origin, body.x) + mul(body.R, b.local) + b.u - x;
         const Vec3 move = b.pin >= 0 ? gap : b.n * dot(gap, b.n);
         setAt(o, b.particle, x + move);
         b.P = move * (-1.0f / o.w[size_t(b.particle)]);

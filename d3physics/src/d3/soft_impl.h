@@ -91,7 +91,7 @@ struct ChainSet {
 };
 struct alignas(16) PairBlock { int32_t a[4], b[4]; float rest[4], k[4]; };  // a[lane] < 0: nothing
 struct alignas(16) BendBlock { int32_t p[4][4]; float c[4][4]; float k[4]; float rest[4]; };  // |sum c_i x_i| = rest
-struct alignas(16) TetBlock { int32_t p[4][4]; float d[9][4]; float volume[4]; };   // d: inverse of the rest edges, columns; volume 0: nothing
+struct alignas(16) TetBlock { int32_t p[4][4]; float d[9][4]; float volume[4]; float q[4][4]; };   // d: inverse of the rest edges, columns; volume 0: nothing; q: how it is turned (x y z w)
 template <class B> struct Colored {
     AVec<B> blocks;
     std::vector<int32_t> start;   // of every colour, and the end
@@ -134,6 +134,8 @@ struct Proxy {
     Mat3 R;
     Vec3 v, w, a;                 // a: what the world will do to it, as in the last step
     float invMass = 0;
+    Vec3 open{1, 1, 1};           // 0: this world axis is locked
+    uint8_t lockTurn = 0;
     Vec3 invI;
     Sym3 invIw;
     Vec3 J, L;                    // N*s, N*m*s about the centre, of the whole step
@@ -194,6 +196,7 @@ struct Object {
     Colored<BendBlock> bends;
     Colored<TetBlock> tets;
     float mu = 0, lambda = 0;     // Pa
+    float young = 0, density = 1; // Pa, kg/m^3: for the number of sub-steps
     float yield = 1e30f, creep = 0, maxPlastic = 0;
     std::vector<float> plastic;   // strain remembered, per tet lane
 
@@ -362,11 +365,19 @@ inline Vec3 fromAxis(const NearShape& g, const Proxy& b, Vec3 X, Vec3 x) {
     return l2 > 0 ? d - a * clampf(dot(d, a) / l2, -1, 1) : d;
 }
 // Moves a proxy by an impulse that acts at the lever r, within a sub-step of h.
+inline Vec3 times(Vec3 a, Vec3 b) { return {a.x * b.x, a.y * b.y, a.z * b.z}; }
+inline Sym3 spinResponse(const Proxy& b) {
+    Sym3 I = turnedDiagonal(b.R, b.invI);
+    if (b.lockTurn & 1) I.xx = I.xy = I.xz = 0;
+    if (b.lockTurn & 2) I.yy = I.xy = I.yz = 0;
+    if (b.lockTurn & 4) I.zz = I.xz = I.yz = 0;
+    return I;
+}
 inline void push(Proxy& b, Vec3 J, Vec3 L, float h) {
     b.J += J;
     b.L += L;
     if (!b.dynamic) return;
-    const Vec3 dv = J * b.invMass, dw = mul(b.invIw, L);
+    const Vec3 dv = times(J, b.open) * b.invMass, dw = mul(b.invIw, L);
     b.v += dv;
     b.w += dw;
     b.x = moved(b.x, dv * h);
@@ -382,7 +393,7 @@ inline float shareOf(const Proxy& b, float part) {
 inline float feel(const Proxy& b, Vec3 r, Vec3 n) {
     if (!b.dynamic) return 0;
     const Vec3 c = cross(r, n);
-    return b.invMass + dot(c, mul(b.invIw, c));
+    return b.invMass * dot(n, times(n, b.open)) + dot(c, mul(b.invIw, c));
 }
 
 inline int particleOf(const ChainSet& c, const ChainGroup& g, int k, int lane) {  // -1: padding

@@ -522,7 +522,8 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
             for (int k = 0; k < chunks; ++k) m += o.pushes[size_t(k)].count;
             share = float(std::max({1, m, b.loads}));
         }
-        const F4 im = splat(b.invMass * share), Ixx = splat(b.invIw.xx * share), Iyy = splat(b.invIw.yy * share), Izz = splat(b.invIw.zz * share);
+        const V3x4 im = splat3(b.open.x, b.open.y, b.open.z) * splat(b.invMass * share);
+        const F4 Ixx = splat(b.invIw.xx * share), Iyy = splat(b.invIw.yy * share), Izz = splat(b.invIw.zz * share);
         const F4 Ixy = splat(b.invIw.xy * share), Ixz = splat(b.invIw.xz * share), Iyz = splat(b.invIw.yz * share);
         run.chunks(c.count, 64, [&](int k, int from, int to, int) {
             V3x4 J = splat3(0, 0, 0), L = J;
@@ -543,7 +544,7 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
                 if (b.dynamic) {
                     const V3x4 a = cross(lever, n);
                     const V3x4 Ia{Ixx * a.x + Ixy * a.y + Ixz * a.z, Ixy * a.x + Iyy * a.y + Iyz * a.z, Ixz * a.x + Iyz * a.y + Izz * a.z};
-                    part = w / max(w + im + dot(a, Ia), tiny);
+                    part = w / max(w + im.x * n.x * n.x + im.y * n.y * n.y + im.z * n.z * n.z + dot(a, Ia), tiny);
                 }
                 const F4 d = maskz(hit, depth);
                 V3x4 move = n * (d * part);
@@ -580,6 +581,9 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
     }
     // points of bodies against triangles, one after another
     for (const PointContact& c : o.points3) {
+        bool own = false;  // next to where it is pinned to that very body
+        for (int j : c.p) own = own || (o.held[size_t(j)] > 0 && o.pins[size_t(o.held[size_t(j)] - 1)].proxy == c.proxy);
+        if (own) continue;
         Proxy& b = (*s.proxies)[size_t(c.proxy)];
         const Vec3 lever = mul(b.R, c.local), y = between(o.origin, b.x) + lever;
         const Vec3 p[3] = {at(o, c.p[0]), at(o, c.p[1]), at(o, c.p[2])};
