@@ -243,7 +243,7 @@ struct Object {
     std::vector<Object> coarse;                   // none or one
     std::vector<int32_t> lineX, lineY;            // which columns and rows it consists of
     std::vector<int32_t> cellX, cellY;            // coarse cell of every column and row, and how far into it
-    AVec<float> partX, partY;
+    AVec<float> partX, partY, lanes;              // lanes: the motion along the coarse rows, for every column
 
     std::vector<Pin> pins;
     std::vector<Tether> tethers;
@@ -277,6 +277,7 @@ struct Object {
     std::vector<int32_t> held;                    // number of its pin + 1; 0: free. Contacts leave pinned ones alone
     std::vector<Loaded> keep, before;
     std::vector<Bound> bound;
+    std::vector<uint8_t> carries;                 // by particle: it is bound
     std::vector<int32_t> boundOf, lineGroups;     // by particle, -1: free; groups with bound particles
     std::vector<Pair> lines;                      // (proxy, group)
     std::vector<BodySum> sums;
@@ -301,13 +302,17 @@ struct Object {
     float moved = 0, spread = 0;  // m^2 from the watch position: the farthest particle and the mean
 };
 
-// Four points of a line while it is solved, and the edge after them.
+// Four points of a line while it is solved, and the edge after them. Kept small: 64 of them have to
+// fit into the first level cache together with what the edges are made of.
 struct Node {
-    V3x4 x, e, n;                 // position; direction of the edge; normal of the surface it slides on, 0: free
-    V3x4 d, push, shape;          // motion across the line; N*s*h; where the rest shape has it
+    V3x4 x;                       // position
+    V3x4 e;                       // direction of the edge; while bending is solved: where the rest shape has the point
+    V3x4 d;                       // first the row of the system, then the motion across the line
+    V3x4 n, push;                 // only if one of the four rides on a surface: its normal (0: free); N*s*h, what the line puts on it
     F4 w, drag, stiff;            // 1/kg; N*h^2/m: of the lines that cross; tension / length of the edge
-    F4 c, off, dia, low, both, limit, q, inv, lam;
+    F4 low, q, lam;
     M4 on, cut;
+    uint32_t rides;               // 0: all four are free
 };
 
 

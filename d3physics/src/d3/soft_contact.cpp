@@ -25,7 +25,7 @@ struct Finder {
     Object& o;
     const Step& s;
     float dt, thick, margin;
-    Cand best[kChunk][kPlanes];
+    Cand (*best)[kPlanes];  // of particle base ..
     int base = 0;
 
     void add(int i, int near, float d, Vec3 n, float plane) {
@@ -69,7 +69,7 @@ struct Finder {
 
     template <class Distance>  // SIMD: (local or world position) -> distance and world normal
     void convex(int near, const NearShape& g, int b, int e, Distance&& f) {
-        const F4 T = splat(dt), reach = splat(thick + margin), small2 = splat(g.small * g.small);
+        const F4 T = splat(dt), reach = splat(thick + margin), small2 = splat(g.small * g.small), turns = splat(g.round || s.world->shapes[size_t(g.shape)].c.type == ShapeType::Plane ? 0.7f : 0.0f);
         const V3x4 P = splat3(g.p.x, g.p.y, g.p.z), M = splat3(g.move.x, g.move.y, g.move.z), W = splat3(g.spin.x, g.spin.y, g.spin.z);
         for (int i = b; i < e; i += 4) {
             const size_t k = size_t(i);
@@ -77,7 +77,10 @@ struct Finder {
             const V3x4 mv = (V3x4{load(&o.vx[k]), load(&o.vy[k]), load(&o.vz[k])} - M - cross(W, r)) * T;
             V3x4 n;
             const F4 d = f(r, n);
-            const M4 close = d < reach + max(zero(), zero() - dot(n, mv)), fast = dot(mv, mv) > small2;
+            // The threads can turn a motion within the step (the corner of a cloth whips round). Balls,
+            // capsules and planes are looked for that far; the face of a box ends somewhere.
+            const F4 far = dot(mv, mv);
+            const M4 close = d < reach + max(turns * sqrt(far), zero() - dot(n, mv)), fast = far > small2;
             int bitsClose = bits(close);
             if (i + 4 > e) bitsClose &= (1 << (e - i)) - 1;
             if (!bitsClose) continue;
@@ -391,8 +394,9 @@ void findContacts(Object& o, const Step& s, const Runner& run) {
     for (auto& f : o.found) if (int(f.size()) < chunks) f.resize(size_t(chunks));
     if (int(o.triScratch.size()) < chunks) o.triScratch.resize(size_t(chunks));
     run.chunks(n, kChunk, [&](int c, int b, int e, int) {
-        Finder f{o, s, dt, o.def.thickness, margin, {}, b};
-        for (int i = 0; i < kChunk; ++i) for (Cand& q : f.best[i]) q.near = -1;
+        alignas(Cand) unsigned char room[sizeof(Cand) * kChunk * kPlanes];  // not cleared, it is 80 kB
+        Finder f{o, s, dt, o.def.thickness, margin, reinterpret_cast<Cand(*)[kPlanes]>(room), b};
+        for (int i = 0; i < e - b; ++i) for (int l = 0; l < kPlanes; ++l) f.best[i][l].near = -1;
         for (auto& f : o.found) f[size_t(c)].clear();
         F4 lx = splat(1e30f), ly = lx, lz = lx, hx = splat(-1e30f), hy = hx, hz = hx;
         const F4 T = splat(dt);
@@ -470,6 +474,8 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
     const float heavy = 10 * length(s.gravity) * h * h;
     bool anyTaut = false;
     for (const ChainSet& t : o.chains) anyTaut = anyTaut || t.anyTaut;
+    // A rope hangs on this alone; a sheet has many threads and may be off by a little more.
+    const float firm = o.chains.size() == 1 ? 0.25f : 1.0f;
     const auto taut = [&](int i, float least) {
         float k = 0;
         if (anyTaut) for (const ChainSet& t : o.chains) if (t.anyTaut) k += t.across[size_t(i)];
@@ -567,7 +573,11 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
                     L = L - cross(lever, give);
                 }
                 int load = !carries ? 0 : (b.dynamic ? bits(hit) : bits(d > splat(heavy)));
-                if (carries && !b.dynamic && anyTaut) for (int l = 0; l < 4; ++l) if (((bits(hit) >> l) & 1) && taut(q.p[l], 0.25f)) load |= 1 << l;
+                if (carries && !b.dynamic && anyTaut) {
+                    F4 pull = zero4;
+                    for (const ChainSet& t : o.chains) if (t.anyTaut) pull += pick(t.across.data(), q.p);
+                    load |= bits(hit & (pull * w > splat(firm)));
+                }
                 if (load) for (int l = 0; l < 4; ++l) if (((load >> l) & 1) && q.p[l] != none && o.into[size_t(q.p[l])] >= 0) o.pressed[size_t(k)].push_back({q.p[l], c.proxy, {lane(n.x, l), lane(n.y, l), lane(n.z, l)}, 0, q.mu[l], -1, c.round, round ? o.near[size_t(c.round)].shape : -1, {q.nx[l], q.ny[l], q.nz[l]}, q.offset[l]});
             }
             auto sum = [](V3x4 v) { alignas(16) float t[3][4]; store(t[0], v.x); store(t[1], v.y); store(t[2], v.z); return Vec3{t[0][0] + t[0][1] + t[0][2] + t[0][3], t[1][0] + t[1][1] + t[1][2] + t[1][3], t[2][0] + t[2][1] + t[2][2] + t[2][3]}; };
@@ -619,7 +629,7 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
     o.keep.clear();
     for (const Loaded& l : o.loaded) {
         const size_t i = size_t(l.particle);
-        const bool stays = o.into[i] > 0 && ((*s.proxies)[size_t(l.proxy)].dynamic || o.into[i] * o.w[i] * h > 0.5f * heavy || taut(l.particle, 0.1f));
+        const bool stays = o.into[i] > 0 && ((*s.proxies)[size_t(l.proxy)].dynamic || o.into[i] * o.w[i] * h > 0.5f * heavy || taut(l.particle, 0.4f * firm));
         if (stays) o.keep.push_back(l);
     }
     o.before.swap(o.loaded);

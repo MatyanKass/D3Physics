@@ -175,6 +175,7 @@ void allocate(Object& o, int n) {
     o.grip.assign(size, -1.0f);
     o.held.assign(size, 0);
     o.boundOf.assign(size, -1);
+    o.carries.assign(size, 0);
 }
 
 void trianglesAround(Object& o) {

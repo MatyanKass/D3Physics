@@ -521,10 +521,10 @@ void giveBack(Object& o, const ChainSet& s, const Step& st, float h) {
         return;
     }
     std::vector<Proxy>& proxies = *st.proxies;
-    const F4 one = splat(1), none = zero(), least = splat(1e-20f);
-    F4 all = none;
-    for (size_t i = 0; i < size_t(o.n); i += 4) all += maskz(load(&o.ws[i]) > none, one / max(load(&o.w[i]), least));
-    float mass = lane(all, 0) + lane(all, 1) + lane(all, 2) + lane(all, 3);
+    // o.mass is that of all particles; held ones do not move, and those that stick to a fixed body
+    float mass = o.mass;
+    for (const Pin& p : o.pins) if (o.boundOf[size_t(p.particle)] < 0 && o.w[size_t(p.particle)] > 0) mass -= 1.0f / o.w[size_t(p.particle)];
+    for (const Bound& b : o.bound) if (b.fixed && !(b.wt > 0)) mass -= 1.0f / o.w[size_t(b.particle)];
     const auto bodies = [&](auto&& f) {   // each once
         for (size_t k = 0; k < o.bound.size(); ++k) {
             Proxy& b = proxies[size_t(o.bound[k].proxy)];
@@ -534,11 +534,14 @@ void giveBack(Object& o, const ChainSet& s, const Step& st, float h) {
         }
     };
     bodies([&](Proxy& b) { mass += 1.0f / b.invMass; });
-    if (!(mass > 0)) return;
+    if (!(mass > 1e-6f * o.mass)) return;
     const Vec3 d = sum * (1.0f / mass);
-    for (size_t i = 0; i < size_t(o.n); i += 4) {
-        const F4 on = maskz(load(&o.ws[i]) > none, one);
-        store(&o.x[i], load(&o.x[i]) + on * splat(d.x)); store(&o.y[i], load(&o.y[i]) + on * splat(d.y)); store(&o.z[i], load(&o.z[i]) + on * splat(d.z));
+    float *X = o.x.data(), *Y = o.y.data(), *Z = o.z.data();
+    const float* W = o.ws.data();
+    const V3x4 all = splat3(d.x, d.y, d.z);
+    for (int i = 0; i < o.n; i += 4) {
+        const M4 on = load(W + i) > zero();
+        store(X + i, load(X + i) + maskz(on, all.x)); store(Y + i, load(Y + i) + maskz(on, all.y)); store(Z + i, load(Z + i) + maskz(on, all.z));
     }
     for (Bound& b : o.bound) if (b.fixed && b.wt > 0) {  // it gives way as far as it can slide
         const Vec3 go = (d - b.n * dot(d, b.n)) * (b.wt / o.w[size_t(b.particle)]);
@@ -585,15 +588,20 @@ void takeLoads(Object& o, const Step& s, float h) {
         b.start = at(o, particle);
         b.P = (v * h - go) * (1.0f / w);
         // for everything that is not a line: a share of the body
-        const float many = 1.0f / shareOf(body, part), least = 1e-4f * w;
-        const float inv = maxf(body.invI.x, maxf(body.invI.y, body.invI.z)), side = body.dynamic ? (body.invMass + lengthSq(b.r) * inv) * many : 0.0f;
-        const float f = pin >= 0 ? side : feel(body, b.r, n) * many;
-        b.wn = maxf(w * f / (w + f), least);
-        b.ws = maxf(maxf(b.wt, w * side / (w + side)), b.wn);
+        const float least = 1e-4f * w;
+        b.wn = least;
+        b.ws = maxf(b.wt, least);
+        if (body.dynamic) {
+            const float many = 1.0f / shareOf(body, part), inv = maxf(body.invI.x, maxf(body.invI.y, body.invI.z)), side = (body.invMass + lengthSq(b.r) * inv) * many;
+            const float f = pin >= 0 ? side : feel(body, b.r, n) * many;
+            b.wn = maxf(w * f / (w + f), least);
+            b.ws = maxf(maxf(b.wt, w * side / (w + side)), b.wn);
+        }
         const float c = std::sqrt(maxf(0, b.ws - b.wn));
         o.ws[i] = b.ws;
         o.lx[i] = n.x * c; o.ly[i] = n.y * c; o.lz[i] = n.z * c;
         o.boundOf[i] = int32_t(o.bound.size());
+        o.carries[i] = 1;
         o.bound.push_back(b);
         for (ChainSet& set : o.chains) if (set.groupOf[i] >= 0) { uint8_t& heavy = set.heavy[size_t(set.groupOf[i])]; heavy = std::max(heavy, uint8_t(b.fixed ? 1 : 2)); }
     };
@@ -686,6 +694,7 @@ void passLoads(Object& o, const Step& s, float h) {
     for (Bound& b : o.bound) {
         const size_t i = size_t(b.particle);
         o.boundOf[i] = -1;
+        o.carries[i] = 0;
         for (ChainSet& set : o.chains) if (set.groupOf[i] >= 0) set.heavy[size_t(set.groupOf[i])] = 0;
         Proxy& body = (*s.proxies)[size_t(b.proxy)];
         if (b.fixed) {
