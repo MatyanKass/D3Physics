@@ -59,5 +59,13 @@ D3_INLINE float hsum(F4 a) {  // (0 + 1) + (2 + 3)
     return (t[0] + t[1]) + (t[2] + t[3]);
 #endif
 }
+// any(), one instruction on NEON instead of the four of bits()
+D3_INLINE bool touched(M4 m) {
+#if D3_SIMD_NEON
+    return vmaxvq_u32(vreinterpretq_u32_f32(m.v)) != 0;
+#else
+    return bits(m) != 0;
+#endif
+}
 
 }  // namespace d3::simd

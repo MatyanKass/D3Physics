@@ -234,15 +234,18 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt, bool forReaders) {
                     const size_t p = size_t(i), base = s.used;
                     int32_t* near = s.near.data() + base;
                     const F4 xi = splat(X[p]), yi = splat(Y[p]), zi = splat(Z[p]);
-                    int allow = 14 << (i & 3) & 15;  // of its own block, the first one, only what comes later
-                    size_t k = 0;
-                    for (size_t t = 0; t < nc; ++t) {
-                        const std::ptrdiff_t j = list[t];
+                    auto hits = [&](std::ptrdiff_t j) {
                         const F4 ex = xi - loadu(X + j), ey = yi - loadu(Y + j), ez = zi - loadu(Z + j);
-                        const int hit = bits(ex * ex + ey * ey + ez * ez < h2) & allow;
-                        allow = 15;
-                        near[k] = int32_t(j);
-                        k += hit != 0;
+                        return ex * ex + ey * ey + ez * ez < h2;
+                    };
+                    size_t k = 0;
+                    if (nc) {  // of its own block, the first one, only what comes later
+                        near[0] = list[0];
+                        k = (bits(hits(list[0])) & 14 << (i & 3) & 15) != 0;
+                    }
+                    for (size_t t = 1; t < nc; ++t) {
+                        near[k] = list[t];
+                        k += touched(hits(list[t]));
                     }
                     s.used = base + k;
                     first[p] = int32_t(base); blocks[p] = int32_t(k);
