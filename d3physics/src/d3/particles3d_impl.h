@@ -169,6 +169,7 @@ struct ParticleMatter::Data {
         Vec3 left;                 // velocity it was left with
         Vec3 lift, liftSpin;       // of seep(), N, N*m, smoothed
         Vec3 pull;                 // m/s^2, what everything else does to it: gravity, but also the floor it lies on
+        Vec3 drift;                // m/s, asleep and afloat: how it would sink or rise by now; the water answers to it
         bool now;
     };
     std::vector<Seep> seeps;
@@ -202,15 +203,19 @@ struct ParticleMatter::Data {
 
     void sort();
     void sleepCells();
-    void buildLists(Vec3 fall, float dt, bool forReaders);  // fall: what gravity just added to the speeds; forReaders: fills stirred and bears
+    // steps: sub-steps this one answers for, 2 when a light one follows
+    void buildLists(Vec3 fall, float dt, int steps, bool forReaders);
+    void coast(float dt, bool walls);
+    float reaches(Vec3 fall, float dt) const;  // fall: what gravity just added to the speeds; forReaders: fills stirred and bears
     void solve(float dt, int iterations);
     void finish(float dt, const World* world);
     void findWalls(World::Data* world, float dt);
     void readBodies(World::Data& world, float dt);
+    bool afloat(const World::Data& wd, int slot) const;
     void giveBack(World& world, float dt, float share);
     void seep(World::Data& world, float dt);
     void pressDown(World::Data& world);
-    void spread(float dt, bool shearToo);     // displacements from the stresses
+    template <bool kMoved> void spread(float dt, bool shearToo);     // displacements from the stresses
     void correct(bool firstTime, bool shearToo, float omega, float beta, float dt);  // stresses from the displacements
 };
 

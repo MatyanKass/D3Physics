@@ -175,6 +175,11 @@ bool againstTriangle(const Triangle& t, bool oneSided, Vec3 from, Vec3 to, float
 }  // namespace
 
 // Bodies move with their own speed during the matter's sub-steps; gravity comes on top, as in the World.
+// Nothing but the particles holds it: what else acts on it is just its weight.
+bool ParticleMatter::Data::afloat(const World::Data& wd, int slot) const {
+    const int32_t known = heldOf[size_t(slot)];
+    return known >= 0 && lengthSq(held[size_t(known)].pull - wd.params->gravity * wd.bodies[size_t(slot)].gravityScale) <= 1;
+}
 void ParticleMatter::Data::readBodies(World::Data& wd, float dt) {
     fastBodies.clear();
     bodyReach = 0;
@@ -274,7 +279,11 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
                 at.v = moves ? body.v : Vec3{}; at.w = moves ? body.w : Vec3{};
                 const Vec3 centre0 = between(desc.origin, body.x) + at.v * sinceStep;
                 if (at.dynamic && moves) at.v += (heldOf[size_t(s.body)] >= 0 ? held[size_t(heldOf[size_t(s.body)])].pull : wp.gravity * body.gravityScale + body.force * body.invMass) * (sinceStep + dt);
-                at.centre = between(desc.origin, body.x) + at.v * (sinceStep + dt);
+                // Asleep and afloat it would fall, too, if the push did not hold it: the solver counts that push. It has not
+                // moved in the sub-steps before.
+                const bool floats = at.dynamic && !moves && afloat(*wd, s.body);
+                if (floats) { const Held& q = held[size_t(heldOf[size_t(s.body)])]; at.v = q.drift + q.pull * dt; }
+                at.centre = between(desc.origin, body.x) + at.v * (floats ? dt : sinceStep + dt);
                 at.way = length(at.centre - centre0);
                 const Quat q0 = moves ? turned(body.q, at.w * sinceStep) : body.q, q1 = moves ? turned(body.q, at.w * (sinceStep + dt)) : body.q;
                 at.turn0 = s.centred ? q0 : q0 * s.local.q; at.turn = s.centred ? q1 : q1 * s.local.q;
@@ -434,9 +443,7 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
             Partner q;
             q.slot = s.body; q.lockLinear = body.lockLinear; q.lockAngular = body.lockAngular;
             // Asleep on something: a wall. Asleep and afloat: it still answers, so the push stays at its weight.
-            const int32_t known = heldOf[size_t(s.body)];
-            const bool lies = body.awake < 0 && known >= 0 && lengthSq(held[size_t(known)].pull - wd->params->gravity * body.gravityScale) > 1;
-            if (!lies) { q.invMass = body.invMass; q.invI = turnedDiagonal(body.R, body.invI); }
+            if (body.awake >= 0 || heldOf[size_t(s.body)] < 0 || afloat(*wd, s.body)) { q.invMass = body.invMass; q.invI = turnedDiagonal(body.R, body.invI); }
             for (const Held& old : held) if (old.body == wd->bodyId(s.body)) {  // start from the last push
                 q.dv = unlocked(old.push * (q.invMass * dt), q.lockLinear); q.dw = unlocked(mul(q.invI, old.spin * dt), q.lockAngular);
             }
@@ -456,7 +463,7 @@ void ParticleMatter::Data::giveBack(World& world, float dt, float share) {
         const Vec3 force = q.push * (1 / dt), torque = q.spin * (1 / dt);
         Held* mine = nullptr;
         for (Held& old : held) if (old.body == id) mine = &old;
-        if (!mine) { held.push_back({id, q.slot, {}, {}, force, torque, {}, {}, {}, wd.params->gravity * body->gravityScale, false}); mine = &held.back(); }
+        if (!mine) { held.push_back({id, q.slot, {}, {}, force, torque, {}, {}, {}, wd.params->gravity * body->gravityScale, {}, false}); mine = &held.back(); }
         if (!mine->now) { mine->force = mine->torque = {}; mine->now = true; }
         mine->push = (mine->push + force) * 0.5f; mine->spin = (mine->spin + torque) * 0.5f;  // or sub-steps take turns pushing too much and too little
         mine->lift = q.lift * (1 / dt); mine->liftSpin = q.liftSpin * (1 / dt);
@@ -465,10 +472,13 @@ void ParticleMatter::Data::giveBack(World& world, float dt, float share) {
         if (body->awake < 0) {
             const Vec3 change = (mine->push * body->invMass + mine->pull) * dt;
             mine->left = body->v;
+            mine->drift += unlocked(force * body->invMass + mine->pull, body->lockLinear) * dt;
+            if (lengthSq(mine->drift) > 0.06f * 0.06f) mine->drift = mine->drift * (0.06f / length(mine->drift));
             if (lengthSq(change) < 0.03f * 0.03f && lengthSq(mul(invI, mine->spin * dt)) * body->outer * body->outer < 0.03f * 0.03f) continue;
             wd.wakeBody(q.slot);
             body = &wd.bodies[size_t(q.slot)];
         }
+        mine->drift = {};
         const Vec3 dv = q.push * body->invMass, dw = mul(invI, q.spin);
         body->v += unlocked(dv, body->lockLinear); body->w += unlocked(dw, body->lockAngular);
         mine->left = body->v;

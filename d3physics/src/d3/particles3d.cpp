@@ -482,34 +482,50 @@ void ParticleMatter::step(float dt, World* world) {
         d.findWalls(wd, dt);
 
         ++d.steps;
-        st.particles = d.n; st.substeps = 0; st.iterations = 0; st.maxSpeed = 0;
+        st.particles = d.n; st.substeps = st.light = 0; st.iterations = 0; st.maxSpeed = 0;
         st.msWalls = st.msTotal = msSince(t0);
         return;
     }
-    float top = 0;
-    for (int i = 0; i < d.n; ++i) top = maxf(top, d.vx[size_t(i)] * d.vx[size_t(i)] + d.vy[size_t(i)] * d.vy[size_t(i)] + d.vz[size_t(i)] * d.vz[size_t(i)]);
+    float top = 0, low = 1e30f, high = -1e30f;  // low, high: work against gravity, m^2/s^2
+    for (int i = 0; i < d.n; ++i) {
+        const size_t p = size_t(i);
+        top = maxf(top, d.vx[p] * d.vx[p] + d.vy[p] * d.vy[p] + d.vz[p] * d.vz[p]);
+        const float at = -(params.gravity.x * d.x[p] + params.gravity.y * d.y[p] + params.gravity.z * d.z[p]);
+        low = minf(low, at); high = maxf(high, at);
+    }
     top = std::sqrt(top);
     // Pressure makes springs of the pairs, with a frequency of about sqrt(p / density) / spacing. Longer steps than
     // these springs can bear do not get better with more iterations: the matter shakes and is crushed. Measured limit 0.6
     // for depths of 0.8 and 1.6 m, spacings of 5 and 10 cm. Means of 16 that lie together, a single peak is noise.
+    // Friction damps the springs of grains: sand of 0.5, 1 and 1.4 m bears steps half as long again. Few iterations
+    // make its pressure noisy, and noise must not call for more sub-steps, which make more of it: more than the weight
+    // of the whole column it can not be, unless a body presses on it.
+    const float column = d.held.empty() ? 0.44f * 16 * (high - low + top * top) : 1e30f;
     float squeeze = 0;
     if (d.lastDt > 0) for (int b = 0; b + 15 < d.n; b += 16) {
         const size_t p = size_t(b);
-        float sum = 0;
-        for (size_t l = p; l < p + 16; ++l) sum += maxf(0, d.lam[l]) * d.bears[l] / d.matters[d.mat[l]].density;
-        squeeze = maxf(squeeze, sum);
+        float sum = 0, grains = 0;
+        for (size_t l = p; l < p + 16; ++l) {
+            const Matter& m = d.matters[d.mat[l]];
+            if (m.solid()) grains += maxf(0, d.lam[l]) * d.bears[l] / m.density;
+            else sum += maxf(0, d.lam[l]) * d.bears[l] / m.density;
+        }
+        squeeze = maxf(squeeze, sum + minf(grains, column * d.lastDt * d.lastDt / kRef));
     }
     if (d.lastDt > 0) squeeze *= 0.0625f * kRef / (d.lastDt * d.lastDt);  // m^2/s^2
-    const float layers = squeeze / maxf(1e-6f, length(params.gravity) * d.desc.spacing);  // of the deepest column
     const int bySqueeze = int(minf(16, dt * std::sqrt(squeeze) / (0.53f * d.desc.spacing))) + 1;
     const int cap = params.maxSubsteps > 0 ? std::min(params.maxSubsteps, 16) : 8, most = std::min(cap, 1 + int(3 * quality + 0.5f));
     const float travel = (params.travel > 0.1f ? params.travel : 0.1f) * d.desc.spacing;
     const float want = (top + 0.5f * length(params.gravity) * dt) * dt / travel;
     const int least = d.solids && quality > 0.4f ? std::min(2, most) : 1;  // friction holds better in small steps
     const int sub = std::min(cap, std::max(bySqueeze, want < float(most) ? std::max(least, int(want) + 1) : most));
-    const int iterations = params.iterations > 0 ? std::min(params.iterations, 64) : d.solids ? 2 + (quality >= 0.2f) + (quality >= 0.75f) : 1 + (quality >= 0.2f || layers > 12);
+    const int iterations = params.iterations > 0 ? std::min(params.iterations, 64) : d.solids ? 2 + (quality >= 0.2f) + (quality >= 0.75f) : 2;
     const float h = dt / float(sub);
-    d.bled = minf(d.bleed, (d.solids ? 4.0f : maxf(1, d.bleedRate * float(iterations))) * h);
+    // Cheap water: every second sub-step is a light one. Not with a body that gives way: it would answer to old pressures.
+    bool light = !d.solids && !d.jelly && quality < 0.5f;
+    if (wd && params.pushBodies) for (const Data::Held& q : d.held) light = light && !(size_t(q.slot) < wd->bodies.size() && wd->bodyId(q.slot) == q.body && wd->bodies[size_t(q.slot)].awake >= 0);
+    bool full = false;  // the last one was a full one
+    st.light = 0;
     for (auto& held : d.held) { held.now = false; }
     if (d.lastDt > 0 && d.lastDt != h) {  // stresses are kept in units of h^2
         const float f = (h / d.lastDt) * (h / d.lastDt);
@@ -519,22 +535,28 @@ void ParticleMatter::step(float dt, World* world) {
     }
     d.lastDt = h;
     for (int k = 0; k < sub && d.n > 0; ++k) {
+        const Vec3 g = params.gravity * h;
+        // walls are known up to h away: nothing may have come so far since they were looked for
+        const bool coasts = light && full && d.reaches(g, h) < d.desc.spacing;
+        full = !coasts;
+        st.light += coasts;
+        const bool walls = !coasts || !d.partners.empty() || !d.fastBodies.empty();
+        const int steps = light && !coasts && k + 1 < sub ? 2 : 1;  // that a full one answers for
+        d.bled = minf(d.bleed, (d.solids ? 4.0f : maxf(1, d.bleedRate * float(iterations))) * h) * float(steps);
         auto t = Clock::now();
         // the cells of the last sub-step tell who sleeps; then everything moves to its predicted place
-        const Vec3 g = params.gravity * h;
         d.sinceStep = h * float(k);
         for (int i = 0; i < d.n; ++i) {
             const size_t p = size_t(i);
-            if (d.still[p] >= kStill && params.sleeping) continue;
+            if (coasts ? d.asleep[p] != 0 : d.still[p] >= kStill && params.sleeping) continue;
             d.vx[p] += g.x; d.vy[p] += g.y; d.vz[p] += g.z;
             d.x[p] += d.vx[p] * h; d.y[p] += d.vy[p] * h; d.z[p] += d.vz[p] * h;
         }
         d.resize(d.n);
-        d.sort();
-        d.sleepCells();
+        if (!coasts) { d.sort(); d.sleepCells(); }
         for (int i = 0; i < d.n; ++i) {
             const size_t p = size_t(i);
-            if (d.still[p] >= kStill && params.sleeping && !d.asleep[p]) {  // woken by a neighbour: catch up
+            if (!coasts && d.still[p] >= kStill && params.sleeping && !d.asleep[p]) {  // woken by a neighbour: catch up
                 d.vx[p] = g.x; d.vy[p] = g.y; d.vz[p] = g.z;
                 d.x[p] += g.x * h; d.y[p] += g.y * h; d.z[p] += g.z * h;
             }
@@ -542,12 +564,12 @@ void ParticleMatter::step(float dt, World* world) {
             if (d.asleep[p]) { d.vx[p] = d.vy[p] = d.vz[p] = 0; d.ox[p] = d.x[p]; d.oy[p] = d.y[p]; d.oz[p] = d.z[p]; }
         }
         st.msSort += msSince(t); t = Clock::now();
-        d.findWalls(wd, h);
+        if (walls) d.findWalls(wd, h);
         if (wd && params.pushBodies) d.seep(*wd, h);
         st.msWalls += msSince(t); t = Clock::now();
-        d.buildLists(g, h, k + 1 == sub);
+        if (!coasts) d.buildLists(g, h, steps, k + steps == sub);
         st.msLists += msSince(t); t = Clock::now();
-        d.solve(h, iterations);
+        if (coasts) d.coast(h, walls); else d.solve(h, iterations);
         d.finish(h, world);
         if (world) d.giveBack(*world, h, 1 / float(sub));
         st.msSolve += msSince(t);
