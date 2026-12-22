@@ -45,7 +45,8 @@ struct WaterSurface::Data {
     std::vector<float> u, w;
     std::vector<float> rest, rest1;  // slow mean of the surface: what is subtracted before the pyramid
     std::vector<float> ground, headShare;  // m; share of the pressure head the filter works on. Follow from b and rest:
-    bool stale = true;            // refresh() before they are used
+    // Whoever writes b, rest or rest1 must set stale (only depthPass keeps up by itself); refresh() runs before the next use.
+    bool stale = true;
     std::vector<float> disp;      // m of water displaced by bodies
     std::vector<float> load;      // disp + pressure head
     std::vector<float> limit;     // 1, less where a cell would give more than it has
