@@ -21,6 +21,7 @@ constexpr int kMaxPlanes = 4;      // walls seen by one particle
 
 using Floats = std::vector<float>;
 
+namespace matter {               // apart: fracture has a Bond, too, and the linker would mix them up without a word
 struct Touch {                     // a particle near a wall: a plane
     Vec3 n;                        // out of the wall
     Vec3 arm;                      // from the centre of the body
@@ -57,6 +58,8 @@ struct Chunk {
     bool solid = false;            // some neighbour carries shear stress
 };
 struct Source { DVec3 centre; Vec3 dir, a, b; float radius = 0, speed = 0, way = 0; int matter = 0, perLayer = 0; };
+}  // namespace matter
+using namespace matter;
 
 struct ParticleMatter::Data {
     ParticleDesc desc;

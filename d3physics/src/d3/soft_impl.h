@@ -334,8 +334,8 @@ TetMesh meshTets(const Vec3* v, int n, const uint32_t* t, int count, float cell)
 // ---------------------------------------------------------------- soft_solve.cpp
 
 void moveFree(Object& o, const Step& s, float h, const Runner& run);
-struct Scratch { AVec<Node> node; AVec<float> bay; };   // per worker
-void solveInside(Object& o, const Step& s, float h, const Runner& run, std::vector<Scratch>& scratch, bool odd);
+struct LineScratch { AVec<Node> node; AVec<float> bay; };   // per worker
+void solveInside(Object& o, const Step& s, float h, const Runner& run, std::vector<LineScratch>& scratch, bool odd);
 // Lets the soft forces on pinned particles show as displacement, then hands over to the chains.
 void settlePins(Object& o);
 void settleDown(Object& o, const Runner& run);
@@ -348,11 +348,11 @@ void flow(Object& o, float dt);                        // plastic
 
 void takeLoads(Object& o, const Step& s, float h);      // binds; before the constraints
 void settleLoads(Object& o, const Step& s, float h);    // before the lines
-void solveBound(Object& o, ChainSet& c, bool crossed, const Step& s, float h, const Runner& run, std::vector<Scratch>& scratch);
+void solveBound(Object& o, ChainSet& c, bool crossed, const Step& s, float h, const Runner& run, std::vector<LineScratch>& scratch);
 void giveBack(Object& o, const ChainSet& c, const Step& s, float h);  // the lost momentum
 void handOver(Object& o, const Step& s, float h, bool turn = true);
 void passLoads(Object& o, const Step& s, float h);      // after them
-size_t baySize(int points);                             // of Scratch::bay
+size_t baySize(int points);                             // of LineScratch::bay
 
 // ---------------------------------------------------------------- soft_contact.cpp
 
@@ -443,7 +443,7 @@ struct SoftWorld::Data {
     // scratch
     std::vector<soft::Proxy> proxies;
     std::vector<int32_t> proxyOf, hits, active, parent, groupStart, groupOf, groupProxies, proxyStart;
-    std::vector<soft::Scratch> nodes;  // per worker
+    std::vector<soft::LineScratch> nodes;  // per worker
     std::vector<soft::BodyMemory> memoryNext;
 
     bool valid(int id) const { const int s = slotOf(id); return id >= 0 && size_t(s) < objects.size() && objects[size_t(s)].alive && makeId(s, objects[size_t(s)].gen) == id; }

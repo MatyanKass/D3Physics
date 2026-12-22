@@ -666,7 +666,7 @@ void SoftWorld::Data::advance(World& world, const SoftParams& p, float dt) {
     size_t longest = 0;
     for (int32_t k : active) for (const ChainSet& c : objects[size_t(k)].chains) for (const ChainGroup& g : c.groups) longest = std::max(longest, size_t(g.points));
     if (int(nodes.size()) < workers) nodes.resize(size_t(workers));
-    for (Scratch& v : nodes) if (v.node.size() < longest) { v.node.resize(longest); v.bay.resize(baySize(int(longest))); }
+    for (LineScratch& v : nodes) if (v.node.size() < longest) { v.node.resize(longest); v.bay.resize(baySize(int(longest))); }
     const Step s{&proxies, &world.data(), &p, world.params.gravity};
     const int groups = int(groupStart.size()) - 1;
     // Small groups run side by side, a big one gets all threads for itself.
@@ -1052,7 +1052,7 @@ size_t SoftWorld::memoryBytes() const {
         for (const auto& v : o.pressed) add(v);
         for (const auto& v : o.triScratch) add(v);
     }
-    for (const Scratch& v : d_->nodes) { add(v.node); add(v.bay); }
+    for (const LineScratch& v : d_->nodes) { add(v.node); add(v.bay); }
     add(d_->proxies); add(d_->proxyOf); add(d_->memory);
     return n;
 }

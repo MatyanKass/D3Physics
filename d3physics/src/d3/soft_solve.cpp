@@ -303,7 +303,7 @@ bool stiffBend(const Object& o, const ChainSet& s, float h) { return s.bend < 6 
 
 // Bending that has to be solved as a whole, and that of lines with loads. Before the loads are
 // settled: bound particles move with their share of the body and hand it over then.
-void solveBending(Object& o, ChainSet& s, float h, const Runner& run, std::vector<Scratch>& scratch) {
+void solveBending(Object& o, ChainSet& s, float h, const Runner& run, std::vector<LineScratch>& scratch) {
     if (!(s.bend > 0)) return;
     const bool all = stiffBend(o, s, h);
     if (!all && o.bound.empty()) return;
@@ -334,7 +334,7 @@ void solveBending(Object& o, ChainSet& s, float h, const Runner& run, std::vecto
     });
 }
 
-void solveChains(Object& o, ChainSet& s, bool crossed, float h, const Runner& run, std::vector<Scratch>& scratch) {
+void solveChains(Object& o, ChainSet& s, bool crossed, float h, const Runner& run, std::vector<LineScratch>& scratch) {
     const float ih2 = 1.0f / (h * h);
     const F4 give = splat(s.bend * ih2);
     const bool soft = s.bend > 0 && !stiffBend(o, s, h);
@@ -705,7 +705,7 @@ static void allowTension(Object& o, float h) {
     }
 }
 
-void solveCoarse(Object& o, float h, const Runner& run, std::vector<Scratch>& scratch, bool odd) {
+void solveCoarse(Object& o, float h, const Runner& run, std::vector<LineScratch>& scratch, bool odd) {
     Object& c = o.coarse[0];
     const int cx = int(o.lineX.size()), cy = int(o.lineY.size()), nx = o.gridX;
     for (int r = 0; r < cy; ++r) for (int k = 0; k < cx; ++k) {
@@ -864,7 +864,7 @@ void dampInside(Object& o, float dt) {
     }
 }
 
-void solveInside(Object& o, const Step& st, float h, const Runner& run, std::vector<Scratch>& scratch, bool odd) {
+void solveInside(Object& o, const Step& st, float h, const Runner& run, std::vector<LineScratch>& scratch, bool odd) {
     if (!o.hold.empty()) {  // strands swing back to their shape
         const F4 h2 = splat(h * h), one = splat(1), none = zero();
         run.chunks((o.n + 3) & ~3, kFree, [&](int, int b, int e, int) {

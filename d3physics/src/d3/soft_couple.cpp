@@ -392,7 +392,7 @@ void moveTogether(Mover* m, size_t n, const std::vector<Between>& betweens) {
 size_t baySize(int points) { return (size_t(points) + 1) * (sizeof(Bay<6>) / sizeof(float)); }
 
 // The lines of a set that hold bound particles.
-void solveBound(Object& o, ChainSet& s, bool crossed, const Step& st, float h, const Runner& run, std::vector<Scratch>& scratch) {
+void solveBound(Object& o, ChainSet& s, bool crossed, const Step& st, float h, const Runner& run, std::vector<LineScratch>& scratch) {
     std::vector<Proxy>& proxies = *st.proxies;
     // who pulls at which lines
     o.lines.clear();
