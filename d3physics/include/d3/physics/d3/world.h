@@ -315,7 +315,7 @@ public:
     Vec3 angularVelocity(int b) const;
     Vec3 velocityAt(int b, const DVec3& worldPoint) const;
     float mass(int b) const;
-    void setMass(int b, float kg);               // keeps the shape of the inertia
+    void setMass(int b, float kg);               // keeps the shape of the inertia; no effect before the body has a solid shape
     void setLinearVelocity(int b, Vec3 v);
     void setAngularVelocity(int b, Vec3 w);
     void setTransform(int b, const DVec3& position, Quat rotation);             // teleport

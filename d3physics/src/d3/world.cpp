@@ -327,7 +327,9 @@ void World::Data::finishBodies(float dt) {
             const Vec3 gone = between(b.restX, b.x);
             const Quat turn = conj(b.restQ) * b.q;
             const float w2 = lengthSq(dr), t2 = 4 * (turn.x * turn.x + turn.y * turn.y + turn.z * turn.z), o2 = b.outer * b.outer * 0.25f;
-            const bool calm = lengthSq(dp) < kRattle * lin2 && w2 < kRattle * ang2 && w2 * o2 < kRattle * lin2 &&
+            // What only hangs from joints does not rattle. It turns back, and near that point it gets nowhere, too.
+            const float rattle = b.joints >= 0 && b.contacts < 0 ? 1.0f : kRattle;
+            const bool calm = lengthSq(dp) < rattle * lin2 && w2 < rattle * ang2 && w2 * o2 < rattle * lin2 &&
                               lengthSq(gone) < lin2 * window && t2 < ang2 * window && t2 * o2 < lin2 * window;
             if (calm) b.sleepTime += dt;
             else { b.sleepTime = 0; b.restX = b.x; b.restQ = b.q; }
