@@ -297,5 +297,49 @@ int main() {
         std::printf("chains that hit a table gain at most %.3f of their energy\n", double(gain));
         CHECK(gain < 0.15f, "a chain gains %g of its energy", gain);
     }
+    // No ray falls through the ground: not beside a grid line of a height field (a wheel or a foot at a round
+    // coordinate), not at an edge or a corner of a mesh. Before, 18 % and up to 9 % of such rays did.
+    {
+        Rng r(5);
+        for (int n : {9, 130, 700}) {
+            const float cell = n == 130 ? 0.5f : 0.3f;
+            std::vector<float> h(size_t(n) * size_t(n));
+            for (float& y : h) y = r.range(-0.3f, 0.3f) * cell;
+            const auto field = makeHeightField(n, n, cell, h);
+            std::vector<Vec3> v;
+            std::vector<uint32_t> t;
+            const int m = std::min(n, 130);  // the mesh is a corner of it
+            for (int z = 0; z < m; ++z) for (int x = 0; x < m; ++x) v.push_back(field->vertex(x, z));
+            for (int z = 0; z + 1 < m; ++z)
+                for (int x = 0; x + 1 < m; ++x) {
+                    const uint32_t a = uint32_t(z * m + x), b = a + 1, c = a + uint32_t(m), d = c + 1;
+                    for (uint32_t i : {a, c, b, d, b, c}) t.push_back(i);
+                }
+            const auto mesh = buildMesh(v.data(), int(v.size()), t.data(), int(t.size() / 3));
+            int lost[3] = {}, wrong = 0;
+            for (int i = 0; i < 30000; ++i) {
+                float line = field->vertex(1 + int(r.range(0, 0.999f) * float(n - 2)), 1).x;
+                const int off = int(r.range(-3.99f, 3.99f));
+                for (int k = 0; k < std::abs(off); ++k) line = std::nextafter(line, off > 0 ? 1e9f : -1e9f);
+                const float other = r.range(-0.49f, 0.49f) * float(n - 1) * cell;
+                RayCastOut c;
+                const Vec3 from = i & 1 ? Vec3{line, 2 * cell, other} : Vec3{other, 2 * cell, line};
+                if (!rayCast(*field, from, {0, -4 * cell, 0}, 1, c)) ++lost[0];
+                else wrong += std::fabs(2 * cell - 4 * cell * c.fraction - field->heightAt(from.x, from.z)) > 2e-3f * cell;
+                // at an edge or a corner of the mesh, from any side above
+                const int x = 1 + int(r.range(0, 0.999f) * float(m - 2)), z = 1 + int(r.range(0, 0.999f) * float(m - 2));
+                const Vec3 a = v[size_t(z * m + x)], to[3] = {v[size_t(z * m + x + 1)], v[size_t(z * m + m + x)], v[size_t(z * m - m + x + 1)]};
+                const Vec3 on = i % 4 == 0 ? a : lerp(a, to[i % 3], r.range(0, 1));
+                const float dx = r.range(-1, 1), dz = r.range(-1, 1);
+                const Vec3 d{dx * cell, -2 * cell, dz * cell};
+                lost[1] += !rayCast(*mesh, on - d, d * 2.0f, 1, c);
+                lost[2] += !rayCast(*mesh, {on.x, 2 * cell, on.z}, {0, -4 * cell, 0}, 1, c);
+            }
+            CHECK(lost[0] + lost[1] + lost[2] + wrong == 0, "grid of %d: %d rays on grid lines fall through the field, %d wrong; %d and %d through the seams of the mesh", n, lost[0], wrong, lost[1], lost[2]);
+            RayCastOut c;  // and beside it there is still nothing
+            const float end = 0.5f * float(n - 1) * cell * 1.001f;
+            CHECK(!rayCast(*field, {end, 1, 0.1f}, {0, -2, 0}, 1, c) && !rayCast(*field, {0.1f, 1, -end}, {0, -2, 0}, 1, c), "a ray beside the field hits it");
+        }
+    }
     return finish("review3d");
 }
