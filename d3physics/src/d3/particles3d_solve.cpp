@@ -69,7 +69,6 @@ D3_INLINE void lend(float* f, F4 v) { storeu(f, loadu(f) + v); }
 
 // Lists, and all sums over the pairs that depend only on the predicted places and the speeds before the solver.
 void ParticleMatter::Data::buildLists(Vec3 fall, float dt, bool forReaders) {
-    const int m = int(cells.size()) - 1;
     // ---- slabs of whole blocks
     const int size = std::max(kSlab, (n / 63 + 4) & ~3), count = (n + size - 1) / size;
     if (int(slabs.size()) != count) slabs.resize(size_t(count));
@@ -79,7 +78,7 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt, bool forReaders) {
     float inv[256], share[256];
     bool carries[256];
     // sum of c over a full neighbourhood
-    const float full = 23.1f * 3 / (kReach * 2.07f) / (desc.spacing * desc.spacing);
+    const float bled = minf(bleed, bleedRate * dt), full = 23.1f * 3 / (kReach * 2.07f) / (desc.spacing * desc.spacing);
     for (size_t k = 0; k < matters.size(); ++k) {
         inv[k] = kRef / matters[k].density; carries[k] = matters[k].solid();
         const float viscous = carries[k] ? 0 : 2 * matters[k].viscosity / matters[k].density * dt / carry;
@@ -101,7 +100,6 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt, bool forReaders) {
         const Floats* all[kRead] = {&x, &y, &z, &vx, &vy, &vz, &w, &lost, &last, &up};
         for (int f = 0; f < kRead; ++f) { const float* v = all[f]->data(); for (int b = from; b < to; ++b) storeu(record.data() + (b * kRead + f) * 4, loadu(v + b * 4)); }
     });
-    const F4 h2 = splat(h * h);
 
     enum { Rho, Gx, Gy, Gz, Own, Flow, Sx, Sy, Sz, kLight, Moment = kLight, Wild, kRich, Xx = kRich, Yy, Zz, Xy, Xz, Yz, kFull };
     const int level = solids ? 2 : forReaders ? 1 : 0;  // Moment and Wild: only shear and those who read the matter need them
@@ -113,6 +111,7 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt, bool forReaders) {
         const int32_t* const lists = s.near.data();
         float* const values = s.c.data();
         const F4 fx = splat(fall.x), fy = splat(fall.y), fz = splat(fall.z), k3 = splat(3 / (h * rest)), ih = splat(1 / h), one = splat(1.0f), tiny = splat(1e-10f * h * h);
+        F4 found = zero();
         for (int i = s.a; i < std::min(s.b, n); ++i) {
             const size_t p = size_t(i);
             const int blocksHere = blocks[p];
@@ -140,7 +139,7 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt, bool forReaders) {
                 a[Gx] += cx; a[Gy] += cy; a[Gz] += cz;
                 give(o + 4 * Gx, cx); give(o + 4 * Gy, cy); give(o + 4 * Gz, cz);
                 a[Own] += loadu(j + 4 * W) * c2; lend(o + 4 * Own, wi * c2);
-                if constexpr (rich) { a[Moment] += second; lend(o + 4 * Moment, second); }
+                if constexpr (rich) { found = found + maskz(c > zero(), one); a[Moment] += second; lend(o + 4 * Moment, second); }
                 F4 ux = vxi - loadu(j + 4 * Vx), uy = vyi - loadu(j + 4 * Vy), uz = vzi - loadu(j + 4 * Vz);
                 const F4 flow = cx * ux + cy * uy + cz * uz;
                 a[Flow] += flow; lend(o + 4 * Flow, flow);
@@ -160,65 +159,103 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt, bool forReaders) {
             float* o = out + std::ptrdiff_t(i & ~3) * K + (i & 3);
             for (int k = 0; k < K; ++k) o[k * 4] += hsum(a[k]);
         }
+        s.pairs = int(hsum(found));
     };
     runner().chunks(count, 1, [&](int si, int, int, int) {
         Slab& s = slabs[size_t(si)];
         s.a = si * size; s.b = std::min(s.a + size, (n + 3) & ~3); s.reach = s.a;
-        s.near.clear(); s.pairs = 0;
+        s.used = 0; s.pairs = 0;
         const int end = std::min(s.b, n);
-        int c = int(std::upper_bound(cells.begin(), cells.end() - 1, s.a, [](int v, const Cell& q) { return v < q.start; }) - cells.begin()) - 1;
-        // only the half of the neighbour cells that comes later: the own row from the own cell, and four rows
-        static constexpr uint8_t kBits[16] = {0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4};
+        const F4 h2 = splat(h * h);
+        const float *const X = x.data(), *const Y = y.data(), *const Z = z.data();
+        // Only the half of the neighbours that comes later: the rest of the own row, and four rows of cells.
         static constexpr int kRow[5][2] = {{0, 0}, {0, 1}, {1, -1}, {1, 0}, {1, 1}};  // z, y
-        auto rowKey = [&](int cell, int r) { return cells[size_t(cell)].key + uint32_t(kRow[r][0] * (1 << 21) + kRow[r][1] * (1 << 11) - (r ? 1 : 0)); };
-        int32_t at[5];
-        for (int r = 0; r < 5; ++r) at[r] = int32_t(std::lower_bound(cells.begin(), cells.end() - 1, rowKey(c, r), [](const Cell& q, uint32_t v) { return q.key < v; }) - cells.begin());
-        for (; c < m && cells[size_t(c)].start < end; ++c) {
-            const int i0 = std::max(cells[size_t(c)].start, s.a), i1 = std::min(cells[size_t(c) + 1].start, end);
-            s.candidates.clear();
-            int32_t taken = -4;
-            bool still = asleep[size_t(i0)];
+        int row = int(std::upper_bound(rows.begin(), rows.end() - 1, s.a, [](int v, const Cell& q) { return v < q.start; }) - rows.begin()) - 1;
+        int at[5];  // the rows, or the first one behind
+        for (int r = 0; r < 5; ++r) at[r] = int(std::lower_bound(rows.begin(), rows.end() - 1, rows[size_t(row)].key + uint32_t(kRow[r][0] * 1024 + kRow[r][1]), [](const Cell& q, uint32_t v) { return q.key < v; }) - rows.begin());
+        for (; row + 1 < int(rows.size()) && rows[size_t(row)].start < end; ++row) {
+            const uint32_t key = rows[size_t(row)].key;
+            struct Range { int start, end, lo, hi; float dy, dz; int up, back; } range[5];  // the row, what is near along x, the edge of the row
+            int count5 = 0;
+            const float y0 = float(int(key & 1023) - kHalfY) * h, z0 = float(int(key >> 10) - kHalfX) * h;  // corner of the row
             for (int r = 0; r < 5; ++r) {
-                const uint32_t from = rowKey(c, r), to = from + (r ? 2 : 1);
-                while (cells[size_t(at[r])].key < from) ++at[r];
-                int q = at[r];
-                while (cells[size_t(q)].key <= to) { still = still && asleep[size_t(cells[size_t(q)].start)]; ++q; }
-                if (q == at[r]) continue;
-                for (int j = std::max(cells[size_t(at[r])].start & ~3, taken + 4); j < cells[size_t(q)].start; j += 4) { s.candidates.push_back(j); taken = j; }
+                const uint32_t want = key + uint32_t(kRow[r][0] * 1024 + kRow[r][1]);
+                while (rows[size_t(at[r])].key < want) ++at[r];
+                const Cell& q = rows[size_t(at[r])];
+                if (q.key != want || at[r] + 1 >= int(rows.size())) continue;
+                const int stop = rows[size_t(at[r]) + 1].start;
+                range[count5++] = {q.start, stop, q.start, q.start, y0 + (kRow[r][1] > 0 ? h : 0), z0 + h, kRow[r][1], kRow[r][0]};
             }
-            if (still) { for (int i = i0; i < i1; ++i) { first[size_t(i)] = 0; blocks[size_t(i)] = 0; } continue; }
-            const int32_t* list = s.candidates.data();
-            const size_t nc = s.candidates.size();
-            size_t skip = 0;
-            for (int i = i0; i < i1; ++i) {
-                const size_t p = size_t(i), base = s.near.size();
-                while (skip < nc && list[skip] + 3 <= i) ++skip;  // blocks with nobody behind i
-                s.near.resize(base + nc - skip);
-                int32_t* near = s.near.data() + base;
-                const F4 xi = splat(x[p]), yi = splat(y[p]), zi = splat(z[p]);
-                size_t k = 0;
-                int allow = skip < nc && list[skip] == (i & ~3) ? 14 << (i & 3) & 15 : 15;  // of its own block only what comes later
-                for (size_t t = skip; t < nc; ++t) {
-                    const int32_t j = list[t];
-                    const F4 ex = xi - loadu(&x[size_t(j)]), ey = yi - loadu(&y[size_t(j)]), ez = zi - loadu(&z[size_t(j)]);
-                    near[k] = j;
-                    const int hit = bits(ex * ex + ey * ey + ez * ez < h2) & allow;
-                    allow = 15;
-                    s.pairs += kBits[hit];
-                    k += hit != 0;
+            size_t room = 8;
+            for (int r = 0; r < count5; ++r) room += size_t(range[r].end - range[r].start) / 4 + 2;
+            if (s.scan.size() < room) s.scan.resize(room * 3 / 2);
+            int c = int(std::upper_bound(cells.begin(), cells.end() - 1, std::max(rows[size_t(row)].start, s.a), [](int v, const Cell& q) { return v < q.start; }) - cells.begin()) - 1;
+            auto allRest = [&](int cell) {  // it and all later neighbours sleep: no pairs
+                if (!asleep[size_t(cells[size_t(cell)].start)]) return false;
+                for (int r = 0; r < 5; ++r) {
+                    const uint32_t from = cells[size_t(cell)].key + uint32_t(kRow[r][0] * (1 << 21) + kRow[r][1] * (1 << 11) - (r ? 1 : 0)), to = from + (r ? 2 : 1);
+                    for (auto q = std::lower_bound(cells.begin(), cells.end() - 1, from, [](const Cell& v, uint32_t f) { return v.key < f; }); q->key <= to; ++q)
+                        if (!asleep[size_t(q->start)]) return false;
                 }
-                s.near.resize(base + k);
-                first[p] = int32_t(base); blocks[p] = int32_t(k);
-                if (k) s.reach = std::max(s.reach, near[k - 1] + 4);
-                if (solids) {
-                    bool any = carries[mat[p]];
-                    for (size_t t = 0; t < k && !any; ++t) for (int q = 0; q < 4; ++q) if (near[t] + q < n) any |= carries[mat[size_t(near[t] + q)]];
-                    heavy[p] = any;
+                return true;
+            };
+            bool deep = allRest(c);
+            const int stop = std::min(rows[size_t(row) + 1].start, end);
+            for (int i0 = std::max(rows[size_t(row)].start, s.a), i1; i0 < stop; i0 = i1) {  // up to four of one block and row
+                i1 = std::min((i0 & ~3) + 4, stop);
+                while (i0 >= cells[size_t(c) + 1].start) deep = allRest(++c);
+                if (deep) {
+                    i1 = std::min(i1, cells[size_t(c) + 1].start);
+                    for (int i = i0; i < i1; ++i) { first[size_t(i)] = 0; blocks[size_t(i)] = 0; }
+                    continue;
+                }
+                float y1 = Y[i0], y2 = y1, z2 = Z[i0];
+                for (int i = i0 + 1; i < i1; ++i) { y1 = minf(y1, Y[i]); y2 = maxf(y2, Y[i]); z2 = maxf(z2, Z[i]); }
+                int32_t* const list = s.scan.data();  // (room for all blocks of five rows)
+                size_t nc = 0;
+                int32_t taken = -4;
+                for (int r = 0; r < count5; ++r) {
+                    Range& q = range[r];
+                    const float dy = q.up > 0 ? q.dy - y2 : q.up < 0 ? y1 - q.dy : 0, dz = q.back ? q.dz - z2 : 0, left = h * h - dy * dy - dz * dz;
+                    if (left <= 0) continue;
+                    const float half = std::sqrt(left), low = X[i0] - half, high = X[i1 - 1] + half;  // the part of the row that comes near
+                    if (r > 0) {
+                        while (q.lo < q.end && X[q.lo] < low) ++q.lo;
+                        while (q.lo > q.start && X[q.lo - 1] >= low) --q.lo;
+                    } else q.lo = i0;
+                    q.hi = std::max(q.hi, q.lo);
+                    while (q.hi < q.end && X[q.hi] <= high) ++q.hi;
+                    while (q.hi > q.lo && X[q.hi - 1] > high) --q.hi;
+                    for (int32_t j = std::max(q.lo & ~3, taken + 4); j < q.hi; j += 4) list[nc++] = taken = j;
+                }
+                if (s.near.size() < s.used + 4 * nc) s.near.resize((s.used + 4 * nc) * 3 / 2 + 64);
+                for (int i = i0; i < i1; ++i) {
+                    const size_t p = size_t(i), base = s.used;
+                    int32_t* near = s.near.data() + base;
+                    const F4 xi = splat(X[p]), yi = splat(Y[p]), zi = splat(Z[p]);
+                    int allow = 14 << (i & 3) & 15;  // of its own block, the first one, only what comes later
+                    size_t k = 0;
+                    for (size_t t = 0; t < nc; ++t) {
+                        const std::ptrdiff_t j = list[t];
+                        const F4 ex = xi - loadu(X + j), ey = yi - loadu(Y + j), ez = zi - loadu(Z + j);
+                        const int hit = bits(ex * ex + ey * ey + ez * ez < h2) & allow;
+                        allow = 15;
+                        near[k] = int32_t(j);
+                        k += hit != 0;
+                    }
+                    s.used = base + k;
+                    first[p] = int32_t(base); blocks[p] = int32_t(k);
+                    if (k) s.reach = std::max(s.reach, near[k - 1] + 4);
+                    if (solids) {
+                        bool any = carries[mat[p]];
+                        for (size_t t = 0; t < k && !any; ++t) for (int q = 0; q < 4; ++q) if (near[t] + q < n) any |= carries[mat[size_t(near[t] + q)]];
+                        heavy[p] = any;
+                    }
                 }
             }
         }
-        s.c.resize(s.near.size() * 4);
-        if (s.near.empty()) return;
+        if (s.c.size() < s.used * 4) s.c.resize(s.used * 5);
+        if (!s.used) return;
         s.reach = std::max(s.reach, s.b);
         if (level == 2) pairs(std::integral_constant<int, 2>{}, s); else if (level == 1) pairs(std::integral_constant<int, 1>{}, s); else pairs(std::integral_constant<int, 0>{}, s);
     });
@@ -266,7 +303,7 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt, bool forReaders) {
                 // The same for a small gap: closing it freely would let matter sink at one place and be lifted at another,
                 // an engine that stirs still water for ever. Only spray (more than `slack` missing) falls together freely.
                 const float old = dense[p] - 1 + 1 - open - now;
-                err[p] = minf(now, 0.2f) + (old > -slack ? bleed * old : old + slack * (1 - bleed));
+                err[p] = minf(now, 0.2f) + (old > -slack ? bled * old : old + slack * (1 - bled));
                 if constexpr (stress) {
                     made[p] = v[Flow][l] * dt;
                     if (carries[mat[p]]) {
@@ -298,7 +335,7 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt, bool forReaders) {
     runner().chunks(count, 1, [&](int si, int, int, int) { if (level == 2) each(std::integral_constant<int, 2>{}, si); else if (level == 1) each(std::integral_constant<int, 1>{}, si); else each(std::integral_constant<int, 0>{}, si); });
     int64_t pairsFound = 0;
     for (const Slab& s : slabs) pairsFound += s.pairs;
-    stats.neighbours = n > sleepers ? float(2 * double(pairsFound) / double(n - sleepers)) : 0;
+    if (level) stats.neighbours = n > sleepers ? float(2 * double(pairsFound) / double(n - sleepers)) : 0;
 }
 
 // Where the stresses push the particles; then the walls have the last word.
@@ -307,7 +344,7 @@ void ParticleMatter::Data::spread(float dt) {
     const int count = int(slabs.size());
     runner().chunks(count, 1, [&](int si, int, int, int) {
         Slab& s = slabs[size_t(si)];
-        if (s.near.empty()) return;
+        if (!s.used) return;
         float* const out = fresh<3>(s) - std::ptrdiff_t(s.a) * 3;
         const float *const X = x.data(), *const Y = y.data(), *const Z = z.data(), *const P = lam.data(), *const values = s.c.data();
         const int32_t* const lists = s.near.data();
@@ -562,7 +599,7 @@ void ParticleMatter::Data::correct(bool firstTime, float omega, float beta, floa
         }
     };
     auto walk = [&](auto withStress, auto withRow) {
-        runner().chunks(count, 1, [&](int si, int, int, int) { Slab& s = slabs[size_t(si)]; if (!s.near.empty()) pairs(withStress, withRow, s); });
+        runner().chunks(count, 1, [&](int si, int, int, int) { Slab& s = slabs[size_t(si)]; if (s.used) pairs(withStress, withRow, s); });
         runner().chunks(count, 1, [&](int si, int, int, int) { each(withStress, withRow, si); });
     };
     using Yes = std::true_type; using No = std::false_type;

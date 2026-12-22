@@ -23,7 +23,6 @@ bool finite(const DVec3& p) { return std::isfinite(p.x) && std::isfinite(p.y) &&
 float unit(float q) { return q > 0 ? (q < 1 ? q : 1) : 0; }  // NaN: 0
 
 // 11 bits x, 10 bits y, 11 bits z; a border of one cell stays free so that neighbours never wrap around
-constexpr int kHalfX = 1024, kHalfY = 512;
 bool cellOf(float x, float y, float z, float k, uint32_t& key) {
     const float fx = x * k + float(kHalfX), fy = y * k + float(kHalfY), fz = z * k + float(kHalfX);
     if (!(fx >= 1 && fx < 2 * kHalfX - 1 && fy >= 1 && fy < 2 * kHalfY - 1 && fz >= 1 && fz < 2 * kHalfX - 1)) return false;
@@ -179,8 +178,9 @@ void ParticleMatter::Data::sort() {
         stats.lost += before - n;
         for (int i = 0; i < n; ++i) cellOf(x[size_t(i)], y[size_t(i)], z[size_t(i)], k, keys[size_t(i)]);
     }
+    // by cell, and inside a cell along x: blocks of four become compact, and a row of cells is one sorted run
     bool sorted = true;
-    for (int i = 1; i < n && sorted; ++i) sorted = keys[size_t(i - 1)] <= keys[size_t(i)];
+    for (int i = 1; i < n && sorted; ++i) { const size_t b = size_t(i), a = b - 1; sorted = keys[a] < keys[b] || (keys[a] == keys[b] && x[a] <= x[b]); }
     if (!sorted) {
         // three counting sorts, 11 bits each; equal keys keep their order
         for (int i = 0; i < n; ++i) order[size_t(i)] = i;
@@ -190,6 +190,13 @@ void ParticleMatter::Data::sort() {
             for (int b = 0; b < 2048; ++b) count[b + 1] += count[b];
             for (int i = 0; i < n; ++i) { const uint32_t to = count[(keys[size_t(i)] >> shift) & 2047]++; keys2[to] = keys[size_t(i)]; order2[to] = order[size_t(i)]; }
             keys.swap(keys2); order.swap(order2);
+        }
+        for (int i = 1; i < n; ++i) {
+            const int32_t o = order[size_t(i)];
+            const float at = x[size_t(o)];
+            int j = i;
+            for (; j > 0 && keys[size_t(j - 1)] == keys[size_t(i)] && x[size_t(order[size_t(j - 1)])] > at; --j) order[size_t(j)] = order[size_t(j - 1)];
+            order[size_t(j)] = o;
         }
         for (Floats* v : {&x, &y, &z, &vx, &vy, &vz, &lam, &bears, &stirred, &dense}) permute(*v, tmpF, order, n);
         if (solids) { permute(calm, tmpF, order, n); permute(firm, tmpF, order, n); for (Floats& v : shear) permute(v, tmpF, order, n); }
@@ -205,6 +212,8 @@ void ParticleMatter::Data::sort() {
     cells.clear();
     for (int i = 0; i < n; ++i) if (i == 0 || keys[size_t(i)] != keys[size_t(i - 1)]) cells.push_back({keys[size_t(i)], i});
     cells.push_back({0xFFFFFFFFu, n});
+    rows.clear();
+    for (const Cell& c : cells) if (rows.empty() || rows.back().key != c.key >> 11) rows.push_back({c.key >> 11, c.start});
 }
 
 // A cell sleeps when it and all its neighbours have been slow for a while.
@@ -415,12 +424,24 @@ void ParticleMatter::step(float dt, World* world) {
     float top = 0;
     for (int i = 0; i < d.n; ++i) top = maxf(top, d.vx[size_t(i)] * d.vx[size_t(i)] + d.vy[size_t(i)] * d.vy[size_t(i)] + d.vz[size_t(i)] * d.vz[size_t(i)]);
     top = std::sqrt(top);
-    const int most = params.maxSubsteps > 0 ? std::min(params.maxSubsteps, 16) : 1 + int(3 * quality + 0.5f);
+    // Pressure makes springs of the pairs, with a frequency of about sqrt(p / density) / spacing. Longer steps than
+    // these springs can bear do not get better with more iterations: the matter shakes and is crushed. Measured limit 0.6
+    // for depths of 0.8 and 1.6 m, spacings of 5 and 10 cm. Means of 16 that lie together, a single peak is noise.
+    float squeeze = 0;
+    if (d.lastDt > 0) for (int b = 0; b + 15 < d.n; b += 16) {
+        const size_t p = size_t(b);
+        float sum = 0;
+        for (size_t l = p; l < p + 16; ++l) sum += maxf(0, d.lam[l]) * d.bears[l] / d.matters[d.mat[l]].density;
+        squeeze = maxf(squeeze, sum);
+    }
+    if (d.lastDt > 0) squeeze *= 0.0625f * kRef / (d.lastDt * d.lastDt);  // m^2/s^2
+    const int bySqueeze = int(minf(16, dt * std::sqrt(squeeze) / ((0.62f - 0.07f * quality) * d.desc.spacing))) + 1;
+    const int cap = params.maxSubsteps > 0 ? std::min(params.maxSubsteps, 16) : 8, most = std::min(cap, 1 + int(3 * quality + 0.5f));
     const float travel = (params.travel > 0.1f ? params.travel : 0.1f) * d.desc.spacing;
     const float want = (top + 0.5f * length(params.gravity) * dt) * dt / travel;
     const int least = quality > 0.4f ? std::min(2, most) : 1;  // small steps calm better than many iterations
-    const int sub = want < float(most) ? std::max(least, int(want) + 1) : most;
-    const int iterations = params.iterations > 0 ? std::min(params.iterations, 64) : 2 + int((d.solids ? 2 : 1) * quality + 0.5f);
+    const int sub = std::min(cap, std::max(bySqueeze, want < float(most) ? std::max(least, int(want) + 1) : most));
+    const int iterations = params.iterations > 0 ? std::min(params.iterations, 64) : 2 + (quality >= 0.2f) + (d.solids && quality >= 0.75f);
     const float h = dt / float(sub);
     for (auto& held : d.held) { held.now = false; }
     if (d.lastDt > 0 && d.lastDt != h) {  // stresses are kept in units of h^2
@@ -534,9 +555,9 @@ size_t ParticleMatter::memoryBytes() const {
     for (const Floats& v : d.L) add(v);
     for (const Floats& v : d.T) add(v);
     add(d.mat); add(d.still); add(d.id); add(d.born); add(d.where); add(d.freeSlots); add(d.gen); add(d.bonds); add(d.first); add(d.blocks); add(d.touchFirst);
-    add(d.touchCount); add(d.asleep); add(d.keys); add(d.keys2); add(d.order); add(d.order2); add(d.cells); add(d.cellFlags); add(d.partnerOf); add(d.tmpI);
+    add(d.touchCount); add(d.asleep); add(d.keys); add(d.keys2); add(d.order); add(d.order2); add(d.cells); add(d.rows); add(d.cellFlags); add(d.partnerOf); add(d.tmpI);
     for (const Chunk& c : d.chunks) { b += sizeof c; add(c.touches); add(c.sums); add(c.shapes); }
-    for (const Slab& q : d.slabs) { b += sizeof q; add(q.near); add(q.c); add(q.out); add(q.sums); add(q.candidates); }
+    for (const Slab& q : d.slabs) { b += sizeof q; add(q.near); add(q.c); add(q.out); add(q.sums); add(q.scan); add(q.candidates); }
     add(d.touches); add(d.heavy);
     return b;
 }

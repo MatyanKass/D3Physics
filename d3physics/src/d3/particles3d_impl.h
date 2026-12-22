@@ -17,6 +17,7 @@ constexpr float kRef = 1000;       // kg/m^3
 constexpr float kReach = 2.0f;     // radius of the kernel in spacings
 constexpr int kBonds = 18;         // of a jelly particle: the lattice neighbours along edges and face diagonals
 constexpr int kStill = 40;         // steps of rest before sleep
+constexpr int kHalfX = 1024, kHalfY = 512;  // cells from the origin to the edge
 constexpr int kMaxPlanes = 4;      // walls seen by one particle
 
 using Floats = std::vector<float>;
@@ -48,10 +49,11 @@ struct Slab {                      // a fixed run of particles, the unit of work
     int32_t a = 0, b = 0;          // whole blocks of 4
     int32_t reach = 0;             // it writes to [a, reach); a: no pairs
     std::vector<int32_t> near;     // blocks of 4 neighbours that come later
+    size_t used = 0;               // of near
     Floats c;                      // 4 per block
     Floats out;                    // what the pairs give, [block][number][4]
     std::vector<Push> sums;        // to bodies
-    std::vector<int32_t> candidates;
+    std::vector<int32_t> scan, candidates;
     double error = 0;
     int64_t pairs = 0;
     int pressed = 0;
@@ -113,7 +115,8 @@ struct ParticleMatter::Data {
     float calmRate = 0.2f;         // per sub-step
     float firmness = 10;
     float rowShare = 0.5f;         // of the row sum in the diagonal
-    float bleed = 0.05f;           // share of an old density error undone per sub-step
+    float bleed = 0.05f;           // share of an old density error undone per sub-step, at most
+    float bleedRate = 4;           // the same per second: a fixed share would stir deep water that takes short steps
     float slack = 0.12f;           // matter with more than this missing falls together freely
     float hardAt = 0.5f;           // spacings between a wall and the nearest centre
     float lossGain = 1.4f;         // 1: exact on a lattice
@@ -124,6 +127,7 @@ struct ParticleMatter::Data {
     std::vector<uint32_t> keys, keys2;
     std::vector<int32_t> order, order2;
     std::vector<Cell> cells;
+    std::vector<Cell> rows;        // cells with one y and z (key >> 11); along x the particles of a row are in order
     std::vector<uint8_t> cellFlags;
     std::vector<Chunk> chunks;
     std::vector<Slab> slabs;
