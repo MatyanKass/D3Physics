@@ -14,6 +14,7 @@
 #include "d3/core/hash.h"
 #include "d3/core/jobs.h"
 #include "d3/core/math.h"
+#include "d3/core/parallel.h"  // D3_NO_THREADS
 #if !defined(D3_NO_THREADS)
 #include <thread>
 #endif
@@ -538,9 +539,9 @@ static void jobs() {
         j.chunks(-5, 0, [&](int, int, int, int) { ++both; });
         CHECK(both == 16000, "an empty loop ran");
         // more chunks than fit into one batch
-        std::atomic<long> many{0};
+        std::atomic<int64_t> many{0};
         j.chunks(300000, 1, [&](int c, int, int, int) { many += c; });
-        CHECK(many == 300000L * 299999 / 2, "300000 chunks: the sum is %ld", many.load());
+        CHECK(many == int64_t(300000) * 299999 / 2, "300000 chunks: the sum is %lld", (long long)many.load());
     }
     for (int i = 0; i < 200; ++i) { Jobs j(4); if (i % 2) { std::atomic<int> n{0}; j.chunks(9, 1, [&](int, int, int, int) { ++n; }); CHECK(n == 9, "a young pool did %d of 9", n.load()); } }  // made and gone at once
     // somebody else's job system, which goes backwards
