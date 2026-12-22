@@ -386,6 +386,8 @@ void World::Data::finishJoints(float dt) {
         jt.turnB = j.sum.B * k;
         jt.force = length(j.sum.P) * k;
         jt.torque = length(j.sum.T) * k;
+        bodies[size_t(jt.a)].strain += jt.force * length(j.rA) + jt.torque;
+        if (jt.b >= 0) bodies[size_t(jt.b)].strain += jt.force * length(j.rB) + jt.torque;
         if (jt.force > jt.def.breakForce || jt.torque > jt.def.breakTorque) list.push_back(j.joint);
     }
     std::sort(list.begin(), list.end());

@@ -98,6 +98,7 @@ struct Body {
     Vec3 force, torque;             // for the next step
     Vec3 center;                    // core frame seen from the body frame
     Quat axes;
+    float strain = 0;               // N*m, force of the joints times their levers in the last step
     float uneven = 0;               // how different the principal inertias are, 0 = a ball
     Vec3 lastForce;                 // what the user applied in the last step (for the read-outs)
     int32_t shape = -1;             // first one

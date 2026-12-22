@@ -76,16 +76,25 @@ void World::Data::prepareBodies(float dt, float h) {
             f.I = {};
             f.invMass = 0;
             b.spins = false;
+            const float strain = b.strain;
+            b.strain = 0;
             b.lastForce = b.force;
             if (b.type != BodyType::Dynamic) { put(s.v, b.v); put(s.w, b.w); continue; }
             if (b.lockLinear | b.lockAngular) { b.v = without(b.v, b.lockLinear); b.w = without(b.w, b.lockAngular); }
             b.v = capped(b.v, p.maxLinearSpeed);
             Vec3 w = capped(b.w, kMostTurn);
-            if (b.uneven == 0) f.I = {b.invI.x, b.invI.x, b.invI.x, 0, 0, 0};
+            // A light body between strong pulls: when it turns, their levers change, which acts like a
+            // spring of `strain` N*m/rad. A spring faster than the sub-step explodes, so the body
+            // resists as if it were just heavy enough to turn (a diagonal bound of the geometric stiffness).
+            const float least = strain * h * h;
+            auto held = [&](float inv) { return inv * least > 1 ? 1 / least : inv; };
+            const Vec3 invI{held(b.invI.x), held(b.invI.y), held(b.invI.z)};
+            const bool strained = invI.x < b.invI.x || invI.y < b.invI.y || invI.z < b.invI.z;
+            if (b.uneven == 0) f.I = {invI.x, invI.x, invI.x, 0, 0, 0};
             else {
                 // The spin of an uneven body changes by itself while its angular momentum L stays:
                 // take the orientation half way through the step and the spin that L gives there.
-                if (p.gyroscopic && lengthSq(w) * b.uneven * dt > 1e-5f && !b.lockAngular) {
+                if (p.gyroscopic && !strained && lengthSq(w) * b.uneven * dt > 1e-5f && !b.lockAngular) {
                     const Vec3 l = tmul(b.R, w), L = mul(b.R, Vec3{l.x / b.invI.x, l.y / b.invI.y, l.z / b.invI.z});
                     for (int it = 0; it < 2; ++it) {
                         f.R = toMat3(turned(b.q, w * (0.5f * dt)));
@@ -93,7 +102,7 @@ void World::Data::prepareBodies(float dt, float h) {
                     }
                     b.spins = true;
                 }
-                f.I = turnedDiagonal(f.R, b.invI);
+                f.I = turnedDiagonal(f.R, invI);
             }
             if (b.lockAngular) {
                 if (b.lockAngular & 1) f.I.xx = f.I.xy = f.I.xz = 0;
