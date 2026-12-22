@@ -99,6 +99,9 @@ bool Simulation::has(Part part) const {
 }
 
 void Simulation::remove(Part part) {
+    // what slept floating, buried or hung up has lost its hold
+    if ((part == Part::Water && p_->water) || (part == Part::Particles && p_->particles) || (part == Part::Soft && p_->soft))
+        for (int b : world.bodies()) world.wake(b);
     switch (part) {
         case Part::Debris: p_->fracture.reset(); p_->perHit = p_->perStep = p_->debris = {}; break;
         case Part::Spray: p_->spray.reset(); p_->spraying = {}; break;
