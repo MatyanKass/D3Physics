@@ -51,8 +51,9 @@ void Spray::step(float dt, const ParticleMatter* matter, const WaterSurface* wat
         const float s = m->stirred[p];
         if (!(s > params.calm) || m->asleep[p] || m->matters[m->mat[p]].solid()) continue;
         const float want = params.amount * minf(1, (s - params.calm) / maxf(1e-3f, params.wild - params.calm)) * dt;
+        if (!(want > 0)) continue;
         const uint64_t who = seed_ * 1000003 + made_;
-        int count = int(want);
+        int count = int(minf(want, float(most_)));
         count += dice(who, uint64_t(i)) < want - float(count);
         for (int k = 0; k < count && int(points_.size()) < most_; ++k) {
             const uint64_t id = seed_ * 7919 + made_++;
