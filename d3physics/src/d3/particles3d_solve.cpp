@@ -22,18 +22,18 @@ using namespace simd;
 namespace {
 constexpr int kSlab = 768;  // particles, at least
 
-inline void turnStress(ParticleMatter::Data& d, size_t i) {
-    const float xx = d.shear[0][i], yy = d.shear[1][i], zz = d.shear[2][i], xy = d.shear[3][i], xz = d.shear[4][i], yz = d.shear[5][i];
-    if (d.asleep[i]) {
-        const float k = 1 / d.carry;
-        const float v[9] = {xx * k, xy * k, xz * k, xy * k, yy * k, yz * k, xz * k, yz * k, zz * k};
-        for (int q = 0; q < 9; ++q) d.T[q][i] = v[q];
-        return;
+inline void sleepStress(ParticleMatter::Data& d, size_t i) {  // one that sleeps: L of a full neighbourhood
+    static constexpr int kPlace[9] = {0, 3, 4, 3, 1, 5, 4, 5, 2};
+    for (int q = 0; q < 9; ++q) d.T[q][i] = d.shear[kPlace[q]][i] * (1 / d.carry);
+}
+D3_INLINE void turnStress(ParticleMatter::Data& d, size_t i, M4 on) {  // the four from i on, where `on`
+    F4 v[6], l[6];
+    for (int q = 0; q < 6; ++q) { v[q] = loadu(&d.shear[q][i]); l[q] = loadu(&d.L[q][i]); }
+    static constexpr int kRow[3][3] = {{0, 3, 4}, {3, 1, 5}, {4, 5, 2}};  // of a symmetric matrix kept as xx yy zz xy xz yz
+    for (int a = 0; a < 3; ++a) for (int b = 0; b < 3; ++b) {
+        float* t = &d.T[a * 3 + b][i];
+        storeu(t, select(on, v[kRow[a][0]] * l[kRow[0][b]] + v[kRow[a][1]] * l[kRow[1][b]] + v[kRow[a][2]] * l[kRow[2][b]], loadu(t)));
     }
-    const float a = d.L[0][i], b = d.L[1][i], c = d.L[2][i], e = d.L[3][i], f = d.L[4][i], g = d.L[5][i];
-    d.T[0][i] = xx * a + xy * e + xz * f; d.T[1][i] = xx * e + xy * b + xz * g; d.T[2][i] = xx * f + xy * g + xz * c;
-    d.T[3][i] = xy * a + yy * e + yz * f; d.T[4][i] = xy * e + yy * b + yz * g; d.T[5][i] = xy * f + yy * g + yz * c;
-    d.T[6][i] = xz * a + yz * e + zz * f; d.T[7][i] = xz * e + yz * b + zz * g; d.T[8][i] = xz * f + yz * g + zz * c;
 }
 
 // The lanes behind lane k of the own block.
@@ -95,7 +95,8 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt, bool forReaders) {
     for (int k = 0; k < 4; ++k) w[size_t(n + k)] = last[size_t(n + k)] = up[size_t(n + k)] = 0;
     // what the pairs read, block by block: one address instead of ten
     enum { X, Y, Z, Vx, Vy, Vz, W, Lost, Last, Up, kRead };
-    if (record.size() < size_t(n + 4) * kRead) record.resize(size_t(n + n / 4 + 4) * kRead);
+    const size_t wide = solids ? 12 : size_t(kRead);  // spread() uses it, too
+    if (record.size() < size_t(n + 4) * wide) record.resize(size_t(n + n / 4 + 4) * wide);
     runner().chunks((n + 3) / 4, 256, [&](int, int from, int to, int) {
         const Floats* all[kRead] = {&x, &y, &z, &vx, &vy, &vz, &w, &lost, &last, &up};
         for (int f = 0; f < kRead; ++f) { const float* v = all[f]->data(); for (int b = from; b < to; ++b) storeu(record.data() + (b * kRead + f) * 4, loadu(v + b * 4)); }
@@ -268,11 +269,11 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt, bool forReaders) {
         Slab& s = slabs[size_t(si)];
         s.sums.clear();
         settle<K>(slabs, si, [&](int b, const F4* sum) {
-            alignas(16) float v[kFull][4];
+            alignas(16) float v[kFull][4], solid[4] = {};
             for (int k = 0; k < K; ++k) store(v[k], sum[k]);
             for (int l = 0; l < 4 && b + l < n; ++l) {
                 const size_t p = size_t(b + l);
-                if (asleep[p]) { if constexpr (stress) { turnStress(*this, p); dx[p] = dy[p] = dz[p] = 0; } px[p] = py[p] = pz[p] = evenX[p] = evenY[p] = evenZ[p] = 0; continue; }
+                if (asleep[p]) { if constexpr (stress) { sleepStress(*this, p); dx[p] = dy[p] = dz[p] = 0; } px[p] = py[p] = pz[p] = evenX[p] = evenY[p] = evenZ[p] = 0; continue; }
                 dense[p] = (v[Rho][l] + 1) / rest;  // its own share is 1
                 // true pressure / lam here; what walls take away is made up for as in `lost`
                 if constexpr (rich) {
@@ -318,7 +319,7 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt, bool forReaders) {
                         const float l3 = std::fabs(L[3][p]), l4 = std::fabs(L[4][p]), l5 = std::fabs(L[5][p]);
                         const float most = maxf(L[0][p] + l3 + l4, maxf(L[1][p] + l3 + l5, L[2][p] + l4 + l5));
                         shearGain[p] = own > 0 ? omegaShear / (own * most * most) : 0;
-                        turnStress(*this, p);
+                        solid[l] = 1;
                     } else {  // the slot may have belonged to a grain before the sort
                         for (Floats& t : T) t[p] = 0;
                         firm[p] = 0;
@@ -330,6 +331,7 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt, bool forReaders) {
                 evenX[p] = even.x; evenY[p] = even.y; evenZ[p] = even.z;
                 last[p] = lam[p];
             }
+            if constexpr (stress) turnStress(*this, size_t(b), load(solid) > zero());
         });
     };
     runner().chunks(count, 1, [&](int si, int, int, int) { if (level == 2) each(std::integral_constant<int, 2>{}, si); else if (level == 1) each(std::integral_constant<int, 1>{}, si); else each(std::integral_constant<int, 0>{}, si); });
@@ -343,6 +345,15 @@ void ParticleMatter::Data::spread(float dt, bool shearToo) {
     const bool rise = solids && !shearToo;  // only what the pressures changed by comes on top
     const float hard = hardAt * desc.spacing, volume = desc.spacing * desc.spacing * desc.spacing;
     const int count = int(slabs.size());
+    if (solids && shearToo) runner().chunks((n + 3) / 4, 256, [&](int, int from, int to, int) {  // places and stresses, block by block
+        for (int b = from; b < to; ++b) {
+            const size_t p = size_t(b) * 4;
+            float* o = record.data() + p * 12;
+            const F4 l = loadu(&lam[p]);
+            storeu(o, loadu(&x[p])); storeu(o + 4, loadu(&y[p])); storeu(o + 8, loadu(&z[p]));
+            for (int q = 0; q < 9; ++q) { const F4 t = loadu(&T[q][p]); storeu(o + 12 + 4 * q, q % 4 == 0 ? t - l : t); }
+        }
+    });
     runner().chunks(count, 1, [&](int si, int, int, int) {
         Slab& s = slabs[size_t(si)];
         if (!s.used) return;
@@ -369,17 +380,14 @@ void ParticleMatter::Data::spread(float dt, bool shearToo) {
                 }
             } else {
                 F4 t0[9];
-                const float* S[9];
-                for (int q = 0; q < 9; ++q) S[q] = T[q].data();
                 for (int q = 0; q < 9; ++q) t0[q] = splat(T[q][p]);
                 for (int q : {0, 4, 8}) t0[q] = t0[q] - li;
                 for (int t = 0; t < k; ++t) {
-                    const std::ptrdiff_t j = near[t];
-                    const F4 c = loadu(co + t * 4), lj = loadu(P + j);
-                    const F4 ex = c * (xi - loadu(X + j)), ey = c * (yi - loadu(Y + j)), ez = c * (zi - loadu(Z + j));
-                    const F4 fx = (t0[0] - lj + loadu(S[0] + j)) * ex + (t0[1] + loadu(S[1] + j)) * ey + (t0[2] + loadu(S[2] + j)) * ez;
-                    const F4 fy = (t0[3] + loadu(S[3] + j)) * ex + (t0[4] - lj + loadu(S[4] + j)) * ey + (t0[5] + loadu(S[5] + j)) * ez;
-                    const F4 fz = (t0[6] + loadu(S[6] + j)) * ex + (t0[7] + loadu(S[7] + j)) * ey + (t0[8] - lj + loadu(S[8] + j)) * ez;
+                    const float* j = record.data() + std::ptrdiff_t(near[t]) * 12;
+                    const F4 c = loadu(co + t * 4);
+                    const F4 ex = c * (xi - loadu(j)), ey = c * (yi - loadu(j + 4)), ez = c * (zi - loadu(j + 8));
+                    auto row = [&](int q) { return (t0[q] + loadu(j + 12 + 4 * q)) * ex + (t0[q + 1] + loadu(j + 16 + 4 * q)) * ey + (t0[q + 2] + loadu(j + 20 + 4 * q)) * ez; };
+                    const F4 fx = row(0), fy = row(3), fz = row(6);
                     float* o = out + std::ptrdiff_t(near[t]) * 3;
                     sx = sx - fx; sy = sy - fy; sz = sz - fz;
                     lend(o, fx); lend(o + 4, fy); lend(o + 8, fz);
@@ -530,7 +538,7 @@ void ParticleMatter::Data::correct(bool firstTime, bool shearToo, float omega, f
         Slab& s = slabs[size_t(si)];
         s.error = 0; s.pressed = 0;
         settle<K>(slabs, si, [&](int b, const F4* sums) {
-            alignas(16) float sum[K][4];
+            alignas(16) float sum[K][4], solid[4] = {}, yields[4] = {}, rubs[4] = {}, thick[4] = {};
             for (int k = 0; k < K; ++k) store(sum[k], sums[k]);
             for (int l = 0; l < 4 && b + l < n; ++l) {
                 const size_t p = size_t(b + l);
@@ -561,31 +569,33 @@ void ParticleMatter::Data::correct(bool firstTime, bool shearToo, float omega, f
                 lam[p] = maxf(-rule.tension, value + beta * (value - last[p]));  // Nesterov: goes on in the same direction
                 last[p] = value;
                 if (solids) gone[p] = lam[p] - before;  // spread() has used `before`
-                if constexpr (stress) {
-                    if (!rule.carries) continue;
-                    float v[9];
-                    for (int q = 0; q < 9; ++q) v[q] = sum[G + q][l];
-                    const float l0 = L[0][p], l1 = L[1][p], l2 = L[2][p], l3 = L[3][p], l4 = L[4][p], l5 = L[5][p];
-                    const float gxx = v[0] * l0 + v[1] * l3 + v[2] * l4, gxy = v[0] * l3 + v[1] * l1 + v[2] * l5, gxz = v[0] * l4 + v[1] * l5 + v[2] * l2;
-                    const float gyx = v[3] * l0 + v[4] * l3 + v[5] * l4, gyy = v[3] * l3 + v[4] * l1 + v[5] * l5, gyz = v[3] * l4 + v[4] * l5 + v[5] * l2;
-                    const float gzx = v[6] * l0 + v[7] * l3 + v[8] * l4, gzy = v[6] * l3 + v[7] * l1 + v[8] * l5, gzz = v[6] * l4 + v[7] * l5 + v[8] * l2;
-                    const float third = (gxx + gyy + gzz) * (1.0f / 3);
-                    const float strain[6] = {gxx - third, gyy - third, gzz - third, 0.5f * (gxy + gyx), 0.5f * (gxz + gzx), 0.5f * (gyz + gzy)};
-                    const float gain = shearGain[p];
-                    float next[6], size = 0;
-                    for (int q = 0; q < 6; ++q) {
-                        next[q] = shear[q][p] + gain * strain[q];
-                        size += (q < 3 ? 1.0f : 2.0f) * next[q] * next[q];
-                    }
-                    size = std::sqrt(size);
-                    // Up to the yield stress a solid; what is above it relaxes to viscosity * rate (Bingham).
-                    const float yield = rule.yield + rule.friction * bears[p] * maxf(0, minf(calm[p], 4 * lam[p]));
-                    const float f = size > yield ? (yield + (size - yield) * rule.thick / (rule.thick + gain + 1e-20f)) / size : 1;
-                    // what holds is calmed like a solid, what flows is not
-                    firm[p] = yield > 0 ? clampf(1 - firmness * (size - yield) / yield, 0, 1) : 0;
-                    for (int q = 0; q < 6; ++q) shear[q][p] = next[q] * f;
-                    turnStress(*this, p);
-                }
+                if constexpr (stress) if (rule.carries) { solid[l] = 1; yields[l] = rule.yield; rubs[l] = rule.friction; thick[l] = rule.thick; }
+            }
+            if constexpr (stress) {  // shear, all four at once
+                const size_t q0 = size_t(b);
+                const M4 on = load(solid) > zero();
+                if (!bits(on)) return;
+                const F4* v = sums + G;
+                F4 m[6], g[9], strain[6], next[6];
+                for (int q = 0; q < 6; ++q) m[q] = loadu(&L[q][q0]);
+                static constexpr int kRow[3][3] = {{0, 3, 4}, {3, 1, 5}, {4, 5, 2}};
+                for (int i = 0; i < 3; ++i) for (int k = 0; k < 3; ++k) g[i * 3 + k] = v[i * 3] * m[kRow[0][k]] + v[i * 3 + 1] * m[kRow[1][k]] + v[i * 3 + 2] * m[kRow[2][k]];
+                const F4 half = splat(0.5f), nil = zero(), one = splat(1.0f), third = (g[0] + g[4] + g[8]) * splat(1.0f / 3);
+                for (int q = 0; q < 3; ++q) strain[q] = g[q * 4] - third;
+                strain[3] = (g[1] + g[3]) * half; strain[4] = (g[2] + g[6]) * half; strain[5] = (g[5] + g[7]) * half;
+                const F4 gain = loadu(&shearGain[q0]);
+                F4 size = nil;
+                for (int q = 0; q < 6; ++q) { next[q] = loadu(&shear[q][q0]) + gain * strain[q]; const F4 n2 = next[q] * next[q]; size += q < 3 ? n2 : n2 + n2; }
+                size = sqrt(size);
+                // Up to the yield stress a solid; what is above it relaxes to viscosity * rate (Bingham).
+                const F4 flow = load(thick), yield = load(yields) + load(rubs) * loadu(&bears[q0]) * max(nil, min(loadu(&calm[q0]), loadu(&lam[q0]) * splat(4.0f)));
+                const F4 over = size - yield;
+                const F4 f = select(over > nil, (yield + over * flow / (flow + gain + splat(1e-20f))) / size, one);
+                // what holds is calmed like a solid, what flows is not
+                const F4 holds = maskz(yield > nil, max(nil, min(one, one - splat(firmness) * over / yield)));
+                storeu(&firm[q0], select(on, holds, loadu(&firm[q0])));
+                for (int q = 0; q < 6; ++q) { float* t = &shear[q][q0]; storeu(t, select(on, next[q] * f, loadu(t))); }
+                turnStress(*this, q0, on);
             }
         });
         // bonds: both ends keep a copy and compute the same numbers
