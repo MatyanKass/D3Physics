@@ -852,6 +852,49 @@ static void extremes() {
         w.explode({0, 0, 0}, 1e30f, 1);
         CHECK(length(w.linearVelocity(b)) > 0, "an explosion of infinite reach misses the ball");
     }
+    {   // from so far away that a float knows the place to centimetres only: the normal must survive that
+        World w;
+        w.addHull(at(0, 0, 0), makeCylinderHull(0.5f, 0.5f, 9));
+        const auto cone = makeConeHull(0.2f, 0.4f, 7);
+        Rng r(4);
+        QueryShape q; q.type = ShapeType::Hull; q.hull = cone;
+        int hits = 0, bad = 0;
+        for (int i = 0; i < 2000; ++i) {
+            const float x = r.range(-0.4f, 0.4f), y = r.range(-0.4f, 0.4f), far = r.range(1e4f, 1e6f), a = r.range(-3, 3);
+            const RayHit h = w.sweep(q, {double(x), double(y), -double(far)}, axisAngle({x, y, 1}, a), {0, 0, 2 * far});
+            hits += h.hit;
+            bad += h.hit && std::fabs(length(h.normal) - 1) > 1e-3f;
+        }
+        CHECK(hits > 1500 && bad == 0, "long sweeps: %d hits, %d without a normal", hits, bad);
+        const Vec3 wide[4] = {{0, 0, 0}, {1e20f, 0, 0}, {0, 1e20f, 0}, {0, 0, 1e20f}};
+        q.hull = buildHull(wide, 4);
+        CHECK(!w.sweep(q, {0, 0, -3}, {}, {0, 0, 5}).hit && w.overlap(q, {0, 0, 0}, {}).empty(), "a hull of 1e20 m was accepted");
+    }
+    {   // a plane that moves is an obstacle like any other, on every number of threads
+        uint64_t hash[3];
+        for (int k = 0; k < 3; ++k) {
+            Jobs jobs(1 << k);
+            World w; w.setJobs(&jobs);
+            for (int i = 0; i < 1200; ++i) {
+                BodyDef d = at(i % 40, 1 + i / 1600.0 * 20, (i / 40) % 30);
+                d.linearVelocity = {0, -200, 0};
+                w.addSphere(d, 0.2f);
+            }
+            const int p = w.addPlane(at(0, 0, 0), {0, 1, 0});  // the last one: on one thread it moves after the others looked at it
+            w.setBodyType(p, BodyType::Kinematic);
+            for (int i = 0; i < 40; ++i) { w.setLinearVelocity(p, {0, i % 2 ? 6.0f : -6.0f, 0}); w.step(kDt); }
+            hash[k] = w.stateHash();
+            w.setJobs(nullptr);
+        }
+        CHECK(hash[0] == hash[1] && hash[0] == hash[2], "a moving plane: 1, 2 and 4 threads differ");
+    }
+    {   // a joint that may not carry anything breaks when it does, not before
+        World w; w.params.gravity = {};
+        JointDef d; d.type = JointType::Weld; d.bodyA = w.addSphere(at(0, 0, 0), 0.5f); d.breakForce = -1; d.breakTorque = -1;
+        const int j = w.createJoint(d);
+        run(w, 30);
+        CHECK(w.jointAlive(j), "an unloaded joint with breakForce -1 broke");
+    }
     {   // a moving height field that is a sensor, across a plane; and what counts as a contact
         World w;
         w.addPlane(at(0, 0, 0), {0, 1, 0});

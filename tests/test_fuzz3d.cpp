@@ -292,7 +292,7 @@ struct Fuzz {
         switch (die(5)) { case 0: s = QueryShape::sphere(a); break; case 1: s = QueryShape::box(h); break; case 2: s = QueryShape::capsule(l, a); break; case 3: s.type = ShapeType::Hull; s.hull = one(hull); break; default: s.type = ShapeType(die(10)); break; }
         auto check = [&](World& u, const RayHit& x, const char* what) {
             if (!x.hit) return 0u;
-            CHECK(x.fraction >= 0 && x.fraction <= 1 && finite(x.point) && std::fabs(length(x.normal) - 1) < 1e-3f + (x.fraction == 0 ? 2.0f : 0.0f), "seed %u, step %d: %s gives fraction %g, normal %g %g %g", seed, step, what, x.fraction, x.normal.x, x.normal.y, x.normal.z);
+            CHECK(x.fraction >= 0 && x.fraction <= 1 && finite(x.point) && std::fabs(length(x.normal) - 1) < 1e-3f + (x.fraction == 0 ? 2.0f : 0.0f), "seed %u, step %d: %s gives fraction %g, normal %g %g %g, point %g %g %g", seed, step, what, x.fraction, x.normal.x, x.normal.y, x.normal.z, x.point.x, x.point.y, x.point.z);
             CHECK(x.body == -1 || (u.alive(x.body) && u.shapeBody(x.shape) == x.body && x.body != f.ignoreBody), "seed %u, step %d: %s finds body %d, shape %d", seed, step, what, x.body, x.shape);
             return bits(x.fraction) ^ uint32_t(x.body);
         };
@@ -342,7 +342,7 @@ struct Fuzz {
                   "seed %u, step %d: contact of %d and %d: %d points, normal %g, impulse %g, friction %g", seed, step, c.bodyA, c.bodyB, c.count, length(c.normal), c.normalImpulse, c.frictionImpulse);
         }
         for (size_t i = 0; i < all.size(); ++i) pairs += i == 0 || all[i].shapeA != all[i - 1].shapeA || all[i].shapeB != all[i - 1].shapeB;
-        CHECK(int(pairs) <= u.contactCount() + int(all.size()) && (u.contactCount() == 0) == all.empty(), "seed %u, step %d: contactCount %d, %zu contacts listed", seed, step, u.contactCount(), all.size());
+        CHECK(int(pairs) <= u.contactCount(), "seed %u, step %d: contactCount %d, %zu contacts listed", seed, step, u.contactCount(), all.size());
         int joints = 0;
         std::vector<int> known = joint;
         std::sort(known.begin(), known.end());
