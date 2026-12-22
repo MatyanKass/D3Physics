@@ -662,7 +662,7 @@ void Environment::Data::addHeat(const DVec3& p, float radius, double joules, dou
         } else {
             Solid& s = d.solids[size_t(b.solid)];
             const Material& m = d.materials[s.mat[c]];
-            got = std::min(each, 1000 * most);
+            got = each > 0 ? std::min(each, 1000 * most) : std::min(0.0, std::max(each, d.solidEnthalpy(m, 100) - std::min(s.H[c], s.skin[c])));  // not below 100 K
             s.H[c] += got;
             s.skin[c] += got;
             s.T[c] = d.coreTemperature(m, s.H[c], s.skin[c], m.skin);
@@ -696,13 +696,14 @@ double Environment::Data::release(const DVec3& p, float radius, int ch, double m
     const double total = left;
     const int n = int(list.size() / 2);
     for (int k = 0; k < n && left > 0; ++k) {
-        const double part = wholeQuanta(left / double(n - k));
-        if (!(part > 0)) continue;
-        left -= part;
         Brick& b = at(list[size_t(2 * k)]);
-        b.fed = ticks + 1;
         const int c = list[size_t(2 * k + 1)];
         addChannel(b, ch);
+        // no gas is denser than a liquid
+        const double part = wholeQuanta(std::min(left / double(n - k), 5e4 - double(cur(b, channelField(ch))[c])));
+        if (!(part > 0)) continue;
+        left -= part;
+        b.fed = ticks + 1;
         b.present |= 1u << ch;
         b.strong |= 1u << ch;
         cur(b, channelField(ch))[c] += float(part);
