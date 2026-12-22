@@ -19,8 +19,10 @@ using namespace d3::phys::dim3;
 
 static std::atomic<long> g_allocations{0};
 void* operator new(size_t n) { ++g_allocations; if (void* p = std::malloc(n ? n : 1)) return p; std::abort(); }
+void* operator new(size_t n, const std::nothrow_t&) noexcept { return ::operator new(n); }
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, size_t) noexcept { std::free(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
 
 static int block(World& w, Vec3 at, Vec3 half, int material, Quat turn = {}, BodyType type = BodyType::Static) {
     BodyDef b; b.type = type; b.position = at; b.rotation = turn; b.material = uint8_t(material);
