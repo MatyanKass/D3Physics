@@ -1,0 +1,265 @@
+// D3 Physics 3D: lakes, rivers and seas.
+//
+// WaterSurface is water as a height field: one depth and one depth-averaged horizontal velocity per
+// cell. Two ideas make it more than the usual shallow-water toy:
+//
+//   * Waves of the right speed at any depth. The pressure is passed through a small image pyramid whose
+//     weights are fitted to omega^2 = g k tanh(k h) (Airy), so short waves on deep water disperse: a
+//     stone makes rings, a boat a wake. Phase speeds are within 3% from 8 cells wavelength on; waves of
+//     4 cells run up to 12% too fast. It costs about a quarter of the flow step, and it removes the time
+//     step limit of deep water: one step per frame is enough.
+//     In shallow water the filter is the identity: flows, dam breaks, bores and run-up are those of the
+//     shallow-water equations (staggered momentum-conserving upwind scheme after Stelling & Duinmeijer
+//     2003, https://doi.org/10.1002/fld.537).
+//   * Exact mass. Depths are whole numbers of 2^-20 m and what leaves one cell enters its neighbour, so
+//     volumeUnits() is constant to the last unit, and still water over any ground stays exactly still.
+//
+// Bodies of a World float (exact submerged volume of balls, boxes, capsules and hulls against the local
+// water plane), are braked, carried and slammed; the water gets the displaced volume and the momentum
+// back. A body that falls in digs a cavity, sends out a ring, the cavity falls shut and throws up a jet
+// (Worthington jet) of drops, which carry real water and give it back where they land.
+//
+// Far away there is no grid: with edge = Sea an endless sea of analytic waves (Ocean) continues the
+// simulated patch, and moveTo() carries the patch along with the player.
+//
+// Limits, honestly: one surface height per cell, so no overturning breakers, no tunnels, no waterfalls
+// with air behind them (use particles there); currents are depth averages; a wave shorter than 2 cells
+// does not exist; heights within +-1900 m of `origin`; depth beyond 120 cells counts as 120. The filter does
+// not know about land: two basins closer than their own size feel a little of each other's swell. Without any
+// damping waves of centimetres grow by about 0.3% per second; the default damping is several times that.
+// Floating things rock and lift with every wave but surge too little in short waves on deep water. Forces on
+// a body belong before water.step(): thrust given later is shared with the carried water one step late.
+//
+// Units: SI. Y is up. Same input, same bits, on every CPU and with any number of threads.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <vector>
+
+#include "d3/core/registry.h"
+#include "d3/physics/d3/geometry.h"
+#include "d3/physics/d3/math3.h"
+
+namespace d3 { class Jobs; }
+
+namespace d3::phys::dim3 {
+
+class World;
+
+// ---------------------------------------------------------------- the sea far away
+
+// Trochoidal (Gerstner) waves: every point of the calm surface runs in a circle. Pure function of
+// place and time, so graphics can evaluate the same list on the GPU.
+struct OceanWave {
+    float amplitude = 0;     // m
+    float k = 1;             // rad/m
+    float omega = 0;         // rad/s, from the dispersion relation
+    float dirX = 1, dirZ = 0;
+    float phase = 0;         // rad
+};
+struct Ocean {
+    std::vector<OceanWave> waves;
+    float depth = 100;       // m
+    float gravity = 9.81f;
+    float choppiness = 1;    // 1: full trochoids, 0: plain sines
+    // Adds a wave; omega follows from omega^2 = g k tanh(k depth).
+    void add(float amplitude, float wavelength, float directionRad, float phase = 0);
+    // A wind sea after Pierson & Moskowitz (1964): significant height about 0.021 U^2 m for a wind of
+    // U m/s, cut into `count` waves around `directionRad`. longest: no wave longer than this, m.
+    static Ocean wind(float speed, float directionRad, int count = 12, uint32_t seed = 1, float depth = 100, float longest = 1e9f);
+    // Where the point (x, z) of the calm sea is now, relative to its place on it.
+    Vec3 displacement(double x, double z, double t) const;
+    // Height at a fixed place (the horizontal motion is inverted, three rounds).
+    float height(double x, double z, double t) const { return height(x, z, t, 0, 1e30f); }
+    // Only waves with length in [from, to).
+    float height(double x, double z, double t, float from, float to) const;
+    Vec3 velocity(double x, double z, double t, float below) const;  // of the water, `below` m under the surface
+    float significantHeight() const;                                 // 4 * standard deviation
+};
+
+// ---------------------------------------------------------------- the simulated water
+
+struct WaterDesc {
+    DVec3 origin;                 // the middle of the grid; heights count from origin.y
+    int nx = 256, nz = 256;       // cells, rounded up to multiples of 16
+    float cell = 0.5f;            // m
+    enum Edge : uint8_t { Wall, Sea } edge = Wall;  // Sea: the calm level and the ocean waves go on outside
+    float seaLevel = 0;           // m above origin.y; edge = Sea only
+    int maxDrops = 2000;          // spray in the air
+};
+
+struct WaterParams {
+    float gravity = 9.81f;        // m/s^2
+    float density = 1000.0f;      // kg/m^3
+    float bedFriction = 0.004f;   // quadratic: tau = this * rho * v^2
+    float damping = 0.04f;        // 1/s, of all motion (waves in a pool die within a minute or two); a Sea starts with 0.005
+    float quality = 1.0f;         // 0..1; < 0.5: the grid steps every second call; < 0.2: also no dispersion
+    int maxSubsteps = 4;          // only fast shallow flow needs more than one
+    bool dispersion = true;
+    float calmFlow = 2e-4f;       // m^2/s: tiles with less flow than this fall asleep
+    // bodies
+    bool pushWater = true;        // bodies make waves
+    float formDrag = 1.0f;        // share of the textbook drag
+    float skinFriction = 0.004f;
+    float addedMass = 1.0f;       // share of the textbook added mass
+    // splashes
+    bool splashes = true;
+    float jetSpeed = 3.0f;        // tip speed / speed of the closing cavity wall; 2.5 .. 3.5 measured, Gekle & Gordillo 2010
+    float jetEnergy = 0.3f;       // share of the energy of the cavity that ends in the jet (tuned)
+    float crown = 1.0f;           // amount of water in the first splash (tuned)
+    float dropDrag = 0.45f;       // drag coefficient of drops in air
+};
+
+struct WaterSample {
+    bool wet = false;
+    double surface = 0;           // world height of the water; of the ground if dry
+    float depth = 0;              // m
+    Vec3 normal{0, 1, 0};
+    Vec3 velocity;                // m/s, current (depth average)
+};
+
+struct SprayDrop {
+    DVec3 position;
+    Vec3 velocity;
+    int32_t units = 0;            // volume, in WaterSurface::unitVolume()
+    float radius = 0;             // m, of a ball with that volume
+};
+
+// A body that fell in: made by the first touch, over when its jet has left or nothing came of it.
+struct SplashEvent {
+    DVec3 position;
+    float speed = 0;              // m/s, of the impact
+    float size = 0;               // m, sqrt of the area that hit
+    float cavityDepth = 0, cavityVolume = 0;  // m, m^3: the largest so far
+    float jetSpeed = 0, jetVolume = 0;        // m/s of the tip, m^3; 0 until it is thrown
+    int body = -1;
+    int32_t age = 0;              // steps
+    bool thrown = false;
+    float level = 0;              // of the calm water, above origin.y
+};
+
+struct WaterStats {
+    int tiles = 0, awakeTiles = 0, substeps = 0;
+    int bodies = 0, drops = 0;
+    float maxSpeed = 0;           // m/s
+    float msBodies = 0, msFlow = 0, msSpray = 0, msTotal = 0;
+};
+
+class WaterSurface {
+public:
+    WaterParams params;
+    Ocean ocean;                  // edge = Sea: the waves outside; the long ones run into the grid
+
+    explicit WaterSurface(const WaterDesc& desc = {});
+    ~WaterSurface();
+    WaterSurface(const WaterSurface&);             // a snapshot
+    WaterSurface& operator=(const WaterSurface&);
+    WaterSurface(WaterSurface&&) noexcept;
+    WaterSurface& operator=(WaterSurface&&) noexcept;
+
+    void setJobs(Jobs* jobs);
+    const WaterDesc& desc() const;
+
+    // Call before world.step(dt): it leaves the forces of the water in the bodies.
+    void step(float dt, World* world = nullptr);
+
+    // ---- the ground. World heights in m. Water keeps its depth when the ground under it moves.
+    // The function is kept and asked again when the grid moves (moveTo).
+    void setGround(std::function<double(double x, double z)> height);
+    void setGround(int i, int j, double worldHeight);                       // one cell
+    // From the static bodies of a world (rays from above; nothing hit: `otherwise`).
+    void setGroundFrom(const World& world, double top, double bottom, double otherwise);
+    double ground(int i, int j) const;
+
+    // ---- adding and taking water
+    void fill(double worldLevel);                                           // every cell below it, up to it
+    void fillLake(double x, double z, double worldLevel);                   // only what is connected to (x, z)
+    float addWater(double x, double z, float cubicMetres);                  // to one cell; returns what was added or (negative) taken
+    int64_t addUnits(double x, double z, int64_t units);                    // the same in whole units
+    // Springs, pumps, rain and drains: cubic metres per second over a disc. Drains (negative) take what is there.
+    int addSource(const DVec3& centre, float radius, float rate);
+    void setSourceRate(int source, float rate);
+    void push(double x, double z, float radius, Vec3 velocityChange);       // stir: adds a horizontal velocity
+    void pressure(double x, double z, float radius, float pascal);          // on the surface, during the next step: wind gusts, blasts, hovercraft
+    void clear();                                                           // no water, no motion
+
+    // Moves the grid so that its middle is near the point (whole tiles only, origin.y stays). What leaves
+    // is forgotten (it counts as outflow), what enters is calm water at sea level (edge = Sea) or dry ground.
+    void moveTo(double x, double z);
+    DVec3 centre() const;                                                   // where the middle is now
+
+    // ---- reading
+    WaterSample sample(double x, double z) const;                           // anywhere, also far outside
+    int nx() const;
+    int nz() const;
+    float cell() const;
+    // Heights above origin.y of what is seen: water, or the ground where dry; nx * nz, row z first.
+    void copyHeights(std::vector<float>& out) const;
+    float depth(int i, int j) const;
+    Vec3 velocity(int i, int j) const;                                      // cell average
+    bool tileAwake(int tx, int tz) const;
+    double time() const;
+
+    // ---- drops
+    const std::vector<SprayDrop>& drops() const;
+    // Hands the drops over (to ParticleMatter, say). Whoever takes them must bring the units back with
+    // addUnits, or the balance will miss them.
+    void takeDrops(std::vector<SprayDrop>& out);
+    void addDrop(const SprayDrop& drop);                                    // takes no water from the grid
+    const std::vector<SplashEvent>& splashes() const;                       // going on now
+    // What a body feels: N and N*m about its centre of mass, last step. Zero if it was not in the water.
+    struct BodyWater { float submerged = 0; float volume = 0; Vec3 force, torque; Vec3 buoyancy; float level = 0; bool found = false; };
+    BodyWater bodyWater(int body) const;
+
+    // ---- the balance
+    double unitVolume() const;                                              // m^3 of one unit: cell^2 / 2^20
+    int64_t volumeUnits() const;                                            // grid + drops
+    int64_t inflowUnits() const;                                            // everything ever added minus taken: volumeUnits() - inflowUnits() is constant
+    double volume() const { return double(volumeUnits()) * unitVolume(); }
+    double kineticEnergy() const;                                           // J, of the depth-averaged flow
+    double potentialEnergy(double worldLevel) const;                        // J, against water calm at that level
+    Vec3 momentum() const;                                                  // N*s, horizontal, grid only
+    const WaterStats& stats() const;
+    size_t memoryBytes() const;
+    uint64_t stateHash() const;
+    void registerProperties(PropertyRegistry& reg, const std::string& prefix);
+
+    struct Data;
+    Data& data() { return *d_; }
+    const Data& data() const { return *d_; }
+
+private:
+    std::unique_ptr<Data> d_;
+};
+
+// ---------------------------------------------------------------- geometry of floating
+
+// The part of a convex solid below the plane dot(n, x) = d (n: unit vector out of the water).
+struct Submerged {
+    float volume = 0;        // m^3
+    Vec3 center;             // of that volume
+    float waterline = 0;     // m^2, the area cut by the plane
+};
+// Exact for hulls, boxes and balls; capsules by quadrature, within 0.1%. `at` places the solid.
+Submerged submergedHull(const HullView& hull, const Transform& at, Vec3 n, float d);
+Submerged submergedSphere(Vec3 centre, float radius, Vec3 n, float d);
+Submerged submergedCapsule(float halfHeight, float radius, const Transform& at, Vec3 n, float d);  // along its Y
+
+// ---------------------------------------------------------------- boats
+
+// Engine and rudder of a boat. The hull itself is any body in the world: WaterSurface makes it float.
+struct BoatDef {
+    int body = -1;
+    Vec3 propeller{0, -0.3f, -2};  // in the body frame, m; the boat looks along +Z
+    float maxThrust = 5000;        // N at rest
+    float pitchSpeed = 20;         // m/s: speed at which the propeller stops pulling
+    float rudderArea = 0.1f;       // m^2, just behind the propeller
+    float maxRudder = 0.6f;        // rad
+};
+struct BoatState { float throttle = 0; float rudder = 0; bool propellerInWater = false; Vec3 thrust, rudderForce; };  // throttle, rudder: -1..1, yours to set
+// Call before water.step(). The thrust also pushes the water back: a wake behind the screw.
+void driveBoat(const BoatDef& def, BoatState& state, World& world, WaterSurface& water, float dt);
+
+}  // namespace d3::phys::dim3

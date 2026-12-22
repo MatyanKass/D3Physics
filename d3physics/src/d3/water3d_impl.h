@@ -1,0 +1,163 @@
+// D3 Physics 3D: what a WaterSurface is made of. Internal; the public side is d3/physics/d3/water3d.h.
+//
+// Staggered grid: depth h in the middle of a cell, u on its +x face, w on its +z face. Ground b and
+// depth h are whole numbers of 2^-20 m relative to origin.y; velocities are floats.
+//
+// Work is done on tiles of 16 x 16 cells. A tile is awake while water flows in it; awake tiles and
+// their neighbours are processed, everything else costs nothing. Neighbouring processed tiles of one
+// row form a run, and a run is the unit of work for the threads.
+//
+// One step of the flow, three passes over the runs:
+//   down      the rapid part of the surface height goes down an image pyramid
+//   (coarse)  the pyramid is weighted and summed up again: this is the dispersion
+//   velocity  advection, slope, friction; in place, old rows are kept in small buffers
+//   depth     upwind fluxes in whole units, so nothing is lost
+#pragma once
+
+#include <vector>
+
+#include "d3/core/jobs.h"
+#include "d3/physics/d3/water3d.h"
+
+namespace d3::phys::dim3 {
+
+constexpr int kTile = 16;
+constexpr float kUnits = 1048576.0f;         // per metre
+constexpr float kMetre = 1.0f / 1048576.0f;  // of one unit
+constexpr int32_t kWall = 1900 * 1048576;
+constexpr int kLevels = 8;
+constexpr float kDry = 1e-4f;                // m: faces with less water above them are closed
+constexpr float kDeepest = 120.0f;           // cells
+
+struct WaterSurface::Data {
+    WaterDesc desc;
+    DVec3 middle;                 // of the grid
+    int nx = 0, nz = 0, tx = 0, tz = 0, stride = 0, levels = 0;
+    float dx = 0.5f;
+    Jobs* jobs = nullptr;
+    uint64_t steps = 0;           // calls of step()
+    uint64_t flowSteps = 0;       // of the grid
+    double time = 0;
+    float owed = 0;               // s the grid is behind (it may step every second call)
+
+    std::vector<int32_t> b, h;    // with a border of 4 cells left and right, 1 above and below
+    std::vector<float> u, w;
+    std::vector<float> rest, rest1;  // slow mean of the surface: what is subtracted before the pyramid
+    std::vector<float> disp;      // m of water displaced by bodies
+    std::vector<float> load;      // disp + pressure head
+    std::vector<float> limit;     // 1, less where a cell would give more than it has
+    std::vector<int32_t> touched; // cells with disp or load
+    std::vector<uint8_t> rowLoaded;
+    std::vector<std::pair<int32_t, float>> pressed;  // from pressure(): cell, head
+
+    struct Level {
+        int nx = 0, nz = 0, stride = 0;
+        std::vector<float> c, acc, depth, weight;
+        size_t at(int i, int j) const { return size_t(j + 1) * size_t(stride) + size_t(i + 4); }
+    };
+    Level level[kLevels];
+
+    std::vector<uint8_t> active, process;
+    std::vector<uint16_t> quiet;
+    std::vector<float> speed, flow;   // of a tile: fastest face, largest flow in m^2/s
+    struct Run { int32_t row, x0, x1; };  // tiles
+    std::vector<Run> runs;
+    std::vector<std::vector<float>> scratch;  // per thread
+    std::vector<float> edgeU, edgeW;  // old first and last row of every tile row
+    std::vector<int32_t> edgeH;
+
+    struct Source { DVec3 centre; float radius, rate; double owed; };
+    std::vector<Source> sources;
+    std::vector<SprayDrop> drops;
+    std::vector<SplashEvent> splashes;
+    // Where the displaced water goes: an ellipse around the body, weight norm (1 - d' M d)^2.
+    struct Hump { double x = 0, z = 0; float xx = 0, xz = 0, zz = 0, reachX = 0, reachZ = 0, norm = 0, head = 0; };  // head * weight: metres of water
+    struct Floater {
+        Hump hump;
+        int32_t body = -1;
+        bool found = false;       // in this step
+        bool solved = false;
+        Vec3 v1, w1;              // velocities after the step if nothing but water, gravity and applied forces acts
+        float level = 0, slopeX = 0, slopeZ = 0;
+        float share = 0;          // submerged share of the volume
+        bool asleep = false;
+        WaterSurface::BodyWater out;
+    };
+    std::vector<Floater> floaters;    // sorted by body slot
+    std::vector<Floater> floaters2;
+    struct Column { float x, z, lo, hi, level; };
+    std::vector<Column> columns;
+    template <class F> void eachUnder(const Hump& u, F&& fn) const {
+        const int i0 = std::max(0, int(std::floor((u.x - double(u.reachX) - left()) / double(dx)))), i1 = std::min(nx - 1, int(std::floor((u.x + double(u.reachX) - left()) / double(dx))));
+        const int j0 = std::max(0, int(std::floor((u.z - double(u.reachZ) - top()) / double(dx)))), j1 = std::min(nz - 1, int(std::floor((u.z + double(u.reachZ) - top()) / double(dx))));
+        for (int j = j0; j <= j1; ++j)
+            for (int i = i0; i <= i1; ++i) {
+                const float a = float(left() + (double(i) + 0.5) * double(dx) - u.x), b2 = float(top() + (double(j) + 0.5) * double(dx) - u.z);
+                const float s = 1.0f - (u.xx * a * a + 2 * u.xz * a * b2 + u.zz * b2 * b2);
+                const size_t c = at(i, j);
+                if (s > 0 && h[c] > 0) fn(c, j, s * s);
+            }
+    }
+    struct Visit { int32_t slot, old, first, last; bool moves; Aabb box; float volume, cell, y0, ax, az; Hump hump; };
+    std::vector<Visit> visits;
+    bool corrected = false;  // the last step had dispersion
+    int64_t inflow = 0;
+    WaterStats stats;
+    std::function<double(double, double)> groundFn;
+
+    size_t at(int i, int j) const { return size_t(j + 1) * size_t(stride) + size_t(i + 4); }
+    double left() const { return middle.x - 0.5 * double(nx) * double(dx); }
+    double top() const { return middle.z - 0.5 * double(nz) * double(dx); }
+    bool cellOf(double x, double z, int& i, int& j) const {
+        const double fx = (x - left()) / double(dx), fz = (z - top()) / double(dx);
+        if (!(fx >= 0 && fz >= 0 && fx < double(nx) && fz < double(nz))) return false;
+        i = int(fx); j = int(fz);
+        return true;
+    }
+    double unitVolume() const { return double(dx) * double(dx) / 1048576.0; }
+    float surfaceUnits(size_t c) const { return float(b[c] + h[c]) * kMetre; }  // m above origin.y
+    void init(const WaterDesc& d);
+    void wakeTile(int i, int j);      // of this cell
+    void wakeAll();
+
+    // the flow (water3d.cpp)
+    void findRuns();
+    void coarseWeights(int slice, int slices);
+    void balance(int rounds);
+    std::vector<float> part;          // r of the dispersion filter, see balance()
+    bool balanced = false;
+    void flowStep(const WaterParams& p, const Ocean& ocean, float dt);
+    void downPass(const Run& r, float* s, bool ones = false);
+    void coarsePass();
+    void velocityPass(const Run& r, float* s, const WaterParams& p, float dt, bool dispersion, float deepest);
+    void limitPass(const Run& r, float* s, float dt, float deepest);
+    void depthPass(const Run& r, float* s, float dt, float deepest);
+    void seaEdges(const Ocean& ocean, float dt);
+    void sleepTiles(const WaterParams& p, float dt);
+    void sourcesStep(float dt);
+    void moveDrops(const WaterParams& p, const Ocean& ocean, float dt);
+    int64_t give(int i, int j, int64_t units);  // to one cell, whole units; returns what fitted
+    // surface with the hump of displaced water, bilinear over wet cells; false: dry or outside
+    bool levelAt(double x, double z, float& y) const;
+    float correctionAt(size_t c) const;
+    Vec3 slopeAt(size_t c) const;
+    Vec3 currentAt(double x, double z) const;
+
+    // bodies (water3d_bodies.cpp)
+    void clearLoads();
+    void carryDip(const Hump& from, const Hump& to, float share);
+    void addLoad(double x, double z, float volumeDisplaced, float headVolume);
+    void coupleBodies(const WaterParams& p, const Ocean& ocean, World& world, float dt);
+    void splashStep(const WaterParams& p, World* world, float dt);
+    void throwDrops(const DVec3& at, float spread, Vec3 mean, float jitter, int64_t units, int count, uint64_t seed, float tip);
+    int64_t takeAround(double x, double z, float radius, int64_t units);
+};
+
+// A small hash instead of a random generator: the result depends only on what it is asked for.
+inline float noise01(uint64_t a, uint64_t b) {
+    uint64_t x = a * 0x9E3779B97F4A7C15ULL + b * 0xC2B2AE3D27D4EB4FULL + 0x165667B19E3779F9ULL;
+    x ^= x >> 29; x *= 0xBF58476D1CE4E5B9ULL; x ^= x >> 32; x *= 0x94D049BB133111EBULL; x ^= x >> 31;
+    return float(uint32_t(x >> 40)) * (1.0f / 16777216.0f);
+}
+
+}  // namespace d3::phys::dim3

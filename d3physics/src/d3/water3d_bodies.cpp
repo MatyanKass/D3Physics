@@ -1,0 +1,928 @@
+// D3 Physics 3D: bodies in the water, splashes, boats.
+//
+// A body in the water, one step:
+//   1. columns: vertical lines through the body tell where it is in the grid;
+//   2. a plane is laid through the water around it (and inside, as far as the ring agrees);
+//   3. buoyancy from the exact volume below that plane, plus rho g times what each column at the
+//      waterline differs from it - that is how a long ship feels a short wave;
+//   4. drag: pressure and friction on every wetted triangle, added mass; everything that brakes is
+//      solved implicitly as one 6 x 6 system, so light and flat bodies stay calm;
+//   5. entrained water starts from rest: the growing added mass is the slamming force (von Karman 1929,
+//      https://ntrs.nasa.gov/citations/19930081174);
+//   6. the water gets the opposite: displaced volume as a hump, vertical force as pressure on the
+//      surface (this digs the cavity), horizontal force as momentum of the flow.
+//
+// Jets. When the cavity of a falling body closes, the wall comes in with about q = sqrt(g H) (pressure of
+// half the depth H) and the tip of the jet leaves with 2.5 .. 3.5 q: Gekle & Gordillo, Generation and
+// breakup of Worthington jets after cavity collapse, J. Fluid Mech. 663 (2010),
+// https://arxiv.org/abs/0907.5154. How much water it takes follows from the energy of the cavity.
+#include <algorithm>
+#include <cmath>
+
+#include "d3/core/detmath.h"
+#include "water3d_impl.h"
+#include "world_impl.h"
+
+namespace d3::phys::dim3 {
+
+// ---------------------------------------------------------------- submerged volumes
+
+namespace {
+
+constexpr int kMaxPoly = 96;
+
+// Calls fn(corners, count, outward normal) for the part of every face below the plane.
+template <class F>
+void wettedFaces(const HullView& h, const Transform& at, Vec3 n, float d, F&& fn) {
+    Vec3 v[Hull::kMaxVerts];
+    float s[Hull::kMaxVerts];
+    const Mat3 R = toMat3(at.q);
+    const int count = std::min(h.vertCount, int(Hull::kMaxVerts));
+    bool any = false;
+    for (int i = 0; i < count; ++i) {
+        v[i] = at.p + mul(R, h.verts[i]);
+        s[i] = dot(n, v[i]) - d;
+        any = any || s[i] < 0;
+    }
+    if (!any) return;
+    for (int f = 0; f < h.faceCount; ++f) {
+        Vec3 out[kMaxPoly];
+        int m = 0;
+        const int from = h.faceStart[f], to = h.faceStart[f + 1];
+        for (int k = from; k < to; ++k) {
+            const int a = h.faceVerts[k], b = h.faceVerts[k + 1 < to ? k + 1 : from];
+            if (s[a] <= 0 && m < kMaxPoly) out[m++] = v[a];
+            // always cut from the same end, so that neighbouring faces share the point exactly
+            if ((s[a] < 0 && s[b] > 0) || (s[a] > 0 && s[b] < 0)) {
+                const int p = std::min(a, b), q = std::max(a, b);
+                if (m < kMaxPoly) out[m++] = v[p] + (v[q] - v[p]) * (s[p] / (s[p] - s[q]));
+            }
+        }
+        if (m >= 3) fn(out, m, mul(R, h.normals[f]));
+    }
+}
+
+float acosf01(float x) { x = clampf(x, -1.0f, 1.0f); return det::atan2(std::sqrt(maxf(0.0f, 1.0f - x * x)), x); }
+
+}  // namespace
+
+Submerged submergedHull(const HullView& hull, const Transform& at, Vec3 n, float d) {
+    // Cones from one point of the water plane over the wetted faces: the cut itself adds nothing.
+    Submerged r;
+    const Vec3 apex = at.p + n * (d - dot(n, at.p));
+    double vol = 0, cx = 0, cy = 0, cz = 0, wl = 0;
+    wettedFaces(hull, at, n, d, [&](const Vec3* p, int m, Vec3) {
+        const Vec3 a = p[0] - apex;
+        for (int k = 1; k + 1 < m; ++k) {
+            const Vec3 b = p[k] - apex, c = p[k + 1] - apex, x = cross(b - a, c - a);
+            const double t = double(dot(a, x)) / 6.0;
+            vol += t;
+            cx += t * double(a.x + b.x + c.x); cy += t * double(a.y + b.y + c.y); cz += t * double(a.z + b.z + c.z);
+            wl -= 0.5 * double(dot(x, n));
+        }
+    });
+    if (!(vol > 0)) return r;
+    r.volume = float(vol);
+    const double k = 0.25 / vol;
+    r.center = apex + Vec3{float(cx * k), float(cy * k), float(cz * k)};
+    r.waterline = maxf(0.0f, float(wl));
+    return r;
+}
+
+Submerged submergedSphere(Vec3 c, float radius, Vec3 n, float d) {
+    Submerged r;
+    const float s = d - dot(n, c);  // height of the plane above the centre
+    if (!(radius > 0) || s <= -radius) return r;
+    if (s >= radius) { r.volume = 4.18879020f * radius * radius * radius; r.center = c; return r; }
+    const float t = s + radius;     // height of the cap
+    r.volume = 3.14159265f * t * t * (3 * radius - t) / 3.0f;
+    const float z = 0.75f * (2 * radius - t) * (2 * radius - t) / (3 * radius - t);
+    r.center = c - n * z;
+    r.waterline = 3.14159265f * maxf(0.0f, radius * radius - s * s);
+    return r;
+}
+
+Submerged submergedCapsule(float half, float radius, const Transform& at, Vec3 n, float d) {
+    Submerged r;
+    if (!(radius > 0) || !(half >= 0)) return r;
+    const Vec3 axis = rotate(at.q, Vec3{0, 1, 0});
+    const float s0 = d - dot(n, at.p), along = dot(n, axis), across = std::sqrt(maxf(0.0f, 1.0f - along * along));
+    const float reach = half * std::fabs(along) + radius;
+    if (s0 <= -reach) return r;
+    if (s0 >= reach) { r.volume = 3.14159265f * radius * radius * (2 * half + 4.0f / 3.0f * radius); r.center = at.p; return r; }
+    const Vec3 side = across > 1e-6f ? (n - axis * along) * (1.0f / across) : Vec3{};
+    // Gauss-Legendre slices across the axis: the part of a disc under a chord is known exactly.
+    static const float gx[8] = {-0.9602898565f, -0.7966664774f, -0.5255324099f, -0.1834346425f, 0.1834346425f, 0.5255324099f, 0.7966664774f, 0.9602898565f};
+    static const float gw[8] = {0.1012285363f, 0.2223810345f, 0.3137066459f, 0.3626837834f, 0.3626837834f, 0.3137066459f, 0.2223810345f, 0.1012285363f};
+    // cut the length where the slice changes its nature: ends of the straight part, plane meets the axis
+    float cuts[8];
+    int nc = 0;
+    cuts[nc++] = -half - radius;
+    cuts[nc++] = -half; cuts[nc++] = half;
+    cuts[nc++] = half + radius;
+    if (std::fabs(along) > 1e-6f)
+        for (float e : {-radius * across, 0.0f, radius * across}) { const float y = (s0 + e) / along; if (y > -half - radius && y < half + radius) cuts[nc++] = y; }
+    for (int q = 1; q < nc; ++q) for (int m = q; m > 0 && cuts[m] < cuts[m - 1]; --m) std::swap(cuts[m], cuts[m - 1]);
+    double vol = 0, my = 0, ms = 0;
+    for (int q = 0; q + 1 < nc; ++q) {
+        const float m = 0.5f * (cuts[q] + cuts[q + 1]), w = 0.5f * (cuts[q + 1] - cuts[q]);
+        if (w <= 0) continue;
+        for (int g = 0; g < 8; ++g) {
+            const float y = m + w * gx[g], over = maxf(0.0f, std::fabs(y) - half), rr = std::sqrt(maxf(0.0f, radius * radius - over * over));
+            if (rr <= 0) continue;
+            const float h = s0 - along * y;  // the plane above the axis here, measured along n
+            float area, moment = 0;
+            const float t = across > 1e-6f ? h / across : (h > 0 ? 1e9f : -1e9f);  // chord, from the axis along `side`
+            if (t >= rr) area = 3.14159265f * rr * rr;
+            else if (t <= -rr) continue;
+            else {
+                const float c = t / rr;
+                area = rr * rr * (3.14159265f - acosf01(c) + c * std::sqrt(maxf(0.0f, 1.0f - c * c)));
+                const float e = rr * rr - t * t;
+                moment = -2.0f / 3.0f * e * std::sqrt(maxf(0.0f, e));
+            }
+            const double dw = double(w * gw[g]);
+            vol += dw * double(area); my += dw * double(area * y); ms += dw * double(moment);
+        }
+    }
+    if (!(vol > 0)) return r;
+    r.volume = float(vol);
+    r.center = at.p + axis * float(my / vol) + side * float(ms / vol);
+    // ellipse of the cylinder, no better than that near the caps
+    r.waterline = minf(3.14159265f * radius * radius / maxf(std::fabs(along), 0.05f), 2 * radius * (2 * half + 2 * radius));
+    return r;
+}
+
+// ---------------------------------------------------------------- loads on the grid
+
+void WaterSurface::Data::clearLoads() {
+    for (int32_t c : touched) { disp[size_t(c)] = 0; load[size_t(c)] = 0; }
+    touched.clear();
+    std::fill(rowLoaded.begin(), rowLoaded.end(), uint8_t(0));
+}
+
+// Volumes in m^3, spread over the four nearest cells: a moving body never jumps from cell to cell.
+void WaterSurface::Data::addLoad(double x, double z, float volume, float headVolume) {
+    const double fx = (x - left()) / double(dx) - 0.5, fz = (z - top()) / double(dx) - 0.5;
+    if (!(fx > -1 && fz > -1 && fx < double(nx) && fz < double(nz))) return;
+    const int i = int(std::floor(fx)), j = int(std::floor(fz));
+    const float sx = float(fx - double(i)), sz = float(fz - double(j)), k = 1.0f / (dx * dx);
+    for (int q = 0; q < 2; ++q)
+        for (int p = 0; p < 2; ++p) {
+            const int ci = std::max(0, std::min(nx - 1, i + p)), cj = std::max(0, std::min(nz - 1, j + q));
+            const float a = (p ? sx : 1 - sx) * (q ? sz : 1 - sz) * k;
+            const size_t c = at(ci, cj);
+            if (disp[c] == 0 && load[c] == 0) touched.push_back(int32_t(c));
+            disp[c] += volume * a;
+            load[c] += volume * a + (h[c] > 0 ? headVolume * a : 0.0f);
+            rowLoaded[size_t(cj / kTile)] = 1;
+        }
+}
+
+// The dip in the water under a body moves on with it: water goes from its new place to its old one, unit by unit.
+void WaterSurface::Data::carryDip(const Hump& from, const Hump& to, float share) {
+    const float unit = share * from.head * kUnits, scale = to.norm / from.norm;  // the volume it had, in both places
+    int64_t sum = 0;
+    int32_t deepest = 0;
+    size_t middle = 0;
+    auto move = [&](size_t c, float amount) {
+        const int32_t q = std::max(int32_t(clampf(amount, -1e9f, 1e9f)), -h[c] / 2);
+        h[c] += q;
+        sum += q;
+        if (h[c] > deepest) { deepest = h[c]; middle = c; }
+    };
+    eachUnder(from, [&](size_t c, int, float s) { move(c, unit * s); });
+    eachUnder(to, [&](size_t c, int, float s) { move(c, -unit * scale * s); });
+    // rounding, and what a shallow place could not give
+    if (sum != 0 && int64_t(h[middle]) - sum > 0 && int64_t(h[middle]) - sum < 2000000000) { h[middle] -= int32_t(sum); return; }
+    inflow += sum;
+}
+
+namespace {
+
+// Vertical line through a convex shape: y from lo to hi, relative to the centre of mass.
+bool chord(const Shape& s, const Transform& at, float x, float z, float& lo, float& hi) {
+    const Vec3 o = applyInv(at, Vec3{x, 0, z}), dir = invRotate(at.q, Vec3{0, 1, 0});
+    lo = -1e30f; hi = 1e30f;
+    auto slab = [&](Vec3 n, float off) {  // dot(n, o + t dir) <= off
+        const float a = dot(n, dir), b = off - dot(n, o);
+        if (std::fabs(a) < 1e-7f) return b >= 0;
+        if (a > 0) hi = minf(hi, b / a); else lo = maxf(lo, b / a);
+        return lo < hi;
+    };
+    auto ball = [&](Vec3 c, float r, float& a, float& b) {
+        const Vec3 m = o - c;
+        const float p = dot(m, dir), q = p * p - dot(m, m) + r * r;
+        if (q <= 0) return false;
+        const float w = std::sqrt(q);
+        a = -p - w; b = -p + w;
+        return true;
+    };
+    switch (s.c.type) {
+        case ShapeType::Box: {
+            const Vec3 h = s.c.half;
+            return slab({1, 0, 0}, h.x) && slab({-1, 0, 0}, h.x) && slab({0, 1, 0}, h.y) && slab({0, -1, 0}, h.y) && slab({0, 0, 1}, h.z) && slab({0, 0, -1}, h.z);
+        }
+        case ShapeType::Hull:
+            for (size_t f = 0; f < s.hull->normals.size(); ++f) if (!slab(s.hull->normals[f], s.hull->offsets[f])) return false;
+            return true;
+        case ShapeType::Sphere: return ball({}, s.c.radius, lo, hi);
+        case ShapeType::Capsule: {
+            float a, b;
+            bool any = false;
+            lo = 1e30f; hi = -1e30f;
+            for (float e : {-s.c.half.y, s.c.half.y}) if (ball({0, e, 0}, s.c.radius, a, b)) { lo = minf(lo, a); hi = maxf(hi, b); any = true; }
+            const float qa = dir.x * dir.x + dir.z * dir.z, qb = o.x * dir.x + o.z * dir.z, qc = o.x * o.x + o.z * o.z - s.c.radius * s.c.radius, q = qb * qb - qa * qc;
+            if (qa > 1e-10f && q > 0)
+                for (float t : {(-qb - std::sqrt(q)) / qa, (-qb + std::sqrt(q)) / qa})
+                    if (std::fabs(o.y + t * dir.y) <= s.c.half.y) { lo = minf(lo, t); hi = maxf(hi, t); any = true; }
+            return any && lo < hi;
+        }
+        default: return false;
+    }
+}
+
+struct Six { float a[6][6] = {}; float r[6] = {}; };
+// Gauss without pivoting: the matrix is symmetric and positive.
+void solveSix(Six& s) {
+    for (int k = 0; k < 6; ++k) {
+        const float d = s.a[k][k];
+        if (!(d > 0)) { s.r[k] = 0; continue; }
+        const float id = 1.0f / d;
+        for (int i = k + 1; i < 6; ++i) {
+            const float f = s.a[i][k] * id;
+            if (f == 0) continue;
+            for (int j = k; j < 6; ++j) s.a[i][j] -= f * s.a[k][j];
+            s.r[i] -= f * s.r[k];
+        }
+    }
+    for (int k = 5; k >= 0; --k) {
+        float v = s.r[k];
+        for (int j = k + 1; j < 6; ++j) v -= s.a[k][j] * s.r[j];
+        s.r[k] = s.a[k][k] > 0 ? v / s.a[k][k] : 0.0f;
+    }
+}
+void addSym(Six& s, int at, const Sym3& m) {
+    s.a[at][at] += m.xx; s.a[at + 1][at + 1] += m.yy; s.a[at + 2][at + 2] += m.zz;
+    s.a[at][at + 1] += m.xy; s.a[at + 1][at] += m.xy; s.a[at][at + 2] += m.xz; s.a[at + 2][at] += m.xz; s.a[at + 1][at + 2] += m.yz; s.a[at + 2][at + 1] += m.yz;
+}
+bool floats(const Shape& s) { return s.c.type <= ShapeType::Hull && !s.sensor; }
+
+}  // namespace
+
+// ---------------------------------------------------------------- bodies
+
+void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, World& world, float dt) {
+    World::Data& wd = world.data();
+    const bool sea = desc.edge == WaterDesc::Sea;
+    const float rho = p.density, g = maxf(p.gravity, 0.01f);
+    std::swap(floaters, floaters2);  // floaters2: of the last step, sorted by slot
+    floaters.clear();
+    stats.bodies = 0;
+    auto levelAnywhere = [&](double x, double z, float& y) {
+        if (levelAt(x, z, y)) return true;
+        int i, j;
+        if (!sea || cellOf(x, z, i, j)) return false;
+        y = desc.seaLevel + ocean.height(x, z, time);
+        return !groundFn || groundFn(x, z) < desc.origin.y + double(y);
+    };
+
+    // Three rounds over all bodies. The water and the bodies must see each other at the same moment, else the
+    // pair gains energy from nothing: first every body finds the surface around it, then all displace the
+    // water, and only then the pressure of that common surface gives the forces.
+    visits.clear();
+    columns.clear();
+    auto look = [&](int slot, const Floater* old, bool moves) {
+        const Body& b = wd.bodies[size_t(slot)];
+        Aabb box;
+        bool any = false;
+        float bodyVolume = 0;
+        for (int32_t s = b.shape; s >= 0; s = wd.shapes[size_t(s)].next) {
+            const Shape& sh = wd.shapes[size_t(s)];
+            if (!floats(sh)) continue;
+            const Transform at{rotate(b.q, sh.local.p), b.q * sh.local.q};
+            const Mat3 R = toMat3(at.q);
+            Vec3 e;
+            Vec3 c = at.p;
+            if (sh.c.type == ShapeType::Hull) {
+                const Aabb& hb = sh.hull->bounds;
+                const Vec3 half = (hb.hi - hb.lo) * 0.5f;
+                c = at.p + mul(R, center(hb));
+                e = vabs(R.cx) * half.x + vabs(R.cy) * half.y + vabs(R.cz) * half.z;
+                bodyVolume += sh.hull->volume;
+            } else {
+                const Vec3 half = sh.c.type == ShapeType::Sphere ? Vec3{} : sh.c.half;
+                const float r = sh.c.type == ShapeType::Box ? 0.0f : sh.c.radius;
+                e = vabs(R.cx) * half.x + vabs(R.cy) * half.y + vabs(R.cz) * half.z + Vec3{r, r, r};
+                bodyVolume += sh.c.type == ShapeType::Box ? 8 * half.x * half.y * half.z : 3.14159265f * r * r * (2 * half.y + 4.0f / 3.0f * r);
+            }
+            box = any ? unite(box, Aabb{c - e, c + e}) : Aabb{c - e, c + e};
+            any = true;
+        }
+        if (!any || !(bodyVolume > 0) || !std::isfinite(b.x.x) || !std::isfinite(b.x.y) || !std::isfinite(b.x.z)) return;
+        const float yc = float(b.x.y - desc.origin.y);
+        if (!sea && (b.x.x + double(box.hi.x) < left() || b.x.x + double(box.lo.x) > left() + double(nx) * double(dx) || b.x.z + double(box.hi.z) < top() || b.x.z + double(box.lo.z) > top() + double(nz) * double(dx))) return;
+
+        // ---- the water around: a ring first
+        const Vec3 mid = center(box), ext = (box.hi - box.lo) * 0.5f;
+        const float around = 1.25f * dx + 0.25f * maxf(ext.x, ext.z);  // outside of most of its own hump
+        constexpr int kRing = 12;
+        static const float rc[kRing] = {1, 0.8660254f, 0.5f, 0, -0.5f, -0.8660254f, -1, -0.8660254f, -0.5f, 0, 0.5f, 0.8660254f};
+        float ringLo = 1e30f, ringHi = -1e30f;
+        double sn = 0, sx = 0, sz = 0, sxx = 0, szz = 0, sxz = 0, sy = 0, sxy = 0, szy = 0;
+        auto point = [&](float x, float z, float y, double w) {
+            sn += w; sx += w * double(x); sz += w * double(z); sy += w * double(y);
+            sxx += w * double(x * x); szz += w * double(z * z); sxz += w * double(x * z); sxy += w * double(x * y); szy += w * double(z * y);
+        };
+        int wetRing = 0;
+        for (int k = 0; k < kRing; ++k) {
+            const float x = mid.x + (ext.x + around) * rc[k], z = mid.z + (ext.z + around) * rc[(k + 9) % kRing];
+            float y;
+            if (!levelAnywhere(b.x.x + double(x), b.x.z + double(z), y)) continue;
+            y -= yc;
+            ringLo = minf(ringLo, y); ringHi = maxf(ringHi, y);
+            ++wetRing;
+            point(x, z, y, 1);
+        }
+        // nothing near: far above the water, or no water here
+        if (wetRing == 0) { float y; if (!levelAnywhere(b.x.x, b.x.z, y)) return; ringLo = ringHi = y - yc; }
+        const float splashRoom = 0.1f;
+        if (box.lo.y > ringHi + splashRoom) return;
+
+        // ---- columns
+        const size_t first = columns.size();
+        const float want = minf(dx, maxf(ext.x, ext.z) * (p.quality < 0.5f ? 0.5f : 0.25f));
+        const int cx = std::max(2, std::min(128, int(std::ceil(2 * ext.x / want)))), cz = std::max(2, std::min(128, int(std::ceil(2 * ext.z / want))));
+        const float stepX = 2 * ext.x / float(cx), stepZ = 2 * ext.z / float(cz), cell = stepX * stepZ;
+        for (int32_t s = b.shape; s >= 0; s = wd.shapes[size_t(s)].next) {
+            const Shape& sh = wd.shapes[size_t(s)];
+            if (!floats(sh)) continue;
+            const Transform at{rotate(b.q, sh.local.p), b.q * sh.local.q};
+            for (int j = 0; j < cz; ++j)
+                for (int i = 0; i < cx; ++i) {
+                    Column c;
+                    c.x = box.lo.x + (float(i) + 0.5f) * stepX;
+                    c.z = box.lo.z + (float(j) + 0.5f) * stepZ;
+                    if (!chord(sh, at, c.x, c.z, c.lo, c.hi)) continue;
+                    if (c.lo > ringHi + splashRoom) continue;
+                    columns.push_back(c);
+                }
+        }
+        if (columns.size() == first) return;
+
+        // least squares y = y0 + a x + c z
+        float y0 = float(sy / sn), ax = 0, az = 0;
+        {
+            const double mx = sx / sn, mz = sz / sn, my = sy / sn;
+            const double xx = sxx / sn - mx * mx, zz = szz / sn - mz * mz, xz = sxz / sn - mx * mz, xy = sxy / sn - mx * my, zy = szy / sn - mz * my;
+            const double det = xx * zz - xz * xz;
+            if (det > 1e-9 * (xx + zz) * (xx + zz) && ringHi > ringLo) {
+                ax = clampf(float((xy * zz - zy * xz) / det), -0.7f, 0.7f);
+                az = clampf(float((zy * xx - xy * xz) / det), -0.7f, 0.7f);
+            }
+            y0 = float(my - double(ax) * mx - double(az) * mz);
+        }
+        if (sn == 0) y0 = ringLo;
+        for (size_t q = first; q < columns.size(); ++q) columns[q].level = y0 + ax * columns[q].x + az * columns[q].z;
+        const int before = old ? int(old - floaters2.data()) : -1;
+        visits.push_back({slot, before, int32_t(first), int32_t(columns.size()), moves, box, bodyVolume, cell, y0, ax, az, {}});
+    };
+
+    auto forces = [&](const Visit& at0) {
+        const int slot = at0.slot;
+        Body& b = wd.bodies[size_t(slot)];
+        const Floater* old = at0.old >= 0 ? &floaters2[size_t(at0.old)] : nullptr;
+        const bool moves = at0.moves;
+        const Aabb box = at0.box;
+        const Vec3 mid = center(box);
+        const float bodyVolume = at0.volume, cell = at0.cell, y0 = at0.y0, ax = at0.ax, az = at0.az;
+        const float yc = float(b.x.y - desc.origin.y);
+        Column* const mine = columns.data() + at0.first;
+        const size_t mineCount = size_t(at0.last - at0.first);
+        const Vec3 n = normalize(Vec3{-ax, 1, -az});
+        const float d = y0 * n.y;
+
+        // ---- what is under the plane
+        Six k;                         // implicit drag, about the centre of mass
+        Vec3 water = currentAt(b.x.x, b.x.z);  // its velocity
+        int ci, cj;
+        if (sea && !cellOf(b.x.x, b.x.z, ci, cj)) water = ocean.velocity(b.x.x, b.x.z, time, maxf(0.0f, y0));
+        Floater f;
+        f.body = slot;
+        f.hump = at0.hump;
+        f.level = y0 + yc; f.slopeX = ax; f.slopeZ = az;
+        if (old && old->found) water.y = clampf((f.level - old->level) / dt - ax * b.v.x - az * b.v.z, -4.0f, 4.0f) * 0.5f;
+        const Vec3 rel0 = b.v - water;
+        float volume = 0;
+        Vec3 moment;
+        Sym3 ma{}, mi{};
+        float crossSection = 0;
+        auto resist = [&](Vec3 at, Vec3 dir, float a) {  // force -a dir (dir . (v + w x at - water))
+            const Vec3 t = cross(at, dir);
+            const float j[6] = {dir.x, dir.y, dir.z, t.x, t.y, t.z};
+            const float target = a * dot(dir, water);
+            for (int q = 0; q < 6; ++q) {
+                const float e = a * j[q];
+                for (int o = 0; o < 6; ++o) k.a[q][o] += e * j[o];
+                k.r[q] += target * j[q];
+            }
+        };
+        constexpr float creep = 0.005f;  // m/s: below this drag grows linearly, so that slow bodies do come to rest
+        auto resistAll = [&](Vec3 at, float a) { resist(at, {1, 0, 0}, a); resist(at, {0, 1, 0}, a); resist(at, {0, 0, 1}, a); };
+        for (int32_t s = b.shape; s >= 0; s = wd.shapes[size_t(s)].next) {
+            const Shape& sh = wd.shapes[size_t(s)];
+            if (!floats(sh)) continue;
+            const Transform at{rotate(b.q, sh.local.p), b.q * sh.local.q};
+            const Mat3 R = toMat3(at.q);
+            Submerged sub;
+            float whole = 0;
+            Vec3 size;                 // extents along the axes of the shape
+            if (sh.c.type == ShapeType::Sphere) {
+                const float r = sh.c.radius;
+                sub = submergedSphere(at.p, r, n, d);
+                whole = 4.18879020f * r * r * r;
+                size = Vec3{1, 1, 1} * (r * 1.6119920f);  // the cube of the same volume
+                if (sub.volume > 0) {
+                    const float v = length(b.v + cross(b.w, at.p) - water), re = maxf(2 * r * v * 1e6f, 1e-3f);
+                    // White, Viscous Fluid Flow: 24/Re + 6/(1 + sqrt Re) + 0.4
+                    const float cd = 24.0f / re + 6.0f / (1.0f + std::sqrt(re)) + 0.4f;
+                    resistAll(sub.center, 0.5f * rho * p.formDrag * cd * 3.14159265f * r * r * (sub.volume / whole) * (v + creep));
+                    const float spin = 0.5f * rho * p.skinFriction * 12.566f * r * r * r * r * r * (length(b.w) + 0.2f) * 0.6f * (sub.volume / whole);
+                    k.a[3][3] += spin; k.a[4][4] += spin; k.a[5][5] += spin;
+                }
+            } else if (sh.c.type == ShapeType::Capsule) {
+                const float r = sh.c.radius, half = sh.c.half.y;
+                sub = submergedCapsule(half, r, at, n, d);
+                whole = 3.14159265f * r * r * (2 * half + 4.0f / 3.0f * r);
+                size = {1.77f * r, 2 * half + 1.6f * r, 1.77f * r};
+                if (sub.volume > 0) {
+                    const float share = sub.volume / whole;
+                    const Vec3 v = b.v + cross(b.w, at.p) - water, e = R.cy;
+                    const Vec3 vn = v - e * dot(v, e);
+                    Vec3 t1, t2;
+                    basis(e, t1, t2);
+                    const float an = 0.5f * rho * p.formDrag * (1.1f * 4 * r * half + 0.45f * 3.14159265f * r * r) * share * (length(vn) + creep);
+                    const float aa = 0.5f * rho * (p.formDrag * 0.45f * 3.14159265f * r * r + p.skinFriction * 12.566f * r * half) * share * (std::fabs(dot(v, e)) + creep);
+                    resist(sub.center, t1, an); resist(sub.center, t2, an); resist(sub.center, e, aa);
+                    const float l = half + r, wt = length(b.w - e * dot(b.w, e)), swing = 0.5f * rho * p.formDrag * 1.1f * 2 * r * l * l * l * l * 0.5f * share * (wt + 0.02f);
+                    const Sym3 turn{swing * (1 - e.x * e.x), swing * (1 - e.y * e.y), swing * (1 - e.z * e.z), -swing * e.x * e.y, -swing * e.x * e.z, -swing * e.y * e.z};
+                    addSym(k, 3, turn);
+                    const float roll = 0.5f * rho * p.skinFriction * 12.566f * half * r * r * r * r * share * (std::fabs(dot(b.w, e)) + 0.2f);
+                    addSym(k, 3, Sym3{roll * e.x * e.x, roll * e.y * e.y, roll * e.z * e.z, roll * e.x * e.y, roll * e.x * e.z, roll * e.y * e.z});
+                }
+            } else {
+                BoxHullStorage storage;
+                const HullView view = sh.c.type == ShapeType::Box ? viewOfBox(sh.c.half, storage) : viewOf(*sh.hull);
+                sub = submergedHull(view, at, n, d);
+                if (sh.c.type == ShapeType::Box) { whole = 8 * sh.c.half.x * sh.c.half.y * sh.c.half.z; size = sh.c.half * 2.0f; }
+                else { whole = sh.hull->volume; size = sh.hull->bounds.hi - sh.hull->bounds.lo; }
+                if (sub.volume > 0)
+                    wettedFaces(view, at, n, d, [&](const Vec3* v, int m, Vec3 nf) {
+                        for (int q = 1; q + 1 < m; ++q) {
+                            const Vec3 c = (v[0] + v[q] + v[q + 1]) * (1.0f / 3.0f);
+                            const float area = 0.5f * length(cross(v[q] - v[0], v[q + 1] - v[0]));
+                            const Vec3 vr = b.v + cross(b.w, c) - water;
+                            const float vn = dot(vr, nf);
+                            // pressure 0.8 in front, suction 0.35 behind: a cube gets the 1.15 of the tables... of its area
+                            resist(c, nf, 0.5f * rho * p.formDrag * (vn > 0 ? 0.8f : 0.35f) * area * std::fabs(vn));
+                            resistAll(c, 0.5f * rho * p.skinFriction * area * (length(vr) + creep));
+                        }
+                    });
+            }
+            if (!(sub.volume > 0)) continue;
+            volume += sub.volume;
+            moment += sub.center * sub.volume;
+            // added mass: about 0.45 rho A^1.5 along each axis (disc 0.48, ball 0.38), quickly there on entry
+            const float share = minf(1.0f, sub.volume / whole), quick = det::cbrt(share);
+            auto of = [&](float area) { return 0.45f * rho * p.addedMass * area * std::sqrt(area) * quick; };
+            const Vec3 m{of(size.y * size.z), of(size.x * size.z), of(size.x * size.y)};
+            ma = ma + turnedDiagonal(R, m);
+            if (sh.c.type != ShapeType::Sphere) {
+                const Vec3 i{0.035f * (m.y * size.z * size.z + m.z * size.y * size.y), 0.035f * (m.x * size.z * size.z + m.z * size.x * size.x), 0.035f * (m.x * size.y * size.y + m.y * size.x * size.x)};
+                mi = mi + turnedDiagonal(R, i);
+            }
+            // off the centre of mass it also turns; the coupling terms are left out
+            mi = mi + pointInertia((m.x + m.y + m.z) / 3.0f, sub.center);
+        }
+        // The plane is the water around; under the body the surface that includes the displaced volume counts:
+        // it pushes back a body that dives faster than the water can leave, and it carries the waves away.
+        float extraForce = 0;
+        Vec3 extraTorque;
+        float under = 0, waterline = 0;
+        for (size_t q = 0; q < mineCount; ++q) {
+            const Column& c = mine[q];
+            const float inPlane = clampf(c.level, c.lo, c.hi) - c.lo;
+            under += inPlane;
+            if (inPlane <= 0) continue;
+            crossSection += cell;
+            float y;
+            if (c.level >= c.hi || !p.pushWater || !levelAt(b.x.x + double(c.x), b.x.z + double(c.z), y)) continue;
+            const float df = rho * g * cell * (clampf(y - yc - c.lo, 0.0f, 2 * (c.hi - c.lo)) - inPlane);
+            extraForce += df;
+            waterline += cell;
+            extraTorque += cross(Vec3{c.x, 0, c.z}, Vec3{0, df, 0});
+        }
+        f.share = minf(1.0f, volume / bodyVolume);
+        f.found = volume > 0;
+        f.asleep = !moves;
+        if (!f.found) { floaters.push_back(f); return; }
+        ++stats.bodies;
+        const Vec3 centre = moment * (1.0f / volume);
+        // Along the surface a body is pushed downhill. Where it moves the water, the slope is taken cell by cell
+        // from the very surface its own hump pushes on, so both get the same momentum.
+        Vec3 plain = n * (rho * g * volume / n.y);
+        if (at0.hump.norm > 0) {
+            // Through the filtered pressure, as the water feels the hump: so both get the same momentum.
+            Vec3 slope;
+            float mean = 0;
+            eachUnder(at0.hump, [&](size_t c, int, float s) { slope += slopeAt(c) * (s * at0.hump.norm); mean += s * at0.hump.norm * (surfaceUnits(c) + load[c]); });
+            plain.x = -plain.y * clampf(slope.x, -1.5f, 1.5f); plain.z = -plain.y * clampf(slope.z, -1.5f, 1.5f);
+            // up and down likewise: the level is the one the hump stands on
+            const float hx = float(at0.hump.x - b.x.x), hz = float(at0.hump.z - b.x.z), wanted = rho * g * waterline * clampf(mean - yc - (y0 + ax * hx + az * hz), -1.0f, 1.0f);
+            if (waterline > 0) extraForce = clampf(wanted, -plain.y, rho * g * (bodyVolume - volume));
+        }
+        const Vec3 lift = plain + Vec3{0, extraForce, 0};
+        Vec3 liftTorque = cross(centre, plain) + extraTorque;
+        // pressure on a ball goes through its centre, on a round rod through its axis: it can not spin them
+        const Shape& only = wd.shapes[size_t(b.shape)];
+        if (only.next < 0 && (only.c.type == ShapeType::Sphere || only.c.type == ShapeType::Capsule)) {
+            const Vec3 through = cross(rotate(b.q, only.local.p), lift), e = rotate(b.q * only.local.q, Vec3{0, 1, 0});
+            liftTorque = only.c.type == ShapeType::Sphere ? through : liftTorque - e * dot(liftTorque - through, e);
+        }
+        Vec3 hydro;                    // on the body, without the lift
+        float braked = 0;              // its vertical part that the water feels as pressure: drag and slamming
+
+        if (moves && b.type == BodyType::Dynamic && b.invMass > 0) {
+            const float m = b.mass;
+            const Vec3 weight = world.params.gravity * (m * b.gravityScale);
+            const Sym3 inertia = turnedDiagonal(b.R, b.inertia);
+            const float oldShare = old && old->found ? minf(1.0f, det::cbrt(maxf(old->share, 1e-6f)) / det::cbrt(maxf(f.share, 1e-6f))) : 0.0f;
+            const Six drag = k;
+            // Outside forces accelerate the carried water too. Applied ones are known. What contacts and joints did
+            // shows in the difference to the velocity foretold in the last step: taken as lasting, so a moored or
+            // lying body gets the full force of the water, and a kick is shared with the carried water one step late.
+            Vec3 outside = b.force, outsideTurn = b.torque;
+            if (old && old->solved) {
+                outside += (b.v - old->v1) * (m / dt);
+                outsideTurn += mul(inertia, b.w - old->w1) * (1.0f / dt);
+            }
+            // carried water: what is new starts with the velocity of the water, the rest moves already
+            const Sym3 kept = ma * oldShare, fresh = ma * (1 - oldShare);
+            for (int q = 0; q < 6; ++q) { k.r[q] = drag.r[q] * dt; for (int o = 0; o < 6; ++o) k.a[q][o] = drag.a[q][o] * dt; }
+            const Vec3 dp = (lift + weight + outside) * dt + b.v * m + mul(kept, b.v) + mul(fresh, water), dl = (liftTorque + outsideTurn) * dt + mul(inertia, b.w) + mul(mi, b.w) * oldShare;
+            k.r[0] += dp.x; k.r[1] += dp.y; k.r[2] += dp.z; k.r[3] += dl.x; k.r[4] += dl.y; k.r[5] += dl.z;
+            addSym(k, 0, Sym3{m, m, m, 0, 0, 0});
+            addSym(k, 3, inertia);
+            addSym(k, 0, ma);
+            addSym(k, 3, mi);
+            solveSix(k);
+            const Vec3 v1{k.r[0], k.r[1], k.r[2]}, w1{k.r[3], k.r[4], k.r[5]};
+            const Vec3 force = (v1 - b.v) * (m / dt) - weight - outside, torque = mul(inertia, w1 - b.w) * (1.0f / dt) - outsideTurn;
+            if (finite(force) && finite(torque)) {
+                // the last step's contacts are only a guess for this one
+                const Vec3 guess = outside - b.force, guessTurn = outsideTurn - b.torque;
+                f.v1 = v1 - guess * (dt / m);
+                f.w1 = w1 - mul(turnedDiagonal(b.R, {b.inertia.x > 0 ? 1 / b.inertia.x : 0.0f, b.inertia.y > 0 ? 1 / b.inertia.y : 0.0f, b.inertia.z > 0 ? 1 / b.inertia.z : 0.0f}), guessTurn) * dt;
+                f.solved = true;
+                // slow at the turning point of a swing is not at rest
+                if (lengthSq(v1 - b.v) > 0.0025f * dt * dt) b.sleepTime = 0;
+                b.force += force;
+                b.torque += torque;
+                hydro = force - lift;
+                const float v6[6] = {v1.x, v1.y, v1.z, w1.x, w1.y, w1.z};
+                braked = drag.r[1];
+                for (int q = 0; q < 6; ++q) braked -= drag.a[1][q] * v6[q];
+                braked -= mul(fresh, v1 - water).y / dt;
+                f.out.force = force;
+                f.out.torque = torque;
+            }
+        } else if (b.type == BodyType::Kinematic) {
+            Vec3 pushBack{k.r[0], k.r[1], k.r[2]};
+            const float v[6] = {b.v.x, b.v.y, b.v.z, b.w.x, b.w.y, b.w.z};
+            for (int q = 0; q < 6; ++q) { pushBack.x -= k.a[0][q] * v[q]; pushBack.y -= k.a[1][q] * v[q]; pushBack.z -= k.a[2][q] * v[q]; }
+            hydro = pushBack;
+            braked = pushBack.y;
+        }
+        f.out.found = true;
+        f.out.submerged = f.share;
+        f.out.volume = volume;
+        f.out.buoyancy = lift;
+        f.out.level = float(double(f.level));
+
+        // ---- the water's share
+        if (p.pushWater && under > 0) {
+            const float speed2 = lengthSq(rel0);
+            // pressure reaches the surface less and less from a deep body
+            const float size = std::sqrt(maxf(crossSection, 1e-8f));
+            const float below = maxf(0.0f, y0 - box.hi.y) / maxf(size, 1e-4f);
+            float head = braked / (rho * g * maxf(crossSection, 1e-8f)) / (1.0f + below * below);
+            head = clampf(head, -0.5f * speed2 / g, 10.0f);
+            const bool stirs = moves && (speed2 > 4e-4f || lengthSq(b.w) > 4e-4f);
+            const float share = 1.0f / float(mineCount);
+            const Vec3 impulse = hydro * (-dt * share / rho);  // m^4/s per column
+            const float most = std::sqrt(speed2);
+            for (size_t e = 0; e < mineCount; ++e) {
+                const Column& c = mine[e];
+                if (clampf(c.level, c.lo, c.hi) <= c.lo) continue;
+                const double x = b.x.x + double(c.x), z = b.x.z + double(c.z);
+                if (moves) addLoad(x, z, 0, head * cell);
+                int i, j;
+                if (!stirs || !cellOf(x, z, i, j)) continue;
+                wakeTile(i, j);
+                const size_t q = at(i, j);
+                const float depth = float(h[q]) * kMetre;
+                if (depth < 0.02f) continue;
+                const float per = 0.5f / (dx * dx * maxf(depth, 0.1f * dx));
+                const float du = clampf(impulse.x * per, -most, most), dw = clampf(impulse.z * per, -most, most);
+                if (h[q + 1] > 0) u[q] += du;
+                if (h[q - 1] > 0) u[q - 1] += du;
+                if (h[q + size_t(stride)] > 0) w[q] += dw;
+                if (h[q - size_t(stride)] > 0) w[q - size_t(stride)] += dw;
+            }
+        }
+        // ---- falling in
+        const float entry = -dot(rel0, n);
+        if (p.splashes && moves && entry > 1.0f && (!old || !old->found) && f.share < 0.95f && splashes.size() < splashes.capacity()) {
+            const float footprint = cell * float(mineCount);
+            const float size = std::sqrt(maxf(footprint, 1e-6f));
+            if (entry * entry > 0.5f * g * size) {
+                SplashEvent e;
+                e.position = {b.x.x + double(mid.x), desc.origin.y + double(f.level), b.x.z + double(mid.z)};
+                e.speed = entry;
+                e.size = size;
+                e.body = wd.bodyId(slot);
+                e.level = f.level;
+                splashes.push_back(e);
+            }
+        }
+        floaters.push_back(f);
+    };
+
+    // The awake ones, and those that fell asleep in the water: they still displace it.
+    size_t o = 0;
+    auto oldOf = [&](int slot) -> const Floater* {
+        while (o < floaters2.size() && floaters2[o].body < slot) ++o;
+        return o < floaters2.size() && floaters2[o].body == slot ? &floaters2[o] : nullptr;
+    };
+    // first look for sleepers whose water changed: they wake up now
+    for (const Floater& f : floaters2) {
+        if (!f.found || size_t(f.body) >= wd.bodies.size()) continue;
+        const Body& b = wd.bodies[size_t(f.body)];
+        if (!b.alive || b.awake >= 0 || b.type != BodyType::Dynamic) continue;
+        float y;
+        const bool wet = levelAnywhere(b.x.x, b.x.z, y);
+        const Vec3 c = currentAt(b.x.x, b.x.z);
+        if (!wet || std::fabs(y - f.level) > 0.01f + 0.02f * dx || lengthSq(c) > 0.01f) wd.wakeBody(f.body);
+    }
+    auto& list = wd.list2;  // scratch of the world, free between steps
+    list.assign(wd.awakeBodies.begin(), wd.awakeBodies.end());
+    for (const Floater& f : floaters2)
+        if (f.found && size_t(f.body) < wd.bodies.size() && wd.bodies[size_t(f.body)].alive && wd.bodies[size_t(f.body)].awake < 0) list.push_back(f.body);
+    std::sort(list.begin(), list.end());
+    list.erase(std::unique(list.begin(), list.end()), list.end());
+    for (int32_t slot : list) {
+        const Body& b = wd.bodies[size_t(slot)];
+        if (!b.alive || b.type == BodyType::Static || b.shape < 0) continue;
+        const Floater* old = oldOf(slot);
+        look(slot, old, b.awake >= 0);
+    }
+    list.clear();
+    clearLoads();
+    if (p.pushWater)
+        for (Visit& v : visits) {
+            // Displaced is what is below the slow mean level, not below the waves: the hump then depends on the
+            // place of the body alone, and body and waves exchange energy without gaining any.
+            const Body& b = wd.bodies[size_t(v.slot)];
+            const float yc = float(b.x.y - desc.origin.y);
+            float calm = 0, deepSum = 0;
+            int wet = 0;
+            for (int32_t q = v.first; q < v.last; ++q) {
+                int i, j;
+                if (!cellOf(b.x.x + double(columns[size_t(q)].x), b.x.z + double(columns[size_t(q)].z), i, j)) continue;
+                const size_t c = at(i, j);
+                if (h[c] > 0) { calm += rest[c]; deepSum += rest[c] - float(this->b[c]) * kMetre; ++wet; }
+            }
+            if (!wet) continue;
+            const float level = calm / float(wet) - yc;
+            float sum = 0, mx = 0, mz = 0, xx = 0, xz = 0, zz = 0;
+            for (int32_t q = v.first; q < v.last; ++q) {
+                const Column& c = columns[size_t(q)];
+                const float in = clampf(level, c.lo, c.hi) - c.lo;
+                if (in <= 0) continue;
+                sum += in; mx += in * c.x; mz += in * c.z; xx += in * c.x * c.x; xz += in * c.x * c.z; zz += in * c.z * c.z;
+            }
+            if (!(sum > 0)) continue;
+            // The water next to a body gives way at once (pressure, not gravity, moves it): the hump is wider than
+            // the body, and the deeper the body the wider.
+            const float k = 1.0f / sum, margin = 1.5f * dx + maxf(0.0f, level - v.box.hi.y);
+            mx *= k; mz *= k;
+            xx = 6 * (xx * k - mx * mx) + margin * margin; zz = 6 * (zz * k - mz * mz) + margin * margin; xz = 6 * (xz * k - mx * mz);
+            const float det = 1.0f / maxf(xx * zz - xz * xz, 1e-12f);
+            Hump& u = v.hump;
+            u.x = b.x.x + double(mx); u.z = b.x.z + double(mz);
+            u.reachX = std::sqrt(maxf(xx, 0.0f)); u.reachZ = std::sqrt(maxf(zz, 0.0f));
+            u.xx = zz * det; u.zz = xx * det; u.xz = -xz * det;
+            float all = 0;
+            eachUnder(u, [&](size_t, int, float s) { all += s; });
+            if (!(all > 0)) continue;
+            u.norm = 1.0f / all;
+            const float head = u.head = sum * v.cell * u.norm / (dx * dx);
+            if (v.moves && v.old >= 0 && floaters2[size_t(v.old)].hump.head > 0) {
+                // In water deeper than the body is wide the flow around it is quick and local; in shallow water it
+                // has to pass as waves. The rest that stays behind makes the wake.
+                const Hump& was = floaters2[size_t(v.old)].hump;
+                const float deep = maxf(0.0f, deepSum / float(wet)), size = std::sqrt(sum * v.cell / maxf(maxf(level - v.box.lo.y, 0.0f), 1e-3f));
+                const double ax = u.x - was.x, az = u.z - was.z;
+                if (ax * ax + az * az > 1e-12 && ax * ax + az * az < 4.0 * double(u.reachX * u.reachX + u.reachZ * u.reachZ)) carryDip(was, u, 0.9f * deep / (deep + 0.3f * size));
+            }
+            eachUnder(u, [&](size_t c, int j, float s) {
+                if (disp[c] == 0 && load[c] == 0) touched.push_back(int32_t(c));
+                disp[c] += head * s;
+                load[c] += head * s;
+                rowLoaded[size_t(j / kTile)] = 1;
+            });
+        }
+    for (const Visit& v : visits) {
+        forces(v);
+        // a sleeper keeps the level it fell asleep with, and reports the forces that hold it there
+        const Floater* old = v.old >= 0 ? &floaters2[size_t(v.old)] : nullptr;
+        if (!old || v.moves || floaters.empty() || floaters.back().body != v.slot) continue;
+        if (old->asleep) floaters.back().level = old->level;
+        floaters.back().out = old->out;
+    }
+}
+
+WaterSurface::BodyWater WaterSurface::bodyWater(int body) const {
+    const int slot = slotOf(body);
+    if (body < 0) return {};
+    auto it = std::lower_bound(d_->floaters.begin(), d_->floaters.end(), slot, [](const Data::Floater& f, int s) { return f.body < s; });
+    return it != d_->floaters.end() && it->body == slot ? it->out : BodyWater{};
+}
+
+// ---------------------------------------------------------------- splashes
+
+// Takes up to `units` out of the cells around a point, more from the middle; returns what was taken.
+int64_t WaterSurface::Data::takeAround(double x, double z, float radius, int64_t units) {
+    if (units <= 0) return 0;
+    const double r = std::max(double(radius), 0.75 * double(dx));
+    const int i0 = std::max(0, int(std::floor((x - r - left()) / double(dx)))), i1 = std::min(nx - 1, int(std::floor((x + r - left()) / double(dx))));
+    const int j0 = std::max(0, int(std::floor((z - r - top()) / double(dx)))), j1 = std::min(nz - 1, int(std::floor((z + r - top()) / double(dx))));
+    float sum = 0;
+    int64_t got = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int j = j0; j <= j1; ++j)
+            for (int i = i0; i <= i1; ++i) {
+                const double a = left() + (double(i) + 0.5) * double(dx) - x, b2 = top() + (double(j) + 0.5) * double(dx) - z;
+                const float s = 1.0f - float((a * a + b2 * b2) / (r * r));
+                if (s <= 0) continue;
+                const size_t c = at(i, j);
+                if (pass == 0) { sum += s; continue; }
+                const int64_t part = std::min(int64_t(double(units) * double(s / sum)), int64_t(h[c] / 3));  // never more than a third
+                h[c] -= int32_t(part);
+                got += part;
+                wakeTile(i, j);
+            }
+        if (!(sum > 0)) return 0;
+    }
+    return got;
+}
+
+// `units` of water as `count` drops from around `at`. tip > 0: a jet, the drops share the speeds from
+// slow to `tip` along `mean`; else a crown with speed |mean| up and `jitter` outwards.
+void WaterSurface::Data::throwDrops(const DVec3& where, float spread, Vec3 mean, float jitter, int64_t units, int count, uint64_t seed, float tip) {
+    count = std::min(count, desc.maxDrops - int(drops.size()));
+    if (units <= 0) return;
+    int64_t left64 = units;
+    if (count <= 0) { int i, j; if (cellOf(where.x, where.z, i, j)) left64 -= give(i, j, units); inflow -= left64; return; }
+    for (int q = 0; q < count; ++q) {
+        SprayDrop s;
+        // a jet is thick below and thin at the tip
+        const float up = (float(q) + 0.5f) / float(count), thick = tip > 0 ? 0.05f + 2.85f * (1 - up) * (1 - up) : 1.0f;  // mean 1
+        const int64_t part = q + 1 < count ? std::min(left64, int64_t(double(units) * double(thick) / double(count))) : left64;
+        left64 -= part;
+        s.units = int32_t(std::min<int64_t>(part, 2000000000));
+        if (part > s.units) inflow -= part - s.units;  // only for absurdly small cells
+        if (s.units <= 0) continue;
+        s.radius = det::cbrt(float(double(s.units) * unitVolume() * 0.2387324146));
+        const float a = 6.2831853f * noise01(seed, uint64_t(q) * 4 + 1), r = std::sqrt(noise01(seed, uint64_t(q) * 4 + 2)), e = noise01(seed, uint64_t(q) * 4 + 3);
+        float sn, cs;
+        det::sincos(a, sn, cs);
+        if (tip > 0) {
+            const float t = (float(q) + 0.5f) / float(count), v = tip * (0.2f + 0.8f * t * t * t);
+            const Vec3 side{cs * r, 0, sn * r};
+            s.position = moved(where, side * (spread * 0.3f * (1 - 0.7f * t)) + Vec3{0, 0.02f + s.radius + spread * t, 0});
+            s.velocity = mean * v + side * (jitter * v);
+        } else {
+            const Vec3 side{cs, 0, sn};
+            s.position = moved(where, side * spread + Vec3{0, 0.02f + s.radius, 0});
+            s.velocity = mean * (0.4f + 0.8f * e) + side * (jitter * (0.5f + 0.8f * r));
+        }
+        drops.push_back(s);
+    }
+}
+
+void WaterSurface::Data::splashStep(const WaterParams& p, World* world, float dt) {
+    (void)world;
+    const float g = maxf(p.gravity, 0.01f);
+    size_t kept = 0;
+    for (size_t q = 0; q < splashes.size(); ++q) {
+        SplashEvent e = splashes[q];
+        if (e.thrown) continue;  // was shown for one step
+        const uint64_t seed = steps * 1000003u + uint64_t(q);
+        const double toUnit = 1.0 / unitVolume();
+        const float area = e.size * e.size;
+        if (e.age == 0 && p.crown > 0 && p.quality > 0.1f) {
+            const float fr = e.speed * e.speed / (g * e.size);
+            const float vol = 0.03f * p.crown * area * e.size * minf(1.0f, fr * 0.2f);
+            const int64_t got = takeAround(e.position.x, e.position.z, 0.5f * e.size + dx, int64_t(double(vol) * toUnit));
+            throwDrops(e.position, 0.55f * e.size, {0, 0.55f * e.speed, 0}, 0.3f * e.speed, got, int(8 + 40 * p.quality * minf(1.0f, fr * 0.1f)), seed, 0);
+        }
+        ++e.age;
+        const float age = float(e.age) * dt;
+        // closing time of the cavity of a disc: 2.09 sqrt(D / 2g) fits the 70 ms of the 22 mm disc in Gekle & Gordillo
+        const float closes = 2.09f * std::sqrt(e.size / (2 * g));
+        bool fire = false;
+        if (e.size >= 2.5f * dx) {  // the grid sees the cavity
+            const double r = double(maxf(1.1f * e.size, 1.5f * dx));
+            const int i0 = std::max(0, int(std::floor((e.position.x - r - left()) / double(dx)))), i1 = std::min(nx - 1, int(std::floor((e.position.x + r - left()) / double(dx))));
+            const int j0 = std::max(0, int(std::floor((e.position.z - r - top()) / double(dx)))), j1 = std::min(nz - 1, int(std::floor((e.position.z + r - top()) / double(dx))));
+            float deep = 0, vol = 0;
+            for (int j = j0; j <= j1; ++j)
+                for (int i = i0; i <= i1; ++i) {
+                    const double a = left() + (double(i) + 0.5) * double(dx) - e.position.x, b2 = top() + (double(j) + 0.5) * double(dx) - e.position.z;
+                    if (a * a + b2 * b2 > r * r) continue;
+                    const size_t c = at(i, j);
+                    const float dip = e.level - surfaceUnits(c) - disp[c];
+                    if (dip > 0) { deep = maxf(deep, dip); vol += dip * dx * dx; }
+                }
+            e.cavityDepth = maxf(e.cavityDepth, deep);
+            e.cavityVolume = maxf(e.cavityVolume, vol);
+            fire = age > 0.5f * closes && vol < 0.35f * e.cavityVolume;
+        } else if (age >= closes) {  // too small for the grid: estimated from the impact
+            e.cavityDepth = minf(0.5f * e.speed * closes, 4 * e.size);
+            e.cavityVolume = 0.5f * area * e.cavityDepth;
+            fire = true;
+        }
+        if (fire && e.cavityDepth > 0.1f * e.size && p.jetSpeed > 0) {
+            // q^2 = g H; speeds along the jet v = tip (0.2 + 0.8 s^3), mean of v^2 = 0.211 tip^2
+            const float wall = std::sqrt(g * e.cavityDepth), tip = p.jetSpeed * wall;
+            const float energy = p.jetEnergy * 0.5f * g * e.cavityVolume * e.cavityDepth;  // per density
+            const float vol = minf(energy / (0.5f * 0.211f * tip * tip), 0.5f * e.cavityVolume);
+            const int64_t got = takeAround(e.position.x, e.position.z, 0.6f * e.size, int64_t(double(vol) * toUnit));
+            // the jet runs on the energy of the closing flow, which must not also pile up a needle of a cell or two
+            const float calmer = std::sqrt(maxf(0.0f, 1.0f - 2 * p.jetEnergy));
+            const double r = double(maxf(e.size, dx));
+            for (int j = std::max(1, int((e.position.z - r - top()) / double(dx))); j <= std::min(nz - 2, int((e.position.z + r - top()) / double(dx))); ++j)
+                for (int i = std::max(1, int((e.position.x - r - left()) / double(dx))); i <= std::min(nx - 2, int((e.position.x + r - left()) / double(dx))); ++i) { const size_t c = at(i, j); u[c] *= calmer; w[c] *= calmer; }
+            const int count = int(6 + 60 * clampf(p.quality, 0, 1));
+            DVec3 from = e.position;
+            float y;
+            if (levelAt(from.x, from.z, y)) from.y = desc.origin.y + double(y);
+            throwDrops(from, 0.5f * e.size, {0, 1, 0}, 0.06f, got, count, seed ^ 0x5bd1e995u, tip);
+            e.jetSpeed = tip;
+            e.jetVolume = float(double(got) * unitVolume());
+            e.thrown = true;
+        }
+        if ((fire && !e.thrown) || age > 6.0f) continue;
+        splashes[kept++] = e;
+    }
+    splashes.resize(kept);
+}
+
+// ---------------------------------------------------------------- boats
+
+void driveBoat(const BoatDef& def, BoatState& st, World& world, WaterSurface& water, float dt) {
+    st.thrust = st.rudderForce = {};
+    st.propellerInWater = false;
+    if (!world.alive(def.body) || !(dt > 0)) return;
+    const Quat q = world.rotation(def.body);
+    const DVec3 at = moved(world.worldPosition(def.body), rotate(q, def.propeller));
+    const WaterSample s = water.sample(at.x, at.z);
+    if (!s.wet || at.y > s.surface || at.y < s.surface - double(s.depth) - 0.5) return;
+    st.propellerInWater = true;
+    const float throttle = clampf(st.throttle, -1, 1), turn = clampf(st.rudder, -1, 1) * def.maxRudder;
+    const Vec3 ahead = rotate(q, Vec3{0, 0, 1}), side = rotate(q, Vec3{1, 0, 0});
+    const Vec3 flow = world.velocityAt(def.body, at) - s.velocity;
+    const float v = dot(flow, ahead), rho = water.params.density;
+    // thrust falls to nothing at the pitch speed; half of it astern
+    const float pull = throttle * def.maxThrust * (throttle > 0 ? 1.0f : 0.5f) * clampf(1.0f - v * (throttle > 0 ? 1.0f : -1.0f) / maxf(def.pitchSpeed, 0.1f), 0.0f, 1.0f);
+    st.thrust = ahead * pull;
+    // the rudder stands in the wash of the screw: v^2 + 2 T / (rho A), momentum theory with a disc of the rudder's size
+    const float wash = pull > 0 ? 2 * pull / (rho * maxf(def.rudderArea, 1e-3f) * 2.0f) : 0.0f;
+    const float speed2 = v * v + wash;
+    if (speed2 > 1e-4f) {
+        const float drift = det::atan2(dot(flow, side), maxf(std::fabs(v), 0.3f));
+        const float attack = clampf(turn + drift, -0.6f, 0.6f);  // stalls about there
+        st.rudderForce = side * (-0.5f * rho * def.rudderArea * 4.0f * attack * speed2 * (v < -0.1f && pull <= 0 ? -1.0f : 1.0f));
+        const float cap = world.mass(def.body) * 5.0f;
+        const float f = length(st.rudderForce);
+        if (f > cap) st.rudderForce = st.rudderForce * (cap / f);
+    }
+    if (pull != 0 || lengthSq(st.rudderForce) > 0) world.applyForce(def.body, st.thrust + st.rudderForce, at);
+    // the wake: the water gets the opposite momentum
+    const float depth = maxf(minf(s.depth, 2.0f), 0.1f), r = maxf(water.cell() * 1.5f, 0.5f);
+    const Vec3 dv = (st.thrust + st.rudderForce) * (-dt / (rho * depth * 1.5708f * r * r));
+    water.push(at.x, at.z, r, {clampf(dv.x, -1, 1), 0, clampf(dv.z, -1, 1)});
+}
+
+}  // namespace d3::phys::dim3
