@@ -72,5 +72,58 @@ int main() {
         CHECK(busy > 5 && solved > 5, "the scene does too little: %d, %d", busy, solved);
         CHECK(together * 8 <= busy && longest <= 8, "%d of %d steps do both, longest wait %d", together, busy, longest);
     }
+    // Locks along one or two axes: the solver must count with a body that does not give way there.
+    for (uint8_t lock : {2, 3, 6, 7}) {
+        World w;
+        BodyDef d;
+        d.lockLinear = lock; d.lockAngular = 7; d.density = 800; d.friction = 0;
+        const int shelf = w.addBox(d, {0.5f, 0.1f, 0.5f});  // 80 kg
+        d = {};
+        d.position = {0, 0.6, 0};
+        const int load = w.addBox(d, {0.5f, 0.5f, 0.5f});
+        w.setMass(load, 1e5f);
+        // a rail car of 1 kg that carries a ton on a ball joint
+        d = {};
+        d.position = {10, 0, 0}; d.lockLinear = lock; d.lockAngular = 7;
+        const int car = w.addBox(d, {0.1f, 0.1f, 0.1f});
+        w.setMass(car, 1);
+        d = {};
+        d.position = {10.3, -1, 0};
+        const int ton = w.addBox(d, {0.2f, 0.2f, 0.2f});
+        w.setMass(ton, 1000);
+        const int j = w.createBallJoint(ton, car, {10, 0, 0});
+        float open = 0, low = 1, moved = 0;
+        for (int i = 0; i < 120; ++i) {
+            w.step(dt);
+            open = maxf(open, length(w.jointAnchorA(j) - w.jointAnchorB(j)));
+            low = minf(low, w.position(load).y);
+            moved = maxf(moved, std::fabs(w.position(shelf).y) + std::fabs(w.position(car).y));
+        }
+        CHECK(low > 0.595f && moved == 0, "lock %d: the load sinks to %g of 0.6 m, the shelf moves by %g", lock, low, moved);
+        CHECK(open < 0.002f, "lock %d: the joint of the rail car opens by %g m", lock, open);
+    }
+    // A smooth ball hits a smooth one that is locked along x, off centre. By hand: the impulse along the
+    // normal is  -vn / (n . (1/ma + Mb^-1) n)  with Mb^-1 = 1/mb for y and z only.
+    {
+        World w;
+        w.params.gravity = {};
+        BodyDef d;
+        d.friction = 0;
+        d.position = {0, 0, 0};
+        d.linearVelocity = {4, 1, 0};
+        const int a = w.addSphere(d, 0.5f);
+        d.linearVelocity = {};
+        d.lockLinear = 1;
+        d.position = {1.2, 1.0, 0};
+        const int b = w.addSphere(d, 0.5f);
+        w.setMass(a, 3); w.setMass(b, 1);
+        for (int i = 0; i < 60 && w.touchBegins().empty(); ++i) w.step(dt);
+        for (int i = 0; i < 3; ++i) w.step(dt);
+        const Vec3 va = w.linearVelocity(a), vb = w.linearVelocity(b), P = (Vec3{4, 1, 0} - va) * 3.0f;
+        CHECK(length(vb) > 0.5f, "they never met");
+        const Vec3 n = normalize(P);
+        const float want = dot(n, Vec3{4, 1, 0}) / (1.0f / 3 + n.y * n.y + n.z * n.z);
+        CHECK(std::fabs(length(P) - want) < 0.03f * want && std::fabs(vb.y - P.y) < 1e-3f && vb.x == 0, "impulse %g, by hand %g; the locked ball takes %g of %g along y", length(P), want, vb.y, P.y);
+    }
     return finish("review3d");
 }

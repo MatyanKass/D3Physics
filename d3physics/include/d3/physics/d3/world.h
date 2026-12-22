@@ -63,9 +63,7 @@ struct BodyDef {
     float angularDamping = 0.0f;     // 1/s
     bool allowSleep = true;
     bool bullet = false;             // continuous collision against moving bodies too
-    // bit 0, 1, 2: no motion along world x, y, z. All three: carries any load. One or two: the solver
-    // still counts on the body giving way there, so what lies on it much heavier than itself sinks in
-    // by centimetres.
+    // bit 0, 1, 2: no motion along world x, y, z, whatever presses on it
     uint8_t lockLinear = 0;
     uint8_t lockAngular = 0;         // bit 0, 1, 2: no rotation about world x, y, z
     uint8_t material = 0;            // your own table; travels with contacts, rays and events

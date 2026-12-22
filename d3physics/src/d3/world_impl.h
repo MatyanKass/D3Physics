@@ -190,6 +190,9 @@ struct Joint {
     Vec3 onB, turnA, turnB;         // mean force on B, mean torques about the centres of mass
 };
 
+// Inverse mass by world axis; bits 0, 1, 2 of locked: no motion along x, y, z.
+inline Vec3 massAlong(float inv, uint8_t locked) { return {(locked & 1) ? 0 : inv, (locked & 2) ? 0 : inv, (locked & 4) ? 0 : inv}; }
+
 // A joint while it is being solved. World axes; levers and axes follow the bodies.
 //
 // Row i of the locked block is a velocity  n . (vB - vA) + b . wB - a . wA  that must be zero.
@@ -201,7 +204,9 @@ struct JointWork {
     int32_t joint = -1, a = 0, b = 0;  // a, b: indices into the state
     int32_t rows = 0;
     const JointDef* def = nullptr;
-    float mA = 0, mB = 0;
+    float mA = 0, mB = 0;           // inverse masses
+    bool locks = false;             // some of these are 0:
+    Vec3 alongA, alongB;            // the same by world axis
     Sym3 IA, IB;
     Vec3 rA0, rB0, d0;              // levers and the gap between the anchors at the start of the step
     Quat qA0, qB0;                  // joint frames at the start of the step

@@ -19,14 +19,17 @@ inline void write(const JointWork& j, BodyState* s, const Velo& v) {
     if (movable(j.mA, j.IA)) { put(s[j.a].v, v.va); put(s[j.a].w, v.wa); }
     if (movable(j.mB, j.IB)) { put(s[j.b].v, v.vb); put(s[j.b].w, v.wb); }
 }
+inline Vec3 each(Vec3 a, Vec3 b) { return {a.x * b.x, a.y * b.y, a.z * b.z}; }
+// How fast the anchors part along a when pushed with 1 N*s along b.
+inline float yield(const JointWork& j, Vec3 a, Vec3 b) { return j.locks ? dot(a, each(b, j.alongA + j.alongB)) : (j.mA + j.mB) * dot(a, b); }
 inline float speed(const Velo& v, const JointRow& r) { return dot(r.n, v.vb - v.va) + dot(r.b, v.wb) - dot(r.a, v.wa); }
 inline void push(const JointWork& j, Velo& v, Vec3 P, Vec3 TA, Vec3 TB) {
-    v.va -= P * j.mA; v.wa -= mul(j.IA, TA);
-    v.vb += P * j.mB; v.wb += mul(j.IB, TB);
+    v.va -= each(P, j.alongA); v.wa -= mul(j.IA, TA);
+    v.vb += each(P, j.alongB); v.wb += mul(j.IB, TB);
 }
 inline void push(const JointWork& j, Velo& v, const JointRow& r, float x) { push(j, v, r.n * x, r.a * x, r.b * x); }
 inline float massOfRow(const JointWork& j, const JointRow& r) {
-    const float k = (j.mA + j.mB) * lengthSq(r.n) + dot(r.a, mul(j.IA, r.a)) + dot(r.b, mul(j.IB, r.b));
+    const float k = yield(j, r.n, r.n) + dot(r.a, mul(j.IA, r.a)) + dot(r.b, mul(j.IB, r.b));
     return k > 0 ? 1.0f / k : 0.0f;
 }
 inline JointRow slideRow(const JointWork& j, Vec3 n) { return {n, cross(j.rA, n), cross(j.rB, n)}; }
@@ -38,11 +41,10 @@ void factorize(JointWork& j) {
     const int n = j.rows;
     Vec3 ia[6], ib[6];
     for (int i = 0; i < n; ++i) { ia[i] = mul(j.IA, j.row[i].a); ib[i] = mul(j.IB, j.row[i].b); }
-    const float m = j.mA + j.mB;
     float* L = j.factor;
     float diag[6];
     for (int i = 0; i < n; ++i)
-        for (int k = 0; k <= i; ++k) L[at(i, k)] = m * dot(j.row[i].n, j.row[k].n) + dot(j.row[i].a, ia[k]) + dot(j.row[i].b, ib[k]);
+        for (int k = 0; k <= i; ++k) L[at(i, k)] = yield(j, j.row[i].n, j.row[k].n) + dot(j.row[i].a, ia[k]) + dot(j.row[i].b, ib[k]);
     for (int i = 0; i < n; ++i) {
         const float whole = L[at(i, i)];
         float w[6];
@@ -76,9 +78,8 @@ void solveBlock(const JointWork& j, float* x) {
 constexpr float kCarried = 2;
 float massOfSpring(const JointWork& j, const JointRow& r, float bare) {
     const Vec3 ia = mul(j.IA, r.a), ib = mul(j.IB, r.b);
-    const float m = j.mA + j.mB;
-    float c[6], x[6], k = m * lengthSq(r.n) + dot(r.a, ia) + dot(r.b, ib);
-    for (int i = 0; i < j.rows; ++i) x[i] = c[i] = m * dot(j.row[i].n, r.n) + dot(j.row[i].a, ia) + dot(j.row[i].b, ib);
+    float c[6], x[6], k = yield(j, r.n, r.n) + dot(r.a, ia) + dot(r.b, ib);
+    for (int i = 0; i < j.rows; ++i) x[i] = c[i] = yield(j, j.row[i].n, r.n) + dot(j.row[i].a, ia) + dot(j.row[i].b, ib);
     solveBlock(j, x);
     const float whole = k;
     for (int i = 0; i < j.rows; ++i) k -= c[i] * x[i];
@@ -344,6 +345,8 @@ void World::Data::prepareJoints(float h) {
         const BodyFixed& fa = fixed[size_t(ia)];
         const BodyFixed& fb = fixed[size_t(ib)];
         j.mA = fa.invMass; j.mB = fb.invMass; j.IA = fa.I; j.IB = fb.I;
+        j.alongA = massAlong(j.mA, A.lockLinear); j.alongB = massAlong(j.mB, B ? B->lockLinear : uint8_t(0));
+        j.locks = A.lockLinear || (B && B->lockLinear);
         j.rA0 = mul(A.R, jt.localA);
         j.qA0 = A.q * jt.frameA;
         if (jt.def.type == JointType::Wheel && jt.steer != 0) j.qA0 = j.qA0 * axisAngle({1, 0, 0}, jt.steer);
