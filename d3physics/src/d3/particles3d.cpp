@@ -439,7 +439,7 @@ void ParticleMatter::step(float dt, World* world) {
     const int cap = params.maxSubsteps > 0 ? std::min(params.maxSubsteps, 16) : 8, most = std::min(cap, 1 + int(3 * quality + 0.5f));
     const float travel = (params.travel > 0.1f ? params.travel : 0.1f) * d.desc.spacing;
     const float want = (top + 0.5f * length(params.gravity) * dt) * dt / travel;
-    const int least = quality > 0.4f ? std::min(2, most) : 1;  // small steps calm better than many iterations
+    const int least = d.solids && quality > 0.4f ? std::min(2, most) : 1;  // friction holds better in small steps
     const int sub = std::min(cap, std::max(bySqueeze, want < float(most) ? std::max(least, int(want) + 1) : most));
     const int iterations = params.iterations > 0 ? std::min(params.iterations, 64) : 2 + (quality >= 0.2f) + (d.solids && quality >= 0.75f);
     const float h = dt / float(sub);
