@@ -14,7 +14,7 @@
 #include "d3/core/jobs.h"
 #include "d3/physics/d3/soft.h"
 
-static std::atomic<long> g_news{0};
+static std::atomic<int64_t> g_news{0};
 // Every block remembers where malloc put it: aligned_alloc does not exist everywhere.
 static void* take(size_t n, size_t align) {
     ++g_news;
@@ -96,10 +96,10 @@ int main() {
     }
     // 3. A settled step takes no memory; a scene at rest sleeps and costs nothing; a push wakes it.
     {
-        Scene a; a.run(200);
-        long most = 0; int with = 0;
-        for (int i = 0; i < 200; ++i) { const long n = g_news; a.s.step(a.w, kDt); const long d = g_news - n; most = std::max(most, d); with += d > 0; }
-        std::printf("memory taken in %d of 200 steps, at most %ld times\n", with, most);
+        Scene a; a.run(400);  // until everything has fallen onto something
+        int64_t most = 0; int with = 0;
+        for (int i = 0; i < 200; ++i) { const int64_t n = g_news; a.s.step(a.w, kDt); const int64_t d = g_news - n; most = std::max(most, d); with += d > 0; }
+        std::printf("memory taken in %d of 200 steps, at most %d times\n", with, int(most));
         CHECK(with <= 4, "%d of 200 steps take memory", with);
 
         World w; w.params.groundPlane = true; SoftWorld s;

@@ -89,11 +89,12 @@ void shift(Object& o, Vec3 d) {
     }
 }
 constexpr float kCalm = 3;  // an object is calmed down when its particles move less than this many sleepDistances (rms)
+constexpr float kPatience = -0.45f;  // settle starts here: three watches for things that come to rest by themselves
 void wakeUp(Object& o) {
     o.awake = true;
     o.still = 0;
     o.restless = false;
-    o.settle = 0;
+    o.settle = kPatience;
     o.touching.clear();
 }
 
@@ -601,7 +602,7 @@ void SoftWorld::Data::afterwards(World& world, const SoftParams& p, float dt) {
             bool light = may && !under;
             for (const Loaded& l : o.loaded) light = light && w.bodies[size_t(proxies[size_t(l.proxy)].body)].type == BodyType::Static;
             for (const Pin& i : o.pins) light = light && i.body < 0;
-            o.settle = light && o.follow < 0 ? minf(o.settle + 0.3f, 0.9f) : 0.0f;
+            o.settle = light && o.follow < 0 ? minf(o.settle + 0.15f, 0.9f) : kPatience;
             o.sx = o.x; o.sy = o.y; o.sz = o.z;
             o.still = 0;
             o.restless = false;
@@ -615,7 +616,7 @@ void SoftWorld::Data::afterwards(World& world, const SoftParams& p, float dt) {
         if (o.follow >= 0) o.touching.push_back(o.follow);
         std::sort(o.touching.begin(), o.touching.end());
         o.touching.erase(std::unique(o.touching.begin(), o.touching.end()), o.touching.end());
-        o.touching.erase(std::remove_if(o.touching.begin(), o.touching.end(), [&](int32_t b) { return w.bodies[size_t(slotOf(b))].type == BodyType::Static; }), o.touching.end());
+        o.touching.erase(std::remove_if(o.touching.begin(), o.touching.end(), [&](int32_t b) { return b < 0 || w.bodies[size_t(slotOf(b))].type == BodyType::Static; }), o.touching.end());  // the ground plane has no id
         bool calm = true;
         for (int32_t b : o.touching) {
             const Body& x = w.bodies[size_t(slotOf(b))];

@@ -245,7 +245,7 @@ struct Object {
     bool awake = true;
     float still = 0, debt = 0;    // s: age of the watch; time not simulated yet
     bool restless = false;        // a particle went farther than sleepDistance since the watch started
-    float settle = 0;             // 0..0.9: the part of every move that is taken back, see settleDown
+    float settle = -0.45f;        // if positive: the part of every move that is taken back, see settleDown
     AVec<float> sx, sy, sz;       // positions when the watch started
     std::vector<int32_t> touching;  // World ids of the bodies it fell asleep with
 
