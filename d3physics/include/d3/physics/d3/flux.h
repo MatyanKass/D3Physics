@@ -36,7 +36,7 @@
 // Sound: diffraction by a closed formula, no room modes. Not a tool for radiation protection.
 //
 // Memory comes with need: no sun, no glass, no listener - no tables for them. 32 cells and 2 levels take 4 to 9 MB
-// by the number of surfaces, 64 and 3 some 50 to 130 MB (tests, bench/bench_flux3d.cpp). Fires: LampDef::drift.
+// by the number of surfaces, 64 and 3 about 90 MB in a town (tests, bench/bench_flux3d.cpp). Fires: LampDef::drift.
 //
 // Units: SI. Light in W/m^2 per channel (red, green, blue, radiant heat); lux() converts.
 #pragma once
