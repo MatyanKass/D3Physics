@@ -181,7 +181,8 @@ void Fracture::Data::planCut(const Poly& solid, double volume, const Look& look,
                 V best;
                 double most = -1;
                 for (int c = 0; c < 3; ++c) {
-                    const V x = place(f.onto(anywhere(region, heart, r)), at + reach * span(r, -1, 1));
+                    const V y = f.onto(anywhere(region, heart, r));  // one random number after the other: compilers order arguments differently
+                    const V x = place(y, at + reach * span(r, -1, 1));
                     double near = 1e300;
                     for (const V& s : out.seeds) near = std::min(near, out.metric.sq(s - x));
                     if (near > most) { most = near; best = x; }
