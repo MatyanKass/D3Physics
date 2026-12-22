@@ -28,6 +28,7 @@ constexpr double kGasR = chem::kGasConstant, kT0 = chem::kStandardT;
 constexpr float kQuantum = 1.0f / 32768.0f;  // mol/m^3
 constexpr int kMaxChannels = 24;
 
+inline int bitCount(uint32_t m) { int n = 0; for (; m; m &= m - 1) ++n; return n; }
 inline int cellOf(int x, int y, int z) { return x + 8 * (y + 8 * z); }
 
 // Fields. The first kDouble of them exist as cur and nxt, so do the channels.
@@ -268,6 +269,8 @@ struct Environment::Data {
     float quality = 1;
     int cycles = 1, substepLimit = 3, heatSplit = 1, brickBudget = 512;
     bool secondOrder = true;
+    float workLimit = 10000;            // of one step(), see plan()
+    int movedBudget = 250, wakeLimit = 100;  // bricks
     int heatTurn = 0;
 
     // things
@@ -343,6 +346,7 @@ struct Environment::Data {
     // m/s: a speed that is nothing special
     float still() const { return maxf(maxf(std::fabs(ambientWind.x), std::fabs(ambientWind.y)), std::fabs(ambientWind.z)) + maxf(0.01f, params->wakeSpeed); }
     void tune();                                // quality -> numbers
+    void plan(float dt);
     void runStage(int s, float dt, World* world);
     template <class F> void cellsIn(const DVec3& p, float radius, bool wake, F&& fn);  // fn(brick, cell) for open cells
     void ledgerIn(int channel, double molesPerCell);

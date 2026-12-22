@@ -54,7 +54,6 @@ D3_INLINE F4 look(const float* table, F4 T) {
 }
 D3_INLINE F4 downToQuanta(F4 x) { return tofloat(trunc(x * splat(32768.0f))) * splat(kQuantum); }
 inline float hsum4(F4 a) { alignas(16) float t[4]; store(t, a); return (t[0] + t[1]) + (t[2] + t[3]); }
-inline int bitCount(int m) { return (m & 1) + ((m >> 1) & 1) + ((m >> 2) & 1) + ((m >> 3) & 1); }
 }  // namespace
 
 void Environment::Data::prepareReactions() {

@@ -759,6 +759,9 @@ void Environment::Data::solvePressure(float dt) {
         b.peak = hmax(most);
     }, 4);
     const F4 g = splat(dt / (ambientRho * h));
+    // What the transport cannot carry must not pile up as speed: a cell per substep is the most.
+    const float fastest = float(substepLimit) * h / dt;
+    const F4 top = splat(fastest);
     each(all, [&](int index) {
         Brick& b = at(index);
         const float* P = pool.at(b.cur[kP]);
@@ -776,7 +779,7 @@ void Environment::Data::solvePressure(float dt) {
                     const F4 l = x == 0 ? set(px[i + 7], P[i], P[i + 1], P[i + 2]) : loadu(P + i + x - 1);
                     F4 nu = load(u + i + x) - g * (c - l), nv = load(v + i + x) - g * (c - load(down + x)), nw = load(w + i + x) - g * (c - load(back + x));
                     if (walls) { nu = maskz(load(ox + i + x) > zero(), nu); nv = maskz(load(oy + i + x) > zero(), nv); nw = maskz(load(oz + i + x) > zero(), nw); }
-                    store(u + i + x, nu); store(v + i + x, nv); store(w + i + x, nw);
+                    store(u + i + x, min(max(nu, -top), top)); store(v + i + x, min(max(nv, -top), top)); store(w + i + x, min(max(nw, -top), top));
                 }
             }
         const float gg = dt / (ambientRho * h);
@@ -784,9 +787,9 @@ void Environment::Data::solvePressure(float dt) {
         for (int j = 0; j < 8; ++j)
             for (int i = 0; i < 8; ++i) {
                 const int n = i + 8 * j;
-                if (!airAt(b.nb[14])) e[n] = walls && !(oh[n] > 0) ? 0 : e[n] + gg * P[7 + 8 * n];
-                if (!airAt(b.nb[16])) e[64 + n] = walls && !(oh[64 + n] > 0) ? 0 : e[64 + n] + gg * P[cellOf(i, 7, j)];
-                if (!airAt(b.nb[22])) e[128 + n] = walls && !(oh[128 + n] > 0) ? 0 : e[128 + n] + gg * P[cellOf(i, j, 7)];
+                if (!airAt(b.nb[14])) e[n] = walls && !(oh[n] > 0) ? 0 : clampf(e[n] + gg * P[7 + 8 * n], -fastest, fastest);
+                if (!airAt(b.nb[16])) e[64 + n] = walls && !(oh[64 + n] > 0) ? 0 : clampf(e[64 + n] + gg * P[cellOf(i, 7, j)], -fastest, fastest);
+                if (!airAt(b.nb[22])) e[128 + n] = walls && !(oh[128 + n] > 0) ? 0 : clampf(e[128 + n] + gg * P[cellOf(i, j, 7)], -fastest, fastest);
             }
     }, 2);
 }

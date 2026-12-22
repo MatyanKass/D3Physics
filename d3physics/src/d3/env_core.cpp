@@ -396,13 +396,14 @@ void Environment::Data::life(float dt, World* world) {
     for (int i : active) {
         Brick& b = at(i);
         const float fast = b.speed / still;
-        bool needed = b.keep || b.dev > 0.7f || fast > 0.8f || b.heat > 0;
+        const bool crowded = int(active.size()) > movedBudget;  // then wind alone is no reason to stay
+        bool needed = b.keep || b.dev > 0.7f || (fast > 0.8f && !crowded) || b.heat > 0;
         for (int d = 0; d < 6; ++d) {
             if (!(b.sideOpen >> d & 1u)) continue;
             const float v = maxf(b.side[d], b.sideSpeed[d] / still);
             const int n = b.nb[kSideNb[d]];
-            if (v > 1 && !airAt(n)) wishes.push_back({v, b.cx + kDir[d][0], b.cy + kDir[d][1], b.cz + kDir[d][2]});
-            if (airAt(n)) needed = needed || maxf(at(n).side[d ^ 1], at(n).sideSpeed[d ^ 1] / still) > 1;
+            if (v > 1 && !airAt(n) && (b.side[d] > 1 || int(active.size()) < movedBudget)) wishes.push_back({v, b.cx + kDir[d][0], b.cy + kDir[d][1], b.cz + kDir[d][2]});
+            if (airAt(n)) needed = needed || maxf(at(n).side[d ^ 1], crowded ? 0.0f : at(n).sideSpeed[d ^ 1] / still) > 1;
         }
         b.calm = needed ? 0 : b.calm + dt;
     }
@@ -417,7 +418,8 @@ void Environment::Data::life(float dt, World* world) {
     std::sort(wishes.begin(), wishes.end(), [](const Wish& a, const Wish& b) {
         return a.value != b.value ? a.value > b.value : (a.z != b.z ? a.z < b.z : (a.y != b.y ? a.y < b.y : a.x < b.x));
     });
-    for (const Wish& w : wishes) wakeAir(w.x, w.y, w.z, world, w.value);
+    int left = wakeLimit;
+    for (const Wish& w : wishes) if (!airAt(find(w.x, w.y, w.z))) { if (left-- <= 0) break; wakeAir(w.x, w.y, w.z, world, w.value); }
     for (int i : solidList) {  // walls that have cooled down where no air is left
         const Brick& b = at(i);
         if (!b.used || b.air || solids[size_t(b.solid)].warm || solids[size_t(b.solid)].authored) continue;
@@ -471,6 +473,43 @@ void Environment::Data::tune() {
 
 // ---------------------------------------------------------------- the step
 
+// Bounds the work of one step() by counting, never by the clock. Prices in units of about a
+// microsecond on a 2 GHz core. Within the limit the plan that lets air move fastest wins; ties go to
+// the shorter tick. Too much of everything: the tick is spread over 4 calls with one substep.
+void Environment::Data::plan(float dt) {
+    constexpr float kFlow = 12, kLife = 4, kSolve = 5, kCycle = 5, kCarry = 3, kField = 1.8f, kBurn = 4;
+    workLimit = use.workPerStep > 0 ? maxf(100, use.workPerStep) : maxf(1500, 10000 * quality);
+    float fastest = 0, fields = 0, burning = 0;
+    for (int i : active) {
+        const Brick& b = at(i);
+        fastest = maxf(fastest, b.outflow);
+        fields += float(bitCount(b.channels)) + 1;
+        burning += b.cur[kFlame] >= 0;
+    }
+    const float n = float(active.size()), air = kFlow * n, carry = kCarry * n + kField * fields;
+    auto price = [&](int s, int sub) {
+        const float a = kLife * n + air * float(sub), p = (kSolve + kCycle * float(cycles)) * n, c = carry * float(sub), r = kBurn * burning;
+        return s == 1 ? a + p + c + r : (s == 2 ? maxf(a + p, c + r) : maxf(maxf(a, p), maxf(c, r)));
+    };
+    int bestStages = 4, bestSub = 1;
+    float best = 0;
+    for (int s = stages; s <= 4; s *= 2) {
+        const int need = std::clamp(int(std::ceil(minf(fastest * dt * float(s) / 0.7f, 1000.0f))), 1, substepLimit);
+        for (int sub = need; sub >= 1; --sub) {
+            if (price(s, sub) > workLimit) continue;
+            const float reach = sub == need && need < substepLimit ? 1e9f : float(sub) / float(s);
+            if (reach > best) { best = reach; bestStages = s; bestSub = sub == need ? substepLimit : sub; }
+            break;
+        }
+    }
+    if (best == 0 && n > 0) cycles = 1;
+    const float each = n > 0 ? price(stages, 1) / n : 40;
+    movedBudget = int(workLimit / maxf(each, 20));  // beyond this many, air that merely moves gets no bricks
+    wakeLimit = std::max(8, int(workLimit / 100));
+    stages = n > 0 ? bestStages : stages;
+    if (n > 0) substepLimit = bestSub;
+}
+
 void Environment::Data::runStage(int s, float dt, World* world) {
     auto t0 = Clock::now();
     switch (s) {
@@ -520,7 +559,7 @@ void Environment::step(float dt, World* world) {
     if (!(dt > 0) || !std::isfinite(dt)) return;
     d.params = &params;
     d.events.clear();
-    if (d.stage == 0) { d.tune(); d.tickDt = dt * float(d.stages); }
+    if (d.stage == 0) { d.tune(); d.rebuildLists(); d.plan(dt); d.tickDt = dt * float(d.stages); }
     ++d.calls;
     d.time += double(dt);
     auto t0 = Clock::now();

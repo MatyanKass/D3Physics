@@ -67,6 +67,7 @@ struct EnvParams {
     // are 0 below and the share of maxBricks in use (all at 1, a quarter at 0).
     float quality = 1.0f;
     int stepsPerTick = 0;       // the work of one tick is spread over this many step() calls: 1, 2 or 4
+    float workPerStep = 0;      // most work of one step(), about microseconds on a 2 GHz core; 0 = 10000 * quality
     int pressureCycles = 0;     // multigrid cycles per tick
     int maxSubsteps = 0;        // of the transport, for fast air
     int maxBricks = 512;        // about 50 KB each
