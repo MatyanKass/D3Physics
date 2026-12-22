@@ -1,5 +1,6 @@
 // Fast bodies: none is held in the air while it topples over a corner, none passes a wall.
 #include "check.h"
+#include "../d3physics/src/d3/world_impl.h"
 #include "d3/physics/d3/world.h"
 
 using namespace d3;
@@ -58,5 +59,37 @@ int main() {
         through += out;
     }
     CHECK(through == 0, "%d of 400 boxes went through the wall", through);
+
+    // Two balls on a rod-like weld, one flies at a wall, the other past it. Stopped alone, the first
+    // one tears the joint open for a step; as a crew both stop at the same moment. What still opens then
+    // is the joint itself giving way to the blow: the third run starts at the wall, nothing is swept.
+    float open[3] = {0, 0, 0};
+    bool entered = false;
+    for (int crew = 0; crew < 3; ++crew) {
+        const double from = crew == 2 ? -0.151 : -1.35;
+        World w;
+        w.params.gravity = {};
+        BodyDef wall;
+        wall.type = BodyType::Static;
+        wall.position = {-2, 0, 0};
+        w.addBox(wall, {1.5f, 5, 0.1f});  // its edge is at x = -0.5
+        BodyDef d;
+        d.linearVelocity = {0, 0, 30};
+        d.position = {-1, 0, from};
+        const int a = w.addSphere(d, 0.05f);
+        d.position = {0, 0, from};
+        const int b = w.addSphere(d, 0.05f);
+        const int j = w.createWeldJoint(a, b, {-0.5, 0, from});
+        if (crew) for (int id : {a, b}) w.data().get(id)->crew = slotOf(a);
+        for (int i = 0; i < 60; ++i) {
+            w.step(dt);
+            open[crew] = maxf(open[crew], length(w.jointAnchorA(j) - w.jointAnchorB(j)));
+            const Vec3 p = w.position(a);
+            entered = entered || (p.x > -3.5f && p.x < -0.5f && std::fabs(p.z) < 0.1f);
+        }
+    }
+    std::printf("joint opens by %.3f m alone, %.3f m as a crew, %.3f m without a sweep\n", double(open[0]), double(open[1]), double(open[2]));
+    CHECK(!entered, "the ball was inside the wall");
+    CHECK(open[0] > 2 * open[2] && open[1] < 1.1f * open[2], "a crew should open its joint no more than the blow itself does");
     return finish("sweep3d");
 }

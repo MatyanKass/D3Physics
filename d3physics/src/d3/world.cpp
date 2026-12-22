@@ -174,6 +174,7 @@ void World::Data::finishBodies(float dt) {
     if (int(listChunks.size()) < chunks) { listChunks.resize(size_t(chunks)); fastChunks.resize(size_t(chunks)); }
     const float lin2 = p.sleepLinear * p.sleepLinear, ang2 = p.sleepAngular * p.sleepAngular;
     auto place = [&](Body& b, const DVec3& from, Quat q, Vec3 dp, Vec3 dr, float share) {
+        b.share = share;
         b.x = moved(from, share < 1 ? dp * share : dp);
         b.q = turned(q, share < 1 ? dr * share : dr);
         b.R = toMat3(b.q);
@@ -272,6 +273,34 @@ void World::Data::finishBodies(float dt) {
         }
 }
 
+// One part of a crew was stopped on the way: the others stop at the same moment.
+void World::Data::stopCrews() {
+    bool any = false;
+    for (int32_t k : awakeBodies) { const Body& b = bodies[size_t(k)]; if (b.crew >= 0) { bodies[size_t(b.crew)].least = 1; any = any || b.share < 1; } }
+    if (!any) return;
+    auto in = [](const Body& b) { return b.crew >= 0 && b.type == BodyType::Dynamic; };
+    for (int32_t k : awakeBodies) { const Body& b = bodies[size_t(k)]; if (in(b)) { float& least = bodies[size_t(b.crew)].least; least = minf(least, b.share); } }
+    for (size_t k = 0; k < awakeBodies.size(); ++k) {
+        Body& b = bodies[size_t(awakeBodies[k])];
+        if (!in(b)) continue;
+        const float back = bodies[size_t(b.crew)].least - b.share;
+        if (back >= 0) continue;
+        b.x = moved(b.x, v3(state[k + 1].dp) * back);
+        b.q = turned(b.q, v3(state[k + 1].dr) * back);
+        b.R = toMat3(b.q);
+        b.share += back;
+        for (int32_t i = b.shape; i >= 0; i = shapes[size_t(i)].next) {
+            Shape& s = shapes[size_t(i)];
+            if (s.leaf < 0) continue;
+            const Aabb box = shapeBox(s, b);
+            if (contains(s.fat, box)) continue;
+            s.fat = grown(box, s.margin);
+            moving.move(s.leaf, s.fat);
+            queueShape(i);
+        }
+    }
+}
+
 void World::Data::step(float dt) {
     using Clock = std::chrono::steady_clock;
     if (!(dt > 0) || !std::isfinite(dt)) return;
@@ -319,6 +348,7 @@ void World::Data::step(float dt) {
     const auto t3 = Clock::now();
 
     finishBodies(dt);
+    stopCrews();
     contactEvents();
     updateSleep(dt);
     tidy();
