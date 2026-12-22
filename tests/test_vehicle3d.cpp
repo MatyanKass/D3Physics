@@ -136,7 +136,7 @@ int main() {
         d.centerDiff.type = d.axleDiff.type = DiffType::Open;
         Vehicle c(w, d, {0, 0, 0}, {}, {0, 0, 18});
         c.input.steer = -1;
-        double cx = 0, cz = 0, sum = 0, a2 = 0, most = 0, speed = 0;
+        double sum = 0, a2 = 0, most = 0, speed = 0;
         std::vector<Vec3> path;
         go(w, c, 900, [&](int i) {
             c.input.throttle = clampf((18 - c.state().speed) * 0.5f, 0, 1);
@@ -146,7 +146,6 @@ int main() {
             const double a = double(length(v)) * double(w.angularVelocity(c.body()).y);
             a2 += a; speed += double(length(v)); most = std::fmax(most, a); sum += 1;
         });
-        for (const Vec3& p : path) { cx += double(p.x) / double(path.size()); cz += double(p.z) / double(path.size()); }
         // the circle through three far points
         const Vec3 A = path[0], B = path[path.size() / 3], C = path[2 * path.size() / 3];
         const float ab = length(A - B), bc = length(B - C), ca = length(C - A), area = 0.5f * length(cross(B - A, C - A)), r = ab * bc * ca / (4 * area);

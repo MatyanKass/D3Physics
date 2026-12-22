@@ -17,7 +17,9 @@
 //
 // Use, every step:  ragdoll.follow(pose);  ragdoll.update(world, dt);  world.step(dt);
 //
-// Honest limits: no fingers, no shoulder blades, cones instead of real joint shapes; muscles do not
+// Honest limits: no fingers, no shoulder blades, cones instead of real joint shapes; small parts turn
+// more slowly than real ones (at least 0.4 of the inertia of their parent), which keeps the limits;
+// hard blows still open joints by some cm and bend them past their limits for a few steps; muscles do not
 // know what they carry, so heavy limbs sag a little (`hertz` says how much); it does not balance or
 // stand up by itself: `state()` tells when and how to start that animation.
 #pragma once

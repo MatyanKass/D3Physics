@@ -153,6 +153,17 @@ Ragdoll::Ragdoll(World& w, const RagdollDef& d, const DVec3& feet, Vec3 facing) 
         joint_[i] = w.createJoint(j);
     }
 
+    // A hand of 0.5 kg between a man of 75 kg and the floor is bent far beyond its limit before the solver
+    // has seen the load. Small parts are therefore harder to turn than real ones (their mass is right).
+    for (int i = 1; i < kBones; ++i) {
+        Body* b = w.data().get(body_[i]);
+        const Body* p = w.data().get(body_[kPart[i].parent]);
+        if (!b || !p) continue;
+        const float least = 0.4f * maxf(p->inertia.x, maxf(p->inertia.y, p->inertia.z));
+        b->inertia = vmax(b->inertia, {least, least, least});
+        b->invI = {1 / b->inertia.x, 1 / b->inertia.y, 1 / b->inertia.z};
+    }
+
     // What hangs on each joint, at rest: about an axis across the bone.
     auto about = [&](int i, Vec3 at) {
         const Body* b = w.data().get(body_[i]);
