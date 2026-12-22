@@ -558,7 +558,7 @@ size_t ParticleMatter::memoryBytes() const {
     for (const Floats& v : d.T) add(v);
     add(d.mat); add(d.still); add(d.id); add(d.born); add(d.where); add(d.freeSlots); add(d.gen); add(d.bonds); add(d.first); add(d.blocks); add(d.touchFirst);
     add(d.touchCount); add(d.asleep); add(d.keys); add(d.keys2); add(d.order); add(d.order2); add(d.cells); add(d.rows); add(d.cellFlags); add(d.partnerOf); add(d.tmpI);
-    for (const Chunk& c : d.chunks) { b += sizeof c; add(c.touches); add(c.sums); add(c.shapes); }
+    for (const Chunk& c : d.chunks) { b += sizeof c; add(c.touches); add(c.sums); add(c.shapes); add(c.placed); }
     for (const Slab& q : d.slabs) { b += sizeof q; add(q.near); add(q.c); add(q.out); add(q.sums); add(q.scan); add(q.candidates); }
     add(d.touches); add(d.heavy);
     return b;

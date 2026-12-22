@@ -246,6 +246,26 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
             const bool floor = wp.groundPlane && double(wp.groundHeight) > double(box.lo.y) - 1;
             if (ch.shapes.empty() && !floor) continue;
             const float floorY = float(double(wp.groundHeight) - desc.origin.y);
+            ch.placed.clear();
+            for (int si : ch.shapes) {  // where they are, for all particles of the cell
+                const Shape& s = wd->shapes[size_t(si)];
+                const Body& body = wd->bodies[size_t(s.body)];
+                const bool moves = body.type != BodyType::Static && body.awake >= 0;
+                Placed at;
+                at.shape = si; at.outer = body.outer;
+                at.dynamic = body.type == BodyType::Dynamic;
+                // the body at the end of this sub-step and at its start
+                at.v = moves ? body.v : Vec3{}; at.w = moves ? body.w : Vec3{};
+                const Vec3 centre0 = between(desc.origin, body.x) + at.v * sinceStep;
+                if (at.dynamic && moves) at.v += (wp.gravity * body.gravityScale + body.force * body.invMass) * (sinceStep + dt);
+                at.centre = between(desc.origin, body.x) + at.v * (sinceStep + dt);
+                at.way = length(at.centre - centre0);
+                const Quat q0 = moves ? turned(body.q, at.w * sinceStep) : body.q, q1 = moves ? turned(body.q, at.w * (sinceStep + dt)) : body.q;
+                at.turn0 = s.centred ? q0 : q0 * s.local.q; at.turn = s.centred ? q1 : q1 * s.local.q;
+                at.origin0 = s.centred ? centre0 : centre0 + rotate(q0, s.local.p); at.origin = s.centred ? at.centre : at.centre + rotate(q1, s.local.p);
+                at.belt = rotate(body.q * conj(body.axes), s.surfaceVelocity);
+                ch.placed.push_back(at);
+            }
             // found per particle: at most kMaxPlanes, the nearest ones
             for (int i = i0; i < i1; ++i) {
                 const size_t p = size_t(i);
@@ -270,37 +290,26 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
                     t.share = wallAmount * wallShare(maxf(0, t.gap) / h); t.press = t.n * (wallAmount * wallSlope(maxf(0, t.gap) / h) / h);
                     keep(t);
                 }
-                for (int si : ch.shapes) {
-                    const Shape& s = wd->shapes[size_t(si)];
-                    const Body& body = wd->bodies[size_t(s.body)];
-                    const bool moves = body.type != BodyType::Static && body.awake >= 0;
-                    const bool dynamic = body.type == BodyType::Dynamic;
-                    // the body at the end of this sub-step and at its start
-                    Vec3 v0 = moves ? body.v : Vec3{}, w0 = moves ? body.w : Vec3{};
-                    const Vec3 centre0 = between(desc.origin, body.x) + v0 * sinceStep;
-                    if (dynamic && moves) v0 += (wp.gravity * body.gravityScale + body.force * body.invMass) * (sinceStep + dt);
-                    const Vec3 centre = between(desc.origin, body.x) + v0 * (sinceStep + dt);
-                    const float around = body.outer + h + length(to - from) + length(centre - centre0);
-                    if (s.c.type != ShapeType::Plane && lengthSq(to - centre) > around * around) continue;
-                    const Quat q0 = moves ? turned(body.q, w0 * sinceStep) : body.q, q1 = moves ? turned(body.q, w0 * (sinceStep + dt)) : body.q;
-                    const Quat s0 = s.centred ? q0 : q0 * s.local.q, s1 = s.centred ? q1 : q1 * s.local.q;
-                    const Vec3 c0b = s.centred ? centre0 : centre0 + rotate(q0, s.local.p), c1b = s.centred ? centre : centre + rotate(q1, s.local.p);
-                    const Vec3 lf = invRotate(s0, from - c0b), lt = invRotate(s1, to - c1b);
+                for (const Placed& at : ch.placed) {
+                    const Shape& s = wd->shapes[size_t(at.shape)];
+                    const float around = at.outer + h + length(to - from) + at.way;
+                    if (s.c.type != ShapeType::Plane && lengthSq(to - at.centre) > around * around) continue;
+                    const Vec3 lf = invRotate(at.turn0, from - at.origin0), lt = invRotate(at.turn, to - at.origin);
                     auto put = [&](const Plane& pl) {
                         Touch t;
-                        t.n = rotate(s1, pl.n); t.gap = pl.gap;
-                        t.share = wallAmount * pl.share; t.press = rotate(s1, pl.press * wallAmount);
-                        t.arm = c1b + rotate(s1, pl.on) - centre;
+                        t.n = rotate(at.turn, pl.n); t.gap = pl.gap;
+                        t.share = wallAmount * pl.share; t.press = rotate(at.turn, pl.press * wallAmount);
+                        t.arm = at.origin + rotate(at.turn, pl.on) - at.centre;
                         t.mu = minf(hold, s.friction); t.rough = minf(1, s.friction);
-                        t.slide = (v0 + cross(w0, t.arm) + rotate(body.q * conj(body.axes), s.surfaceVelocity)) * dt;
-                        t.body = dynamic && params->pushBodies ? s.body : -1;
+                        t.slide = (at.v + cross(at.w, t.arm) + at.belt) * dt;
+                        t.body = at.dynamic && params->pushBodies ? s.body : -1;
                         keep(t);
                     };
                     Plane one;
                     if (!s.concave()) {
                         HullView view;
                         if (s.c.type == ShapeType::Hull) view = viewOf(*s.hull);
-                        if (againstConvex(s, &view, lf, lt, h, dynamic ? standOff * desc.spacing : 0, one)) put(one);
+                        if (againstConvex(s, &view, lf, lt, h, at.dynamic ? standOff * desc.spacing : 0, one)) put(one);
                         continue;
                     }
                     const Vec3 r{h, h, h};

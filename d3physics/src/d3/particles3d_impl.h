@@ -58,10 +58,19 @@ struct Slab {                      // a fixed run of particles, the unit of work
     int64_t pairs = 0;
     int pressed = 0;
 };
+struct Placed {                    // a shape near a cell: where it is at the start and at the end of the sub-step
+    int32_t shape = -1;
+    bool dynamic = false;
+    float outer = 0, way = 0;      // of the body: radius, how far its centre moves
+    Vec3 v, w, belt;               // speeds; of the surface itself
+    Vec3 centre, origin0, origin;  // of the body; of the shape
+    Quat turn0, turn;
+};
 struct Chunk {                     // some cells, the unit of work of the walls
     std::vector<Touch> touches;
     std::vector<Push> sums;
     std::vector<int32_t> shapes;
+    std::vector<Placed> placed;
 };
 struct Source { DVec3 centre; Vec3 dir, a, b; float radius = 0, speed = 0, way = 0; int matter = 0, perLayer = 0; };
 }  // namespace matter
