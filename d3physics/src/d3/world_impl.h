@@ -87,6 +87,7 @@ struct Body {
     bool alive = false;
     bool allowSleep = true, bullet = false;
     bool fast = false;              // moved far in this step: must be swept
+    bool blocked = false;           // the sweep stopped it almost at once in the last step
     bool spins = false;             // the gyroscopic term matters in this step
     uint8_t lockLinear = 0, lockAngular = 0;
     float inner = 0, outer = 0;     // radii around the centre: fits inside, contains everything
@@ -335,7 +336,7 @@ struct World::Data {
     void addPositions(float h);
     void finishBodies(float dt);
     void stopCrews();
-    float sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, bool amongMoving, Vec3* along = nullptr) const;
+    float sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, bool amongMoving, Vec3* along = nullptr, Vec3* normal = nullptr) const;
 
     // ---- joints (joints.cpp)
     int newJoint(const JointDef& def);

@@ -165,7 +165,7 @@ void World::Data::addPositions(float h) {
 
 // Which share of `move` can the body go before it hits something? 1: all of it. `along`: how the
 // obstacle moves in this step.
-float World::Data::sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, bool amongMoving, Vec3* along) const {
+float World::Data::sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, bool amongMoving, Vec3* along, Vec3* normal) const {
     const Body& b = bodies[size_t(slot)];
     float best = 1;
     for (int32_t i = b.shape; i >= 0; i = shapes[size_t(i)].next) {
@@ -200,6 +200,7 @@ float World::Data::sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, boo
                 if (!last && (r.fraction <= 0 || (size == 1 && r.fraction * into <= params->speculativeDistance))) continue;
                 best = minf(best, r.fraction);
                 if (along) *along = d;
+                if (normal) *normal = r.normal;
                 break;
             }
             return maxf(best, 1e-30f);
@@ -277,10 +278,22 @@ void World::Data::finishBodies(float dt) {
             if (p.continuous) {
                 const float limit = p.fastFraction * b.inner;
                 if (lengthSq(dp) > limit * limit) {
-                    share = sweepBody(slot, from, q, dp, false);
+                    Vec3 normal;
+                    share = sweepBody(slot, from, q, dp, false, nullptr, &normal);
                     ++sweptIn[size_t(chunk)];
+                    // A thin body can turn into an edge until its middle is about to enter. Stopped there, it
+                    // would neither turn out again nor be pushed out by the solver, for many steps. So the
+                    // second time in a row it slides along the surface and turns as it wants to.
+                    const bool again = b.blocked;
+                    b.blocked = share < 0.1f;
+                    if (b.blocked && again) {
+                        dp = dp - normal * minf(dot(dp, normal), 0.0f);
+                        dp = dp * sweepBody(slot, from, q, dp, false);
+                        put(s.dp, dp);
+                        share = 1;
+                    }
                     if (b.bullet || kinematics > 0) { s.dp[3] = share; later.push_back(k); }
-                }
+                } else b.blocked = false;
             }
             place(b, from, q, dp, dr, share);
             b.v = without(capped(v, p.maxLinearSpeed), b.lockLinear);
@@ -343,6 +356,7 @@ void World::Data::finishBodies(float dt) {
             const float share = sweepBody(slot, from, q, dp, true, &along);
             if (share >= 1) continue;
             place(b, from, q, dp, dr, share);
+            b.share = gone * share;  // of the whole step, for its crew
             // the obstacle has already gone on to its place at the end of the step and takes the body along
             along = along * (1 - share);
             b.x = moved(b.x, along * sweepBody(slot, b.x, b.q, along, false));
