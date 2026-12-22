@@ -343,6 +343,7 @@ void findPoints(Object& o, const Step& s, float dt, float margin) {
 
 void findContacts(Object& o, const Step& s, const Runner& run) {
     o.runs.clear();
+    o.keys.clear();
     o.points3.clear();
     o.contactCount = 0;
     if (o.near.empty()) { o.blocks.clear(); return; }
@@ -417,48 +418,64 @@ void findContacts(Object& o, const Step& s, const Runner& run) {
 
 // ---------------------------------------------------------------- loads
 
-void takeLoads(Object& o, const Step& s) {
-    for (const Loaded& l : o.loaded) {
+void takeLoads(Object& o, const Step& s, float h) {
+    for (Loaded& l : o.loaded) {
         const Proxy& b = (*s.proxies)[size_t(l.proxy)];
         const size_t i = size_t(l.particle);
-        const float f = feel(b, at(o, l.particle) - between(o.origin, b.x), l.n) * float(std::max(1, b.load));
-        o.ws[i] = maxf(o.w[i] * f / (o.w[i] + f), o.w[i] * 1e-6f);
+        const Vec3 r = at(o, l.particle) - between(o.origin, b.x), u = b.v + cross(b.w, r), v = speed(o, l.particle);
+        const float w = o.w[i], many = maxf(1.0f, b.load) / l.part, least = 1e-4f * w;
+        const float f = feel(b, r, l.n) * many;
+        l.wn = maxf(w * f / (w + f), least);
+        // along the surface: what friction has allowed so far, at most the whole share
+        const float side = b.dynamic ? (b.invMass + lengthSq(r) * maxf(b.invI.x, maxf(b.invI.y, b.invI.z))) * many : 0.0f;
+        l.wt = maxf(w * side / (w + side), l.wn);
+        if (!(l.mu > 0)) l.wt = w;
+        else if (o.grip[i] >= 0) l.wt = maxf(l.wt, w / (1 + w * o.grip[i]));
+        // the pair moves on with its common momentum
+        const float a = l.wt / w;
+        l.start = before(o, l.particle) + (u + (v - u) * a + l.n * (dot(v - u, l.n) * (l.wn / w - a))) * h;
+        setAt(o, l.particle, l.start);
+        const float c = std::sqrt(maxf(0, l.wt - l.wn));
+        o.ws[i] = l.wt;
+        o.lx[i] = l.n.x * c; o.ly[i] = l.n.y * c; o.lz[i] = l.n.z * c;
+        for (ChainSet& set : o.chains) if (set.groupOf[i] >= 0) set.heavy[size_t(set.groupOf[i])] = 1;
     }
 }
 
 void passLoads(Object& o, const Step& s, float h) {
     if (o.loaded.empty()) return;
-    // The threads gave the pair "particle + share of the body" the impulse P = D / ws. The particle
-    // keeps what its own displacement is worth, the body gets the rest. Along the surface the body
-    // takes only what friction can carry.
-    for (size_t k = 0; k < o.loaded.size(); ++k) {
-        const Loaded& l = o.loaded[k];
+    // The threads gave the pair "particle + share of the body" the impulse P = D / W. The particle
+    // takes what its own change of motion is worth, the body gets the rest: J.
+    const float most = 0.1f * o.cell;
+    for (const Loaded& l : o.loaded) {
         Proxy& b = (*s.proxies)[size_t(l.proxy)];
         const size_t i = size_t(l.particle);
-        const Vec3 start = before(o, l.particle) + speed(o, l.particle) * h, D = at(o, l.particle) - start;
-        const Vec3 P = D * (1.0f / o.ws[i]);
-        const float into = -dot(P, l.n);
-        Vec3 stay = D;
-        if (into <= 0) {
-            // pulled off: let go, but not farther than the threads can answer for
-            const Vec3 all = P * (0.5f * o.w[i]);
-            const float len = length(all), most = 0.1f * o.cell;
-            stay = len > most ? all * (most / len) : all;
+        const float w = o.w[i], ih = 1.0f / h;
+        const Vec3 D = at(o, l.particle) - l.start, v = speed(o, l.particle), old = before(o, l.particle);
+        const Vec3 P = D * (1.0f / l.wt) + l.n * (dot(D, l.n) * (1.0f / l.wn - 1.0f / l.wt));
+        Vec3 end = at(o, l.particle);
+        const auto rest = [&] { return P * ih + (v - (end - old) * ih) * (1.0f / w); };
+        const auto giveIn = [&](Vec3 d) { const float len = length(d); end += len > most ? d * (most / len) : d; };
+        Vec3 J = rest();
+        const float into = -dot(J, l.n);
+        if (into <= 0) {  // pulled off: let go, but not farther than the threads can answer for
+            giveIn(J * (h * w));
+            o.into[i] = o.press[i] = 0;
         } else {
-            o.press[i] = o.w[i] * into;
-            const Vec3 side = P + l.n * into;
-            const float t = length(side), hold = 0.5f * into;  // the friction of the contact itself comes later
-            if (t > hold) {
-                const Vec3 all = side * ((1 - hold / t) * 0.5f * o.w[i]);
-                const float len = length(all), most = 0.1f * o.cell;
-                stay += len > most ? all * (most / len) : all;
-            }
+            const Vec3 side = J + l.n * into;
+            const float t = length(side), limit = l.mu * into, had = maxf(1.0f / l.wt - 1.0f / w, 0.05f / w);
+            if (t > limit) giveIn(side * ((1 - limit / t) * h * w));
+            o.grip[i] = limit < 2 * t ? had * (limit / t) : 2 * had;
+            o.into[i] = into;
+            o.press[i] = l.mu > 0 ? maxf(0, limit - t) / l.mu * h * w : 0.0f;
         }
-        setAt(o, l.particle, start + stay);
-        const Vec3 J = (P - stay * (1.0f / o.w[i])) * (1.0f / h);
+        J = rest();
+        setAt(o, l.particle, end);
         b.dJ += J;
-        b.dL += cross(at(o, l.particle) - between(o.origin, b.x), J);
-        o.ws[i] = o.w[i];
+        b.dL += cross(end - between(o.origin, b.x), J);
+        o.ws[i] = w;
+        o.lx[i] = o.ly[i] = o.lz[i] = 0;
+        for (ChainSet& set : o.chains) if (set.groupOf[i] >= 0) set.heavy[size_t(set.groupOf[i])] = 0;
     }
     for (const Loaded& l : o.loaded) {
         Proxy& b = (*s.proxies)[size_t(l.proxy)];
@@ -475,6 +492,8 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
     const int none = int(o.x.size()) - 1;
     const F4 zero4 = zero(), one = splat(1), tiny = splat(1e-20f), H = splat(h), ih = splat(1.0f / h), up = splat(raise);
     for (auto& p : o.pressed) p.clear();
+    const bool carries = o.kind != SoftKind::Strands;
+    const float heavy = 10 * length(s.gravity) * h * h;  // what lies on the ground by its own weight is no load
     for (size_t r = 0; r < o.runs.size(); ++r) {
         const ContactRun& c = o.runs[r];
         Proxy& b = (*s.proxies)[size_t(c.proxy)];
@@ -504,7 +523,7 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
             });
             int m = 0;
             for (int k = 0; k < chunks; ++k) m += o.pushes[size_t(k)].count;
-            share = float(std::max({1, m, b.load}));
+            share = maxf(maxf(1.0f, float(m)), b.load);
         }
         const F4 im = splat(b.invMass * share), Ixx = splat(b.invIw.xx * share), Iyy = splat(b.invIw.yy * share), Izz = splat(b.invIw.zz * share);
         const F4 Ixy = splat(b.invIw.xy * share), Ixz = splat(b.invIw.xz * share), Iyz = splat(b.invIw.yz * share);
@@ -518,7 +537,8 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
                 const M4 hit = depth > zero4;
                 F4 press = zero4;
                 int bitsHit = bits(hit);
-                if (b.dynamic) { press = pick(o.press.data(), q.p); bitsHit |= bits(press > zero4); }
+                press = pick(o.press.data(), q.p);
+                bitsHit |= bits(press > zero4);
                 if (!bitsHit) continue;
                 const F4 w = pick(o.w.data(), q.p);
                 const V3x4 lever = x - X4;
@@ -548,7 +568,8 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
                     J = J - give;
                     L = L - cross(lever, give);
                 }
-                if (b.dynamic) for (int l = 0; l < 4; ++l) if (((bitsHit >> l) & 1) && q.p[l] != none) o.pressed[size_t(k)].push_back({q.p[l], c.proxy, {lane(n.x, l), lane(n.y, l), lane(n.z, l)}});
+                const int load = !carries ? 0 : (b.dynamic ? bits(hit) : bits(d > splat(heavy)));
+                if (load) for (int l = 0; l < 4; ++l) if (((load >> l) & 1) && q.p[l] != none) o.pressed[size_t(k)].push_back({q.p[l], c.proxy, {lane(n.x, l), lane(n.y, l), lane(n.z, l)}, 1, q.mu[l]});
             }
             auto sum = [](V3x4 v) { alignas(16) float t[3][4]; store(t[0], v.x); store(t[1], v.y); store(t[2], v.z); return Vec3{t[0][0] + t[0][1] + t[0][2] + t[0][3], t[1][0] + t[1][1] + t[1][2] + t[1][3], t[2][0] + t[2][1] + t[2][2] + t[2][3]}; };
             o.pushes[size_t(k)] = {sum(J), sum(L), 0};
@@ -578,7 +599,7 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
             sum += c.w[j] * c.w[j] * w[j];
             if (o.w[i] > 0) pushed += o.press[i] / o.w[i] * c.w[j];
         }
-        const float wb = feel(b, lever, n) * float(std::max(1, b.load));
+        const float wb = feel(b, lever, n) * maxf(1.0f, b.load);
         if (!(sum + wb > 0)) continue;
         const float lam = depth / (sum + wb);
         Vec3 P = n * lam;                                  // on the body; minus that on the cloth
@@ -589,19 +610,32 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
         if (t > 1e-12f) P -= slip * (minf(1.0f, c.mu * (lam + pushed) * (sum + wb) / t) / (sum + wb));
         for (int j = 0; j < 3; ++j) setAt(o, c.p[j], p[j] - P * (c.w[j] * w[j]));
         push(b, P * (1.0f / h), cross(lever, P) * (1.0f / h), h);
-        if (b.dynamic) for (int j = 0; j < 3; ++j) if (!o.held[size_t(c.p[j])] && (j == 0 || c.p[j] != c.p[j - 1])) o.pressed[0].push_back({c.p[j], c.proxy, -n});
+        if (b.dynamic && o.pressed.empty()) o.pressed.resize(1);
+        if (b.dynamic) for (int j = 0; j < 3; ++j) if (!o.held[size_t(c.p[j])] && c.w[j] > 0.02f && (j == 0 || c.p[j] != c.p[j - 1])) o.pressed[0].push_back({c.p[j], c.proxy, -n, minf(1.0f, c.w[j]), c.mu});
     }
-    for (const Loaded& l : o.loaded) o.press[size_t(l.particle)] = 0;
-    // who carries what in the next sub-step: every particle only once
+    // Who carries what in the next sub-step: those that touch, and those that still press.
+    o.keep.clear();
+    for (const Loaded& l : o.loaded) {
+        const size_t i = size_t(l.particle);
+        const bool stays = o.into[i] > 0 && ((*s.proxies)[size_t(l.proxy)].dynamic || o.into[i] * o.w[i] * h > 0.5f * heavy);
+        o.press[i] = o.into[i] = 0;
+        if (stays) o.keep.push_back(l);;
+    }
+    for (const Loaded& l : o.loaded) o.into[size_t(l.particle)] = -1;     // was one
     o.loaded.clear();
-    for (const auto& p : o.pressed)
-        for (const Loaded& l : p) {
-            if (o.press[size_t(l.particle)] != 0) continue;
-            o.press[size_t(l.particle)] = 1;
-            o.loaded.push_back(l);
-            ++(*s.proxies)[size_t(l.proxy)].loadNext;
-        }
-    for (const Loaded& l : o.loaded) o.press[size_t(l.particle)] = 0;
+    const auto add = [&](const Loaded& l) {
+        const size_t i = size_t(l.particle);
+        if (o.press[i] != 0) return;
+        o.press[i] = 1;
+        if (!(o.into[i] < 0)) o.grip[i] = -1;
+        o.loaded.push_back(l);
+        o.loaded.back().body = s.world->bodyId((*s.proxies)[size_t(l.proxy)].body);
+        (*s.proxies)[size_t(l.proxy)].loadNext += l.part;
+    };
+    for (const auto& p : o.pressed) for (const Loaded& l : p) add(l);
+    for (const Loaded& l : o.keep) { add(l); }
+    for (const Loaded& l : o.keep) o.into[size_t(l.particle)] = 0;
+    for (const Loaded& l : o.loaded) o.press[size_t(l.particle)] = o.into[size_t(l.particle)] = 0;
 }
 
 // ---------------------------------------------------------------- itself

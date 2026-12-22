@@ -170,7 +170,8 @@ void commonCloth(Object& o, const ClothDef& d) {
 void allocate(Object& o, int n) {
     o.n = n;
     const size_t size = (size_t(n) + 3) / 4 * 4 + 4;  // the last four are never used: padding of the lanes
-    for (AVec<float>* a : {&o.x, &o.y, &o.z, &o.px, &o.py, &o.pz, &o.vx, &o.vy, &o.vz, &o.w, &o.ws, &o.nx, &o.ny, &o.nz, &o.area, &o.sx, &o.sy, &o.sz, &o.press}) a->assign(size, 0.0f);
+    for (AVec<float>* a : {&o.x, &o.y, &o.z, &o.px, &o.py, &o.pz, &o.vx, &o.vy, &o.vz, &o.w, &o.ws, &o.nx, &o.ny, &o.nz, &o.area, &o.sx, &o.sy, &o.sz, &o.press, &o.into, &o.lx, &o.ly, &o.lz}) a->assign(size, 0.0f);
+    o.grip.assign(size, -1.0f);
     o.held.assign(size, 0);
 }
 
@@ -346,6 +347,8 @@ void buildCoarse(Object& o, const ClothDef& d) {
     const float lx = length(at(o, 1) - at(o, 0)), ly = length(at(o, nx) - at(o, 0));
     threads(cx, cy, 1, cx, o.lineX, o.lineY, ly, lx);
     threads(cy, cx, cx, 1, o.lineY, o.lineX, lx, ly);
+    for (AVec<float>& a : c.full) a.assign(c.x.size(), 0.0f);
+    mapGroups(c);
     o.coarse.push_back(std::move(c));
 }
 
@@ -625,8 +628,22 @@ void buildTethers(Object& o) {
     for (size_t i = 0; i < n; ++i) if (from[i] >= 0 && from[i] != int32_t(i)) o.tethers.push_back({int32_t(i), from[i], far[i] * 1.002f});
 }
 
+void mapGroups(Object& o) {
+    for (ChainSet& c : o.chains) {
+        c.groupOf.assign(size_t(o.n), -1);
+        c.heavy.assign(c.groups.size(), 0);
+        for (size_t i = 0; i < c.groups.size(); ++i)
+            for (int k = 0; k < c.groups[i].points; ++k)
+                for (int l = 0; l < 4; ++l) {
+                    const int p = particleOf(c, c.groups[i], k, l);
+                    if (p >= 0 && p < o.n) c.groupOf[size_t(p)] = int32_t(i);
+                }
+    }
+}
+
 void notePins(Object& o) {
     o.pinsStale = false;
+    if (!o.chains.empty() && o.chains[0].groupOf.empty()) mapGroups(o);
     std::fill(o.held.begin(), o.held.end(), 0);
     for (size_t k = 0; k < o.pins.size(); ++k) o.held[size_t(o.pins[k].particle)] = int32_t(k) + 1;
     for (ChainSet& c : o.chains)

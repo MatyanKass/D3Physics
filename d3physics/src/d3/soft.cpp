@@ -351,7 +351,7 @@ void beginPins(Object& o, const Step& s, float h, float share) {
                 const float l = length(p.sum);
                 // the lightest direction, until the direction of the pull is known
                 const float f = l > 0 ? feel(b, r, p.sum * (1.0f / l)) : b.invMass + lengthSq(r) * maxf(b.invI.x, maxf(b.invI.y, b.invI.z));
-                felt = f * float(std::max(1, b.load));
+                felt = f * maxf(1.0f, b.load);
                 felt = o.w[i] * felt / (o.w[i] + felt);
             }
         } else p.now = lerp(p.from, p.to, share);
@@ -470,8 +470,19 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
         o.steps = n;
         o.dt = dt;
         findContacts(o, s, run);
+        const World::Data& w = *s.world;
         if (o.simple) o.selfPairs.clear(); else findSelf(o);
-        o.loaded.clear();
+        // the loads go on from the last step, if the bodies are still near
+        size_t left = 0;
+        for (Loaded l : o.loaded) {
+            const size_t i = size_t(l.particle);
+            l.proxy = -1;
+            for (const ContactRun& r : o.keys) if (w.bodyId(proxies[size_t(r.proxy)].body) == l.body) l.proxy = r.proxy;
+            if (l.proxy < 0 || o.held[i] || !(o.w[i] > 0)) continue;
+            o.loaded[left++] = l;
+            proxies[size_t(l.proxy)].loadNext += l.part;
+        }
+        o.loaded.resize(left);
         for (Pin& p : o.pins) p.sum = p.total = {};
         for (ChainSet& c : o.chains) std::fill(c.pull.begin(), c.pull.end(), 0.0f);
         for (Object& c : o.coarse) for (ChainSet& q : c.chains) std::fill(q.pull.begin(), q.pull.end(), 0.0f);
@@ -493,12 +504,12 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
             Object& o = objects[size_t(groupOf[size_t(k)])];
             moveFree(o, s, h, run);
             moveRoots(o, s, run);
-            takeLoads(o, s);
+            takeLoads(o, s, h);
             beginPins(o, s, h, float(sub + 1) / float(n));
             solveInside(o, s, h, run, nodes, (sub & 1) != 0);
-            if (!o.selfPairs.empty()) solveSelf(o, h);
             passLoads(o, s, h);
             endPins(o, s, h);
+            if (!o.selfPairs.empty()) solveSelf(o, h);
             solveContacts(o, s, h, sub, run);
         }
         for (int k = first; k < last; ++k) finishVelocities(objects[size_t(groupOf[size_t(k)])], s, h, run);
@@ -506,7 +517,6 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
     for (int k = first; k < last; ++k) {
         Object& o = objects[size_t(groupOf[size_t(k)])];
         for (Pin& p : o.pins) p.force = p.total * (1.0f / dt);
-        for (const Loaded& l : o.loaded) o.ws[size_t(l.particle)] = o.w[size_t(l.particle)];
         for (const Pin& p : o.pins) o.ws[size_t(p.particle)] = 0;
         updateNormals(o, run);
         flow(o, dt);
@@ -601,7 +611,7 @@ void SoftWorld::Data::advance(World& world, const SoftParams& p, float dt) {
     size_t longest = 0;
     for (int32_t k : active) for (const ChainSet& c : objects[size_t(k)].chains) for (const ChainGroup& g : c.groups) longest = std::max(longest, size_t(g.points));
     if (int(nodes.size()) < workers) nodes.resize(size_t(workers));
-    for (auto& v : nodes) if (v.size() < longest) v.resize(longest);
+    for (Scratch& v : nodes) if (v.node.size() < longest) { v.node.resize(longest); v.mass.resize(longest); }
     const Step s{&proxies, &world.data(), &p, world.params.gravity};
     const int groups = int(groupStart.size()) - 1;
     // Small groups run side by side, a big one gets all threads for itself.
@@ -974,7 +984,7 @@ size_t SoftWorld::memoryBytes() const {
     size_t n = sizeof(Data) + d_->objects.capacity() * sizeof(Object);
     auto add = [&](const auto& v) { n += v.capacity() * sizeof(v[0]); };
     for (const Object& o : d_->objects) {
-        for (const AVec<float>* a : {&o.x, &o.y, &o.z, &o.px, &o.py, &o.pz, &o.vx, &o.vy, &o.vz, &o.w, &o.ws, &o.nx, &o.ny, &o.nz, &o.area, &o.sx, &o.sy, &o.sz, &o.tx, &o.ty, &o.tz, &o.gx, &o.gy, &o.gz, &o.hold, &o.press}) add(*a);
+        for (const AVec<float>* a : {&o.x, &o.y, &o.z, &o.px, &o.py, &o.pz, &o.vx, &o.vy, &o.vz, &o.w, &o.ws, &o.nx, &o.ny, &o.nz, &o.area, &o.sx, &o.sy, &o.sz, &o.tx, &o.ty, &o.tz, &o.gx, &o.gy, &o.gz, &o.hold, &o.press, &o.into, &o.grip, &o.lx, &o.ly, &o.lz}) add(*a);
         for (const ChainSet& c : o.chains) { add(c.groups); add(c.index); add(c.edges); add(c.pull); add(c.longer); }
         add(o.pairs.blocks); add(o.bends.blocks); add(o.tets.blocks); add(o.plastic);
         add(o.tris); add(o.shown); add(o.triDead); add(o.triStart); add(o.triList); add(o.restAt); add(o.pins); add(o.tethers); add(o.held);
@@ -983,7 +993,7 @@ size_t SoftWorld::memoryBytes() const {
         for (const auto& v : o.pressed) add(v);
         for (const auto& v : o.triScratch) add(v);
     }
-    for (const auto& v : d_->nodes) add(v);
+    for (const Scratch& v : d_->nodes) { add(v.node); add(v.mass); }
     add(d_->proxies); add(d_->proxyOf); add(d_->memory);
     return n;
 }
