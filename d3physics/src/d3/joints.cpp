@@ -67,6 +67,35 @@ void solveBlock(const JointWork& j, float* x) {
     for (int i = n - 1; i > 0; --i) for (int k = 0; k < i; ++k) x[k] -= L[at(i, k)] * x[i];
 }
 
+// How much the locked rows let a push along r (or a turn) do: what K is without them, less what they
+// take away again. Without this a spring of 2 Hz would swing an arm that is hinged at its end at 1 Hz.
+float massBesideRows(const JointWork& j, const JointRow& r) {
+    const Vec3 ia = mul(j.IA, r.a), ib = mul(j.IB, r.b);
+    const float m = j.mA + j.mB, whole = m * lengthSq(r.n) + dot(r.a, ia) + dot(r.b, ib);
+    float c[6], x[6], k = whole;
+    for (int i = 0; i < j.rows; ++i) x[i] = c[i] = m * dot(j.row[i].n, r.n) + dot(j.row[i].a, ia) + dot(j.row[i].b, ib);
+    solveBlock(j, x);
+    for (int i = 0; i < j.rows; ++i) k -= c[i] * x[i];
+    return k > 1e-5f * whole ? 1.0f / k : 0.0f;
+}
+Sym3 turnMassBesideRows(const JointWork& j) {
+    static const Vec3 kAxis[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    Sym3 k = j.IA + j.IB;
+    if (j.rows) {
+        float c[3][6], x[3][6];
+        for (int a = 0; a < 3; ++a) {
+            const Vec3 ia = mul(j.IA, kAxis[a]), ib = mul(j.IB, kAxis[a]);
+            for (int i = 0; i < j.rows; ++i) x[a][i] = c[a][i] = dot(j.row[i].a, ia) + dot(j.row[i].b, ib);
+            solveBlock(j, x[a]);
+        }
+        const float some = 1e-5f * (k.xx + k.yy + k.zz);  // a turn the rows forbid entirely must not divide by zero
+        auto less = [&](int a, int b) { float s = 0; for (int i = 0; i < j.rows; ++i) s += c[a][i] * x[b][i]; return s; };
+        k.xx += some - less(0, 0); k.yy += some - less(1, 1); k.zz += some - less(2, 2);
+        k.xy -= less(0, 1); k.xz -= less(0, 2); k.yz -= less(1, 2);
+    }
+    return inverse(k);
+}
+
 JointPush total(const JointWork& j) {
     JointPush o;
     const JointMemory& m = j.m;
@@ -105,7 +134,7 @@ void place(JointWork& j, const BodyState* s) {
     auto lock = [&](const JointRow& r, float error) { j.row[n] = r; j.error[n++] = error; };
     auto point = [&] { for (int k = 0; k < 3; ++k) lock(slideRow(j, kAxis[k]), get(d, k)); };
     auto rotation = [&] { const Vec3 e = mul(fa, vectorOf(rel)); for (int k = 0; k < 3; ++k) lock(turnRow(kAxis[k]), get(e, k)); };
-    auto turnFree = [&] { j.turnMass = inverse(j.IA + j.IB); j.turnError = mul(fa, vectorOf(rel)); };
+    auto turnFree = [&] { j.turnError = mul(fa, vectorOf(rel)); };
     switch (def.type) {
         case JointType::Ball:
             point();
@@ -158,7 +187,6 @@ void place(JointWork& j, const BodyState* s) {
             j.axis = slideRow(j, fa.cx);
             j.value = dot(d, fa.cx);
             j.spin = turnRow(fa.cz);
-            j.spinMass = massOfRow(j, j.spin);
             break;
         }
         case JointType::Motor:
@@ -167,8 +195,13 @@ void place(JointWork& j, const BodyState* s) {
             break;
     }
     j.rows = n;
-    j.axisMass = massOfRow(j, j.axis);
     factorize(j);
+    if (def.motor || def.limit || def.rope || def.springHertz > 0) {
+        j.axisMass = massBesideRows(j, j.axis);
+        if (def.type == JointType::Wheel) j.spinMass = massBesideRows(j, j.spin);
+    }
+    if (def.type == JointType::Motor) j.turnMass = inverse(j.IA + j.IB);
+    else if (def.springHertz > 0 && (def.type == JointType::Ball || def.type == JointType::Weld)) j.turnMass = turnMassBesideRows(j);
 }
 
 struct Numbers { Soft joint, spring; float h, invH; };

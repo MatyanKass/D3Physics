@@ -174,7 +174,7 @@ struct JointDef {
     bool motor = false;
     float motorSpeed = 0;             // rad/s or m/s; Wheel: of the spin
     float motorForce = 0;             // the most it may use, N*m or N
-    float springHertz = 0;            // 0: no spring (Distance: rigid; Motor: as stiff as joints are)
+    float springHertz = 0;            // 0: no spring (Distance: rigid; Motor: as stiff as joints are); the two bodies swing freely at this rate
     float springDamping = 1;          // 1 = critical
     float springTarget = 0;           // rad or m; Distance: uses `length`
     // Ball
