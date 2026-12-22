@@ -222,8 +222,8 @@ struct Sweeper {
     Vec3 d[8];                     // unit vectors
     uint32_t phaseU[8], phaseV[8];
     int su[8], sv[8];
-    std::vector<F4> rays;          // [k][group][v][u]
-    std::vector<F4> flux;          // what landed on surfaces, by group
+    std::vector<F4> rays;          // [k][n rows][2 n columns][group]: columns never wrap, rows do
+    std::vector<F4*> row;          // [k][v]: + u * groups is the ray that is in cell (u, v) now
     std::vector<F4> out;           // what left the level
     std::vector<F4> in;            // what came in
 };
@@ -250,7 +250,7 @@ struct Transport {
     double weight[6] = {};         // of the directions that hit each side
     int axis = 0, round = 0, layer = 0;
     uint64_t cycle = 0;            // chooses the directions
-    std::vector<F4> flux, escaped, entered;  // of the whole cycle, by group
+    std::vector<F4> escaped, entered;  // of the whole cycle, by group
 
     // light coming in from outside: constant per direction, or from the records of a coarser level
     struct Inflow { virtual ~Inflow() = default; virtual void at(const Sweeper& s, int k, int face, int layer, int g, F4* out) const = 0; };
@@ -280,6 +280,7 @@ struct Transport {
 
 private:
     template <int G> void run(Sweeper& s, int from, int to);
+    void aim(Sweeper& s, int k);           // sets the row pointers
     template <int G> void refillColumn(Sweeper& s, int k, int layer);
     template <int G> void refillRow(Sweeper& s, int k, int layer);
     void recordLayer(const Sweeper& s, int w);

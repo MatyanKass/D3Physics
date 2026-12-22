@@ -48,10 +48,11 @@ void Transport::init(Grid* g, int groupCount, int directions) {
     lists.reset(new Lists);
     for (Sweeper& s : sweeper) {
         s = Sweeper{};
-        s.rays.assign(size_t(perCycle) * size_t(groups) * size_t(n) * size_t(n), zero());
-        s.flux.assign(size_t(groups), zero()); s.out = s.flux; s.in = s.flux;
+        s.rays.assign(size_t(perCycle) * size_t(groups) * size_t(n) * size_t(2 * n), zero());
+        s.row.assign(size_t(perCycle) * size_t(n), nullptr);
+        s.out.assign(size_t(groups), zero()); s.in = s.out;
     }
-    flux.assign(size_t(groups), zero()); escaped = flux; entered = flux;
+    escaped.assign(size_t(groups), zero()); entered = escaped;
     record = Record{};
     axis = round = layer = 0;
     cycle = 0;
@@ -163,9 +164,11 @@ void Transport::buildLists(const std::vector<SurfRow>& rows, bool sound) {
             }
         }
     }
-    // one more cell in front of each surface, for smooth questions near it
+    // Questions are asked half a cell off a surface. If the surface is closer to the centre than
+    // that, the answer lies between this cell and the next one.
     const int in = n - 1;
     for (const Surfel& s : surfels) {
+        if (s.t >= 128) continue;
         const int dir = s.side ? step[s.axis] : -step[s.axis];
         const int c = s.axis == 0 ? s.cell % n : (s.axis == 1 ? (s.cell / n) % n : s.cell / (n * n));
         if (s.side ? c >= in : c <= 0) continue;
@@ -198,7 +201,7 @@ void Transport::buildLists(const std::vector<SurfRow>& rows, bool sound) {
 void Transport::beginSweeps() {
     axis = round = layer = 0;
     for (double& w : weight) w = 0;
-    for (int g = 0; g < groups; ++g) flux[size_t(g)] = escaped[size_t(g)] = entered[size_t(g)] = zero();
+    for (int g = 0; g < groups; ++g) escaped[size_t(g)] = entered[size_t(g)] = zero();
     if (record.nc > 0) record.rays.resize(size_t(24 * perCycle) * 3 * size_t(record.nc) * size_t(record.nc) * size_t(groups), zero());
     beginAxis();
 }
@@ -244,9 +247,16 @@ void Transport::beginAxis() {
         const int32_t c = next.cells[i];
         l.spots[size_t(l.spotStart[size_t(coord(c, axis)) + 1]++)] = {uint16_t(coord(c, A[0])), uint16_t(coord(c, A[1])), int32_t(i)};
     }
-    for (auto& a : acc) std::fill(a.begin(), a.end(), zero());
     round = 0;
     beginRound();
+}
+
+// A ray that steps to a higher column moves the frame, not the data: cell u is column u - su, and
+// with slopes up to 1 a ray crosses at most n columns, so 2 n of them never wrap.
+void Transport::aim(Sweeper& s, int k) {
+    const int U = (axis + 1) % 3, M = n - 1, zeroColumn = (s.octant >> U) & 1 ? 0 : n;
+    F4* base = &s.rays[size_t(k) * size_t(n) * size_t(2 * n) * size_t(groups)];
+    for (int v = 0; v < n; ++v) s.row[size_t(k * n + v)] = base + int64_t(((v - s.sv[k]) & M) * 2 * n + zeroColumn - s.su[k]) * groups;
 }
 
 void Transport::beginRound() {
@@ -255,7 +265,7 @@ void Transport::beginRound() {
     for (int i = 0; i < kSweepers; ++i) {
         Sweeper& s = sweeper[i];
         s.octant = kPlan[round][i]; s.main = axis; s.lane = i >> 1;
-        for (int g = 0; g < groups; ++g) s.flux[size_t(g)] = s.out[size_t(g)] = s.in[size_t(g)] = zero();
+        for (int g = 0; g < groups; ++g) s.out[size_t(g)] = s.in[size_t(g)] = zero();
         for (int k = 0; k < perCycle; ++k) {
             const Direction d = direction(cycle, k, perCycle, s.octant, axis);
             s.dir[k] = d;
@@ -267,11 +277,12 @@ void Transport::beginRound() {
             }
             s.phaseU[k] = d.phaseU; s.phaseV[k] = d.phaseV;
             s.su[k] = s.sv[k] = 0;
+            aim(s, k);
             const F4 w = splat(d.weight * c);
             for (int v = 0; v < n; ++v) for (int g = 0; g < groups; ++g) {
                 F4 line[128];
                 inflow->at(s, k, 2, v, g, line);
-                F4* r = &s.rays[(size_t(k) * size_t(n) + size_t(v)) * size_t(n) * size_t(groups) + size_t(g)];
+                F4* r = s.row[size_t(k * n + v)] + g;
                 F4 in = zero();
                 for (int u = 0; u < n; ++u) { r[u * groups] = line[u]; in += line[u]; }
                 s.in[size_t(g)] += in * w;
@@ -293,7 +304,7 @@ bool Transport::advance(int layers, Jobs* jobs) {
     if (jobs && jobs->threads() > 1) jobs->chunks(kSweepers, 1, one); else one(0, 0, kSweepers, 0);
     layer = to;
     if (layer < n) return true;
-    for (Sweeper& s : sweeper) for (int g = 0; g < groups; ++g) { flux[size_t(g)] += s.flux[size_t(g)]; escaped[size_t(g)] += s.out[size_t(g)]; entered[size_t(g)] += s.in[size_t(g)]; }
+    for (Sweeper& s : sweeper) for (int g = 0; g < groups; ++g) { escaped[size_t(g)] += s.out[size_t(g)]; entered[size_t(g)] += s.in[size_t(g)]; }
     return false;
 }
 
@@ -302,11 +313,9 @@ void Transport::recordLayer(const Sweeper& s, int w) {
     const int cu = int(record.corner[U] - grid->corner[U]), cv = int(record.corner[V] - grid->corner[V]), cw = int(record.corner[W] - grid->corner[W]);
     if (w < cw || w >= cw + nc || cu < 0 || cv < 0 || cu + nc > n || cv + nc > n) return;
     const auto neg = [&](int a) { return (s.octant >> a) & 1; };
-    const int M = n - 1;
     for (int k = 0; k < perCycle; ++k) {
         F4* rec = &record.rays[size_t(slotOf(s.octant, s.main, k, perCycle)) * 3 * size_t(nc) * size_t(nc) * size_t(G)];
-        const F4* rays = &s.rays[size_t(k) * size_t(n) * size_t(n) * size_t(G)];
-        auto ray = [&](int u, int v) { return rays + size_t(((v - s.sv[k]) & M) * n + ((u - s.su[k]) & M)) * size_t(G); };
+        auto ray = [&](int u, int v) { return s.row[size_t(k * n + v)] + u * G; };
         const size_t sq = size_t(nc) * size_t(nc) * size_t(G);
         const int fu = neg(U) ? cu + nc - 1 : cu, fv = neg(V) ? cv + nc - 1 : cv, fw = neg(W) ? cw + nc - 1 : cw;
         for (int i = 0; i < nc; ++i) for (int g = 0; g < G; ++g) {
@@ -318,106 +327,89 @@ void Transport::recordLayer(const Sweeper& s, int w) {
     }
 }
 
-template <int G> void Transport::refillColumn(Sweeper& s, int k, int w) {
-    // the rays that left through one side come in again on the other with fresh light
-    const int U = (axis + 1) % 3, M = n - 1, u = ((s.octant >> U) & 1) ? n - 1 : 0;
-    const F4 weightF = splat(s.dir[k].weight / std::sqrt(1 + s.dir[k].a * s.dir[k].a + s.dir[k].b * s.dir[k].b));
-    F4* rays = &s.rays[size_t(k) * size_t(n) * size_t(n) * G + size_t((u - s.su[k]) & M) * G];
+// Rays leave through one side of the level and new ones come in on the other.
+template <int G> void Transport::refillColumn(Sweeper& s, int k, int w) {  // the frame has moved already
+    const bool neg = (s.octant >> ((axis + 1) % 3)) & 1;
+    const int in = neg ? n - 1 : 0, out = neg ? -1 : n;
+    const F4 weightF = splat(s.dir[k].weight * std::fabs(get(s.d[k], axis)));
     F4 line[128];
     for (int g = 0; g < G; ++g) {
         inflow->at(s, k, 0, w, g, line);
-        F4 out = zero(), in = zero();
+        F4 gone = zero(), came = zero();
         for (int v = 0; v < n; ++v) {
-            F4& r = rays[size_t(((v - s.sv[k]) & M) * n) * G + size_t(g)];
-            out += r; in += line[v]; r = line[v];
+            F4* r = s.row[size_t(k * n + v)] + g;
+            gone += r[out * G]; came += line[v];
+            r[in * G] = line[v];
         }
-        s.out[size_t(g)] += out * weightF; s.in[size_t(g)] += in * weightF;
+        s.out[size_t(g)] += gone * weightF; s.in[size_t(g)] += came * weightF;
     }
 }
 template <int G> void Transport::refillRow(Sweeper& s, int k, int w) {
-    const int V = (axis + 2) % 3, M = n - 1, v = ((s.octant >> V) & 1) ? n - 1 : 0;
-    const F4 weightF = splat(s.dir[k].weight / std::sqrt(1 + s.dir[k].a * s.dir[k].a + s.dir[k].b * s.dir[k].b));
-    F4* rays = &s.rays[size_t(k) * size_t(n) * size_t(n) * G + size_t(((v - s.sv[k]) & M) * n) * G];
+    const bool neg = (s.octant >> ((axis + 2) % 3)) & 1;
+    F4* r = s.row[size_t(k * n + (neg ? n - 1 : 0))];  // the row that left is the one that comes in
+    const F4 weightF = splat(s.dir[k].weight * std::fabs(get(s.d[k], axis)));
     F4 line[128];
     for (int g = 0; g < G; ++g) {
         inflow->at(s, k, 1, w, g, line);
-        F4 out = zero(), in = zero();
-        for (int u = 0; u < n; ++u) {
-            F4& r = rays[size_t((u - s.su[k]) & M) * G + size_t(g)];
-            out += r; in += line[u]; r = line[u];
-        }
-        s.out[size_t(g)] += out * weightF; s.in[size_t(g)] += in * weightF;
+        F4 gone = zero(), came = zero();
+        for (int u = 0; u < n; ++u) { gone += r[u * G + g]; came += line[u]; r[u * G + g] = line[u]; }
+        s.out[size_t(g)] += gone * weightF; s.in[size_t(g)] += came * weightF;
     }
 }
 
 template <int G> void Transport::run(Sweeper& s, int from, int to) {
     const Lists& l = *lists;
-    const int K = perCycle, N = n, M = n - 1, W = axis, U = (axis + 1) % 3, V = (axis + 2) % 3;
+    const int K = perCycle, N = n, W = axis, U = (axis + 1) % 3, V = (axis + 2) % 3;
     const bool negU = (s.octant >> U) & 1, negV = (s.octant >> V) & 1, negW = (s.octant >> W) & 1;
-    F4* R[8];
+    F4* const* rows[8];
     F4 wu[8], wv[8], ww[8];
     for (int k = 0; k < K; ++k) {
-        R[k] = &s.rays[size_t(k) * size_t(N) * size_t(N) * G];
+        rows[k] = &s.row[size_t(k) * size_t(N)];
         const float w = s.dir[k].weight;
         wu[k] = splat(w * std::fabs(get(s.d[k], U))); wv[k] = splat(w * std::fabs(get(s.d[k], V))); ww[k] = splat(w * std::fabs(get(s.d[k], W)));
     }
-    F4* A = acc[s.lane].data();
-    const int sideU = 2 * U + (negU ? 0 : 1), sideV = 2 * V + (negV ? 0 : 1), sideW = 2 * W + (negW ? 0 : 1);
-    F4 landed[G];
-    for (int g = 0; g < G; ++g) landed[g] = s.flux[size_t(g)];
+    F4* const A = acc[s.lane].data();
+    const int sideU = (2 * U + (negU ? 0 : 1)) * G, sideV = (2 * V + (negV ? 0 : 1)) * G, sideW = (2 * W + (negW ? 0 : 1)) * G;
+    const bool firstRound = round == 0;  // the first round fills every side once, the second adds
 
     // All faces across one axis in one layer, for the directions listed in ks.
     auto cross = [&](int kind, int at, bool neg, const int* ks, int count) {
         const Lists::Stream& p = l.plain[kind];
         const int du = kind == 0 && neg ? 1 : 0, dv = kind == 1 && neg ? 1 : 0;
         const F4* out = l.out[kind].data() + (neg ? G : 0);
+        const Event* events = p.ev.data();
         const int b = p.start[size_t(at)], e = p.start[size_t(at) + 1];
         for (int i = b; i < e; ++i) {
-            const Event& ev = p.ev[size_t(i)];
-            const bool front = (neg ? ev.b : ev.a) >= 0;
             const F4* o = out + size_t(i) * 2 * G;
-            const int u = ev.u + du, v = ev.v + dv;
+            const int u = (events[i].u + du) * G, v = events[i].v + dv;
             for (int c = 0; c < count; ++c) {
-                const int k = ks[c];
-                F4* r = R[k] + size_t(((v - s.sv[k]) & M) * N + ((u - s.su[k]) & M)) * G;
-                for (int g = 0; g < G; ++g) {
-                    if (front) landed[g] += r[g] * ww[k];
-                    r[g] = o[g];
-                }
+                F4* r = rows[ks[c]][v] + u;
+                for (int g = 0; g < G; ++g) r[g] = o[g];
             }
         }
         const Lists::Stream& q = l.special[kind];
-        const int b2 = q.start[size_t(at)], e2 = q.start[size_t(at) + 1];
-        const int realAxis = kind == 0 ? U : (kind == 1 ? V : W);
-        (void)realAxis;
-        for (int i = b2; i < e2; ++i) {
+        for (int i = q.start[size_t(at)], e2 = q.start[size_t(at) + 1]; i < e2; ++i) {
             const Event& ev = q.ev[size_t(i)];
             const Wall& wall = walls[size_t(ev.wall)];
             const int in = neg ? ev.b : ev.a, go = neg ? ev.a : ev.b;
-            const int u = ev.u + du, v = ev.v + dv;
-            Vec3 nIn, nGo;
-            if (wall.tilted && !wall.glass) {
-                if (in >= 0) nIn = unpackNormal(surfels[size_t(in)].normal);
-                if (go >= 0) nGo = unpackNormal(surfels[size_t(go)].normal);
-            }
-            for (int c = 0; c < count; ++c) {
-                const int k = ks[c];
-                F4* r = R[k] + size_t(((v - s.sv[k]) & M) * N + ((u - s.su[k]) & M)) * G;
-                if (wall.glass) {
-                    const F4 t = load(kind == 2 ? panes[size_t(wall.glass) - 1].along : panes[size_t(wall.glass) - 1].slant);
-                    for (int g = 0; g < G; ++g) {
-                        if (in >= 0) landed[g] += r[g] * (splat(1.0f) - t) * ww[k];
-                        r[g] = r[g] * t + (go >= 0 ? shine[size_t(go) * G + size_t(g)] : zero());
-                    }
-                    continue;
+            const int u = (ev.u + du) * G, v = ev.v + dv;
+            if (wall.glass) {
+                const F4 t = load(kind == 2 ? panes[size_t(wall.glass) - 1].along : panes[size_t(wall.glass) - 1].slant);
+                for (int c = 0; c < count; ++c) {
+                    F4* r = rows[ks[c]][v] + u;
+                    for (int g = 0; g < G; ++g) r[g] = r[g] * t + (go >= 0 ? shine[size_t(go) * G + size_t(g)] : zero());
                 }
-                // Steps of a slanted surface: a real ray of this direction meets it from the front only.
-                const bool arrives = in >= 0 && (!wall.tilted || dot(nIn, s.d[k]) < 0);
-                const bool leaves = go >= 0 && (!wall.tilted || dot(nGo, s.d[k]) > 0);
+                continue;
+            }
+            const Vec3 nGo = wall.tilted && go >= 0 ? unpackNormal(surfels[size_t(go)].normal) : Vec3{};
+            for (int c = 0; c < count; ++c) {
+                F4* r = rows[ks[c]][v] + u;
+                // The steps of a slanted surface: where a real ray of this direction could not have
+                // left the surface, the ray goes on with the mean light of the place.
+                const bool leaves = !wall.tilted || dot(nGo, s.d[ks[c]]) > 0;
                 for (int g = 0; g < G; ++g) {
-                    if (arrives) landed[g] += r[g] * ww[k];
                     F4 o = zero();
-                    if (go >= 0) o = leaves ? shine[size_t(go) * G + size_t(g)] : gloom[size_t(go) * G + size_t(g)];
+                    if (go >= 0) o = (leaves ? shine : gloom)[size_t(go) * G + size_t(g)];
                     else if (in >= 0) o = shine[size_t(in) * G + size_t(g)];
                     if (!pass.empty()) o += r[g] * pass[size_t(ev.wall) * G + size_t(g)];
                     r[g] = o;
@@ -432,16 +424,20 @@ template <int G> void Transport::run(Sweeper& s, int from, int to) {
         const int w = negW ? N - 1 - m : m;
         if (record.nc > 0) recordLayer(s, w);
         // ---- cells that want to know their light
+        const Spot* spots = l.spots.data();
         for (int i = l.spotStart[size_t(w)], e = l.spotStart[size_t(w) + 1]; i < e; ++i) {
-            const Spot& sp = l.spots[size_t(i)];
-            F4 eu[G], ev[G], ew[G];
-            for (int g = 0; g < G; ++g) eu[g] = ev[g] = ew[g] = zero();
-            for (int k = 0; k < K; ++k) {
-                const F4* r = R[k] + size_t(((sp.v - s.sv[k]) & M) * N + ((sp.u - s.su[k]) & M)) * G;
-                for (int g = 0; g < G; ++g) { eu[g] += r[g] * wu[k]; ev[g] += r[g] * wv[k]; ew[g] += r[g] * ww[k]; }
-            }
+            const int u = spots[i].u * G, v = spots[i].v;
             F4* a = A + size_t(i) * 6 * G;
-            for (int g = 0; g < G; ++g) { a[sideU * G + g] += eu[g]; a[sideV * G + g] += ev[g]; a[sideW * G + g] += ew[g]; }
+            for (int g = 0; g < G; ++g) {
+                const F4 r0 = rows[0][v][u + g];
+                F4 eu = r0 * wu[0], ev = r0 * wv[0], ew = r0 * ww[0];
+                for (int k = 1; k < K; ++k) {
+                    const F4 r = rows[k][v][u + g];
+                    eu += r * wu[k]; ev += r * wv[k]; ew += r * ww[k];
+                }
+                if (firstRound) { a[sideU + g] = eu; a[sideV + g] = ev; a[sideW + g] = ew; }
+                else { a[sideU + g] += eu; a[sideV + g] += ev; a[sideW + g] += ew; }
+            }
         }
         // ---- steps aside
         int ks[8], count = 0;
@@ -452,7 +448,7 @@ template <int G> void Transport::run(Sweeper& s, int from, int to) {
         }
         if (count) {
             cross(0, w, negU, ks, count);
-            for (int c = 0; c < count; ++c) { const int k = ks[c]; s.su[k] += negU ? -1 : 1; refillColumn<G>(s, k, w); }
+            for (int c = 0; c < count; ++c) { const int k = ks[c]; s.su[k] += negU ? -1 : 1; aim(s, k); refillColumn<G>(s, k, w); }
         }
         count = 0;
         for (int k = 0; k < K; ++k) {
@@ -462,17 +458,16 @@ template <int G> void Transport::run(Sweeper& s, int from, int to) {
         }
         if (count) {
             cross(1, w, negV, ks, count);
-            for (int c = 0; c < count; ++c) { const int k = ks[c]; s.sv[k] += negV ? -1 : 1; refillRow<G>(s, k, w); }
+            for (int c = 0; c < count; ++c) { const int k = ks[c]; s.sv[k] += negV ? -1 : 1; aim(s, k); refillRow<G>(s, k, w); }
         }
         // ---- on to the next layer
         if (m < N - 1) cross(2, negW ? w - 1 : w, negW, all, K);
         else for (int k = 0; k < K; ++k) for (int g = 0; g < G; ++g) {
             F4 out = zero();
-            for (int i = 0; i < N * N; ++i) out += R[k][size_t(i) * G + size_t(g)];
+            for (int v = 0; v < N; ++v) for (int u = 0; u < N; ++u) out += rows[k][v][u * G + g];
             s.out[size_t(g)] += out * ww[k];
         }
     }
-    for (int g = 0; g < G; ++g) s.flux[size_t(g)] = landed[g];
 }
 
 void Transport::endAxis() {
@@ -611,7 +606,7 @@ size_t Transport::bytes() const {
     for (const auto& a : acc) b += of(a);
     for (int k = 0; k < 3; ++k) b += of(lists->plain[k].ev) + of(lists->plain[k].start) + of(lists->special[k].ev) + of(lists->special[k].start) + of(lists->out[k]);
     b += of(lists->spots) + of(lists->spotStart);
-    for (const Sweeper& s : sweeper) b += of(s.rays);
+    for (const Sweeper& s : sweeper) b += of(s.rays) + of(s.row);
     return b;
 }
 

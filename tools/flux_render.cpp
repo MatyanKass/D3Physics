@@ -20,6 +20,7 @@ int main(int argc, char** argv) {
         f.params.cellSize = s.cell; f.params.levels = s.levels;
         if (const char* e = std::getenv("FLUX_CELLS")) f.params.cells = std::atoi(e);
         if (const char* e = std::getenv("FLUX_CELL")) f.params.cellSize = float(std::atof(e));
+        if (const char* e = std::getenv("FLUX_DIRECTIONS")) f.params.directions = std::atoi(e);
         s.fill(w, f);
         const auto t0 = std::chrono::steady_clock::now();
         const char* cy = std::getenv("FLUX_CYCLES");
@@ -28,14 +29,25 @@ int main(int argc, char** argv) {
         const Tracer t(s);
         const std::vector<Pixel> px = look(t, W, H);
         std::vector<Radiant> refD(px.size()), refI(px.size()), ourD(px.size()), ourI(px.size());
+        // FLUX_CACHE=directory keeps the slow reference between runs
+        const char* cache = std::getenv("FLUX_CACHE");
+        const std::string file = cache ? std::string(cache) + "/ref_" + s.name + "_" + std::to_string(W) + "_" + std::to_string(samples) + ".bin" : "";
+        bool ready = false;
+        if (cache) if (std::FILE* c = std::fopen(file.c_str(), "rb")) {
+            ready = std::fread(refD.data(), sizeof(Radiant), refD.size(), c) == refD.size() && std::fread(refI.data(), sizeof(Radiant), refI.size(), c) == refI.size();
+            std::fclose(c);
+        }
         auto run = [&](int part, int parts) {
             for (size_t i = size_t(part); i < px.size(); i += size_t(parts)) {
                 if (!px[i].hit) continue;
                 refD[i] = t.direct(px[i].p, px[i].n);
-                refI[i] = t.indirect(px[i].p, px[i].n, samples, 8, i + 1);
+                refI[i] = t.indirect(px[i].p, px[i].n, samples, 24, i + 1);
             }
         };
-        std::thread a(run, 0, 2); run(1, 2); a.join();
+        if (!ready) {
+            std::thread a(run, 0, 2); run(1, 2); a.join();
+            if (cache) if (std::FILE* c = std::fopen(file.c_str(), "wb")) { std::fwrite(refD.data(), sizeof(Radiant), refD.size(), c); std::fwrite(refI.data(), sizeof(Radiant), refI.size(), c); std::fclose(c); }
+        }
         for (size_t i = 0; i < px.size(); ++i) if (px[i].hit) { ourD[i] = f.direct(px[i].p, px[i].n); ourI[i] = f.indirect(px[i].p, px[i].n); }
         d3::Image img(W * 2 + 4, H * 2 + 4, {255, 255, 255, 255});
         double sumD = 0, errD = 0, sumI = 0, errI = 0, errAll = 0, sumAll = 0, bias = 0, wrong = 0;

@@ -212,7 +212,7 @@ inline std::vector<Pixel> look(const Tracer& t, int w, int h) {
 }
 
 inline Scene makeRoom() {
-    Scene s; s.name = "room"; s.cell = 0.125f; s.exposure = 0.55f;
+    Scene s; s.name = "room"; s.cell = 0.2f; s.exposure = 0.55f;
     const int white = s.matte(0.75f, 0.75f, 0.75f), red = s.matte(0.75f, 0.12f, 0.1f), green = s.matte(0.12f, 0.6f, 0.15f), wood = s.matte(0.55f, 0.38f, 0.2f);
     const int m[6] = {red, green, wood, white, white, white};
     s.room({-3, 0, -3}, {3, 3, 3}, 0.2f, m);
@@ -225,7 +225,7 @@ inline Scene makeRoom() {
     return s;
 }
 inline Scene makeWindow() {
-    Scene s; s.name = "window"; s.cell = 0.125f; s.exposure = 0.03f;
+    Scene s; s.name = "window"; s.cell = 0.2f; s.exposure = 0.03f;
     const int white = s.matte(0.75f, 0.75f, 0.75f), wood = s.matte(0.5f, 0.35f, 0.2f), blue = s.matte(0.2f, 0.3f, 0.7f), ground = s.matte(0.3f, 0.35f, 0.25f);
     FluxMaterial g; g.clear = true; g.absorption = {6, 250, 260, 100};
     s.materials.push_back(g); const int redGlass = int(s.materials.size()) - 1;
@@ -249,7 +249,7 @@ inline Scene makeWindow() {
     return s;
 }
 inline Scene makeCorridor() {
-    Scene s; s.name = "corridor"; s.cell = 0.125f; s.exposure = 0.9f;
+    Scene s; s.name = "corridor"; s.cell = 0.25f; s.exposure = 0.9f;
     const int wall = s.matte(0.55f, 0.52f, 0.48f), floor = s.matte(0.35f, 0.3f, 0.28f), door = s.matte(0.5f, 0.2f, 0.12f), green = s.matte(0.2f, 0.6f, 0.25f);
     // a corridor along z, 2 m wide and 14 m long, with a side room behind an opening
     s.box({0, -0.1f, -4}, {6.4f, 0.1f, 8}, floor);
