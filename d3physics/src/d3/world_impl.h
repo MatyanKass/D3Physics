@@ -382,6 +382,8 @@ inline Sym3 turnedDiagonal(const Mat3& R, Vec3 d) {
 
 inline Quat userRotation(const Body& b) { return b.q * conj(b.axes); }
 inline DVec3 userPosition(const Body& b) { return moved(b.x, -rotate(userRotation(b), b.center)); }
+// how the belt of a shape runs, world axes; b.R belongs to the axes of inertia, not to the frame of the body
+inline Vec3 beltOf(const Body& b, const Shape& s) { return mul(b.R, invRotate(b.axes, s.surfaceVelocity)); }
 inline void setCore(Body& b, const DVec3& position, Quat rotation) {  // from the body frame
     b.x = moved(position, rotate(rotation, b.center));
     b.q = normalize(rotation * b.axes);

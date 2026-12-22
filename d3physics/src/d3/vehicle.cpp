@@ -208,8 +208,7 @@ void Vehicle::readGround(const World& w, float dt) {
         if (g) {
             c.moves = g->type != BodyType::Static;
             c.ground = g->v + cross(g->w, between(g->x, s.point));
-            const Vec3 belt = d.shapes[size_t(slotOf(best.shape))].surfaceVelocity;
-            if (lengthSq(belt) > 0) c.ground += mul(g->R, belt);  // the way the contact solver sees it
+            c.ground += beltOf(*g, d.shapes[size_t(slotOf(best.shape))]);
             if (g->type == BodyType::Dynamic && g->mass > 0) {
                 // The answer of a movable ground comes one step later. A light one must not be shaken by that.
                 const float stiff = 3 * wd.tyre.grip * load0_[i] / maxf(wd.tyre.relaxation * wd.tyre.peakSlip, 1e-3f);
