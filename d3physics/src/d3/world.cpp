@@ -57,6 +57,21 @@ Jobs& World::Data::runner() const { return jobs ? *jobs : alone(); }
 
 // ---------------------------------------------------------------- the step
 
+// The spin of an uneven body is taken from its angular momentum L in a guessed orientation. Beyond half a radian
+// per step the guess may be any orientation, and a wrong one means up to 17 times the energy. So a fast body
+// changes its spin from `was` to `w` only if that leaves the energy as it was, which a top on its axis passes at
+// any speed, and what the change adds within the tolerance is taken off again. A tumbling plank keeps its spin.
+// (R, invI: the orientation in which w is left if nothing changes it again; its energy counts there too.)
+inline bool soundSpin(Vec3 was, Vec3& w, Vec3 L, float dt, const Mat3& R, Vec3 invI) {
+    if (maxf(lengthSq(was), lengthSq(w)) * dt * dt < 0.25f) return true;
+    const float had = dot(was, L), by = dot(w, L);  // twice the energy, J
+    const Vec3 b = tmul(R, w);
+    const float left = b.x * b.x / invI.x + b.y * b.y / invI.y + b.z * b.z / invI.z, has = maxf(by, left);
+    if (!(has <= 1.02f * had && minf(by, left) >= 0.98f * had)) return false;
+    if (has > had) w = w * std::sqrt(had / has);
+    return true;
+}
+
 void World::Data::prepareBodies(float dt, float h) {
     const size_t n = awakeBodies.size();
     if (state.size() < n + 1) { state.resize(n + 1 + n / 4); fixed.resize(state.size()); drive.resize(state.size()); }
@@ -102,11 +117,13 @@ void World::Data::prepareBodies(float dt, float h) {
                 // take the orientation half way through the step and the spin that L gives there.
                 if (p.gyroscopic && !strained && lengthSq(w) * b.uneven * dt > 1e-5f && !b.lockAngular) {
                     const Vec3 l = tmul(b.R, w), L = mul(b.R, Vec3{l.x / b.invI.x, l.y / b.invI.y, l.z / b.invI.z});
+                    const Vec3 now = w;
                     for (int it = 0; it < 2; ++it) {
                         f.R = toMat3(turned(b.q, w * (0.5f * dt)));
                         w = mul(f.R, dim3::mul(tmul(f.R, L), b.invI));
                     }
-                    b.spins = true;
+                    b.spins = soundSpin(now, w, L, dt, b.R, b.invI);
+                    if (!b.spins) { w = now; f.R = b.R; }
                 }
                 f.I = turnedDiagonal(f.R, invI);
             }
@@ -298,8 +315,9 @@ void World::Data::finishBodies(float dt) {
             place(b, from, q, dp, dr, share);
             b.v = without(capped(v, p.maxLinearSpeed), b.lockLinear);
             if (b.spins) {  // back to the spin that this angular momentum means in the new orientation
-                const Vec3 l = tmul(b.R, mul(fixed[size_t(k) + 1].R, Vec3{L.x / b.invI.x, L.y / b.invI.y, L.z / b.invI.z}));
-                w = mul(b.R, dim3::mul(l, b.invI));
+                const Vec3 inBody{L.x / b.invI.x, L.y / b.invI.y, L.z / b.invI.z}, l = mul(fixed[size_t(k) + 1].R, inBody);
+                Vec3 next = mul(b.R, dim3::mul(tmul(b.R, l), b.invI));
+                if (soundSpin(w, next, l, dt, b.R, b.invI)) w = next;
             }
             b.w = w;
             // Still is what gets nowhere: since it was last disturbed it went less than a body at the

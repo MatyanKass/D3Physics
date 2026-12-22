@@ -345,10 +345,12 @@ void World::Data::eachJoint(F&& f) {
     }
 }
 
-// The fastest a joint closes that was made, moved or limited anew far from where it should be. It used to
-// jump there within two steps, at 50 to 160 m/s, and hit what was in the way at that speed. Joints that a
-// load pulls open keep their full strength: they need it.
-constexpr float kCloseIn = 10, kTurnIn = 20;  // m/s, rad/s
+// The fastest a joint closes that was made, moved or limited anew far from where it should be, or that was
+// torn open because a wall stopped one of its bodies and not the other. It used to jump there within two
+// steps, at 50 to 160 m/s; and as the levers turn meanwhile, not all of that speed was taken back again: light
+// parts got more than their whole energy as a present. Joints that a load pulls open keep their full
+// strength: they need it.
+constexpr float kCloseIn = 3, kTurnIn = 10;  // m/s, rad/s
 
 Soft World::Data::jointSoft(float h) const { return makeSoft(minf(params->jointHertz, 0.25f / h), params->jointDampingRatio, h); }
 
@@ -368,6 +370,7 @@ void World::Data::prepareJoints(float h) {
         const int ia = A.awake + 1, ib = B ? B->awake + 1 : 0;
         const bool da = ia && A.type == BodyType::Dynamic, db = ib && B->type == BodyType::Dynamic;
         if (!da && !db) continue;
+        if (A.share != (B ? B->share : 1.0f)) jt.closing = true;  // one was stopped on its way, the other not
         JointWork j;
         j.joint = int32_t(i); j.a = ia; j.b = ib; j.def = &jt.def;
         const BodyFixed& fa = fixed[size_t(ia)];

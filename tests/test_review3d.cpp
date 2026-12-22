@@ -126,8 +126,8 @@ int main() {
         const float want = dot(n, Vec3{4, 1, 0}) / (1.0f / 3 + n.y * n.y + n.z * n.z);
         CHECK(std::fabs(length(P) - want) < 0.03f * want && std::fabs(vb.y - P.y) < 1e-3f && vb.x == 0, "impulse %g, by hand %g; the locked ball takes %g of %g along y", length(P), want, vb.y, P.y);
     }
-    // Joints made metres or half a turn away from where they should be close at a bounded speed: 10 m/s and
-    // 20 rad/s (plus what the bodies do themselves), and they do close.
+    // Joints made metres or half a turn away from where they should be close at a bounded speed: 3 m/s and
+    // 10 rad/s (plus what the bodies do themselves), and they do close.
     for (int kind = 0; kind < 6; ++kind) {
         World w;
         w.params.gravity = {};
@@ -159,7 +159,7 @@ int main() {
             spin = maxf(spin, 2 * std::sqrt(r.x * r.x + r.y * r.y + r.z * r.z) / dt);
         }
         const float at = w.jointPosition(jt), want[6] = {-4, -4, 1, 1, -2, 0};
-        CHECK(fast < 10.5f && spin < 21, "joint %d closes at %g m/s, %g rad/s", kind, fast, spin);
+        CHECK(fast < 3.5f && spin < 11, "joint %d closes at %g m/s, %g rad/s", kind, fast, spin);
         if (kind < 5) CHECK(std::fabs(at - want[kind]) < 0.01f, "joint %d ends at %g instead of %g", kind, at, want[kind]);
         else CHECK(length(w.jointAnchorA(jt) - w.jointAnchorB(jt)) < 0.01f, "the ball joint stays open");
     }
@@ -226,6 +226,76 @@ int main() {
         w.wake(plate);
         car.update(w, dt); w.step(dt);
         CHECK(length(w.forces(plate).applied) < 1, "a car that is far away presses with %g N", length(w.forces(plate).applied));
+    }
+    // Energy that comes from nowhere. A free body that turns fast must not turn faster by itself: the half way
+    // guess of the wobble gave a plank 17 times its energy at 1 rad per step.
+    {
+        Rng r(3);
+        float most = 0;
+        for (int k = 0; k < 120; ++k) {
+            World w;
+            w.params.gravity = {};
+            w.params.enableSleep = false;
+            BodyDef d;
+            const float x = r.range(-1, 1), y = r.range(-1, 1), z = r.range(-1, 1);
+            const float spin[6] = {5, 20, 29, 40, 100, 300};
+            d.angularVelocity = normalize(Vec3{x, y, z}) * spin[k % 6];
+            const int id = w.addBox(d, k % 3 == 0 ? Vec3{0.24f, 0.03f, 0.05f} : k % 3 == 1 ? Vec3{0.3f, 0.2f, 0.1f} : Vec3{0.3f, 0.29f, 0.05f});
+            const float first = w.kineticEnergy();
+            for (int i = 0; i < 300; ++i) { w.step(dt); most = maxf(most, w.kineticEnergy() / first); }
+            CHECK(w.alive(id), "gone");
+        }
+        CHECK(most < 1.03f, "a free spinning body gets %g times its energy", most);
+    }
+    // The same for planks of 3 to 7 cm that are thrown on the ground, and for chains of three of them that hit
+    // a table: what a wall tears open must not come back as speed.
+    {
+        Rng r(9);
+        float gain = 0;
+        for (int k = 0; k < 300; ++k) {
+            World w;
+            w.params.groundPlane = true;
+            BodyDef d;
+            float a[9];
+            for (float& x : a) x = r.range(-1, 1);
+            d.position = {0, 0.3, 0};
+            d.linearVelocity = Vec3{a[0], a[1], a[2]} * 5;
+            d.angularVelocity = normalize(Vec3{a[3], a[4], a[5]}) * (k & 1 ? 120.0f : 300.0f);
+            d.rotation = normalize(Quat{a[6], a[7], a[8], 0.5f});
+            const float s = 0.03f + 0.02f * float(k % 3);
+            w.addBox(d, {2 * s, s, 0.5f * s});
+            const float first = w.kineticEnergy() + w.potentialEnergy();
+            float least = first;
+            for (int i = 0; i < 120; ++i) { w.step(dt); const float e = w.kineticEnergy() + w.potentialEnergy(); least = minf(least, e); gain = maxf(gain, (e - least) / first); }
+        }
+        std::printf("planks thrown at 120 and 300 rad/s gain at most %.3f of their energy\n", double(gain));
+        CHECK(gain < 0.15f, "a thrown plank gains %g of its energy", gain);
+        gain = 0;
+        Rng c(77);
+        auto any = [&](float s) { const float x = c.range(-s, s), y = c.range(-s, s), z = c.range(-s, s); return Vec3{x, y, z}; };
+        for (int k = 0; k < 800; ++k) {
+            World w;
+            w.params.groundPlane = true;
+            w.params.substeps = 8;
+            BodyDef d;
+            d.type = BodyType::Static;
+            d.position = {0, 0.5, 0};
+            w.addBox(d, {1, 0.5f, 1});
+            d.type = BodyType::Dynamic;
+            d.linearVelocity = any(10);
+            const Vec3 at = any(1);
+            int id[3];
+            for (int i = 0; i < 3; ++i) {
+                d.position = {double(at.x) + 0.5 * i, 2.2 + double(at.y), double(at.z)};
+                id[i] = w.addBox(d, {0.24f, 0.03f, 0.05f});
+                if (i) w.createBallJoint(id[i], id[i - 1], {double(at.x) + 0.5 * i - 0.25, 2.2 + double(at.y), double(at.z)});
+            }
+            const float first = w.kineticEnergy() + w.potentialEnergy();
+            float least = first;
+            for (int i = 0; i < 120; ++i) { w.step(dt); const float e = w.kineticEnergy() + w.potentialEnergy(); least = minf(least, e); gain = maxf(gain, (e - least) / first); }
+        }
+        std::printf("chains that hit a table gain at most %.3f of their energy\n", double(gain));
+        CHECK(gain < 0.15f, "a chain gains %g of its energy", gain);
     }
     return finish("review3d");
 }

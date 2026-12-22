@@ -106,7 +106,9 @@ struct WorldParams {
     float timeToSleep = 0.5f;          // s of stillness before an island falls asleep
     bool continuous = true;            // fast bodies are swept so that they cannot pass through walls
     float fastFraction = 0.5f;         // "fast": moves more than this share of its smallest size per step
-    bool gyroscopic = true;            // a spinning box wobbles the way a real one does
+    bool gyroscopic = true;            // a spinning box wobbles the way a real one does. A body that tumbles by more than
+                                       // half a radian per step keeps its spin instead: no energy from nowhere, but its
+                                       // angular momentum turns; one that spins about its own axis is right at any speed
     float hitSpeed = 1.0f;             // m/s: touching faster than this makes a hit event
     float maxLinearSpeed = 1000.0f;    // m/s
 };
