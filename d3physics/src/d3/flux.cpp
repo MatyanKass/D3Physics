@@ -485,7 +485,9 @@ void Flux::Data::finishCycle(Level& l, int index) {
     }
     // ---- mix with what was known
     const int c = l.age - kQuick;
-    const float alpha = c < 0 ? 1.0f : 1.0f / float(c + 2);
+    // Twice the weight of a plain mean: costs 15 % more noise, but what is wrong with light that has been
+    // reflected many times fades with 1 / n^(2 - 2 albedo) instead of 1 / n^(1 - albedo).
+    const float alpha = c < 0 ? 1.0f : 2.0f / float(c + 3);
     now.e.resize(t.sum.size());
     const int n = now.n;
     int shift[3] = {0, 0, 0};

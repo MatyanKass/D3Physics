@@ -123,7 +123,7 @@ struct FluxParams {
     int lampsPerUpdate = 4;        // lamps whose shadows are drawn again per update
     float airAbsorption = 1;       // factor on the absorption of sound by air at 20 degC, 70 % humidity
     float ambientTemperature = 293.15f;  // K
-    int movingAverage = 3;         // cycles averaged while something moves: more = calmer, slower
+    int movingAverage = 6;         // cycles averaged while something moves (a new one counts 2 / (n + 2)): more = calmer, slower
     int settleCycles = 12;         // cycles averaged before a still scene falls asleep
     float lead = 1.0f;             // shifts the levels ahead of a moving viewer, in cycle times
 };
