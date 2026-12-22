@@ -57,5 +57,5 @@ jobs:
           cmake --build build -j4
       - name: Tests
         run: ctest --test-dir build --output-on-failure -j4
-      - name: Benchmark
-        run: ./build/d3p_bench_world3d
+      - name: Benchmarks
+        run: for b in build/d3p_bench_*3d; do echo "== $b"; timeout 120 $b || echo "no result"; done

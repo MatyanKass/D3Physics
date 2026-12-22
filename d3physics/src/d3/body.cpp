@@ -349,13 +349,14 @@ void World::Data::syncGround() {
 
 void World::Data::wakeBody(int slot) {
     if (slot < 0 || bodies[size_t(slot)].type == BodyType::Static) return;
-    if (bodies[size_t(slot)].awake >= 0) { bodies[size_t(slot)].sleepTime = 0; return; }
+    if (bodies[size_t(slot)].awake >= 0) { bodies[size_t(slot)].sleepTime = bodies[size_t(slot)].farTime = 0; return; }
     int32_t at = slot;
     do {
         Body& b = bodies[size_t(at)];
         const int32_t next = b.ring;
         b.ring = -1;
-        b.sleepTime = 0;
+        b.sleepTime = b.farTime = 0;
+        if (b.held) { b.held = false; b.v = b.heldV; b.w = b.heldW; }
         untidy = untidy || (!awakeBodies.empty() && awakeBodies.back() > at);
         b.awake = int(awakeBodies.size());
         awakeBodies.push_back(at);
@@ -441,14 +442,31 @@ void World::Data::tidy() {
     deadContacts.clear();
 }
 
+bool World::Data::nearFocus(const Body& b, float radius) const {
+    for (const DVec3& f : focus) if (lengthSq(between(f, b.x)) < (radius + b.outer) * (radius + b.outer)) return true;
+    return focus.empty();
+}
+
+void World::Data::wakeHeld() {
+    size_t n = 0;
+    for (size_t i = 0; i < heldBodies.size(); ++i) {
+        const int32_t s = heldBodies[i];
+        if (!bodies[size_t(s)].alive || !bodies[size_t(s)].held) continue;
+        if (nearFocus(bodies[size_t(s)], focusRadius * 0.9f)) wakeBody(s);  // the gap keeps the border quiet
+        else heldBodies[n++] = s;
+    }
+    heldBodies.resize(n);
+}
+
 void World::Data::updateSleep(float dt) {
     const WorldParams& p = *params;
-    (void)dt;
     const int n = int(awakeBodies.size());
     stats.islands = 0;
     if (!p.enableSleep || n == 0) return;
     bool any = false;
-    for (int i = 0; i < n && !any; ++i) any = bodies[size_t(awakeBodies[size_t(i)])].sleepTime >= p.timeToSleep;
+    auto ready = [&](const Body& b) { return b.allowSleep && (b.sleepTime >= p.timeToSleep || b.farTime >= p.timeToSleep); };
+    if (!focus.empty()) for (int32_t s : awakeBodies) { Body& b = bodies[size_t(s)]; b.farTime = nearFocus(b, focusRadius) ? 0 : b.farTime + dt; }
+    for (int i = 0; i < n && !any; ++i) any = ready(bodies[size_t(awakeBodies[size_t(i)])]);
     if (!any) return;  // nobody is even close: no need to look for islands
 
     parent.resize(size_t(n));
@@ -480,7 +498,7 @@ void World::Data::updateSleep(float dt) {
     }
     for (int i = 0; i < n; ++i) {
         const Body& b = bodies[size_t(awakeBodies[size_t(i)])];
-        if (b.sleepTime < p.timeToSleep || !b.allowSleep) marks[size_t(i)] = 1;
+        if (!ready(b)) marks[size_t(i)] = 1;
     }
     for (int i = 0; i < n; ++i) if (marks[size_t(i)]) marks[size_t(find(i))] = 1;
     // sleepers of one island form a ring, so waking one wakes all
@@ -500,7 +518,13 @@ void World::Data::updateSleep(float dt) {
     if (!sent) return;
     list2.clear();
     for (int i = 0; i < n; ++i) if (!marks[size_t(find(i))]) list2.push_back(awakeBodies[size_t(i)]);
-    for (int32_t s : list2) sleepBody(s);
+    for (int32_t s : list2) {
+        Body& b = bodies[size_t(s)];
+        const bool hold = b.sleepTime < p.timeToSleep;  // not still, only far
+        const Vec3 v = b.v, w = b.w;
+        sleepBody(s);
+        if (hold) { b.held = true; b.heldV = v; b.heldW = w; heldBodies.push_back(s); }
+    }
     tidy();
 }
 

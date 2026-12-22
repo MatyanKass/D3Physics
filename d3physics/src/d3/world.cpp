@@ -433,6 +433,7 @@ void World::Data::step(float dt) {
     inStep = true;
 
     syncGround();
+    if (!heldBodies.empty() && (steps & 7) == 0) wakeHeld();
     tidy();
     // waking bodies between the steps must not allocate: these lists can never outgrow the scene
     still.makeRoom(); moving.makeRoom();
@@ -731,12 +732,12 @@ void World::setMass(int b, float kg) {
 void World::setLinearVelocity(int b, Vec3 v) {
     Body* p = d_->get(b);
     if (!p || p->type == BodyType::Static || !finite(v)) return;
-    if (lengthSq(v) > 0 || p->awake >= 0) { d_->wakeBody(slotOf(b)); d_->get(b)->v = v; }
+    if (lengthSq(v) > 0 || p->awake >= 0 || p->held) { d_->wakeBody(slotOf(b)); d_->get(b)->v = v; }
 }
 void World::setAngularVelocity(int b, Vec3 w) {
     Body* p = d_->get(b);
     if (!p || p->type == BodyType::Static || !finite(w)) return;
-    if (lengthSq(w) > 0 || p->awake >= 0) { d_->wakeBody(slotOf(b)); d_->get(b)->w = w; }
+    if (lengthSq(w) > 0 || p->awake >= 0 || p->held) { d_->wakeBody(slotOf(b)); d_->get(b)->w = w; }
 }
 void World::setTransform(int b, const DVec3& position, Quat rotation) {
     if (!d_->valid(b) || !sound(position)) return;
@@ -762,7 +763,7 @@ void World::moveTo(int b, const DVec3& position, Quat rotation, float dt) {
     const float s = length(a);
     const Vec3 w = s > 1e-9f ? a * (2.0f * det::atan2(s, t.w) / (s * dt)) : a * (2.0f / dt);
     const Vec3 v = way * (1.0f / dt);
-    if ((lengthSq(v) + lengthSq(w) == 0 && p->awake < 0) || !finite(v) || !finite(w)) return;
+    if ((lengthSq(v) + lengthSq(w) == 0 && p->awake < 0 && !p->held) || !finite(v) || !finite(w)) return;
     d_->wakeBody(slotOf(b));
     p = d_->get(b);
     p->v = v;
@@ -798,6 +799,14 @@ Aabb World::bounds(int b) const {
     if (const Body* p = d_->get(b)) for (int32_t s = p->shape; s >= 0; s = d_->shapes[size_t(s)].next) out = unite(out, shapeBox(d_->shapes[size_t(s)], *p));
     return out;
 }
+void World::setFocus(const DVec3* points, int count, float radius) {
+    Data& d = *d_;
+    d.focus.clear();
+    if (points && radius > 0 && std::isfinite(radius)) for (int i = 0; i < count; ++i) if (std::isfinite(points[i].x) && std::isfinite(points[i].y) && std::isfinite(points[i].z)) d.focus.push_back(points[i]);
+    d.focusRadius = radius;
+    if (d.focus.empty()) { d.wakeHeld(); for (Body& b : d.bodies) b.farTime = 0; }
+}
+bool World::isHeld(int b) const { const Body* p = d_->get(b); return p && p->held; }
 bool World::isAwake(int b) const { const Body* p = d_->get(b); return p && p->awake >= 0; }
 void World::wake(int b) { if (d_->valid(b)) d_->wakeBody(slotOf(b)); }
 void World::sleep(int b) {
@@ -855,6 +864,7 @@ void World::applyTorque(int b, Vec3 t) {
 void World::applyImpulse(int b, Vec3 j, const DVec3& at) {
     Body* p = d_->get(b);
     if (!p || p->type != BodyType::Dynamic) return;
+    if (p->held) d_->wakeBody(slotOf(b));  // its velocity counts
     const Vec3 v = p->v + j * p->invMass, w = p->w + mul(turnedDiagonal(p->R, p->invI), cross(between(p->x, at), j));
     if (!finite(v) || !finite(w)) return;
     d_->wakeBody(slotOf(b));
@@ -865,6 +875,7 @@ void World::applyImpulse(int b, Vec3 j, const DVec3& at) {
 void World::applyAngularImpulse(int b, Vec3 j) {
     Body* p = d_->get(b);
     if (!p || p->type != BodyType::Dynamic) return;
+    if (p->held) d_->wakeBody(slotOf(b));
     const Vec3 w = p->w + mul(turnedDiagonal(p->R, p->invI), j);
     if (!finite(w)) return;
     d_->wakeBody(slotOf(b));
@@ -1144,6 +1155,8 @@ uint64_t World::stateHash() const {
         vec(b.v); vec(b.w);
         h.u8(b.awake >= 0 ? 1 : 0);
         h.f32(b.sleepTime);
+        if (b.held) { h.u8(3); vec(b.heldV); vec(b.heldW); }
+        if (b.farTime > 0) h.f32(b.farTime);
     }
     for (const Joint& j : d.joints) {
         h.u8(j.alive ? 1 : 0);

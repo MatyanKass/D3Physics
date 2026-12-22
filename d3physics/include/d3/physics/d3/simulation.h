@@ -52,6 +52,9 @@ public:
     World world;
     Governor governor;
     DVec3 viewer;                                   ///< where the player looks from: the light is best around it
+    /// m, 0: off. For big worlds: bodies farther than this from the viewer stop in time until it comes back
+    /// (World::setFocus; with several players leave this 0 and call that yourself).
+    float focusRadius = 0;
     std::function<void(Simulation&, float dt)> beforeStep;   ///< drive vehicles, characters, ragdolls here
 
     explicit Simulation(const SimulationDef& def = {});
@@ -99,6 +102,7 @@ private:
     std::unique_ptr<Parts> p_;
     SimulationStats stats_;
     float debt_ = 0, alpha_ = 0;
+    bool focused_ = false;
 };
 
 }  // namespace d3::phys::dim3
