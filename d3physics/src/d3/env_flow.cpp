@@ -298,7 +298,7 @@ void Environment::Data::moveAir(float dt) {
             Local q[3], lift;
             for (int c = 0; c < 3; ++c) gatherVelocity(*this, b, c, q[c].f);
             gather(*this, b, kLift, lift.f);
-            const Wind wind{0.5f * k * throttle, mix, 0.04f * k};
+            const Wind wind{0.5f * k * throttle, mix, 0.04f * k * throttle};  // mixing by shear is an exchange as well: not throttled it blew up
             float* edge = pool.at(b.nxt[kEdge]);
             for (int c = 0; c < 3; ++c) {
                 const bool more = !airAt(b.nb[c == 0 ? 14 : (c == 1 ? 16 : 22)]);  // the upper faces are ours

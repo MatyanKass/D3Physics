@@ -70,11 +70,12 @@ static void pressure() {
 
 // Two plates on water. The lower side of a floating body lies at L - V rho_b / (rho A), where the level L itself
 // follows from the volumes. Then the push of the water is its weight, and it falls asleep with the water.
-static void floating() {
+static void floating(float quality) {
     World w; tank(w, 0.6f, 0.6f, 2);
     ParticleDesc d; d.spacing = 0.06f;
     ParticleMatter p(d);
     p.params.sleeping = false;
+    p.params.quality = quality;
     p.addBox({-0.6, 0, -0.6}, {0.6, 0.6, 0.6}, p.addMatter(Matter::water()));
     BodyDef b;
     b.density = 300; b.position = {-0.28, 0.75, 0}; const int light = w.addBox(b, {0.2f, 0.1f, 0.4f});
@@ -98,11 +99,12 @@ static void floating() {
 
 // Bodies that lie flat on the floor when the water comes: light ones rise and float at the depth of Archimedes, a heavy
 // one stays, and one with water on one side only does not fly.
-static void lifted() {
+static void lifted(float quality) {
     World w; tank(w, 0.8f, 0.5f, 2);
     ParticleDesc d; d.spacing = 0.05f;
     ParticleMatter p(d);
     p.params.sleeping = false;
+    p.params.quality = quality;
     BodyDef b;
     b.density = 400; b.position = {-0.45, 0.15, 0}; const int cube = w.addBox(b, {0.15f, 0.15f, 0.15f});
     b.density = 600; b.position = {0.1, 0.1, 0}; const int plate = w.addBox(b, {0.2f, 0.1f, 0.3f});
@@ -126,13 +128,16 @@ static void lifted() {
 // The push on a round body under water is rho g V: held in the middle of the water, and lying on the floor, where
 // particles reach only a part of its underside. On the floor that is a small difference of large forces, so the
 // limit is a tenth of pressure * footprint there.
-static void sunken() {
+static void sunken(float quality) {
+    int n = 0;
     struct Case { bool capsule, floor; float spacing; };
     for (const Case c : {Case{false, false, 0.05f}, Case{true, false, 0.07f}, Case{false, true, 0.05f}, Case{false, true, 0.07f}, Case{true, true, 0.05f}}) {
+        if (quality < 1 && n++ % 2) continue;
         World w; tank(w, 0.5f, 0.5f, 2);
         ParticleDesc d; d.spacing = c.spacing;
         ParticleMatter p(d);
         p.params.sleeping = false;
+        p.params.quality = quality;
         const double r = c.capsule ? 0.1 : 0.15, volume = c.capsule ? 3.14159 * r * r * (0.3 + 4 * r / 3) : 4.18879 * r * r * r, footprint = c.capsule ? 0.0914 : 0.0707;
         BodyDef b; b.density = 2500; b.position = {0, c.floor ? r : 0.3, 0};
         if (!c.floor) b.lockLinear = b.lockAngular = 7;
@@ -313,10 +318,28 @@ static uint64_t scene(int threads, int steps) {
     for (int i = 0; i < steps; ++i) { p.step(kDt, &w); w.step(kDt); }
     return p.stateHash() ^ w.stateHash();
 }
+static uint64_t cheap(int threads) {  // a dam breaks, with light sub-steps
+    World w; tank(w, 0.8f, 0.4f, 2);
+    ParticleDesc d; d.spacing = 0.05f;
+    ParticleMatter p(d);
+    Jobs jobs(threads);
+    p.setJobs(&jobs); w.setJobs(&jobs);
+    p.params.quality = 0;
+    p.addBox({-0.8, 0, -0.4}, {0, 1, 0.4}, p.addMatter(Matter::water()));
+    int steps = 0;
+    for (int i = 0; i < 90; ++i) { p.step(kDt, &w); w.step(kDt); steps += p.stats().light; }
+    CHECK(steps > 20, "only %d light sub-steps", steps);
+    return p.stateHash();
+}
+
 static void determinism() {
+    const uint64_t low = cheap(1);
+    std::printf("cheap water hash 0x%016llx\n", (unsigned long long)low);
+    CHECK(low == 0xff8f7fe703ee1161ULL, "golden hash of cheap water changed: 0x%016llx", (unsigned long long)low);
+    CHECK(low == cheap(2) && low == cheap(4), "threads change the cheap water");
     const uint64_t one = scene(1, 60);
     std::printf("particles hash 0x%016llx\n", (unsigned long long)one);
-    CHECK(one == 0xc66bc6e0e4f265feULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
+    CHECK(one == 0xae35ae2a55aab4c7ULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
     CHECK(one == scene(2, 60) && one == scene(4, 60), "threads change the result");
     // a snapshot goes on like the original
     World w; tank(w, 0.4f, 0.4f, 1);
@@ -325,6 +348,38 @@ static void determinism() {
     ParticleMatter copy = p;
     for (int i = 0; i < 20; ++i) { p.step(kDt, &w); copy.step(kDt, &w); }
     CHECK(p.stateHash() == copy.stateHash(), "the snapshot went another way");
+}
+
+// Light sub-steps look for no walls: still no drop may pass a thin one. Asleep and afloat a body is pushed with its weight.
+static void light() {
+    for (float speed : {2.0f, 4.0f, 5.5f}) {
+        World w; tank(w, 0.25f, 0.25f, 2);
+        BodyDef b; b.type = BodyType::Static; b.position = {3, 1.5, 0}; w.addBox(b, {0.005f, 1.5f, 2});
+        ParticleDesc d; d.spacing = 0.05f;
+        ParticleMatter p(d);
+        p.params.sleeping = false; p.params.quality = 0;
+        const int water = p.addMatter(Matter::water());
+        p.addBox({-0.25, 0, -0.25}, {0.25, 0.55, 0.25}, water);
+        run(p, w, 60);
+        for (int i = 0; i < 20; ++i) for (int j = 0; j < 20; ++j) p.add({2 + 0.0137 * i, 0.7 + 0.1 * i, -1 + 0.1 * j + 0.003 * i}, water, {speed, 2, 0});
+        int behind = 0, steps = 0;
+        for (int k = 0; k < 90; ++k) { run(p, w, 1); steps += p.stats().light; }
+        for (int i = 0; i < p.count(); ++i) behind += p.position(i).x > 3 && p.position(i).y < 3;
+        CHECK(behind == 0 && steps > 45, "%d drops of %.1f m/s passed, %d light sub-steps", behind, double(speed), steps);
+    }
+    World w; tank(w, 0.6f, 0.6f, 2);
+    ParticleDesc d; d.spacing = 0.06f;
+    ParticleMatter p(d);
+    p.params.sleeping = false; p.params.quality = 0;
+    p.addBox({-0.6, 0, -0.6}, {0.6, 0.6, 0.6}, p.addMatter(Matter::water()));
+    BodyDef b; b.density = 700; b.position = {0.2, 0.75, 0};
+    const int raft = w.addBox(b, {0.2f, 0.1f, 0.4f});
+    run(p, w, 300);
+    w.sleep(raft);
+    double up = 0;
+    for (int k = 0; k < 120; ++k) { run(p, w, 1); Vec3 f, t; p.bodyPush(raft, f, t); if (k >= 60) up += double(f.y) / 60; }
+    const double weight = double(w.mass(raft)) * 9.81;
+    CHECK(!w.isAwake(raft) && p.stats().light > 0 && std::fabs(up / weight - 1) < 0.05, "asleep (%d) it is carried with %.0f of %.0f N", !w.isAwake(raft), up, weight);
 }
 
 static void misuse() {
@@ -381,12 +436,14 @@ static void deep() {
         CHECK(crowd > 0.88 && crowd < 1.06, "quality %.1f, %.1f m deep: density %.3f", quality, high, crowd);
         CHECK(middle > 0.45 * double(high) && middle < 0.53 * double(high), "quality %.1f, %.1f m deep: centre of mass at %.3f m", quality, high, middle);
         CHECK(press / need > 0.8 && press / need < 1.15, "quality %.1f, %.1f m deep: %.2f of the weight at the bottom", quality, high, press / need);
+        CHECK(rms(p) < (high < 1 ? 0.08 : 0.15), "quality %.1f, %.1f m deep: boils with %.3f m/s", quality, high, rms(p));
+        CHECK(quality < 0.5f || p.stats().light == 0, "%d light sub-steps", p.stats().light);
         if (high < 0.3f) CHECK(p.stats().substeps == 1, "%d sub-steps for shallow water", p.stats().substeps);
     }
 }
 
 int main(int argc, char** argv) {
-    struct { const char* name; void (*f)(); } all[] = {{"pressure", pressure}, {"deep", deep}, {"floating", floating}, {"lifted", lifted}, {"sunken", sunken}, {"tight", tight},
+    struct { const char* name; void (*f)(); } all[] = {{"pressure", pressure}, {"deep", deep}, {"floating", [] { floating(1); floating(0); }}, {"lifted", [] { lifted(1); lifted(0); }}, {"sunken", [] { sunken(1); sunken(0); }}, {"light", light}, {"tight", tight},
                                                          {"momentum", momentum}, {"dam", dam}, {"vessels", vessels}, {"mixed", mixed}, {"balance", balance}, {"determinism", determinism}, {"misuse", misuse}};
     for (auto& t : all) if (argc < 2 || !std::strcmp(argv[1], t.name)) t.f();
     return finish("particles3d");

@@ -178,6 +178,7 @@ struct NearShape {
     bool round = false;           // ball or capsule
     float mu = 0, small = 0;      // small: motion per step beyond this needs a ray
 };
+struct Still { int32_t body = -1; DVec3 x; Quat q; };  // id and pose of a static body
 struct BodyMemory { int32_t body = -1; Vec3 v, dv, ahead, whirl; };  // id; velocity seen last time, what we added; see Proxy
 
 // n: out of the body, world axes. part: N*s it carried in the last sub-step. The surface: like a
@@ -301,6 +302,7 @@ struct Object {
     std::vector<int32_t> leaning;   // ids of the soft objects it fell asleep with
     float way = 0;                  // m: how far `box` reaches beyond the particles
     bool together = false;          // near another soft object: at full rate
+    std::vector<Still> lying;       // static ones near it then
 
     // of this step
     bool active = false, simple = false;  // simple: low quality

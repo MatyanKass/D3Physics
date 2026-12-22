@@ -85,7 +85,7 @@ int main() {
         };
         const uint64_t a = run(1, false, false), b = run(3, false, false), c = run(1, false, true);
         std::printf("simulation3d hash: 0x%016" PRIx64 "\n", a);
-        constexpr uint64_t kGolden = 0xaf638bb23ec7793eull;   // the same with every compiler and processor
+        constexpr uint64_t kGolden = 0xe3b039589d523dbdull;   // the same with every compiler and processor
         CHECK(a == kGolden, "golden hash: got 0x%016" PRIx64, a);
         CHECK(a == b, "threads change the result");
         CHECK(a == c, "a copy goes another way");

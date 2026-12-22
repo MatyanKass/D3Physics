@@ -68,7 +68,16 @@ D3_INLINE void lend(float* f, F4 v) { storeu(f, loadu(f) + v); }
 }  // namespace
 
 // Lists, and all sums over the pairs that depend only on the predicted places and the speeds before the solver.
-void ParticleMatter::Data::buildLists(Vec3 fall, float dt, bool forReaders) {
+namespace {
+void partnerIn(Slab& s, Touch& a) {  // finds the sum of the body in this slab
+    a.partner = -1;
+    if (a.body < 0) return;
+    for (size_t k = 0; k < s.sums.size() && a.partner < 0; ++k) if (s.sums[k].body == a.body) a.partner = int32_t(k);
+    if (a.partner < 0) { a.partner = int32_t(s.sums.size()); s.sums.push_back({a.body, {}, {}, 0}); }
+}
+}  // namespace
+
+void ParticleMatter::Data::buildLists(Vec3 fall, float dt, int steps, bool forReaders, bool search) {
     // ---- slabs of whole blocks
     const int size = std::max(kSlab, (n / 63 + 4) & ~3), count = (n + size - 1) / size;
     if (int(slabs.size()) != count) slabs.resize(size_t(count));
@@ -81,8 +90,8 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt, bool forReaders) {
     const float full = 23.1f * 3 / (kReach * 2.07f) / (desc.spacing * desc.spacing);
     for (size_t k = 0; k < matters.size(); ++k) {
         inv[k] = kRef / matters[k].density; carries[k] = matters[k].solid();
-        const float viscous = carries[k] ? 0 : 2 * matters[k].viscosity / matters[k].density * dt / carry;
-        share[k] = minf(maxf(0, params->smoothing) / full + viscous, 0.4f / full);
+        const float viscous = carries[k] ? 0 : 2 * matters[k].viscosity / matters[k].density * dt * float(steps) / carry;
+        share[k] = minf(maxf(0, params->smoothing) * float(steps) / full + viscous, 0.4f / full);
     }
     // last: half of the velocity difference that a pair takes away, by particle
     for (int i = 0; i < n; ++i) {
@@ -164,8 +173,11 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt, bool forReaders) {
     };
     runner().chunks(count, 1, [&](int si, int, int, int) {
         Slab& s = slabs[size_t(si)];
+        s.pairs = 0;
+        auto sums = [&] { if (level == 2) pairs(std::integral_constant<int, 2>{}, s); else if (level == 1) pairs(std::integral_constant<int, 1>{}, s); else pairs(std::integral_constant<int, 0>{}, s); };
+        if (!search) { if (s.used) sums(); return; }  // the lists of the last sub-step
         s.a = si * size; s.b = std::min(s.a + size, (n + 3) & ~3); s.reach = s.a;
-        s.used = 0; s.pairs = 0;
+        s.used = 0;
         const int end = std::min(s.b, n);
         const F4 h2 = splat(h * h);
         const float *const X = x.data(), *const Y = y.data(), *const Z = z.data();
@@ -261,7 +273,7 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt, bool forReaders) {
         if (s.c.size() < s.used * 4) s.c.resize(s.used * 5);
         if (!s.used) return;
         s.reach = std::max(s.reach, s.b);
-        if (level == 2) pairs(std::integral_constant<int, 2>{}, s); else if (level == 1) pairs(std::integral_constant<int, 1>{}, s); else pairs(std::integral_constant<int, 0>{}, s);
+        sums();
     });
 
     // ---- what each particle makes of its sums
@@ -293,9 +305,7 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt, bool forReaders) {
                     now -= mirror * dot(a.press, speed * dt - a.slide);
                     if (a.body >= 0) {
                         own += mirror * mirror * lengthSq(a.press) * w[p] * 0.5f;
-                        a.partner = -1;
-                        for (size_t k = 0; k < s.sums.size() && a.partner < 0; ++k) if (s.sums[k].body == a.body) a.partner = int32_t(k);
-                        if (a.partner < 0) { a.partner = int32_t(s.sums.size()); s.sums.push_back({a.body, {}, {}, 0}); }
+                        partnerIn(s, a);
                     } else {  // the wall is a neighbour too, one that stands still
                         const Vec3 t = a.slide * (1 / dt) - calmV;
                         drag += (t - a.n * dot(a.n, t)) * (minf(1, wallDrag * a.rough * 2 * last[p] * full) * wallLoss(maxf(0, a.gap) / h));
@@ -344,7 +354,8 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt, bool forReaders) {
 }
 
 // Where the stresses push the particles; then the walls have the last word.
-void ParticleMatter::Data::spread(float dt, bool shearToo) {
+// kMoved: the particles moved since the pairs were looked at.
+template <bool kMoved> void ParticleMatter::Data::spread(float dt, bool shearToo) {
     const bool rise = solids && !shearToo;  // only what the pressures changed by comes on top
     const float hard = hardAt * desc.spacing, volume = desc.spacing * desc.spacing * desc.spacing;
     const int count = int(slabs.size());
@@ -364,6 +375,7 @@ void ParticleMatter::Data::spread(float dt, bool shearToo) {
         const float *const X = x.data(), *const Y = y.data(), *const Z = z.data(), *const P = rise ? gone.data() : lam.data(), *const values = s.c.data();
         const int32_t* const lists = s.near.data();
         const bool some = solids && shearToo;
+        const F4 k3 = splat(3 / (h * rest)), ih = splat(1 / h), one = splat(1.0f), tiny = splat(1e-10f * h * h);
         for (int i = s.a; i < std::min(s.b, n); ++i) {
             const size_t p = size_t(i);
             const int k = blocks[p];
@@ -373,10 +385,18 @@ void ParticleMatter::Data::spread(float dt, bool shearToo) {
             const int32_t* near = lists + first[p];
             const float* co = values + size_t(first[p]) * 4;
             if (!some || !heavy[p]) {
+                const F4 more = splat(1 + lost[p]);
+                F4 lane = kMoved && near[0] == (i & ~3) ? behind(i & 3) : one;
                 for (int t = 0; t < k; ++t) {
                     const std::ptrdiff_t j = near[t];
-                    const F4 f = (li + loadu(P + j)) * loadu(co + t * 4);
-                    const F4 fx = f * (xi - loadu(X + j)), fy = f * (yi - loadu(Y + j)), fz = f * (zi - loadu(Z + j));
+                    const F4 ex = xi - loadu(X + j), ey = yi - loadu(Y + j), ez = zi - loadu(Z + j);
+                    F4 f = li + loadu(P + j);
+                    if constexpr (kMoved) {
+                        const F4 r2 = ex * ex + ey * ey + ez * ez, r = sqrt(max(r2, tiny)), u = max(zero(), one - r * ih) * lane;
+                        lane = one;
+                        f = f * (maskz(r2 > tiny, k3 * (u * u) / r) * (more + loadu(lost.data() + j)));
+                    } else f = f * loadu(co + t * 4);
+                    const F4 fx = f * ex, fy = f * ey, fz = f * ez;
                     float* o = out + std::ptrdiff_t(near[t]) * 3;
                     sx += fx; sy += fy; sz += fz;
                     give(o, fx); give(o + 4, fy); give(o + 8, fz);
@@ -632,10 +652,10 @@ void ParticleMatter::Data::solve(float dt, int iterations) {
     for (int k = 0; k < iterations; ++k) {
         // Shear costs three times the work of pressure and changes slowly: every second time is enough.
         const auto shearAt = [&](int q) { return solids && (iterations - 1 - q) % shearEvery == 0; };
-        spread(dt, k == 0 || shearAt(k - 1));
+        spread<false>(dt, k == 0 || shearAt(k - 1));
         correct(k == 0, shearAt(k), pressureOmega, k + 1 < iterations ? momentum * float(k + 1) / float(k + 4) : 0, dt);
     }
-    spread(dt, true);
+    spread<false>(dt, true);
     // friction goes by the pressure of the last moments: every dip of the noise would cost stress for good
     if (solids) for (int i = 0; i < n; ++i) if (!asleep[size_t(i)]) calm[size_t(i)] += calmRate * (lam[size_t(i)] - calm[size_t(i)]);
     double error = 0;
@@ -645,6 +665,39 @@ void ParticleMatter::Data::solve(float dt, int iterations) {
 }
 
 // New velocities and places. The calming of neighbours (qx, qy, qz) goes by the speeds before the solver: one walk less.
+// The longest way from where the walls were looked for to the next predicted place, m.
+float ParticleMatter::Data::reaches(Vec3 fall, float dt) const {
+    float most = 0;
+    for (int i = 0; i < n; ++i) {
+        const size_t p = size_t(i);
+        if (!asleep[p]) most = maxf(most, lengthSq(Vec3{px[p] + (vx[p] + fall.x) * dt, py[p] + (vy[p] + fall.y) * dt, pz[p] + (vz[p] + fall.z) * dt}));
+    }
+    return std::sqrt(most);
+}
+
+// A light sub-step: the forces follow the particles, neighbours and pressures stay. That is what keeps the springs
+// between them stable; the errors wait for the next full one, which lets off twice as much.
+void ParticleMatter::Data::coast(float dt, bool walls) {
+    if (!walls) runner().chunks(n, 512, [&](int, int b, int e, int) {
+        for (int i = b; i < e; ++i) {
+            const size_t p = size_t(i);
+            const Vec3 way{px[p] + vx[p] * dt, py[p] + vy[p] * dt, pz[p] + vz[p] * dt};  // since the walls were looked at
+            for (int q = 0; q < touchCount[p] && !asleep[p]; ++q) {
+                Touch& a = touches[size_t(touchFirst[p] + q)];
+                const float before = wallSlope(maxf(0, a.gap) / h);
+                a.gap += dot(a.n, way - a.slide);
+                if (before > 0) a.press = a.press * minf(4, wallSlope(maxf(0, a.gap) / h) / before);
+            }
+        }
+    });
+    else runner().chunks(int(slabs.size()), 1, [&](int si, int, int, int) {  // the walls were looked for anew
+        Slab& s = slabs[size_t(si)];
+        s.sums.clear();
+        for (int i = s.a; i < std::min(s.b, n); ++i) for (int q = 0; q < touchCount[size_t(i)]; ++q) partnerIn(s, touches[size_t(touchFirst[size_t(i)] + q)]);
+    });
+    std::fill_n(qx.begin(), n, 0.0f); std::fill_n(qy.begin(), n, 0.0f); std::fill_n(qz.begin(), n, 0.0f);
+    spread<true>(dt, true);
+}
 void ParticleMatter::Data::finish(float dt, const World* world) {
     // the noise of a few iterations grows with the speed that gravity adds in one of them
     const float calmSpeed = params->sleepSpeed > 0 ? maxf(params->sleepSpeed, 0.5f * length(params->gravity) * dt) : 0, slow = calmSpeed * calmSpeed;
