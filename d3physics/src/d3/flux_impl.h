@@ -206,6 +206,9 @@ float fresnel(float cosine, float ior);
 float paneReflection(float cosine, float ior);  // both surfaces, incoherent
 F4 paneTint(const SurfRow& s, float length, float cosine);  // length: m of glass along the way
 
+// Room for n elements without the doubling of std::vector: an eighth to spare.
+template <class V> void makeRoom(V& v, size_t n) { if (v.capacity() < n) v.reserve(n + n / 8 + 4); }
+
 // ---------------------------------------------------------------- shadow tables
 
 // Depths seen from a light through a square window. Orthographic: the way along `f` from the
@@ -224,7 +227,7 @@ struct Table {
     bool anyGlass = false, anyMovingGlass = false, anyMoving = false;
     int movingRect[4] = {0, 0, 0, 0};        // x0 y0 x1 y1 touched by moving shapes
 
-    void init(int cells);
+    void init(int cells);                    // frees everything: memory comes with the first shape of its kind
     void clearFixed(const int rect[4]);      // x0 y0 x1 y1
     void clearMoving();
     void draw(const Solid& s, const std::vector<SurfRow>& rows, bool intoMoving, const int rect[4]);
@@ -266,7 +269,7 @@ struct Field {
     std::vector<uint8_t> open;     // bits 0..2: the face to +x, +y, +z is open; 3: solid
     std::vector<int32_t> cells;    // of each probe
     std::vector<uint8_t> cut;      // probe * 6: way from the centre to the surface towards +x -x +y .., 255 = one cell
-    std::vector<F4> e;             // probe * 6 * groups; sides +x -x +y -y +z -z
+    std::vector<F4> e;             // probe * 6 * groups; sides +x -x +y -y +z -z; empty in the one being made
     int cellOf(int x, int y, int z) const { return x + n * (y + n * z); }
 };
 // The steps of a slanted surface have more area than the surface: |n|_1 times as much.
@@ -336,6 +339,7 @@ struct Transport {
 
     Transport();
     ~Transport();
+    Transport& operator=(Transport&&) noexcept;
     void init(Grid* g, int groups, int perCycle);
     // Surfels, walls, probes, open bits: begin, every plane of bricks in turn, end. The grid must not change meanwhile.
     void beginLists(bool sound);

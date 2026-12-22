@@ -40,6 +40,12 @@ void Flux::Data::restartSound() {
     for (float& r : s.rt60) r = 0;
     s.volume = s.meanFreePath = s.open = 0;
     s.tr.field.valid = false;
+    if (!s.on) {  // nobody listens: give the memory back
+        s.tr = Transport{};
+        for (Table& e : s.ear) e.init(0);
+        s.toward = {}; s.way = {}; s.landed = {};
+        for (auto& r : s.ring) r = {};
+    }
     if (!s.on || levels.empty()) return;
     s.silence.fineCells = built.cells;
     s.tr.init(&levels[size_t(s.level)]->grid, kGroups, built.soundDirections);
@@ -218,7 +224,7 @@ int64_t Flux::Data::soundWork(int64_t budget) {
                 break;
             }
             t.endLists();
-            s.landed.resize(t.surfels.size());
+            makeRoom(s.landed, t.surfels.size()); s.landed.resize(t.surfels.size());
             used += int64_t(t.n) * t.n * t.n / 800 + int64_t(t.walls.size()) / 40;
             s.stage = Hear::Shade; s.cursor = 0;
             break;
@@ -407,7 +413,6 @@ void Flux::Data::finishSound() {
     }
     s.volume += ((sum2 > 0 ? sum1 * sum1 / sum2 * volume : 0) - s.volume) * blend;
     // ---- mix with what was known
-    now.e.resize(t.sum.size());
     int64_t shift[3];
     bool near = old.valid && blend < 1;
     for (int a = 0; a < 3; ++a) { shift[a] = now.corner[a] - old.corner[a]; near = near && std::abs(shift[a]) < n; }
@@ -417,14 +422,16 @@ void Flux::Data::finishSound() {
         const int32_t q = near && x >= 0 && y >= 0 && z >= 0 && x < n && y < n && z < n ? old.probe[size_t(old.cellOf(int(x), int(y), int(z)))] : -1;
         for (size_t k = 0; k < 6; ++k) for (size_t g = 0; g < kGroups; ++g) {
             const F4 v = t.sum[(p * 6 + k) * kGroups + g] * load(level + 4 * g);
-            F4& o = now.e[(p * 6 + k) * kGroups + g];
+            F4& o = t.sum[(p * 6 + k) * kGroups + g];  // in place
             if (q < 0) { o = v; continue; }
             const F4 w = old.e[(size_t(q) * 6 + k) * kGroups + g];
             o = w + (v - w) * splat(blend);
         }
     }
     now.valid = true;
+    std::swap(t.sum, now.e);
     std::swap(t.field, t.next);
+    std::swap(t.sum, t.next.e);
     ++t.cycle;
     ++s.age;
 }

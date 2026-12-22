@@ -512,7 +512,6 @@ void Flux::Data::finishCycle(Level& l, int part) {
     // Twice the weight of a plain mean: costs 15 % more noise, but what is wrong with light that has been
     // reflected many times fades with 1 / n^(2 - 2 albedo) instead of 1 / n^(1 - albedo).
     const float alpha = c < 0 ? 1.0f : 2.0f / float(c + 3);
-    now.e.resize(t.sum.size());
     const int n = now.n;
     int shift[3] = {0, 0, 0};
     bool near = old.valid && alpha < 1;
@@ -521,22 +520,22 @@ void Flux::Data::finishCycle(Level& l, int part) {
         near = near && std::abs(s) < n;
         shift[a] = int(std::clamp<int64_t>(s, -n, n));
     }
-    if (!near) std::copy(t.sum.begin(), t.sum.end(), now.e.begin());
-    else {
+    if (near) {  // in place: the sums become the new field
         const F4 k = splat(alpha);
         for (size_t p = 0; p < now.cells.size(); ++p) {
             const int32_t cell = now.cells[p];
             const int x = cell % n + shift[0], y = (cell / n) % n + shift[1], z = cell / (n * n) + shift[2];
             const int32_t q = x >= 0 && y >= 0 && z >= 0 && x < n && y < n && z < n ? old.probe[size_t(old.cellOf(x, y, z))] : -1;
-            const F4* s = &t.sum[p * 6];
-            F4* o = &now.e[p * 6];
-            if (q < 0) { for (int i = 0; i < 6; ++i) o[i] = s[i]; continue; }
+            if (q < 0) continue;
+            F4* s = &t.sum[p * 6];
             const F4* w = &old.e[size_t(q) * 6];
-            for (int i = 0; i < 6; ++i) o[i] = w[i] + (s[i] - w[i]) * k;
+            for (int i = 0; i < 6; ++i) s[i] = w[i] + (s[i] - w[i]) * k;
         }
     }
     now.valid = true;
+    std::swap(t.sum, now.e);
     std::swap(t.field, t.next);
+    std::swap(t.sum, t.next.e);
     if (t.record.nc > 0) t.record.valid = true;
     ++t.cycle;
     ++l.age;
@@ -583,7 +582,7 @@ int64_t Flux::Data::work(int index, int64_t budget) {
                 break;
             }
             t.endLists();
-            l.landed.resize(t.surfels.size());
+            makeRoom(l.landed, t.surfels.size()); l.landed.resize(t.surfels.size());
             used += int64_t(l.grid.n) * l.grid.n * l.grid.n / 800 + int64_t(t.walls.size()) / 40;
             l.stage = Stage::Shade; l.cursor = 0;
             break;
@@ -629,8 +628,8 @@ int64_t Flux::Data::work(int index, int64_t budget) {
             break;
         }
         case Stage::Finish:
-            finishCycle(l, l.cursor);
             used += 1 + (l.cursor == 1 ? int64_t(t.surfels.size()) / 30 : int64_t(t.sum.size()) / 300);
+            finishCycle(l, l.cursor);
             if (++l.cursor < 3) break;
             l.stage = Stage::Start; l.cursor = 0;
             return used;
@@ -685,6 +684,7 @@ void Flux::setSun(const FluxSun& s) {
     if (on != d.sunOn || turn < 0.9995f) ++d.bigChange;
     else if (turn < 0.9999999f || std::memcmp(&n.irradiance, &d.sun.irradiance, sizeof(Radiant)) != 0) ++d.smallChange;
     d.sun = n; d.sunOn = on;
+    if (!on) for (auto& l : d.levels) { l->sun.init(l->sun.n); l->sunPlaced = false; }  // night needs no tables
 }
 void Flux::setSky(const FluxSky& s) {
     FluxSky n{clean(s.zenith), clean(s.horizon), clean(s.ground)};
@@ -1073,7 +1073,8 @@ Flux::Shadow Flux::sunShadow(int level) const {
     Shadow s;
     if (level < 0 || size_t(level) >= d_->levels.size() || !d_->sunOn || !d_->levels[size_t(level)]->sunPlaced) return s;
     const Table& t = d_->levels[size_t(level)]->sun;
-    s.depth = t.depth.data(); s.movingDepth = t.moving.data(); s.tint = t.tint.data(); s.size = t.n;
+    const auto of = [](const auto& v) { return v.empty() ? nullptr : v.data(); };
+    s.depth = of(t.depth); s.movingDepth = of(t.moving); s.tint = of(t.tint); s.size = t.n;
     s.right = t.r; s.up = t.u; s.forward = t.f; s.corner = t.origin; s.cell = t.cell;
     return s;
 }
@@ -1122,13 +1123,14 @@ static void hashField(StateHash& h, const Field& f) {
     for (int32_t c : f.cells) h.i32(c);
     for (const F4& e : f.e) { alignas(16) float t[4]; store(t, e); for (float x : t) h.f32(x); }
 }
+static std::vector<float> full(const Table& t, const std::vector<float>& v) { return v.empty() ? std::vector<float>(size_t(t.n) * size_t(t.n), 1e30f) : v; }
 uint64_t Flux::stateHash() const {
     StateHash h;
     for (const auto& l : d_->levels) {
         hashField(h, l->light.field);
-        if (d_->sunOn) { h.f32s(l->sun.depth); h.f32s(l->sun.moving); }
+        if (d_->sunOn) { h.f32s(full(l->sun, l->sun.depth)); h.f32s(full(l->sun, l->sun.moving)); }
     }
-    for (const Lamp& l : d_->lamps) for (int i = 0; i < l.faces; ++i) { h.f32s(l.face[i].depth); h.f32s(l.face[i].moving); }
+    for (const Lamp& l : d_->lamps) for (int i = 0; i < l.faces; ++i) { h.f32s(full(l.face[i], l.face[i].depth)); h.f32s(full(l.face[i], l.face[i].moving)); }
     if (d_->sound.on) { hashField(h, d_->sound.tr.field); for (float r : d_->sound.rt60) h.f32(r); for (uint16_t w : d_->sound.way) h.i32(w); }
     return h.value();
 }

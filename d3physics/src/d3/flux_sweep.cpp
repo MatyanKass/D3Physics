@@ -41,6 +41,7 @@ struct Lists {
 
 Transport::Transport() : lists(new Lists) {}
 Transport::~Transport() = default;
+Transport& Transport::operator=(Transport&&) noexcept = default;
 
 void Transport::init(Grid* g, int groupCount, int directions) {
     grid = g; n = g->n; groups = groupCount; perCycle = directions;
@@ -238,8 +239,8 @@ void Transport::endLists() {
     f.cut.assign(f.cells.size() * 6, 255);
     for (const Surfel& s : surfels) f.cut[size_t(f.probe[size_t(s.cell)]) * 6 + size_t(2 * s.axis + s.side)] = s.t;
     const size_t six = f.cells.size() * 6 * size_t(groups);
-    sum.assign(six, zero());
-    for (auto& a : acc) a.resize(six);
+    makeRoom(sum, six); sum.assign(six, zero());
+    for (auto& a : acc) { makeRoom(a, six); a.resize(six); }
     shine.assign(surfels.size() * size_t(groups), zero());
     gloom.assign(surfels.size() * size_t(groups), zero());
 }
@@ -266,10 +267,10 @@ void Transport::beginAxis() {
     for (const Wall& w : walls) ++(isSpecial(w) ? l.special : l.plain)[kindOf[w.axis]].start[size_t(coord(w.cell, axis)) + 2];
     for (int k = 0; k < 3; ++k) for (auto* s : {&l.plain[k], &l.special[k]}) {
         for (size_t i = 2; i < s->start.size(); ++i) s->start[i] += s->start[i - 1];
-        s->ev.resize(size_t(s->start.back()));
+        makeRoom(s->ev, size_t(s->start.back())); s->ev.resize(size_t(s->start.back()));
     }
     const size_t G = size_t(groups);
-    for (int k = 0; k < 3; ++k) l.out[k].resize(l.plain[k].ev.size() * 2 * G);
+    for (int k = 0; k < 3; ++k) { makeRoom(l.out[k], l.plain[k].ev.size() * 2 * G); l.out[k].resize(l.plain[k].ev.size() * 2 * G); }
     for (size_t i = 0; i < walls.size(); ++i) {
         const Wall& w = walls[i];
         const int k = kindOf[w.axis];
@@ -290,7 +291,7 @@ void Transport::beginAxis() {
     l.spotStart.assign(size_t(n) + 2, 0);
     for (int32_t c : next.cells) ++l.spotStart[size_t(coord(c, axis)) + 2];
     for (size_t i = 2; i < l.spotStart.size(); ++i) l.spotStart[i] += l.spotStart[i - 1];
-    l.spots.resize(next.cells.size());
+    makeRoom(l.spots, next.cells.size()); l.spots.resize(next.cells.size());
     for (size_t i = 0; i < next.cells.size(); ++i) {
         const int32_t c = next.cells[i];
         l.spots[size_t(l.spotStart[size_t(coord(c, axis)) + 1]++)] = {uint16_t(coord(c, A[0])), uint16_t(coord(c, A[1])), int32_t(i)};

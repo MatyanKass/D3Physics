@@ -37,7 +37,7 @@ DVec3 Grid::cornerPoint() const { return place(corner, h); }
 DVec3 fieldCorner(const Field& f) { return place(f.corner, f.h); }
 
 int32_t Grid::newPage() {
-    if (freePages.empty()) { pool.emplace_back(); return int32_t(pool.size()) - 1; }
+    if (freePages.empty()) { makeRoom(pool, pool.size() + 1); pool.emplace_back(); return int32_t(pool.size()) - 1; }
     const int32_t p = freePages.back();
     freePages.pop_back();
     return p;

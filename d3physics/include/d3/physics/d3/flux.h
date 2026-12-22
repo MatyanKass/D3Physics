@@ -243,6 +243,7 @@ public:
     uint32_t textureVersion(int level) const;    // changes when the level has new data
     DVec3 origin() const;                        // the texture coordinates are relative to this
     // Shadow table of the sun: depths along `direction` in metres, row by row, and the transform.
+    // A null pointer: nothing of that kind casts a shadow here; use a table of 1e30, or of white for the tint.
     struct Shadow { const float* depth = nullptr; const float* movingDepth = nullptr; const uint32_t* tint = nullptr; int size = 0; Vec3 right, up, forward; DVec3 corner; float cell = 0; };
     Shadow sunShadow(int level) const;
 
