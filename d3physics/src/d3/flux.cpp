@@ -465,13 +465,14 @@ void Flux::Data::shade(Level& l, int index, int b, int e) {
     }
 }
 
-void Flux::Data::finishCycle(Level& l, int index) {
+// In three parts: 0 sums, 1 books and balance, 2 mixing and publishing.
+void Flux::Data::finishCycle(Level& l, int part) {
     Transport& t = l.light;
-    t.finishSums();
+    if (part == 0) { t.finishSums(); return; }
     Field& now = t.next;
     const Field& old = t.field;
     // ---- books: what the surfaces of the level sent out and took in, W
-    {
+    if (part == 1) {
         const float area = now.h * now.h;
         F4 emitted = zero(), absorbed = zero();
         for (size_t i = 0; i < t.surfels.size(); ++i) {
@@ -488,7 +489,7 @@ void Flux::Data::finishCycle(Level& l, int index) {
     }
     // ---- After a big change the light that goes round many times would take many cycles to build up. Its
     // level is set at once so that sources and losses match (coarse-mesh rebalance with a single cell).
-    if (l.age < kQuick - 1) {
+    if (part == 1 && l.age < kQuick - 1) {
         F4 born = zero(), lost = zero();
         const F4 a = splat(now.h * now.h);
         for (size_t i = 0; i < t.surfels.size(); ++i) {
@@ -505,6 +506,7 @@ void Flux::Data::finishCycle(Level& l, int index) {
         const F4 level = load(k);
         for (F4& v : t.sum) v *= level;
     }
+    if (part == 1) return;
     // ---- mix with what was known
     const int c = l.age - kQuick;
     // Twice the weight of a plain mean: costs 15 % more noise, but what is wrong with light that has been
@@ -541,7 +543,6 @@ void Flux::Data::finishCycle(Level& l, int index) {
     ++l.version;
     ++cycles;
     l.lasted = std::max(1, updates - l.startedAt + 1);
-    (void)index;
 }
 
 // Costs are counts turned into microseconds of a 2 GHz core by measurement.
@@ -604,12 +605,16 @@ int64_t Flux::Data::work(int index, int64_t budget) {
                 const Grid& f = levels[size_t(index) - 1]->grid;
                 for (int a = 0; a < 3; ++a) t.record.corner[a] = f.corner[a] >= 0 ? f.corner[a] / built.ratio : -((-f.corner[a]) / built.ratio);
             }
-            t.beginSweeps();
-            used += int64_t(t.walls.size()) / 20 + int64_t(t.next.cells.size()) / 50;
-            l.stage = Stage::Sweep;
+            l.stage = Stage::Sweep; l.cursor = 0;
             break;
         }
         case Stage::Sweep: {
+            if (l.cursor < 2) {  // an axis begins
+                if (l.cursor == 0) t.beginSweeps(); else { ++t.axis; t.beginAxis(); }
+                l.cursor = 2;
+                used += int64_t(t.walls.size()) / 20 + int64_t(t.next.cells.size()) / 50;
+                break;
+            }
             const int64_t perLayer = std::max<int64_t>(1, t.axisCost() / t.n);  // ns
             const int layers = int(std::clamp<int64_t>((budget - used) * 1000 / perLayer, 1, t.n));
             const int from = t.layer;
@@ -619,14 +624,15 @@ int64_t Flux::Data::work(int index, int64_t budget) {
             if (t.round == 0) { t.round = 1; t.beginRound(); break; }
             t.endAxis();
             used += int64_t(t.next.cells.size()) / 40;
-            if (t.axis < 2) { ++t.axis; t.beginAxis(); used += int64_t(t.walls.size()) / 20 + int64_t(t.next.cells.size()) / 50; }
-            else l.stage = Stage::Finish;
+            l.cursor = t.axis < 2 ? 1 : 0;
+            if (t.axis == 2) l.stage = Stage::Finish;
             break;
         }
         case Stage::Finish:
-            finishCycle(l, index);
-            used += 1 + int64_t(t.field.cells.size()) / 25 + int64_t(t.surfels.size()) / 40;
-            l.stage = Stage::Start;
+            finishCycle(l, l.cursor);
+            used += 1 + (l.cursor == 1 ? int64_t(t.surfels.size()) / 30 : int64_t(t.sum.size()) / 300);
+            if (++l.cursor < 3) break;
+            l.stage = Stage::Start; l.cursor = 0;
             return used;
         }
     }

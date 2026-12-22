@@ -511,7 +511,7 @@ struct Flux::Data {
     int64_t work(int level, int64_t budget);    // one level goes on; returns the work done
     void startCycle(flux::Level& l, int index);
     void shade(flux::Level& l, int index, int b, int e);
-    void finishCycle(flux::Level& l, int index);
+    void finishCycle(flux::Level& l, int part);
 
     // flux_sound.cpp
     int64_t soundWork(int64_t budget);
