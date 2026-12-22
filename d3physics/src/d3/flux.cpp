@@ -44,8 +44,7 @@ F4 SkyInflow::radiance(Vec3 travel) const {
     const float y = -travel.y;
     const F4 h = f4(sky.horizon);
     if (y >= 0) return (h + (f4(sky.zenith) - h) * splat(y)) * splat(dim);
-    const float k = minf(1.0f, -y * 8);  // the ground begins right below the horizon
-    return (h + (f4(sky.ground) - h) * splat(k)) * splat(dim);
+    return f4(sky.ground) * splat(dim);
 }
 void SkyInflow::at(const Sweeper& s, int k, int, int, int, F4* out) const {
     const F4 r = radiance(s.d[k]);
@@ -268,8 +267,9 @@ F4 Flux::Data::directAt(const DVec3& p, Vec3 n) const {
         const float c = -dot(n, sun.direction);
         if (c > 0) {
             F4 v = splat(1.0f);
-            bool inside = false;
-            for (size_t i = 0; i < levels.size() && !inside; ++i) if (levels[i]->sunPlaced) v = levels[i]->sun.look(between(levels[i]->sun.origin, p), n, inside);
+            bool inside = false, edge = false;
+            for (size_t i = 0; i < levels.size() && !inside; ++i) if (levels[i]->sunPlaced) v = levels[i]->sun.look(between(levels[i]->sun.origin, p), n, inside, edge);
+            if (edge) v = sees(moved(p, n * 1e-3f), -sun.direction, true, -2);
             sum += f4(sun.irradiance) * splat(c) * v;
         }
     }
@@ -296,8 +296,9 @@ F4 Flux::Data::directAt(const DVec3& p, Vec3 n) const {
                 const Vec3 a = vabs(d);
                 f = a.x >= a.y && a.x >= a.z ? (d.x > 0 ? 0 : 1) : (a.y >= a.z ? (d.y > 0 ? 2 : 3) : (d.z > 0 ? 4 : 5));
             }
-            bool inside;
-            v = l.face[f].look(between(l.face[f].origin, p), n, inside);
+            bool inside, edge;
+            v = l.face[f].look(between(l.face[f].origin, p), n, inside, edge);
+            if (edge) { const DVec3 q = moved(p, n * 1e-3f); v = sees(q, between(q, l.at), false, l.def.body); }
         }
         sum += f4(l.def.intensity) * splat(k) * v;
     }
@@ -313,9 +314,66 @@ bool Flux::Data::indirectAt(const DVec3& p, F4 six[6], int from) const {
         const DVec3 c = fieldCorner(f);
         const double x = (p.x - c.x) * inv, y = (p.y - c.y) * inv, z = (p.z - c.z) * inv, N = double(f.n);
         if (!(x >= 0 && y >= 0 && z >= 0 && x < N && y < N && z < N)) continue;
-        if (gather(f, {float(x), float(y), float(z)}, 0, six)) return true;
+        const int32_t home = homeCell(f, p);
+        if (home >= 0 && gather(f, {float(x), float(y), float(z)}, home, 0, six)) return true;
     }
     return false;
+}
+
+float Flux::Data::freeUntil(const DVec3& a, Vec3 d) const {
+    const float len = length(d);
+    float first = 1;
+    if (!(len > 1e-6f)) return first;
+    const DVec3 b = moved(a, d);
+    const DVec3 low{std::fmin(a.x, b.x), std::fmin(a.y, b.y), std::fmin(a.z, b.z)}, high{std::fmax(a.x, b.x), std::fmax(a.y, b.y), std::fmax(a.z, b.z)};
+    boxes.visit(low, high, [&](size_t k) {
+        if (solids[k].alive) alongSolid(solids[k], a, d, len, [&](uint16_t, float, float, float t0, float) { if (t0 * len > 1e-4f) first = minf(first, t0); });
+    });
+    return first;
+}
+int32_t Flux::Data::homeCell(const Field& f, const DVec3& p) const {
+    const DVec3 o = fieldCorner(f);
+    const double inv = 1 / double(f.h), x[3] = {(p.x - o.x) * inv, (p.y - o.y) * inv, (p.z - o.z) * inv};
+    int c[3];
+    for (int a = 0; a < 3; ++a) { if (!(x[a] >= 0 && x[a] < double(f.n))) return -1; c[a] = int(x[a]); }
+    const Vec3 at{float(x[0]), float(x[1]), float(x[2])};
+    const auto usable = [&](int i, int j, int k) {
+        if (i < 0 || j < 0 || k < 0 || i >= f.n || j >= f.n || k >= f.n || (f.open[size_t(f.cellOf(i, j, k))] & 8)) return false;
+        return freeUntil(p, (Vec3{float(i) + 0.5f, float(j) + 0.5f, float(k) + 0.5f} - at) * f.h) >= 1;
+    };
+    if (usable(c[0], c[1], c[2])) return f.cellOf(c[0], c[1], c[2]);
+    // the 26 around, nearest first
+    float far[27];
+    for (int m = 0; m < 27; ++m) far[m] = m == 13 ? 1e9f : lengthSq(Vec3{float(c[0] + m % 3) - 0.5f, float(c[1] + (m / 3) % 3) - 0.5f, float(c[2] + m / 9) - 0.5f} - at);
+    for (int tries = 0; tries < 26; ++tries) {
+        int m = 0;
+        for (int i = 1; i < 27; ++i) if (far[i] < far[m]) m = i;
+        far[m] = 1e9f;
+        const int i = c[0] + m % 3 - 1, j = c[1] + (m / 3) % 3 - 1, k = c[2] + m / 9 - 1;
+        if (usable(i, j, k)) return f.cellOf(i, j, k);
+    }
+    return -1;
+}
+F4 Flux::Data::sees(const DVec3& p, Vec3 d, bool toSun, int ignoreBody) const {
+    F4 t = splat(1.0f);
+    bool dark = false;
+    const auto one = [&](size_t k) {
+        const Solid& s = solids[k];
+        if (dark || !s.alive || (s.body >= 0 && s.body == ignoreBody)) return;
+        alongSolid(s, p, d, length(d), [&](uint16_t surf, float len, float cosine, float t0, float t1) {
+            if (t1 <= 0 || (!toSun && !s.sheet() && t0 > 0 && t1 > 1)) return;  // around the lamp: its housing
+            const SurfRow& r = rows[surf];
+            if (r.clear) t = t * paneTint(r, len, cosine); else dark = true;
+        });
+    };
+    if (toSun) {
+        d = d * (8 * float(built.cells) * levels.back()->grid.h);
+        boxes.visitBeam(p, sunRight, sunUp, 0, 0, 0, 0, one);
+    } else {
+        const DVec3 b = moved(p, d);
+        boxes.visit({std::fmin(p.x, b.x), std::fmin(p.y, b.y), std::fmin(p.z, b.z)}, {std::fmax(p.x, b.x), std::fmax(p.y, b.y), std::fmax(p.z, b.z)}, one);
+    }
+    return dark ? zero() : t;
 }
 
 // ---------------------------------------------------------------- one level at work
@@ -402,10 +460,28 @@ void Flux::Data::finishCycle(Level& l, int index) {
             emitted += (load(r.emit) + l.landed[i]) * share;
             absorbed += (splat(1.0f) - load(r.albedo)) * in * share;
         }
-        const double mean = (t.weight[0] + t.weight[1] + t.weight[2] + t.weight[3] + t.weight[4] + t.weight[5]) / 6;
         l.books.emitted = radiant(emitted * splat(area));
         l.books.absorbed = radiant(absorbed * splat(area));
-        l.books.escaped = radiant((t.escaped[0] - t.entered[0]) * splat(area * float(double(kPiF) / mean)));
+        l.books.escaped = radiant((t.escaped[0] - t.entered[0]) * splat(area));
+    }
+    // ---- After a big change the light that goes round many times would take many cycles to build up. Its
+    // level is set at once so that sources and losses match (coarse-mesh rebalance with a single cell).
+    if (l.age < kQuick - 1) {
+        F4 born = zero(), lost = zero();
+        const F4 a = splat(now.h * now.h);
+        for (size_t i = 0; i < t.surfels.size(); ++i) {
+            const Surfel& s = t.surfels[i];
+            const SurfRow& r = rows[s.surf];
+            const Vec3 normal = unpackNormal(s.normal);
+            const F4 share = splat(surfelShare(normal));
+            born += (load(r.emit) + load(r.albedo) * l.landed[i]) * share;
+            lost += (splat(1.0f) - load(r.albedo)) * evaluate(&t.sum[size_t(now.probe[size_t(s.cell)]) * 6], normal) * share;
+        }
+        alignas(16) float q[4], x[4], k[4];
+        store(q, (born + t.entered[0]) * a); store(x, (lost + t.escaped[0]) * a);
+        for (int i = 0; i < 4; ++i) k[i] = i < 3 && q[i] > 0 && x[i] > 0 ? clampf(q[i] / x[i], 0, 20) : 1;  // heat may be negative and hardly bounces
+        const F4 level = load(k);
+        for (F4& v : t.sum) v *= level;
     }
     // ---- mix with what was known
     const int c = l.age - kQuick;
@@ -753,7 +829,9 @@ Radiant Flux::indirect(const DVec3& p, Vec3 n) const {
     // half a cell off the surface: right in the plane of the cell centres in front of it
     F4 six[6];
     for (size_t i = 0; i < d_->levels.size(); ++i) {
-        const DVec3 q = moved(p, n * (0.5f * d_->levels[i]->grid.h));
+        const Vec3 off = n * (0.5f * d_->levels[i]->grid.h);
+        const float room = d_->freeUntil(p, off);  // not through the wall opposite
+        const DVec3 q = moved(p, off * (room < 1 ? 0.5f * room : 1.0f));
         if (levelAt(p) > int(i)) continue;
         if (d_->indirectAt(q, six, int(i))) {
             alignas(16) float e[4];
@@ -925,7 +1003,7 @@ void Flux::fillTexture(int level, uint32_t* out) const {
             const int32_t p = f.probe[c];
             bool known = p >= 0;
             if (known) for (int s = 0; s < 6; ++s) six[s] = f.e[size_t(p) * 6 + size_t(s)];
-            else if (!(f.open[c] & 8)) known = gather(f, {float(x) + 0.5f, float(y) + 0.5f, float(z) + 0.5f}, 0, six);
+            else if (!(f.open[c] & 8)) known = gather(f, {float(x) + 0.5f, float(y) + 0.5f, float(z) + 0.5f}, int32_t(c), 0, six);
             else {
                 // inside things: the mean of the free neighbours, so that hardware filtering stays calm
                 int count = 0;

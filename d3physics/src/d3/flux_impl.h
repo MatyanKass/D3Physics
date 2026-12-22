@@ -215,7 +215,8 @@ struct Table {
     bool window(const Solid& s, const int rect[4], int out[4]) const;  // the cells its box may cover
     // Share of light that arrives at the point `rel` (from origin) of a surface with this normal
     // (zero: a point in the air). `inside` is false outside of the window.
-    F4 look(Vec3 rel, Vec3 normal, bool& inside) const;
+    // `edge`: some of the four cells around see the light and some do not.
+    F4 look(Vec3 rel, Vec3 normal, bool& inside, bool& edge) const;
     size_t bytes() const;
 };
 
@@ -234,7 +235,9 @@ struct Wall {                      // a closed face and its surfels, -1: none
     uint8_t axis, tilted;
 };
 struct Through { int32_t a, b, wall; };  // sound: two surfels on the two sides of a wall that lets some through
-struct Pane { alignas(16) float along[4], slant[4]; };  // energy let through when crossed head-on or sideways
+// Energy let through, tabled over 0..1. A face with a surface: over the cosine to it, with Fresnel and the
+// bent way inside. A step within something thick: over the share of the step in the true length of the way.
+struct Pane { alignas(16) float t[4][4]; bool skin; };
 
 // What a finished cycle leaves for the questions: irradiance on six sides of each probe.
 struct Field {
@@ -253,8 +256,9 @@ struct Field {
 inline float surfelShare(Vec3 n) { return 1.0f / (std::fabs(n.x) + std::fabs(n.y) + std::fabs(n.z)); }
 // Irradiance on a surface with normal n from the six sides.
 F4 evaluate(const F4* six, Vec3 n);
-// Six sides at a point (in cells from the corner), only from cells the point can see. False: nothing there.
-bool gather(const Field& f, Vec3 p, int group, F4 out[6]);
+// Six sides at a point p (in cells from the corner) that belongs to `cell`, only from cells that can be
+// reached from there. False: nothing there.
+bool gather(const Field& f, Vec3 p, int32_t cell, int group, F4 out[6]);
 
 DVec3 fieldCorner(const Field& f);
 
@@ -298,7 +302,9 @@ struct Transport {
     double weight[6] = {};         // of the directions that hit each side
     int axis = 0, round = 0, layer = 0;
     uint64_t cycle = 0;            // chooses the directions
-    std::vector<F4> escaped, entered;  // of the whole cycle, by group
+    std::vector<F4> escaped, entered;  // by side of the level and group; after finishSums the first groups
+                                       // hold the sums, in irradiance on a cell face; rays within solids do not count
+    std::vector<float> border[6];      // low and high side of each axis: 1 where the cell there is air
 
     // light coming in from outside: constant per direction, or from the records of a coarser level
     struct Inflow { virtual ~Inflow() = default; virtual void at(const Sweeper& s, int k, int face, int layer, int g, F4* out) const = 0; };
@@ -460,6 +466,7 @@ struct Flux::Data {
     // flux_shapes.cpp
     void sync(const World& w, bool everything);
     void solidChanged(const flux::Solid& s);    // marks everything fixed that depends on this shape
+    template <class F> void alongSolid(const flux::Solid& s, const DVec3& a, Vec3 d, float len, F&& fn) const;
     template <class F> void alongSegment(const DVec3& a, Vec3 d, int ignoreBody, F&& fn, int ignoreToo = -2) const;
     simd::F4 transmit(const DVec3& a, const DVec3& b, int ignoreBody) const;
 
@@ -470,6 +477,12 @@ struct Flux::Data {
     void drawLamp(flux::Lamp& l);
     simd::F4 directAt(const DVec3& p, Vec3 n) const;
     bool indirectAt(const DVec3& p, simd::F4 six[6], int from = 0) const;
+    // Share of a + d * t, 0..1, before the line enters a shape. Shapes around `a` do not count.
+    float freeUntil(const DVec3& a, Vec3 d) const;
+    // The cell whose light a point shares: the nearest one whose centre it sees by the true shapes. -1: none.
+    int32_t homeCell(const flux::Field& f, const DVec3& p) const;
+    // Light on the way from p along d by the true shapes; d ends at the lamp, or is 1 m towards the sun.
+    simd::F4 sees(const DVec3& p, Vec3 d, bool sun, int ignoreBody) const;
     int64_t work(int level, int64_t budget);    // one level goes on; returns the work done
     void startCycle(flux::Level& l, int index);
     void shade(flux::Level& l, int index, int b, int e);
@@ -483,6 +496,37 @@ struct Flux::Data {
     float speedOfSound = 343.2f;
 };
 
+// One shape on the way from a to a + d: fn(material row, metres inside, cosine at the entry, entry, exit);
+// entry and exit as shares of d, not cut off at its ends.
+template <class F> void Flux::Data::alongSolid(const flux::Solid& s, const DVec3& a, Vec3 d, float len, F&& fn) const {
+    using namespace flux;
+    if (!s.sheet()) {
+        float t0, t1;
+        if (!chord(s, a, d, t0, t1)) return;
+        const float e = maxf(t0, 0), f = minf(t1, 1);
+        if (!(e < f)) return;
+        const Vec3 p = tmul(s.R, between(s.at, a) + d * (t0 > 0 ? t0 : t1));
+        fn(s.surf, (f - e) * len, std::fabs(dot(normalAt(s, p), d)) / len, t0, t1);
+        return;
+    }
+    // a skin: an entry and the exit after it are one body, a lonely crossing is a wall of nominal thickness
+    const Vec3 o = tmul(s.R, between(s.at, a)), l = tmul(s.R, d);
+    float from = 0, entry = -1, cosine = 1;
+    uint16_t surf = s.surf;
+    for (int guard = 0; guard < 32 && from < 1; ++guard) {
+        RayCastOut hit;
+        const Vec3 start = o + l * from;
+        const bool any = s.mesh ? rayCast(*s.mesh, start, l, 1 - from, hit) : (s.field ? rayCast(*s.field, start, l, 1 - from, hit) : (s.voxels ? rayCast(*s.voxels, start, l, 1 - from, hit) : false));
+        if (!any) break;
+        const float t = from + hit.fraction, c = dot(hit.normal, l) / len;
+        if (!s.ownSurf && hit.material) surf = hit.material;
+        if (c < 0 && entry < 0) { entry = t; cosine = -c; }
+        else { fn(surf, entry >= 0 ? (t - entry) * len : rows[surf].refThickness, entry >= 0 ? cosine : std::fabs(c), entry >= 0 ? entry : t, t); entry = -1; }
+        from = t + 1e-4f / len;
+    }
+    if (entry >= 0) fn(surf, minf((1 - entry) * len, rows[surf].refThickness), cosine, entry, 1.0f);
+}
+
 // Everything solid on the way from a to a + d: fn(row of the material, metres inside, cosine at the
 // entry). Shapes that contain an end count with the part between the ends. Overlapping shapes count twice.
 template <class F> void Flux::Data::alongSegment(const DVec3& a, Vec3 d, int ignoreBody, F&& fn, int ignoreToo) const {
@@ -494,31 +538,7 @@ template <class F> void Flux::Data::alongSegment(const DVec3& a, Vec3 d, int ign
     boxes.visit(low, high, [&](size_t slot) {
         const Solid& s = solids[slot];
         if (!s.alive || (s.body >= 0 && (s.body == ignoreBody || s.body == ignoreToo))) return;
-        if (!s.sheet()) {
-            float t0, t1;
-            if (!chord(s, a, d, t0, t1)) return;
-            const float e = maxf(t0, 0), f = minf(t1, 1);
-            if (!(e < f)) return;
-            const Vec3 p = tmul(s.R, between(s.at, a) + d * (t0 > 0 ? t0 : t1));
-            fn(s.surf, (f - e) * len, std::fabs(dot(normalAt(s, p), d)) / len);
-            return;
-        }
-        // a skin: an entry and the exit after it are one body, a lonely crossing is a wall of nominal thickness
-        const Vec3 o = tmul(s.R, between(s.at, a)), l = tmul(s.R, d);
-        float from = 0, entry = -1, cosine = 1;
-        uint16_t surf = s.surf;
-        for (int guard = 0; guard < 32 && from < 1; ++guard) {
-            RayCastOut hit;
-            const Vec3 start = o + l * from;
-            const bool any = s.mesh ? rayCast(*s.mesh, start, l, 1 - from, hit) : (s.field ? rayCast(*s.field, start, l, 1 - from, hit) : (s.voxels ? rayCast(*s.voxels, start, l, 1 - from, hit) : false));
-            if (!any) break;
-            const float t = from + hit.fraction, c = dot(hit.normal, l) / len;
-            if (!s.ownSurf && hit.material) surf = hit.material;
-            if (c < 0 && entry < 0) { entry = t; cosine = -c; }
-            else { fn(surf, entry >= 0 ? (t - entry) * len : rows[surf].refThickness, entry >= 0 ? cosine : std::fabs(c)); entry = -1; }
-            from = t + 1e-4f / len;
-        }
-        if (entry >= 0) fn(surf, minf((1 - entry) * len, rows[surf].refThickness), cosine);
+        alongSolid(s, a, d, len, [&](uint16_t surf, float inside, float cosine, float, float) { fn(surf, inside, cosine); });
     });
 }
 

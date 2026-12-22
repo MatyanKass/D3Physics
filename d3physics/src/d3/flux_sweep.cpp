@@ -27,6 +27,8 @@ using namespace d3::simd;
 
 struct Event { uint16_t u, v; int32_t a, b; int32_t wall; };  // cell and surfels of side A and B
 struct Spot { uint16_t u, v; int32_t probe; };
+// A ray (a, b, 1) takes 1 + a + b steps for a way of |(a, b, 1)|: at least 1 / sqrt 3 per step.
+static constexpr float kLeastShare = 0.577f;
 struct Lists {
     struct Stream {
         std::vector<Event> ev;
@@ -51,9 +53,9 @@ void Transport::init(Grid* g, int groupCount, int directions) {
         s = Sweeper{};
         s.rays.assign(size_t(perCycle) * size_t(groups) * size_t(n) * size_t(2 * n), zero());
         s.row.assign(size_t(perCycle) * size_t(n), nullptr);
-        s.out.assign(size_t(groups), zero()); s.in = s.out;
+        s.out.assign(size_t(3 * groups), zero()); s.in = s.out;
     }
-    escaped.assign(size_t(groups), zero()); entered = escaped;
+    escaped.assign(size_t(6 * groups), zero()); entered = escaped;
     record = Record{};
     axis = round = layer = 0;
     cycle = 0;
@@ -137,15 +139,21 @@ void Transport::buildLists(const std::vector<SurfRow>& rows, bool sound) {
                     const SurfRow& r = rows[(c.flags & kHasA) ? c.surfA : c.surfB];
                     if (clear && !sound) {
                         const float len = float(c.thick) * (1.0f / 255.0f) * g.h;
-                        const bool thin = (c.flags & kHasA) && (c.flags & kHasB);
                         Pane pane;
-                        // a pane is crossed at a slant; inside thick glass the steps along the axes share the way
-                        const float k1 = thin ? 1.25f : 0.8f, k2 = thin ? 2.5f : 0.4f;
-                        const float t1 = thin ? 1 - paneReflection(0.8f, r.ior) : 1 - fresnel(0.8f, r.ior), t2 = thin ? 1 - paneReflection(0.45f, r.ior) : 1 - fresnel(0.45f, r.ior);
-                        const bool inside = !(c.flags & (kHasA | kHasB));
-                        for (int i = 0; i < 4; ++i) {
-                            pane.along[i] = (inside ? 1 : t1) * det::exp(-r.absorb[i] * len * k1);
-                            pane.slant[i] = (inside ? 1 : t2) * det::exp(-r.absorb[i] * len * k2);
+                        const bool both = (c.flags & kHasA) && (c.flags & kHasB), inside = !(c.flags & (kHasA | kHasB));
+                        pane.skin = !inside;
+                        // Steps along a plate one cell thick are paid for where it is entered and left.
+                        bool paid = false;
+                        if (inside) for (int other = 0; other < 3 && !paid; ++other) if (other != axis1) for (int side1 = 0; side1 < 2; ++side1) {
+                            const Face* q = g.faceAt(bx * 8 + x - (other == 0 && side1), by * 8 + y - (other == 1 && side1), bz * 8 + z - (other == 2 && side1), other);
+                            paid = paid || (q && (q->flags & kClear) && (q->flags & (kHasA | kHasB)));
+                        }
+                        for (int j = 0; j < 4; ++j) {
+                            const float x = float(j) * (1.0f / 3.0f);
+                            float share, way;
+                            if (pane.skin) { share = j ? 1 - (both ? paneReflection(x, r.ior) : fresnel(x, r.ior)) : 0; way = 1 / std::sqrt(1 - (1 - x * x) / (r.ior * r.ior)); }
+                            else { share = 1; way = paid ? 0 : kLeastShare + (1 - kLeastShare) * x; }
+                            for (int i = 0; i < 4; ++i) pane.t[j][i] = share * det::exp(-r.absorb[i] * len * way);
                         }
                         if (panes.size() < 65534) { panes.push_back(pane); w.glass = uint16_t(panes.size()); }
                     }
@@ -209,6 +217,12 @@ void Transport::buildLists(const std::vector<SurfRow>& rows, bool sound) {
         f.probe[c] = int32_t(f.cells.size());
         f.cells.push_back(int32_t(c));
     }
+    for (int k = 0; k < 6; ++k) {
+        border[k].resize(size_t(n) * size_t(n));
+        const int a0 = k >> 1, a1 = (a0 + 1) % 3, a2 = (a0 + 2) % 3;
+        for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i)
+            border[k][size_t(i + n * j)] = f.open[size_t((k & 1 ? n - 1 : 0) * step[a0] + i * step[a1] + j * step[a2])] & 8 ? 0.0f : 1.0f;
+    }
     f.cut.assign(f.cells.size() * 6, 255);
     for (const Surfel& s : surfels) f.cut[size_t(f.probe[size_t(s.cell)]) * 6 + size_t(2 * s.axis + s.side)] = s.t;
     const size_t six = f.cells.size() * 6 * size_t(groups);
@@ -223,7 +237,8 @@ void Transport::buildLists(const std::vector<SurfRow>& rows, bool sound) {
 void Transport::beginSweeps() {
     axis = round = layer = 0;
     for (double& w : weight) w = 0;
-    for (int g = 0; g < groups; ++g) escaped[size_t(g)] = entered[size_t(g)] = zero();
+    for (F4& e : escaped) e = zero();
+    for (F4& e : entered) e = zero();
     if (record.nc > 0) record.rays.resize(size_t(24 * perCycle) * 3 * size_t(record.nc) * size_t(record.nc) * size_t(groups), zero());
     beginAxis();
 }
@@ -286,7 +301,7 @@ void Transport::beginRound() {
     for (int i = 0; i < kSweepers; ++i) {
         Sweeper& s = sweeper[i];
         s.octant = kPlan[round][i]; s.main = axis; s.lane = i >> 1;
-        for (int g = 0; g < groups; ++g) s.out[size_t(g)] = s.in[size_t(g)] = zero();
+        for (int g = 0; g < 3 * groups; ++g) s.out[size_t(g)] = s.in[size_t(g)] = zero();
         for (int k = 0; k < perCycle; ++k) {
             const Direction d = direction(cycle, k, perCycle, s.octant, axis);
             s.dir[k] = d;
@@ -304,9 +319,10 @@ void Transport::beginRound() {
                 F4 line[128];
                 inflow->at(s, k, 2, v, g, line);
                 F4* r = s.row[size_t(k * n + v)] + g;
+                const float* air = &border[2 * axis + ((s.octant >> axis) & 1)][size_t(n * v)];
                 F4 in = zero();
-                for (int u = 0; u < n; ++u) { r[u * groups] = line[u]; in += line[u]; }
-                s.in[size_t(g)] += in * w;
+                for (int u = 0; u < n; ++u) { r[u * groups] = line[u]; in += line[u] * splat(air[u]); }
+                s.in[size_t(2 * groups + g)] += in * w;
             }
         }
     }
@@ -325,7 +341,10 @@ bool Transport::advance(int layers, Jobs* jobs) {
     if (jobs && jobs->threads() > 1) jobs->chunks(kSweepers, 1, one); else one(0, 0, kSweepers, 0);
     layer = to;
     if (layer < n) return true;
-    for (Sweeper& s : sweeper) for (int g = 0; g < groups; ++g) { escaped[size_t(g)] += s.out[size_t(g)]; entered[size_t(g)] += s.in[size_t(g)]; }
+    for (Sweeper& s : sweeper) for (int kind = 0; kind < 3; ++kind) {
+        const int a = (axis + 1 + kind) % 3, side = 2 * a + ((s.octant >> a) & 1 ? 0 : 1);
+        for (int g = 0; g < groups; ++g) { escaped[size_t(side * groups + g)] += s.out[size_t(kind * groups + g)]; entered[size_t(side * groups + g)] += s.in[size_t(kind * groups + g)]; }
+    }
     return false;
 }
 
@@ -353,28 +372,30 @@ template <int G> void Transport::refillColumn(Sweeper& s, int k, int w) {  // th
     const bool neg = (s.octant >> ((axis + 1) % 3)) & 1;
     const int in = neg ? n - 1 : 0, out = neg ? -1 : n;
     const F4 weightF = splat(s.dir[k].weight * std::fabs(get(s.d[k], axis)));
+    const float *airIn = &border[2 * ((axis + 1) % 3) + (neg ? 1 : 0)][size_t(n * w)], *airOut = &border[2 * ((axis + 1) % 3) + (neg ? 0 : 1)][size_t(n * w)];
     F4 line[128];
     for (int g = 0; g < G; ++g) {
         inflow->at(s, k, 0, w, g, line);
         F4 gone = zero(), came = zero();
         for (int v = 0; v < n; ++v) {
             F4* r = s.row[size_t(k * n + v)] + g;
-            gone += r[out * G]; came += line[v];
+            gone += r[out * G] * splat(airOut[v]); came += line[v] * splat(airIn[v]);
             r[in * G] = line[v];
         }
-        s.out[size_t(g)] += gone * weightF; s.in[size_t(g)] += came * weightF;
+        s.out[size_t(g)] += gone * weightF; s.in[size_t(g)] += came * weightF;  // the share that crosses here is |d_u / d_w|
     }
 }
 template <int G> void Transport::refillRow(Sweeper& s, int k, int w) {
     const bool neg = (s.octant >> ((axis + 2) % 3)) & 1;
     F4* r = s.row[size_t(k * n + (neg ? n - 1 : 0))];  // the row that left is the one that comes in
     const F4 weightF = splat(s.dir[k].weight * std::fabs(get(s.d[k], axis)));
+    const float *airIn = &border[2 * ((axis + 2) % 3) + (neg ? 1 : 0)][size_t(w)], *airOut = &border[2 * ((axis + 2) % 3) + (neg ? 0 : 1)][size_t(w)];
     F4 line[128];
     for (int g = 0; g < G; ++g) {
         inflow->at(s, k, 1, w, g, line);
         F4 gone = zero(), came = zero();
-        for (int u = 0; u < n; ++u) { gone += r[u * G + g]; came += line[u]; r[u * G + g] = line[u]; }
-        s.out[size_t(g)] += gone * weightF; s.in[size_t(g)] += came * weightF;
+        for (int u = 0; u < n; ++u) { gone += r[u * G + g] * splat(airOut[u * n]); came += line[u] * splat(airIn[u * n]); r[u * G + g] = line[u]; }
+        s.out[size_t(G + g)] += gone * weightF; s.in[size_t(G + g)] += came * weightF;
     }
 }
 
@@ -384,10 +405,14 @@ template <int G> void Transport::run(Sweeper& s, int from, int to) {
     const bool negU = (s.octant >> U) & 1, negV = (s.octant >> V) & 1, negW = (s.octant >> W) & 1;
     F4* const* rows[8];
     F4 wu[8], wv[8], ww[8];
+    float face[3][8], inside[8];  // places in the tables of the panes, times 3
     for (int k = 0; k < K; ++k) {
         rows[k] = &s.row[size_t(k) * size_t(N)];
         const float w = s.dir[k].weight;
         wu[k] = splat(w * std::fabs(get(s.d[k], U))); wv[k] = splat(w * std::fabs(get(s.d[k], V))); ww[k] = splat(w * std::fabs(get(s.d[k], W)));
+        face[0][k] = 3 * std::fabs(get(s.d[k], U)); face[1][k] = 3 * std::fabs(get(s.d[k], V)); face[2][k] = 3 * std::fabs(get(s.d[k], W));
+        const float way = 1 / (std::fabs(get(s.d[k], U)) + std::fabs(get(s.d[k], V)) + std::fabs(get(s.d[k], W)));
+        inside[k] = clampf(3 * (way - kLeastShare) / (1 - kLeastShare), 0, 3);
     }
     F4* const A = acc[s.lane].data();
     const int sideU = (2 * U + (negU ? 0 : 1)) * G, sideV = (2 * V + (negV ? 0 : 1)) * G, sideW = (2 * W + (negW ? 0 : 1)) * G;
@@ -415,8 +440,11 @@ template <int G> void Transport::run(Sweeper& s, int from, int to) {
             const int in = neg ? ev.b : ev.a, go = neg ? ev.a : ev.b;
             const int u = (ev.u + du) * G, v = ev.v + dv;
             if (wall.glass) {
-                const F4 t = load(kind == 2 ? panes[size_t(wall.glass) - 1].along : panes[size_t(wall.glass) - 1].slant);
+                const Pane& pane = panes[size_t(wall.glass) - 1];
                 for (int c = 0; c < count; ++c) {
+                    const float x = pane.skin ? face[kind][ks[c]] : inside[ks[c]];
+                    const int j = x < 1 ? int(x) : (x < 2 ? 1 : 2);
+                    const F4 t = load(pane.t[j]) + (load(pane.t[j + 1]) - load(pane.t[j])) * splat(x - float(j));
                     F4* r = rows[ks[c]][v] + u;
                     for (int g = 0; g < G; ++g) r[g] = r[g] * t + (go >= 0 ? shine[size_t(go) * G + size_t(g)] : zero());
                 }
@@ -440,10 +468,36 @@ template <int G> void Transport::run(Sweeper& s, int from, int to) {
         }
     };
 
+    // Steps aside happen in two halves, before and after the middle of the layer, where the cells are read.
+    int ks[8];
+    auto aside = [&](int w) {
+        int count = 0;
+        for (int k = 0; k < K; ++k) {
+            const uint32_t step = uint32_t(s.dir[k].a * 2147483520.0f), old = s.phaseU[k];
+            s.phaseU[k] = old + step;
+            if (s.phaseU[k] < old) ks[count++] = k;
+        }
+        if (count) {
+            cross(0, w, negU, ks, count);
+            for (int c = 0; c < count; ++c) { const int k = ks[c]; s.su[k] += negU ? -1 : 1; aim(s, k); refillColumn<G>(s, k, w); }
+        }
+        count = 0;
+        for (int k = 0; k < K; ++k) {
+            const uint32_t step = uint32_t(s.dir[k].b * 2147483520.0f), old = s.phaseV[k];
+            s.phaseV[k] = old + step;
+            if (s.phaseV[k] < old) ks[count++] = k;
+        }
+        if (count) {
+            cross(1, w, negV, ks, count);
+            for (int c = 0; c < count; ++c) { const int k = ks[c]; s.sv[k] += negV ? -1 : 1; aim(s, k); refillRow<G>(s, k, w); }
+        }
+    };
+
     int all[8];
     for (int k = 0; k < K; ++k) all[k] = k;
     for (int m = from; m < to; ++m) {
         const int w = negW ? N - 1 - m : m;
+        aside(w);
         if (record.nc > 0) recordLayer(s, w);
         // ---- cells that want to know their light
         const Spot* spots = l.spots.data();
@@ -461,33 +515,14 @@ template <int G> void Transport::run(Sweeper& s, int from, int to) {
                 else { a[sideU + g] += eu; a[sideV + g] += ev; a[sideW + g] += ew; }
             }
         }
-        // ---- steps aside
-        int ks[8], count = 0;
-        for (int k = 0; k < K; ++k) {
-            const uint32_t step = uint32_t(s.dir[k].a * 4294967040.0f), old = s.phaseU[k];
-            s.phaseU[k] = old + step;
-            if (s.phaseU[k] < old) ks[count++] = k;
-        }
-        if (count) {
-            cross(0, w, negU, ks, count);
-            for (int c = 0; c < count; ++c) { const int k = ks[c]; s.su[k] += negU ? -1 : 1; aim(s, k); refillColumn<G>(s, k, w); }
-        }
-        count = 0;
-        for (int k = 0; k < K; ++k) {
-            const uint32_t step = uint32_t(s.dir[k].b * 4294967040.0f), old = s.phaseV[k];
-            s.phaseV[k] = old + step;
-            if (s.phaseV[k] < old) ks[count++] = k;
-        }
-        if (count) {
-            cross(1, w, negV, ks, count);
-            for (int c = 0; c < count; ++c) { const int k = ks[c]; s.sv[k] += negV ? -1 : 1; aim(s, k); refillRow<G>(s, k, w); }
-        }
+        aside(w);
         // ---- on to the next layer
         if (m < N - 1) cross(2, negW ? w - 1 : w, negW, all, K);
         else for (int k = 0; k < K; ++k) for (int g = 0; g < G; ++g) {
             F4 out = zero();
-            for (int v = 0; v < N; ++v) for (int u = 0; u < N; ++u) out += rows[k][v][u * G + g];
-            s.out[size_t(g)] += out * ww[k];
+            const float* air = border[2 * W + (negW ? 0 : 1)].data();
+            for (int v = 0; v < N; ++v) for (int u = 0; u < N; ++u) out += rows[k][v][u * G + g] * splat(air[u + N * v]);
+            s.out[size_t(2 * G + g)] += out * ww[k];
         }
     }
 }
@@ -505,6 +540,11 @@ void Transport::finishSums() {
     F4 k[6];
     for (int s = 0; s < 6; ++s) k[s] = splat(float(3.14159265358979 / weight[s]));
     const size_t G = size_t(groups);
+    for (auto* e : {&escaped, &entered}) for (size_t g = 0; g < G; ++g) {
+        F4 all = zero();
+        for (size_t s = 0; s < 6; ++s) all += (*e)[s * G + g] * k[s];
+        (*e)[g] = all;
+    }
     for (size_t p = 0; p < next.cells.size(); ++p)
         for (size_t s = 0; s < 6; ++s) for (size_t g = 0; g < G; ++g) sum[(p * 6 + s) * G + g] *= k[s];
 }
@@ -525,42 +565,14 @@ static bool openTo(const Field& f, int x, int y, int z, int axis, int dir) {  //
     return (f.open[size_t(f.cellOf(c[0], c[1], c[2]))] >> axis) & 1;
 }
 
-bool gather(const Field& f, Vec3 p, int group, F4 out[6]) {
+bool gather(const Field& f, Vec3 p, int32_t cell, int group, F4 out[6]) {
     for (int s = 0; s < 6; ++s) out[s] = zero();
     if (!f.valid) return false;
     const float N = float(f.n);
     if (!(p.x >= 0 && p.y >= 0 && p.z >= 0 && p.x < N && p.y < N && p.z < N)) return false;
-    int c[3] = {int(p.x), int(p.y), int(p.z)};
-    float t[3] = {p.x - float(c[0]) - 0.5f, p.y - float(c[1]) - 0.5f, p.z - float(c[2]) - 0.5f};
-    if (f.open[size_t(f.cellOf(c[0], c[1], c[2]))] & 8) {
-        // inside something: the nearest free neighbour answers
-        int best = -1, bdir = 0;
-        float near = 1e9f;
-        for (int a = 0; a < 3; ++a) for (int d = -1; d <= 1; d += 2) {
-            int q[3] = {c[0], c[1], c[2]};
-            q[a] += d;
-            if (q[a] < 0 || q[a] >= f.n || (f.open[size_t(f.cellOf(q[0], q[1], q[2]))] & 8)) continue;
-            const float way = 0.5f - float(d) * t[a];
-            if (way < near) { near = way; best = a; bdir = d; }
-        }
-        if (best < 0) return false;
-        c[best] += bdir;
-        t[best] = float(-bdir) * 0.5f;
-    }
-    // A cell cut by a surface: its light belongs to the side of the centre. A point on the other side
-    // belongs to the neighbour there.
-    for (int a = 0; a < 3; ++a) {
-        const int32_t here = f.probe[size_t(f.cellOf(c[0], c[1], c[2]))];
-        if (here < 0) break;
-        const int d = t[a] > 0 ? 1 : -1;
-        int q[3] = {c[0], c[1], c[2]};
-        q[a] += d;
-        if (q[a] < 0 || q[a] >= f.n || openTo(f, c[0], c[1], c[2], a, d)) continue;
-        const float cut = float(f.cut[size_t(here) * 6 + size_t(2 * a + (d > 0 ? 0 : 1))]) * (1.0f / 255.0f) + 0.003f;
-        if (std::fabs(t[a]) <= cut || (f.open[size_t(f.cellOf(q[0], q[1], q[2]))] & 8)) continue;
-        c[a] = q[a];
-        t[a] = float(-d) * 0.5f;
-    }
+    const int c[3] = {cell % f.n, (cell / f.n) % f.n, cell / (f.n * f.n)};
+    float t[3];
+    for (int a = 0; a < 3; ++a) t[a] = clampf(get(p, a) - float(c[a]) - 0.5f, -0.5f, 0.5f);
     int dir[3];
     float w[3];
     for (int a = 0; a < 3; ++a) { dir[a] = t[a] < 0 ? -1 : 1; w[a] = std::fabs(t[a]); }

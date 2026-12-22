@@ -242,8 +242,8 @@ int64_t Flux::Data::soundWork(int64_t budget) {
                 if (sum > 0) {
                     const Vec3 a = vabs(p);
                     const int face = a.x >= a.y && a.x >= a.z ? (p.x > 0 ? 0 : 1) : (a.y >= a.z ? (p.y > 0 ? 2 : 3) : (p.z > 0 ? 4 : 5));
-                    bool inside;
-                    sum *= lane(s.ear[face].look(p, normal, inside), 0);
+                    bool inside, edge;
+                    sum *= lane(s.ear[face].look(p, normal, inside, edge), 0);
                 }
                 s.landed[size_t(i)] = sum * (0.25f / (4 * kPiF));
                 F4 back[kGroups] = {zero(), zero()};
@@ -356,9 +356,8 @@ void Flux::Data::finishSound() {
             born[g] += k * splat(s.landed[size_t(w.a)] + s.landed[size_t(w.b)]) * a;
         }
     }
-    const double mean = (t.weight[0] + t.weight[1] + t.weight[2] + t.weight[3] + t.weight[4] + t.weight[5]) / 6;
     for (size_t g = 0; g < kGroups; ++g) {
-        const F4 out = t.escaped[g] * splat(area * float(double(kPiF) / mean));
+        const F4 out = t.escaped[g] * splat(area);
         hits[g] += out; lost[g] += out;
         if (g == 0) s.open += ((lane(lost[0], 3) > 0 ? clampf(lane(out, 3) / lane(lost[0], 3), 0, 1) : 0) - s.open) * blend;
     }
@@ -577,9 +576,10 @@ SoundPath Flux::soundPath(const DVec3& source, int sourceBody) const {
     // ---- reverberation, by reciprocity: a source of 1 W has 1 / 4 pi at 1 m
     if (f.valid) {
         const Vec3 q = between(fieldCorner(f), source) * (1 / f.h);
+        const int32_t home = d.homeCell(f, source);
         for (int g = 0; g < kGroups; ++g) {
             F4 six[6];
-            if (!gather(f, q, g, six)) break;
+            if (home < 0 || !gather(f, q, home, g, six)) break;
             alignas(16) float e[4];
             store(e, max((six[0] + six[1] + six[2] + six[3] + six[4] + six[5]) * splat(2.0f / 3.0f), zero()));
             for (int k = 0; k < 4 && 4 * g + k < kBands; ++k) {

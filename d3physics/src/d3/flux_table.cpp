@@ -245,8 +245,8 @@ void Table::draw(const Solid& s, const std::vector<SurfRow>& rows, bool intoMovi
     }
 }
 
-F4 Table::look(Vec3 rel, Vec3 normal, bool& inside) const {
-    inside = false;
+F4 Table::look(Vec3 rel, Vec3 normal, bool& inside, bool& edge) const {
+    inside = edge = false;
     const F4 one = splat(1.0f);
     const float z = dot(rel, f), N = float(n);
     float x = dot(rel, r), y = dot(rel, u);
@@ -282,6 +282,7 @@ F4 Table::look(Vec3 rel, Vec3 normal, bool& inside) const {
     const F4 w = set((1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy);
     M4 lit = Z < four(depth);
     if (anyMoving) lit = lit & (Z < four(moving));
+    edge = bits(lit) != 0 && bits(lit) != 15;
     if (!anyGlass && !anyMovingGlass) {
         alignas(16) float t[4];
         store(t, maskz(lit, w));
@@ -294,6 +295,8 @@ F4 Table::look(Vec3 rel, Vec3 normal, bool& inside) const {
     F4 sum = zero();
     alignas(16) float zz[4];
     store(zz, Z);
+    const int behind = bits(Z > load(g)) + 16 * bits(Z > load(mg));
+    edge = edge || ((behind & 15) != 0 && (behind & 15) != 15) || (behind >> 4 != 0 && behind >> 4 != 15);
     for (int k = 0; k < 4; ++k) {
         if (t[k] <= 0) continue;
         F4 c = splat(t[k]);

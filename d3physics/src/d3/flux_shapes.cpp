@@ -134,8 +134,10 @@ float paneReflection(float c, float ior) {
     const float r = fresnel(c, ior);
     return 2 * r / (1 + r);
 }
+// `length` is the straight chord; inside, the bent ray (Snell) goes more nearly head-on: d / cos t instead of d / cos i.
 F4 paneTint(const SurfRow& s, float length, float cosine) {
     const float t = 1 - paneReflection(cosine, s.ior);
+    length *= cosine / std::sqrt(maxf(1 - (1 - cosine * cosine) / (s.ior * s.ior), 1e-4f));
     return set(t * det::exp(-s.absorb[0] * length), t * det::exp(-s.absorb[1] * length), t * det::exp(-s.absorb[2] * length), t * det::exp(-s.absorb[3] * length));
 }
 

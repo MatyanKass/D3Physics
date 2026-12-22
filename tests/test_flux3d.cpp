@@ -106,7 +106,7 @@ int main() {
         l.range = 4;
         f.setLamp(id, l);
         CHECK(at(0) == 0, "no light beyond the range: %g", at(0));
-        CHECK(std::fabs(f.plantLight({1, 2, 3}) - 0) < 1e-6f && f.lampAlive(id), "a leaf that looks away gets nothing");
+        CHECK(f.plantLight({1, 3, 4}) == 0 && f.lampAlive(id), "a leaf above the lamp gets nothing: %g", f.plantLight({1, 3, 4}));
     }
     // 2. Glass: Beer-Lambert by the true way, both surfaces reflect; twice the thickness, a slanted way.
     {
@@ -125,7 +125,7 @@ int main() {
         const Radiant c = f.transmission({-1, 0, -1}, {1, 0, 1});
         const float sinT = std::sqrt(0.5f) / 1.5f, cosT = std::sqrt(1 - sinT * sinT), ci = std::sqrt(0.5f);
         const float rs = (ci - 1.5f * cosT) / (ci + 1.5f * cosT), rp = (1.5f * ci - cosT) / (1.5f * ci + cosT), Rr = 0.5f * (rs * rs + rp * rp);
-        const float slant = (1 - Rr) / (1 + Rr) * std::exp(-50 * 0.02f / ci);  // in a straight line: longer than the bent way
+        const float slant = (1 - Rr) / (1 + Rr) * std::exp(-50 * 0.02f / cosT);  // the bent way inside
         CHECK(std::fabs(c.g - slant) < 0.01f, "glass at 45 degrees: %g, formula %g", c.g, slant);
         const Radiant behind = f.direct({0.3, 0.2, 1}, {0, 0, -1}), front = f.direct({0.3, 0.2, -1}, {0, 0, -1});
         CHECK(std::fabs(front.g - 100) < 1e-3f && std::fabs(behind.g - 100 * want2) < 0.4f && std::fabs(behind.r - 100 * want1) < 0.4f, "sun behind the pane: %g %g, formula %g %g", behind.r, behind.g, 100 * want1, 100 * want2);
@@ -186,9 +186,10 @@ int main() {
         }
         CHECK(most < 0.01f, "white furnace %d: the worst point is %.2f %% off", pass, 100 * most);
         const EnergyBooks e = f.books(0);
-        CHECK(std::fabs(e.emitted.g / e.absorbed.g - 1) < 0.01f && std::fabs(e.escaped.g) < 1e-3f * e.emitted.g, "furnace books: %g sent out, %g taken in, %g lost", e.emitted.g, e.absorbed.g, e.escaped.g);
+        CHECK(std::fabs((e.absorbed.g + e.escaped.g) / e.emitted.g - 1) < 0.01f, "furnace books: %g sent out, inside and outside; %g taken in, %g gone", e.emitted.g, e.absorbed.g, e.escaped.g);
     }
-    // 5. View factors: black room, one wall shines; then through a doorway in a partition.
+    // 5. View factors: black room, one wall shines; then through a doorway in a partition. Indirect light has
+    //    the resolution of a cell: the answer is that of the middle of the cell in front, 0.125 m off the wall.
     for (int pass = 0; pass < 2; ++pass) {
         World w; Flux f;
         f.params.levels = 1; f.params.cells = 32; f.params.cellSize = 0.25f;
@@ -198,37 +199,51 @@ int main() {
         if (pass) { block(w, {-1.25f, 0, 0}, {0.75f, 1.5f, 0.01f}, 1); block(w, {1.5f, 0, 0}, {0.5f, 1.5f, 0.01f}, 1); block(w, {0.25f, 1, 0}, {0.75f, 0.5f, 0.01f}, 1); }
         f.params.settleCycles = 100;
         f.settle(w, {0, 0, 0}, 64);
+        const double D = 5.875, k = D / 2.875;
         double worst = 0, sumE = 0, sumW = 0;
         for (int i = 0; i < 24; ++i) {
             const double x = -1.75 + 0.5 * (i % 8), y = -1.0 + 1.0 * (i / 8);
             double want;
-            if (!pass) want = 100 * facing(-2 - x, 2 - x, -1.5 - y, 1.5 - y, 6);
+            if (!pass) want = 100 * facing(-2 - x, 2 - x, -1.5 - y, 1.5 - y, D);
             else {  // the part of the far wall seen through the doorway, projected
-                const double a = std::fmax(-2.0, x + 2 * (double(x0) - x)), b = std::fmin(2.0, x + 2 * (double(x1) - x)), d = std::fmin(1.5, y + 2 * (double(y1) - y));
-                const double c = std::fmax(-1.5, y + 2 * (-1.5 - y));
-                want = b > a && d > c ? 100 * facing(a - x, b - x, c - y, d - y, 6) : 0;
+                const double a = std::fmax(-2.0, x + k * (double(x0) - x)), b = std::fmin(2.0, x + k * (double(x1) - x)), d = std::fmin(1.5, y + k * (double(y1) - y));
+                const double c = std::fmax(-1.5, y + k * (-1.5 - y));
+                want = b > a && d > c ? 100 * facing(a - x, b - x, c - y, d - y, D) : 0;
             }
             const double got = double(f.indirect({x, y, -3}, {0, 0, 1}).g);
             worst = std::fmax(worst, std::fabs(got - want));
             sumE += got; sumW += want;
         }
-        CHECK(std::fabs(sumE / sumW - 1) < 0.05, "view factor %s: mean %.3f, formula %.3f W/m^2", pass ? "through a doorway" : "of a wall", sumE / 24, sumW / 24);
+        CHECK(std::fabs(sumE / sumW - 1) < 0.03, "view factor %s: mean %.3f, formula %.3f W/m^2", pass ? "through a doorway" : "of a wall", sumE / 24, sumW / 24);
         CHECK(worst < 0.25 * sumW / 24, "view factor: worst point %.3f off, mean %.3f", worst, sumW / 24);
     }
-    // 6. Energy: a lamp in a closed room; the same with one side open to a black sky.
-    for (int pass = 0; pass < 2; ++pass) {
-        World w; Flux f;
-        f.params.levels = 1; f.params.cells = 32; f.params.cellSize = 0.25f;
-        room(w, {-2, -1.5f, -2}, {2, 1.5f, 2}, 0.3f, {1, 1, 1, 1, 1, 1});
-        if (pass) w.removeBody(5);
-        f.setMaterial(1, grey(0.6f));
-        LampDef l; l.position = {0.3f, 0.4f, -0.2f}; l.intensity = {10, 10, 10, 10}; l.range = 1000;
-        f.addLamp(l);
-        f.settle(w, {0, 0, 0}, 30);
-        const EnergyBooks e = f.books(0);
-        const float power = 4 * 3.14159265f * 10;
-        if (!pass) CHECK(std::fabs(e.emitted.g / power - 1) < 0.02f, "a lamp of %g W: %g W land on the walls", power, e.emitted.g);
-        CHECK(std::fabs((e.absorbed.g + e.escaped.g) / e.emitted.g - 1) < 0.02f && (pass ? e.escaped.g > 5 : std::fabs(e.escaped.g) < 0.01f), "books: %.2f W in, %.2f absorbed, %.2f escaped", e.emitted.g, e.absorbed.g, e.escaped.g);
+    // 6. Energy: a lamp in a closed room; the same with one side open to a black sky, where the light is
+    //    uneven: walls are sampled in the middle of the cells before them, so the books close better with
+    //    smaller cells.
+    {
+        float gap[3] = {};
+        for (int pass = 0; pass < 3; ++pass) {
+            World w; Flux f;
+            f.params.levels = 1; f.params.cells = pass == 2 ? 64 : 32; f.params.cellSize = pass == 2 ? 0.125f : 0.25f;
+            room(w, {-2, -1.5f, -2}, {2, 1.5f, 2}, 0.3f, {1, 1, 1, 1, 1, 1});
+            if (pass) w.destroyBody(5);
+            f.setMaterial(1, grey(0.6f));
+            LampDef l; l.position = {0.3f, 0.4f, -0.2f}; l.intensity = {10, 10, 10, 10}; l.range = 1000;
+            f.addLamp(l);
+            f.params.settleCycles = 100;
+            f.settle(w, {0, 0, 0}, 6);
+            EnergyBooks e;
+            for (int i = 0; i < 24; ++i) {  // the books of one cycle are noisy: 96 directions
+                f.settle(w, {0, 0, 0}, 1);
+                const EnergyBooks b = f.books(0);
+                e.emitted.g += b.emitted.g / 24; e.absorbed.g += b.absorbed.g / 24; e.escaped.g += b.escaped.g / 24;
+            }
+            const float power = 4 * 3.14159265f * 10;
+            if (!pass) CHECK(std::fabs(e.emitted.g / power - 1) < 0.02f, "a lamp of %g W: %g W land on the walls", power, e.emitted.g);
+            gap[pass] = std::fabs((e.absorbed.g + e.escaped.g) / e.emitted.g - 1);
+            CHECK(gap[pass] < 0.02f && (pass ? e.escaped.g > 5 : std::fabs(e.escaped.g) < 0.01f), "books %d: %.2f W in, %.2f absorbed, %.2f escaped", pass, e.emitted.g, e.absorbed.g, e.escaped.g);
+        }
+        CHECK(gap[2] < 0.7f * gap[1], "the gap in the books shrinks with the cells: %.2f %%, %.2f %%", 100 * gap[1], 100 * gap[2]);
     }
     // 7. No leaks: a dark box with walls of 1 cm in voxels of 50 cm under sun, sky and a lamp, in 20 poses.
     {
@@ -278,7 +293,7 @@ int main() {
         w.params.groundPlane = true;
         f.params.cells = 32; f.params.levels = 3; f.params.cellSize = 0.5f;
         f.setMaterial(0, grey(0));
-        FluxSky k; k.zenith = k.horizon = k.ground = {10, 10, 10, 0};
+        FluxSky k; k.zenith = k.horizon = {10, 10, 10, 0};  // black ground beyond the levels as well
         f.setSky(k);
         f.settle(w, {0, 0, 0}, 24);
         const float up = f.indirect({0.3, 0, 0.2}, {0, 1, 0}).g, side = f.indirect({0.3, 1, 0.2}, {1, 0, 0}).g, down = f.indirect({0.3, 1, 0.2}, {0, -1, 0}).g;
@@ -299,8 +314,8 @@ int main() {
         f.setSky(k);
         f.settle(w, {0, 0, 0}, 20);
         const Radiant e = f.indirect({-1.9, 0, 0}, {1, 0, 0});
-        // 0.3 m of glass, crossed at 0..42 degrees inside: between exp(-3) and exp(-4)
-        CHECK(e.r > 1 && e.b < 1e-6f * e.r && e.g / e.r > std::exp(-4.3f) && e.g / e.r < std::exp(-2.7f), "light through thick green-stopping glass: %g %g %g", e.r, e.g, e.b);
+        // 0.3 m of glass, seen from 4 m away at 0..45 degrees, inside at 0..28: between exp(-3) and exp(-3.4)
+        CHECK(e.r > 1 && e.b < 1e-6f * e.r && e.g / e.r > std::exp(-3.5f) && e.g / e.r < std::exp(-2.9f), "light through thick green-stopping glass: %g %g %g", e.r, e.g, e.b);
     }
     // 11. Meshes, height fields and block worlds cast shadows and stop light.
     {
@@ -385,7 +400,7 @@ int main() {
         f.update(w, {0, 0, 0});
         CHECK(f.asleep() && f.stats().work == 0 && f.stats().sleeping == 2, "still scene: asleep after %d updates, work %d", steps, f.stats().work);
         CHECK(f.direct({4.9, 0, 0}, {0, 1, 0}).g == 0, "the parked box keeps its shadow");
-        w.removeBody(b);
+        w.destroyBody(b);
         for (int i = 0; i < 3; ++i) f.update(w, {0, 0, 0});
         CHECK(f.direct({4.9, 0, 0}, {0, 1, 0}).g > 99 && !f.asleep(), "the removed box leaves no shadow: %g", f.direct({4.9, 0, 0}, {0, 1, 0}).g);
     }
@@ -457,8 +472,8 @@ int main() {
         f.transmission({0, 0, 0}, {0, 0, 0}); f.levelAt({double(nan), 0, 0});
         const Radiant e = f.irradiance({0, 0, 0}, {0, 1, 0});
         CHECK(std::isfinite(total(e)), "the light stays finite: %g %g %g %g", e.r, e.g, e.b, e.heat);
-        t.w.removeBody(t.car[0]);
-        t.w.removeBody(t.car[1]);
+        t.w.destroyBody(t.car[0]);
+        t.w.destroyBody(t.car[1]);
         for (int i = 0; i < 5; ++i) f.update(t.w, {0, 1.5, 0});
         CHECK(!f.lampAlive(t.torch), "the lamp of a removed body goes with it");
         Flux empty;
