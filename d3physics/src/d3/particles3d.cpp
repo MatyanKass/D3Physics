@@ -78,7 +78,7 @@ void ParticleMatter::Data::resize(int count) {
     for (Floats* v : {&x, &y, &z}) grow(*v, 1e8f);
     for (Floats* v : {&vx, &vy, &vz, &lam, &w}) grow(*v, 0);
     if (solids) for (Floats& v : s) grow(v, 0);
-    for (Floats* v : {&ox, &oy, &oz, &px, &py, &pz, &diag, &err}) grow(*v, 0);
+    for (Floats* v : {&ox, &oy, &oz, &px, &py, &pz, &diag, &err, &lost}) grow(*v, 0);
     if (solids) { for (Floats& v : L) grow(v, 0); for (Floats& v : T) grow(v, 0); }
     if (mat.size() < c) {
         const size_t to = c + c / 4;
@@ -407,8 +407,9 @@ void ParticleMatter::step(float dt, World* world) {
     const int most = params.maxSubsteps > 0 ? std::min(params.maxSubsteps, 16) : 1 + int(3 * quality + 0.5f);
     const float travel = (params.travel > 0.1f ? params.travel : 0.1f) * d.desc.spacing;
     const float want = (top + 0.5f * length(params.gravity) * dt) * dt / travel;
-    const int sub = want < float(most) ? std::max(1, int(want) + 1) : most;
-    const int iterations = params.iterations > 0 ? std::min(params.iterations, 64) : 2 + int(4 * quality + 0.5f);
+    const int least = quality > 0.4f ? std::min(2, most) : 1;  // small steps calm better than many iterations
+    const int sub = want < float(most) ? std::max(least, int(want) + 1) : most;
+    const int iterations = params.iterations > 0 ? std::min(params.iterations, 64) : 2 + int(2 * quality + 0.5f);
     const float h = dt / float(sub);
     for (auto& held : d.held) { held.now = false; }
     if (d.lastDt > 0 && d.lastDt != h) {  // stresses are kept in units of h^2
@@ -423,6 +424,7 @@ void ParticleMatter::step(float dt, World* world) {
         auto t = Clock::now();
         // the cells of the last sub-step tell who sleeps; then everything moves to its predicted place
         const Vec3 g = params.gravity * h;
+        d.sinceStep = h * float(k);
         for (int i = 0; i < d.n; ++i) {
             const size_t p = size_t(i);
             if (d.still[p] >= kStill && params.sleeping) continue;
@@ -442,13 +444,13 @@ void ParticleMatter::step(float dt, World* world) {
             if (d.asleep[p]) { d.vx[p] = d.vy[p] = d.vz[p] = 0; d.ox[p] = d.x[p]; d.oy[p] = d.y[p]; d.oz[p] = d.z[p]; }
         }
         st.msSort += msSince(t); t = Clock::now();
-        d.buildLists();
-        st.msLists += msSince(t); t = Clock::now();
         d.findWalls(wd, h);
         st.msWalls += msSince(t); t = Clock::now();
+        d.buildLists();
+        st.msLists += msSince(t); t = Clock::now();
         d.solve(h, iterations);
         d.finish(h);
-        if (world) d.giveBack(*world, h);
+        if (world) d.giveBack(*world, h, 1 / float(sub));
         st.msSolve += msSince(t);
     }
     if (world && params.pushBodies)  // the mean force over the sub-steps; bodies no longer touched drop out
@@ -514,7 +516,7 @@ size_t ParticleMatter::memoryBytes() const {
     const Data& d = *d_;
     size_t b = sizeof(Data);
     auto add = [&](const auto& v) { b += v.capacity() * sizeof(v[0]); };
-    for (const Floats* v : {&d.x, &d.y, &d.z, &d.vx, &d.vy, &d.vz, &d.lam, &d.ox, &d.oy, &d.oz, &d.px, &d.py, &d.pz, &d.w, &d.diag, &d.err, &d.tmpF}) add(*v);
+    for (const Floats* v : {&d.x, &d.y, &d.z, &d.vx, &d.vy, &d.vz, &d.lam, &d.ox, &d.oy, &d.oz, &d.px, &d.py, &d.pz, &d.w, &d.diag, &d.err, &d.lost, &d.tmpF}) add(*v);
     for (const Floats& v : d.s) add(v);
     for (const Floats& v : d.L) add(v);
     for (const Floats& v : d.T) add(v);

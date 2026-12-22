@@ -86,9 +86,16 @@ struct ParticleMatter::Data {
     // ---- scratch of a sub-step
     Floats ox, oy, oz;             // where the particle came from
     Floats px, py, pz;             // correction of the predicted place
-    Floats w, rho0Inv, diag, err;  // err: density error at the predicted place
+    Floats w, diag, err, lost;  // err: density error at the predicted place
     Floats L[6], T[9], shearGain;
-    float pressureOmega = 0.6f, shearOmega = 0.6f;  // relaxation, tuned by tests/test_particles3d.cpp
+    // Tuned on still water in a tank, dam breaks and heaps (tests/test_particles3d.cpp):
+    float pressureOmega = 0.6f, shearOmega = 0.6f;  // relaxation
+    float rowShare = 0.5f;         // of the row sum in the diagonal
+    float bleed = 0.1f;            // share of an old density error undone per sub-step
+    float slack = 0.12f;           // matter with more than this missing falls together freely
+    float hardAt = 0.5f;           // spacings between a wall and the nearest centre
+    float lossGain = 1.4f;         // 1: exact on a lattice
+    float wallDrag = 2.0f;         // smoothing against walls
     std::vector<int32_t> first, blocks, touchFirst;
     std::vector<uint8_t> touchCount, asleep;
     std::vector<uint32_t> keys, keys2;
@@ -104,6 +111,8 @@ struct ParticleMatter::Data {
     struct Held { int32_t body; Vec3 force, torque; bool now; };
     std::vector<Held> held;        // bodies touched in the last step
     float h = 0, bodyReach = 0;
+    float sinceStep = 0;           // s, from the start of the step to this sub-step
+    // lost: what the pairs of a particle must carry for the missing ones behind walls
     // Calibrated once on the lattice, where a particle has no error and pressure passes evenly:
     float rest = 1;                // sum of the kernel
     float carry = 1;               // true pressure / lam of the solver
@@ -127,7 +136,7 @@ struct ParticleMatter::Data {
     void finish(float dt);
     void findWalls(World::Data* world, float dt);
     void readBodies(World::Data& world, float dt);
-    void giveBack(World& world, float dt);
+    void giveBack(World& world, float dt, float share);
     void spread(bool last, float dt);         // displacements from the stresses
     void correct(float omega, float dt);      // stresses from the displacements
 };
@@ -135,5 +144,10 @@ struct ParticleMatter::Data {
 // Share of a full neighbourhood behind a plane at distance q*h, for the kernel (1-q)^3; and -d/dq of it.
 inline float wallShare(float q) { const float t = q < 1 ? 1 - q : 0; const float u = t < 1 ? t : 1; const float u2 = u * u; return 30 * u2 * u2 * u * (0.05f - u * (1.0f / 30)); }
 inline float wallSlope(float q) { const float t = q < 1 ? 1 - q : 0; const float u = t < 1 ? t : 1; const float u2 = u * u; return 30 * u2 * u2 * (0.25f - 0.2f * u); }
+
+// Next to a wall the neighbours behind it are missing, and with them a share of every force along the wall: the
+// layer would weigh more than its surroundings and creep down for ever. The share, for a wall at distance q*h
+// (the integral of c * t^2 over the half space behind it, t: along the wall).
+inline float wallLoss(float q) { return q < 1 ? 0.5f - q * (1.5f - q * q * (5 - q * (7.5f - q * (4.5f - q)))) : 0; }
 
 }  // namespace d3::phys::dim3

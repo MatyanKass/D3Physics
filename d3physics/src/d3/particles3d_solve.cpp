@@ -69,6 +69,7 @@ void ParticleMatter::Data::buildLists() {
                 F4 rho = zero(), gx = zero(), gy = zero(), gz = zero(), d2 = zero();
                 F4 xx = zero(), yy = zero(), zz = zero(), xy = zero(), xz = zero(), yz = zero();
                 int pairs = 0;
+                const F4 more = splat(1 + lost[p]);
                 for (size_t t = 0; t < k; ++t) {
                     const size_t j = size_t(near[t]);
                     const F4 ex = xi - loadu(&x[j]), ey = yi - loadu(&y[j]), ez = zi - loadu(&z[j]);
@@ -76,9 +77,9 @@ void ParticleMatter::Data::buildLists() {
                     const F4 r = sqrt(max(r2, tiny));
                     const F4 u = max(zero(), one - r * ih), u2 = u * u;
                     rho += u2 * u;
-                    const F4 cc = maskz(r2 > tiny, k3 * u2 / r);
+                    const F4 cc = maskz(r2 > tiny, k3 * u2 / r) * (more + loadu(&lost[j]));
                     storeu(co + t * 4, cc);
-                    pairs += bits(cc > zero());
+                    { const int b4 = bits(cc > zero()); pairs += (b4 & 1) + (b4 >> 1 & 1) + (b4 >> 2 & 1) + (b4 >> 3); }
                     gx += cc * ex; gy += cc * ey; gz += cc * ez;
                     d2 += loadu(&w[j]) * cc * cc * r2;
                     if (solids) { const F4 cx = cc * ex, cy = cc * ey; xx += cx * ex; yy += cy * ey; zz += cc * ez * ez; xy += cx * ey; xz += cx * ez; yz += cy * ez; }
@@ -131,7 +132,7 @@ inline void turnStress(ParticleMatter::Data& d, size_t i) {
 // Where the stresses push the particles; then the walls have the last word.
 void ParticleMatter::Data::spread(bool, float dt) {
     const int m = int(cells.size()) - 1;
-    const float hard = 0.25f * desc.spacing, volume = desc.spacing * desc.spacing * desc.spacing;
+    const float hard = hardAt * desc.spacing, volume = desc.spacing * desc.spacing * desc.spacing;
     runner().chunks(m, 24, [&](int ci, int b, int e, int) {
         Chunk& ch = chunks[size_t(ci)];
         for (Push& q : ch.sums) { q.p = q.l = {}; q.weight = 0; }
@@ -270,7 +271,7 @@ void ParticleMatter::Data::correct(float omega, float dt) {
                 const Touch& a = ch.touches[size_t(touchFirst[p] + q)];
                 Vec3 way = at;
                 if (a.partner >= 0) { const Partner& body = partners[size_t(partnerOf[size_t(a.body)])]; way -= (body.dv + cross(body.dw, a.arm)) * dt; }
-                now -= a.beta * dot(a.n, way);
+                now -= mirror * a.beta * dot(a.n, way);  // the transpose of the push, or energy would not balance
             }
             const float before = lam[p];
             lam[p] = maxf(-rule.tension, before + omega * now * diag[p]);
@@ -325,19 +326,55 @@ void ParticleMatter::Data::solve(float dt, int iterations) {
         const Chunk& ch = chunks[size_t(ci)];
         for (int i = cells[size_t(b)].start; i < cells[size_t(e)].start; ++i) {
             const size_t p = size_t(i);
-            if (asleep[p]) { if (solids) turnStress(*this, p); continue; }
+            if (asleep[p]) { if (solids) turnStress(*this, p); px[p] = py[p] = pz[p] = 0; continue; }
             Vec3 g{px[p], py[p], pz[p]};
             float own = diag[p], open = 1;
             for (int q = 0; q < touchCount[p]; ++q) {
                 const Touch& a = ch.touches[size_t(touchFirst[p] + q)];
                 g += a.n * (mirror * a.beta);
                 open *= 1 - minf(1, wallAmount * wallShare(maxf(0, a.gap) / h));
-                if (a.partner >= 0) own += mirror * a.beta * a.beta * w[p] * 0.5f;
+                if (a.partner >= 0) own += mirror * mirror * a.beta * a.beta * w[p] * 0.5f;
             }
             err[p] += 1 - open;
             if (solids && matters[mat[p]].solid()) { shearGain[p] = own > 0 ? shearOmega * 3 * carry * carry / own : 0; turnStress(*this, p); }
-            own += w[p] * lengthSq(g);
-            diag[p] = own > 1e-6f ? 1 / own : 0;
+            diag[p] = own + w[p] * lengthSq(g);
+            const Vec3 even = (g + Vec3{px[p], py[p], pz[p]}) * w[p];  // where equal pressure everywhere would push it
+            px[p] = even.x; py[p] = even.y; pz[p] = even.z;
+        }
+    });
+    // At a surface all neighbours push the same way and the own response says little about the sum. The answer
+    // to equal pressures is the row sum of the matrix: with it in the diagonal the iteration can not run away.
+    runner().chunks(m, 24, [&](int ci, int b, int e, int) {
+        const Chunk& ch = chunks[size_t(ci)];
+        for (int i = cells[size_t(b)].start; i < cells[size_t(e)].start; ++i) {
+            const size_t p = size_t(i);
+            if (asleep[p]) continue;
+            const F4 xi = splat(x[p]), yi = splat(y[p]), zi = splat(z[p]), ax = splat(px[p]), ay = splat(py[p]), az = splat(pz[p]);
+            const int32_t* near = ch.near.data() + first[p];
+            const float* co = ch.c.data() + size_t(first[p]) * 4;
+            F4 sum = zero();
+            for (int t = 0; t < blocks[p]; ++t) {
+                const size_t j = size_t(near[t]);
+                sum += loadu(co + t * 4) * ((xi - loadu(&x[j])) * (ax - loadu(&px[j])) + (yi - loadu(&y[j])) * (ay - loadu(&py[j])) + (zi - loadu(&z[j])) * (az - loadu(&pz[j])));
+            }
+            float row = hsum(sum);
+            // How much of the error is new, made by the motion of this sub-step? That part is stopped at once. What was
+            // there before is only bled off: undone in one step it would turn into speed, and water would never rest.
+            F4 flow = zero();
+            const F4 vxi = splat(vx[p]), vyi = splat(vy[p]), vzi = splat(vz[p]);
+            for (int t = 0; t < blocks[p]; ++t) {
+                const size_t j = size_t(near[t]);
+                flow += loadu(co + t * 4) * ((xi - loadu(&x[j])) * (vxi - loadu(&vx[j])) + (yi - loadu(&y[j])) * (vyi - loadu(&vy[j])) + (zi - loadu(&z[j])) * (vzi - loadu(&vz[j])));
+            }
+            float fresh = -hsum(flow) * dt;
+            for (int q = 0; q < touchCount[p]; ++q) { const Touch& a = ch.touches[size_t(touchFirst[p] + q)]; fresh -= mirror * a.beta * (dot(a.n, Vec3{vx[p], vy[p], vz[p]}) * dt - dot(a.n, a.slide)); }
+            // The same for a small gap: closing it freely would let matter sink at one place and be lifted at another,
+            // an engine that stirs still water for ever. Only spray (more than `slack` missing) falls together freely.
+            const float old = err[p] - fresh;
+            err[p] = minf(fresh, 0.2f) + (old > -slack ? bleed * old : old + slack * (1 - bleed));
+            for (int q = 0; q < touchCount[p]; ++q) { const Touch& a = ch.touches[size_t(touchFirst[p] + q)]; row += mirror * a.beta * dot(a.n, Vec3{px[p], py[p], pz[p]}); }
+            const float all = diag[p] + rowShare * maxf(0, row);
+            diag[p] = all > 1e-6f ? 1 / all : 0;
         }
     });
     for (int k = 0; k < iterations; ++k) {
@@ -354,7 +391,6 @@ void ParticleMatter::Data::solve(float dt, int iterations) {
 // New velocities and places; then neighbours calm each other a little.
 void ParticleMatter::Data::finish(float dt) {
     const int m = int(cells.size()) - 1;
-    const float cap = 0.5f * desc.spacing;
     const float slow = params->sleepSpeed * params->sleepSpeed;
     float share[256];
     // sum of c over a full neighbourhood
@@ -366,9 +402,6 @@ void ParticleMatter::Data::finish(float dt) {
     for (int i = 0; i < n; ++i) {
         const size_t p = size_t(i);
         if (asleep[p]) continue;
-        const float big = std::sqrt(px[p] * px[p] + py[p] * py[p] + pz[p] * pz[p]);
-        const float f = big > cap ? cap / big : 1;
-        px[p] *= f; py[p] *= f; pz[p] *= f;
         vx[p] += px[p] / dt; vy[p] += py[p] / dt; vz[p] += pz[p] / dt;
     }
     runner().chunks(m, 24, [&](int ci, int b, int e, int) {
@@ -387,6 +420,12 @@ void ParticleMatter::Data::finish(float dt) {
             }
             const float k = share[mat[p]];
             ox[p] = hsum(sx) * k; oy[p] = hsum(sy) * k; oz[p] = hsum(sz) * k;
+            for (int q = 0; q < touchCount[p]; ++q) {  // the wall is a neighbour too, one that stands still
+                const Touch& a = ch.touches[size_t(touchFirst[p] + q)];
+                if (a.partner >= 0) continue;
+                const Vec3 t = a.slide * (1 / dt) - Vec3{vx[p], vy[p], vz[p]}, along = (t - a.n * dot(a.n, t)) * (minf(1, wallDrag * k * full) * wallLoss(maxf(0, a.gap) / h));
+                ox[p] += along.x; oy[p] += along.y; oz[p] += along.z;
+            }
         }
     });
     for (int i = 0; i < n; ++i) {

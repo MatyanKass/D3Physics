@@ -64,11 +64,11 @@ struct ParticleDesc {
 
 struct ParticleParams {
     Vec3 gravity{0, -9.81f, 0};
-    float quality = 1.0f;      // 0..1: iterations 2..6, sub-steps 1..4
+    float quality = 1.0f;      // 0..1: iterations 2..4, sub-steps 1..2 at rest and up to 4 when something moves fast
     int iterations = 0;        // 0: from quality
-    int maxSubsteps = 0;       // 0: from quality. More are only taken when something moves fast
+    int maxSubsteps = 0;       // 0: from quality
     float travel = 1.0f;       // spacings a particle may move per sub-step
-    float smoothing = 0.02f;   // share of the velocity differences taken away per sub-step: calms the noise
+    float smoothing = 0.05f;   // share of the velocity differences taken away per sub-step: calms the noise
     bool recycle = true;       // over budget: the oldest particles make room; off: nothing more is added
     bool sleeping = true;
     float sleepSpeed = 0.04f;  // m/s
