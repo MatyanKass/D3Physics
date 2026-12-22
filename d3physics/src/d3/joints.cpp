@@ -374,6 +374,12 @@ void World::Data::finishJoints(float dt) {
     list.clear();
     for (const JointWork& j : jointWork) {
         Joint& jt = joints[size_t(j.joint)];
+        const JointPush& p = j.sum;
+        if (!finite(p.P) || !finite(p.T) || !finite(p.A) || !finite(p.B)) {  // a broken number must not come back in the next step
+            jt.mem = {};
+            jt.onB = jt.turnA = jt.turnB = {};
+            continue;
+        }
         jt.mem = j.m;
         jt.onB = j.sum.P * k;
         jt.turnA = j.sum.A * -k;
