@@ -197,7 +197,7 @@ void World::Data::finishBodies(float dt) {
         for (int k = first; k < last; ++k) {
             const int slot = awakeBodies[size_t(k)];
             Body& b = bodies[size_t(slot)];
-            const BodyState& s = state[size_t(k) + 1];
+            BodyState& s = state[size_t(k) + 1];
             Vec3 dp = v3(s.dp), dr = v3(s.dr), v = v3(s.v), w = v3(s.w);
             if (!finite(dp) || !finite(dr) || !finite(v) || !finite(w)) dp = dr = v = w = {};  // a broken number must not spread
             b.force = b.torque = {};
@@ -216,7 +216,7 @@ void World::Data::finishBodies(float dt) {
                 if (lengthSq(dp) > limit * limit) {
                     share = sweepBody(slot, from, q, dp, false);
                     ++sweptIn[size_t(chunk)];
-                    if (b.bullet || kinematics > 0) later.push_back(k);
+                    if (b.bullet || kinematics > 0) { s.dp[3] = share; later.push_back(k); }
                 }
             }
             place(b, from, q, dp, dr, share);
@@ -253,9 +253,9 @@ void World::Data::finishBodies(float dt) {
         for (int32_t k : fastChunks[size_t(c)]) {
             const int slot = awakeBodies[size_t(k)];
             Body& b = bodies[size_t(slot)];
-            const Vec3 dr = v3(state[size_t(k) + 1].dr);
-            // where it started: undo what was done
-            const Vec3 dp = v3(state[size_t(k) + 1].dp);
+            // the way that is left after the first pass; from where it started
+            const float gone = state[size_t(k) + 1].dp[3];
+            const Vec3 dp = v3(state[size_t(k) + 1].dp) * gone, dr = v3(state[size_t(k) + 1].dr) * gone;
             const Quat q = turned(b.q, -dr);
             const DVec3 from = moved(b.x, -dp);
             const float share = sweepBody(slot, from, q, dp, true);
