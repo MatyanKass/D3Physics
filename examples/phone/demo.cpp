@@ -32,6 +32,7 @@ float roadHeight(float a) { return 2.5f + 2.5f * det::sin(2 * a + 0.6f); }
 // A pond in the yard: a bowl to drive into.
 constexpr float kPondX = 34, kPondZ = -38, kPondLevel = -0.3f;
 float pondAt(float x, float z) { const float d = std::sqrt((x - kPondX) * (x - kPondX) + (z - kPondZ) * (z - kPondZ)); return -2.6f * (1 - smooth(4, 14, d)); }
+constexpr float kFireX = -16, kFireZ = -38;
 struct Ground { float height, side, along; };  // m; m from the centre line (outwards positive); m along it, roughly
 Ground groundAt(float x, float z) {
     const float r = std::sqrt(x * x + z * z), a = det::atan2(z, x), line = lineAt(a), d = r - line;
@@ -144,6 +145,21 @@ void build(int preset) {
         for (int i = 0; i < 5; ++i) add(d, BodyType::Dynamic, {kPondX + 1.6f * float(i) - 3, 0.4f, kPondZ + 5 - float(i % 2)}, {0.4f, 0.4f, 0.4f}, kBox, 300, 0.4f * float(i));
         add(d, BodyType::Dynamic, {kPondX + 3, 0.2f, kPondZ - 4}, {1.5f, 0.15f, 1}, kBox, 450, 0.3f);
     }
+    // a camp fire: a gas burner with crates around it that catch fire
+    {
+        EnvParams ep; ep.cellSize = 0.25f; ep.maxBricks = 16;
+        ep.wind = {1.0f, 0, 0.4f};
+        Environment& air = d.sim.air(ep);
+        EnvSource gas; gas.position = {kFireX, 0.35, kFireZ}; gas.radius = 0.35f; gas.gas = "CH4"; gas.moles = 0.09f;   // about 70 kW
+        air.addSource(gas);
+        air.ignite(gas.position, 0.5f);
+        for (int i = 0; i < 5; ++i) {
+            const float a = 1.2566f * float(i);
+            const int b = add(d, BodyType::Dynamic, {kFireX + 0.95f * det::cos(a), 0.4f, kFireZ + 0.95f * det::sin(a)}, {0.35f, 0.35f, 0.35f}, kBox, 200, -a);
+            EnvBody wood; wood.material = kEnvWood; wood.thickness = 0.01f;
+            air.bindBody(b, wood);
+        }
+    }
     // a flag, and a banner to drive through
     {
         SoftWorld& soft = d.sim.soft();
@@ -204,7 +220,13 @@ EX(demo_step) void demo_step() {
         d.flood = std::clamp(d.flood + kDt * (in.submerged > 0.05f ? in.submerged * 0.35f : -0.5f), 0.0f, 0.9f);
         if (in.submerged > 0) d.w.applyForce(d.car.body(), in.buoyancy * -d.flood);
     }
+    if (d.sim.stats().steps % 120 == 0) d.sim.air().ignite({kFireX, 0.35, kFireZ}, 0.5f);   // should somebody drive over it
     d.sim.step(kDt);
+    for (const EnvEvent& e : d.sim.air().events()) if (e.kind == EnvEvent::BodyBurnedOut && d.w.alive(e.body)) {
+        const float v[] = {float(e.position.x), float(e.position.y), float(e.position.z), 0, 0, 0, 6};
+        sparks.insert(sparks.end(), v, v + 7);
+        d.w.destroyBody(e.body);
+    }
     for (const DustEvent& e : d.f->dust()) if (sparks.size() < 7 * 400) { const float v[] = {e.point.x, e.point.y, e.point.z, e.velocity.x, e.velocity.y, e.velocity.z, 1}; sparks.insert(sparks.end(), v, v + 7); }
     for (const CrackEvent& e : d.f->cracks()) if (sparks.size() < 7 * 400) { const float v[] = {e.point.x, e.point.y, e.point.z, 0, 0.5f, 0, 2 + std::min(20.0f, std::sqrt(e.energy) * 0.1f)}; sparks.insert(sparks.end(), v, v + 7); }
     for (const HitEvent& e : d.w.hits()) if (e.impulse > 60 && sparks.size() < 7 * 400) { const float v[] = {e.point.x, e.point.y, e.point.z, 0, 0, 0, -std::min(30.0f, std::sqrt(e.impulse) * 0.2f)}; sparks.insert(sparks.end(), v, v + 7); }
@@ -328,6 +350,27 @@ EX(demo_drops) const float* demo_drops() {
     out.clear();
     for (const SprayDrop& q : demo->sim.water().drops()) { const float v[] = {float(q.position.x), float(q.position.y), float(q.position.z), q.radius}; out.insert(out.end(), v, v + 4); }
     info[27] = float(out.size() / 4);
+    return out.data();
+}
+// Flames and smoke: 6 floats each: place, flame 0..1, darkness 0..1, size. The first one is the light of the
+// strongest fire: place, W, 0, 0. info[25] = how many, with it.
+EX(demo_fire) const float* demo_fire() {
+    static std::vector<float> out;
+    const Environment& air = demo->sim.air();
+    out.assign(6, 0.0f);
+    for (const EnvEmitter& e : air.emitters()) if (e.power > out[3]) { out[0] = float(e.position.x); out[1] = float(e.position.y); out[2] = float(e.position.z); out[3] = e.power; }
+    const float h = air.params.cellSize;
+    for (int b = 0; b < air.brickCount(); ++b) {
+        const EnvBrickView v = air.brick(b);
+        for (int c = 0; c < 512 && out.size() < 6 * 320; ++c) {
+            const float flame = v.heat ? std::min(1.0f, v.heat[c] / 6e5f) : 0, dark = v.soot ? 1 - det::exp(-v.soot[c] * 0.012011f * 8700 * h * 2) : 0;
+            const float glow = v.temperature[c] > 900 ? std::min(1.0f, (v.temperature[c] - 900) / 900) : 0;
+            if (std::max(flame, glow) < 0.06f && dark < 0.04f) continue;
+            const float q[] = {float(v.origin.x) + (float(c % 8) + 0.5f) * h, float(v.origin.y) + (float(c / 8 % 8) + 0.5f) * h, float(v.origin.z) + (float(c / 64) + 0.5f) * h, std::max(flame, glow), dark, h};
+            out.insert(out.end(), q, q + 6);
+        }
+    }
+    info[25] = float(out.size() / 6);
     return out.data();
 }
 // Triangles of the cloths: 7 floats per corner (place, normal, 0 or 1: a pattern of squares). info[26] = corners.

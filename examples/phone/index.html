@@ -97,7 +97,7 @@ vec3 tone(vec3 c){ c *= 0.70; return pow(clamp((c * (2.51 * c + 0.03)) / (c * (2
 vec3 untone(vec3 c){ return pow(c, vec3(2.2)) * 1.25; }
 `;
 const LIGHT = SKY + `
-uniform sampler2DShadow uShadow; uniform mat4 uSunMat; uniform vec3 uEye;
+uniform sampler2DShadow uShadow; uniform mat4 uSunMat; uniform vec3 uEye; uniform vec4 uFire;
 float hash(vec2 p){ p = fract(p * vec2(123.34, 345.45)); p += dot(p, p + 34.345); return fract(p.x * p.y); }
 float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(hash(i), hash(i + vec2(1,0)), f.x), mix(hash(i + vec2(0,1)), hash(i + vec2(1,1)), f.x), f.y); }
 float shade(vec3 p, vec3 n){
@@ -113,6 +113,7 @@ vec3 lit(vec3 albedo, vec3 p, vec3 n, float gloss, float mirror){
   vec3 d = normalize(p - uEye); float nl = max(dot(n, SUN), 0.0), s = nl > 0.0 ? shade(p, n) : 0.0;
   vec3 amb = mix(vec3(0.16,0.15,0.13), vec3(0.34,0.42,0.54), n.y * 0.5 + 0.5);
   vec3 c = albedo * (amb + vec3(1.55,1.38,1.12) * nl * s);
+  vec3 tf = uFire.xyz - p; float rf = dot(tf, tf); c += albedo * vec3(1.0, 0.42, 0.13) * uFire.w * max(dot(n, tf) / sqrt(rf + 0.01), 0.0) / (0.4 + rf);
   vec3 r = reflect(d, n); float f = mirror + (1.0 - mirror) * pow(1.0 - max(dot(-d, n), 0.0), 5.0);
   c = mix(c, sky(r), f * gloss * step(-0.05, r.y));
   c += vec3(1.6,1.4,1.1) * gloss * s * pow(max(dot(r, SUN), 0.0), 60.0);
@@ -364,7 +365,7 @@ function draw() {
   gl.bindFramebuffer(gl.FRAMEBUFFER, shadow.fb); gl.viewport(0, 0, SH, SH); gl.clear(gl.DEPTH_BUFFER_BIT); gl.useProgram(P.shadow.p); gl.uniformMatrix4fv(P.shadow.u.uMat, false, sun); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 2); things(bag, P.shadow, true); cloths(P.shadow); gl.disable(gl.POLYGON_OFFSET_FILL);
   gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); gl.viewport(0, 0, w, h); gl.clear(gl.DEPTH_BUFFER_BIT | gl.COLOR_BUFFER_BIT);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, shadow.tex);
-  const common = pr => { gl.useProgram(pr.p); gl.uniformMatrix4fv(pr.u.uMat, false, pv); gl.uniformMatrix4fv(pr.u.uSunMat, false, sun); gl.uniform3fv(pr.u.uEye, cam.eye); gl.uniform1i(pr.u.uShadow, 0); };
+  const common = pr => { gl.useProgram(pr.p); gl.uniformMatrix4fv(pr.u.uMat, false, pv); gl.uniformMatrix4fv(pr.u.uSunMat, false, sun); gl.uniform3fv(pr.u.uEye, cam.eye); gl.uniform1i(pr.u.uShadow, 0); gl.uniform4f(pr.u.uFire, fire.x, fire.y, fire.z, fire.w); };
   common(P.thing); things(bag, P.thing); cloths(P.thing);
   common(P.land); gl.bindVertexArray(geo.land.vao); gl.drawElements(gl.TRIANGLES, geo.land.n, gl.UNSIGNED_INT, 0);
   gl.useProgram(P.sky.p); gl.uniform3fv(P.sky.u.uF, f); gl.uniform3fv(P.sky.u.uS, V.mul(s, t * asp)); gl.uniform3fv(P.sky.u.uU, V.mul(u, t)); gl.depthFunc(gl.LEQUAL); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.depthFunc(gl.LESS);
@@ -387,7 +388,19 @@ function draw() {
 const smoke = [];
 function puff(p, v, size, life, rgb, a) { if (smoke.length >= MAXDOTS) smoke.shift(); smoke.push({ p, v, size, life, age: 0, rgb, a }); }
 function smokeStep(dt) { for (const s of smoke) { s.age += dt; s.p = V.add(s.p, V.mul(s.v, dt)); s.v = V.mul(s.v, 1 - 1.5 * dt); } let k = 0; for (const s of smoke) if (s.age < s.life) smoke[k++] = s; smoke.length = k; }
-function smokeOut() { const d = dots.data; let i = 0; const dp = ex.demo_drops(), dn = Math.min(F(ex.demo_info(), 32)[27], MAXDOTS - smoke.length), da = F(dp, dn * 4); const far = smoke.map(s => [V.dot(V.sub(s.p, cam.eye), V.sub(s.p, cam.eye)), s]).sort((a, b) => b[0] - a[0]); for (const [, s] of far) { const t = s.age / s.life; d.set([...s.p, s.size * (0.4 + 1.3 * t), ...s.rgb, s.a * (1 - t)], i * 8); i++; } for (let k = 0; k < dn; k++) d.set([da[4 * k], da[4 * k + 1], da[4 * k + 2], Math.max(.02, da[4 * k + 3] * 1.6), .86, .92, .95, .75], (i++) * 8); if (i) { gl.bindBuffer(gl.ARRAY_BUFFER, dots.b); gl.bufferSubData(gl.ARRAY_BUFFER, 0, d, 0, i * 8); } return i; }
+// Where it burns, how strongly and how much soot there is comes from the cells of the air; the tongues of
+// flame are drawn by particles that rise from the burning cells, turn from yellow to red and shrink.
+const fire = { x: 0, y: -99, z: 0, w: 0 };
+function burn(dt) {
+  const p = ex.demo_fire(), n = F(ex.demo_info(), 32)[25], a = F(p, n * 6), t = performance.now() / 1000;
+  fire.x = a[0]; fire.y = a[1] + .4; fire.z = a[2]; fire.w += (Math.min(7, a[3] / 1500) * (.8 + .2 * Math.sin(t * 23) * Math.sin(t * 17.3)) - fire.w) * .3;
+  let flames = 0, soot = 0; for (let i = 1; i < n; i++) { flames += a[i * 6 + 3]; soot += a[i * 6 + 4]; }
+  let many = Math.min(130, 45 + 12 * flames) * dt * (flames > 0 ? 1 : 0); many = Math.floor(many + Math.random());
+  while (many-- > 0) { let k = Math.random() * flames, i = 1; while (i < n - 1 && (k -= a[i * 6 + 3]) > 0) i++; const o = i * 6, h = a[o + 5]; puff([a[o] + rnd(h * .6), a[o + 1] + rnd(h * .5), a[o + 2] + rnd(h * .6)], [rnd(.35), 1.7 + Math.random() * 1.3, rnd(.35)], .75, .35 + Math.random() * .4, null, .5); }
+  let dark = Math.floor(Math.min(14, 3 + soot * 2) * dt * (flames > 0 || soot > .1 ? 1 : 0) + Math.random());
+  while (dark-- > 0) puff([a[0] + rnd(.3), a[1] + 1.1 + rnd(.3), a[2] + rnd(.3)], [.8 + rnd(.3), 1.6, .3 + rnd(.3)], 1.0, 2.2 + Math.random(), [.20, .19, .18], .16);
+}
+function smokeOut() { const d = dots.data; let i = 0; const all = smoke.slice(-(MAXDOTS - 150)); const dp = ex.demo_drops(), dn = Math.min(F(ex.demo_info(), 32)[27], MAXDOTS - all.length), da = F(dp, dn * 4); const far = all.map(s => [V.dot(V.sub(s.p, cam.eye), V.sub(s.p, cam.eye)), s]).sort((a, b) => b[0] - a[0]); for (const [, s] of far) { const t = s.age / s.life; if (s.rgb) d.set([...s.p, s.size * (0.4 + 1.3 * t), ...s.rgb, s.a * (1 - t)], i * 8); else d.set([...s.p, s.size * (1 - .75 * t), 1, .86 - .68 * t, .45 * (1 - t) ** 2, s.a * Math.min(1, t * 8) * (1 - t * t)], i * 8); i++; } for (let k = 0; k < dn; k++) d.set([da[4 * k], da[4 * k + 1], da[4 * k + 2], Math.max(.02, da[4 * k + 3] * 1.6), .86, .92, .95, .75], (i++) * 8); if (i) { gl.bindBuffer(gl.ARRAY_BUFFER, dots.b); gl.bufferSubData(gl.ARRAY_BUFFER, 0, d, 0, i * 8); } return i; }
 const rnd = s => (Math.random() * 2 - 1) * s;
 function effects() {
   const p = ex.demo_sparks(), n = F(ex.demo_info(), 32)[31], a = F(p, n * 7).slice();
@@ -479,13 +492,13 @@ function follow(i, dt) {
 function frame(now) {
   requestAnimationFrame(frame);
   let dt = Math.min(.1, (now - last) / 1000); last = now; if (paused || !(dt > 0)) return;
-  fps += (1 / dt - fps) * .05;
+  fps = 1 / (1 / fps + (dt - 1 / fps) * .05);
   let steps; const each = slow ? 4 : 1;
   if (!slow && dt > .0145 && dt < .0190) { steps = 1; debt = 0; } else { debt = Math.min(debt + dt * 60 / each, 4); steps = Math.floor(debt); debt -= steps; }
   control(dt);
   const a = performance.now(); for (let k = 0; k < steps; k++) ex.demo_step(); const b = performance.now();
   if (steps) { phys += ((b - a) / steps - phys) * .08; effects(); }
-  smokeStep(dt / each);
+  burn(dt / each); smokeStep(dt / each);
   const i = F(ex.demo_info(), 32).slice(); follow(i, dt); sound.engine(i[11], i[13], i[14]); draw();
   // a phone that cannot keep up gets fewer pixels first, physics last
   slowFor = fps < 42 ? slowFor + dt : 0; if (slowFor > 2.5 && quality > .5) { quality -= .15; slowFor = 0; }
