@@ -2,6 +2,7 @@
 #include "check.h"
 #include "../d3physics/src/d3/world_impl.h"
 #include "d3/physics/d3/fracture.h"
+#include "d3/physics/d3/vehicle.h"
 #include "d3/physics/d3/world.h"
 
 using namespace d3;
@@ -124,6 +125,107 @@ int main() {
         const Vec3 n = normalize(P);
         const float want = dot(n, Vec3{4, 1, 0}) / (1.0f / 3 + n.y * n.y + n.z * n.z);
         CHECK(std::fabs(length(P) - want) < 0.03f * want && std::fabs(vb.y - P.y) < 1e-3f && vb.x == 0, "impulse %g, by hand %g; the locked ball takes %g of %g along y", length(P), want, vb.y, P.y);
+    }
+    // Joints made metres or half a turn away from where they should be close at a bounded speed: 10 m/s and
+    // 20 rad/s (plus what the bodies do themselves), and they do close.
+    for (int kind = 0; kind < 6; ++kind) {
+        World w;
+        w.params.gravity = {};
+        BodyDef d;
+        d.type = BodyType::Static;
+        const int base = w.addBox(d, {0.1f, 0.1f, 0.1f});
+        d.type = BodyType::Dynamic;
+        d.position = {4, 0, 0};
+        const int id = w.addBox(d, {0.2f, 0.2f, 0.2f});
+        JointDef j;
+        j.bodyA = id; j.bodyB = base;
+        j.anchorA = j.anchorB = d.position;
+        j.axis = {1, 0, 0};
+        if (kind == 0) { j.type = JointType::Slider; j.limit = true; j.lower = -5; j.upper = -4; }                  // 4 m too far
+        if (kind == 1) { j.type = JointType::Slider; j.limit = true; j.lower = j.upper = -4; }
+        if (kind == 2) { j.type = JointType::Distance; j.anchorB = {}; j.rope = true; j.length = 1; }                // 3 m too long
+        if (kind == 3) { j.type = JointType::Distance; j.anchorB = {}; j.length = 1; }
+        if (kind == 4) { j.type = JointType::Hinge; j.limit = true; j.lower = -3; j.upper = -2; }                   // 2 rad too far
+        if (kind == 5) j.type = JointType::Ball;
+        const int jt = w.createJoint(j);
+        if (kind == 5) w.setTransform(id, {4, 3, 2}, {});                                                          // torn open by 3.6 m
+        float fast = 0, spin = 0;
+        for (int i = 0; i < 120; ++i) {
+            const DVec3 a = w.worldPosition(id);
+            const Quat q = w.rotation(id);
+            w.step(dt);
+            fast = maxf(fast, length(between(a, w.worldPosition(id))) / dt);
+            const Quat r = w.rotation(id) * conj(q);
+            spin = maxf(spin, 2 * std::sqrt(r.x * r.x + r.y * r.y + r.z * r.z) / dt);
+        }
+        const float at = w.jointPosition(jt), want[6] = {-4, -4, 1, 1, -2, 0};
+        CHECK(fast < 10.5f && spin < 21, "joint %d closes at %g m/s, %g rad/s", kind, fast, spin);
+        if (kind < 5) CHECK(std::fabs(at - want[kind]) < 0.01f, "joint %d ends at %g instead of %g", kind, at, want[kind]);
+        else CHECK(length(w.jointAnchorA(jt) - w.jointAnchorB(jt)) < 0.01f, "the ball joint stays open");
+    }
+
+    // Buried in solid blocks: whatever its shape, a body comes out by the nearest side and rests there.
+    for (int kind = 0; kind < 4; ++kind)
+        for (int side = 0; side < 2; ++side) {
+            World w;
+            auto g = std::make_shared<VoxelGrid>();
+            g->nx = g->nz = 12; g->ny = 8; g->cell = 0.5f;
+            g->solid.assign(size_t(12 * 12 * 8), 3);
+            BodyDef d;
+            d.type = BodyType::Static;
+            w.addVoxels(d, g);  // 6 x 4 x 6 m
+            w.params.groundPlane = true;
+            d.type = BodyType::Dynamic;
+            if (side) d.position = {5.1, 1.5, 3.1}; else d.position = {3.1, 2.9, 3.1};
+            const int id = kind == 0 ? w.addSphere(d, 0.2f) : kind == 1 ? w.addBox(d, {0.2f, 0.2f, 0.2f}) : kind == 2 ? w.addCapsule(d, 0.1f, 0.2f) : w.addHull(d, makeCylinderHull(0.2f, 0.2f, 12));
+            float fast = 0;
+            for (int i = 0; i < 240; ++i) { const DVec3 a = w.worldPosition(id); w.step(dt); if (i < 20) fast = maxf(fast, length(between(a, w.worldPosition(id))) / dt); }
+            const Vec3 p = w.position(id);
+            const bool out = side ? p.x > 6.19f && p.y < 0.4f : p.y > 4.18f && p.y < 4.35f;
+            CHECK(out && fast < 4, "shape %d, side %d: ends at %g %g %g, fastest %g m/s", kind, side, p.x, p.y, p.z, fast);
+        }
+
+    // The head of a crew is destroyed and a stranger moves into its slot and becomes the head of his own:
+    // the two crews must not become one. (A crew stops together when one of it hits something.)
+    {
+        World w;
+        w.params.gravity = {};
+        BodyDef d;
+        d.type = BodyType::Static;
+        d.position = {0, 0, 5};
+        w.addBox(d, {1, 1, 0.05f});
+        d.type = BodyType::Dynamic;
+        int old[3], fresh[2];
+        for (int i = 0; i < 3; ++i) { d.position = {20.0 + i, 0, 0}; d.linearVelocity = {0, 0, 200}; old[i] = w.addSphere(d, 0.1f); }
+        for (int id : old) w.data().get(id)->crew = slotOf(old[0]);
+        w.step(dt);
+        w.destroyBody(old[0]);
+        w.step(dt);  // numbers are free again after a step
+        for (int i = 0; i < 2; ++i) { d.position = {0.5 * i, 0, 3}; fresh[i] = w.addSphere(d, 0.1f); }
+        for (int id : fresh) w.data().get(id)->crew = slotOf(fresh[0]);
+        CHECK(slotOf(fresh[0]) == slotOf(old[0]), "the slot was not used again: this test tests nothing");
+        const double before = w.worldPosition(old[1]).z;
+        w.step(dt);
+        CHECK(std::fabs(w.worldPosition(old[1]).z - before - 200.0 * double(dt)) < 1e-3, "a stranger stopped a crew: %g m instead of %g", w.worldPosition(old[1]).z - before, 200 * dt);
+        CHECK(w.data().get(old[1])->crew == w.data().get(old[2])->crew, "the crew fell apart");
+    }
+
+    // A car that is made static and carried away must not go on pressing on the ground it stood on.
+    {
+        World w;
+        w.params.groundPlane = true;
+        BodyDef d;
+        d.position = {0, 0.5, 0};
+        const int plate = w.addBox(d, {4, 0.5f, 6});
+        Vehicle car(w, vehiclePreset(VehiclePreset::Realistic), {0, 1.05, 0});
+        for (int i = 0; i < 120; ++i) { car.update(w, dt); w.step(dt); }
+        const float rest = -w.forces(plate).applied.y;
+        CHECK(rest > 5000, "the car presses with %g N", rest);
+        w.setBodyType(car.body(), BodyType::Static);
+        w.setTransform(car.body(), {100, 20, 0}, {});
+        w.wake(plate);
+        car.update(w, dt); w.step(dt);
+        CHECK(length(w.forces(plate).applied) < 1, "a car that is far away presses with %g N", length(w.forces(plate).applied));
     }
     return finish("review3d");
 }

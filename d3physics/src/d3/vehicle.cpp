@@ -290,7 +290,12 @@ void Vehicle::prepare(const World& w, float dt) {
     live_ = wake_ = false;
     const World::Data& d = w.data();
     const Body* b = d.get(body_);
-    if (!b || b->type != BodyType::Dynamic || b->mass <= 0 || !(dt > 0) || !std::isfinite(dt)) { state_ = {}; body_ = b ? body_ : -1; return; }
+    if (!b || b->type != BodyType::Dynamic || b->mass <= 0 || !(dt > 0) || !std::isfinite(dt)) {
+        state_ = {};
+        body_ = b ? body_ : -1;
+        for (Vec3& p : push_) p = {};  // a car that is no longer moved by forces must not go on pressing on the ground
+        return;
+    }
     if (count_ != std::min(int(def.wheels.size()), kMaxWheels)) { refresh(w); reset(); }
 
     const VehicleInput before = used_;
