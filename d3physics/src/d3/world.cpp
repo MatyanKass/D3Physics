@@ -79,7 +79,13 @@ void World::Data::prepareBodies(float dt, float h) {
             const float strain = b.strain;
             b.strain = 0;
             b.lastForce = b.force;
-            if (b.type != BodyType::Dynamic) { put(s.v, b.v); put(s.w, b.w); continue; }
+            if (b.type != BodyType::Dynamic) {  // goes wherever it is told, however fast, as long as the numbers last
+                b.v = capped(b.v, float(kFarthest) / dt);
+                b.w = capped(b.w, maxf(kMostTurn, 4 / dt));
+                put(s.v, b.v);
+                put(s.w, b.w);
+                continue;
+            }
             if (b.lockLinear | b.lockAngular) { b.v = without(b.v, b.lockLinear); b.w = without(b.w, b.lockAngular); }
             b.v = capped(b.v, p.maxLinearSpeed);
             Vec3 w = capped(b.w, kMostTurn);
@@ -250,7 +256,11 @@ void World::Data::finishBodies(float dt) {
             Body& b = bodies[size_t(slot)];
             BodyState& s = state[size_t(k) + 1];
             Vec3 dp = v3(s.dp), dr = v3(s.dr), v = v3(s.v), w = v3(s.w);
-            if (!finite(dp) || !finite(dr) || !finite(v) || !finite(w)) dp = dr = v = w = {};  // a broken number must not spread
+            if (!(lengthSq(dp) + lengthSq(dr) + lengthSq(v) + lengthSq(w) < 1e30f)) {  // a broken number must not spread
+                dp = dr = v = w = {};
+                put(s.dp, dp);  // others look here in the second pass
+                put(s.dr, dr);
+            }
             b.force = b.torque = {};
             if (b.type != BodyType::Dynamic) {
                 place(b, b.x, b.q, dp, dr, 1);
