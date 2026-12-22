@@ -206,9 +206,10 @@ float World::Data::sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, boo
         };
         const Aabb box = boxOf(s.c, at, turn);
         const Vec3 o = center(box), e = (box.hi - box.lo) * 0.5f;
+        // a plane may be moving, too: then another thread is just placing it, and it waits for the second pass
+        for (int32_t p : planes) if ((bodies[size_t(shapes[size_t(p)].body)].awake >= 0) == amongMoving) visit(p);
         if (amongMoving) moving.ray(o, move, best, e + (b.bullet ? shiftAll : shiftKinematic), visit);
         else {
-            for (int32_t p : planes) visit(p);
             still.ray(o, move, best, e, visit);
         }
     }
