@@ -30,226 +30,234 @@ D3_INLINE V3x4 load3(const AVec<float>& x, const AVec<float>& y, const AVec<floa
 
 // ---------------------------------------------------------------- chains
 
-// Copies the four lines into nodes: 4 lanes per point.
-void gather(const Object& o, const ChainSet& s, const ChainGroup& g, Node* node) {
-    const float *x = o.x.data(), *y = o.y.data(), *z = o.z.data(), *w = o.ws.data();
+D3_INLINE V3x4 zero3() { return splat3(0, 0, 0); }
+D3_INLINE float sum4(F4 v) { alignas(16) float t[4]; store(t, v); return t[0] + t[1] + t[2] + t[3]; }
+
+// One array of particles to one number of every node, four lanes per point, and back.
+template <class At> D3_INLINE void lift(const float* p, int none, const ChainSet& s, const ChainGroup& g, At&& at) {
+    const int n = g.points;
     if (g.mode == ChainGroup::Column) {
-        for (int k = 0; k < g.points; ++k) {
-            const int i = g.first + k * g.stride;
-            Node& n = node[k];
-            n.x = loadu(x + i); n.y = loadu(y + i); n.z = loadu(z + i); n.w = loadu(w + i);
-        }
+        const float* from = p + g.first;
+        for (int k = 0; k < n; ++k, from += g.stride) at(k) = loadu(from);
     } else if (g.mode == ChainGroup::Row) {
+        const float *a = p + g.first, *b = a + g.stride, *c = b + g.stride, *d = c + g.stride;
         int k = 0;
-        const int a = g.first, b = a + g.stride, c = b + g.stride, d = c + g.stride;
-        for (; k + 4 <= g.points; k += 4) {
-            auto turn = [&](const float* p, F4 Node::*m) {
-                F4 r0 = loadu(p + a + k), r1 = loadu(p + b + k), r2 = loadu(p + c + k), r3 = loadu(p + d + k);
-                transpose(r0, r1, r2, r3);
-                node[k].*m = r0; node[k + 1].*m = r1; node[k + 2].*m = r2; node[k + 3].*m = r3;
-            };
-            turn(x, &Node::x); turn(y, &Node::y); turn(z, &Node::z); turn(w, &Node::w);
+        for (; k + 4 <= n; k += 4) {
+            F4 r0 = loadu(a + k), r1 = loadu(b + k), r2 = loadu(c + k), r3 = loadu(d + k);
+            transpose(r0, r1, r2, r3);
+            at(k) = r0; at(k + 1) = r1; at(k + 2) = r2; at(k + 3) = r3;
         }
-        for (; k < g.points; ++k) {
-            const int32_t i[4] = {a + k, b + k, c + k, d + k};
-            Node& n = node[k];
-            n.x = pick(x, i); n.y = pick(y, i); n.z = pick(z, i); n.w = pick(w, i);
-        }
+        for (; k < n; ++k) at(k) = simd::set(a[k], b[k], c[k], d[k]);
     } else {
-        const int32_t* idx = &s.index[size_t(g.first)];
-        const int32_t none = int32_t(o.x.size()) - 1;  // the last slot is always zero and never moves
-        for (int k = 0; k < g.points; ++k, idx += 4) {
-            int32_t i[4];
-            for (int l = 0; l < 4; ++l) i[l] = idx[l] < 0 ? none : idx[l];
-            Node& n = node[k];
-            n.x = pick(x, i); n.y = pick(y, i); n.z = pick(z, i); n.w = pick(w, i);
-        }
+        const int32_t* i = &s.index[size_t(g.first)];
+        const auto of = [&](int32_t j) { return p[j < 0 ? none : j]; };  // the last slot is always zero and never moves
+        for (int k = 0; k < n; ++k, i += 4) at(k) = simd::set(of(i[0]), of(i[1]), of(i[2]), of(i[3]));
     }
 }
-
-void scatter(Object& o, const ChainSet& s, const ChainGroup& g, Node* node) {
-    float *x = o.x.data(), *y = o.y.data(), *z = o.z.data();
+// Add: to what is there.
+template <bool Add = false, class At> D3_INLINE void drop(float* p, const ChainSet& s, const ChainGroup& g, At&& at) {
+    const int n = g.points;
+    const auto put = [](float* to, F4 v) { storeu(to, Add ? loadu(to) + v : v); };
     if (g.mode == ChainGroup::Column) {
-        for (int k = 0; k < g.points; ++k) {
-            const int i = g.first + k * g.stride;
-            storeu(x + i, node[k].x); storeu(y + i, node[k].y); storeu(z + i, node[k].z);
-        }
+        float* to = p + g.first;
+        for (int k = 0; k < n; ++k, to += g.stride) put(to, at(k));
         return;
     }
-    if (g.mode == ChainGroup::Row) {
-        const int a = g.first, b = a + g.stride, c = b + g.stride, d = c + g.stride;
-        int k = 0;
-        for (; k + 4 <= g.points; k += 4) {
-            auto turn = [&](float* p, F4 Node::*m) {
-                F4 r0 = node[k].*m, r1 = node[k + 1].*m, r2 = node[k + 2].*m, r3 = node[k + 3].*m;
-                transpose(r0, r1, r2, r3);
-                storeu(p + a + k, r0); storeu(p + b + k, r1); storeu(p + c + k, r2); storeu(p + d + k, r3);
-            };
-            turn(x, &Node::x); turn(y, &Node::y); turn(z, &Node::z);
-        }
-        for (; k < g.points; ++k) {
-            const int32_t i[4] = {a + k, b + k, c + k, d + k};
-            alignas(16) float t[3][4];
-            store(t[0], node[k].x); store(t[1], node[k].y); store(t[2], node[k].z);
-            for (int l = 0; l < 4; ++l) { x[i[l]] = t[0][l]; y[i[l]] = t[1][l]; z[i[l]] = t[2][l]; }
-        }
-        return;
+    int k = 0;
+    float *a = p + g.first, *b = a + g.stride, *c = b + g.stride, *d = c + g.stride;
+    const bool row = g.mode == ChainGroup::Row;
+    if (row) for (; k + 4 <= n; k += 4) {
+        F4 r0 = at(k), r1 = at(k + 1), r2 = at(k + 2), r3 = at(k + 3);
+        transpose(r0, r1, r2, r3);
+        put(a + k, r0); put(b + k, r1); put(c + k, r2); put(d + k, r3);
     }
-    const int32_t* idx = &s.index[size_t(g.first)];
-    for (int k = 0; k < g.points; ++k, idx += 4) {
-        alignas(16) float t[3][4];
-        store(t[0], node[k].x); store(t[1], node[k].y); store(t[2], node[k].z);
-        for (int l = 0; l < 4; ++l) if (idx[l] >= 0) { x[idx[l]] = t[0][l]; y[idx[l]] = t[1][l]; z[idx[l]] = t[2][l]; }
+    for (; k < n; ++k) {
+        alignas(16) float t[4];
+        store(t, at(k));
+        for (int l = 0; l < 4; ++l) { const int i = particleOf(s, g, k, l); if (i >= 0) p[i] = Add ? p[i] + t[l] : t[l]; }
     }
+}
+void gather(const Object& o, const ChainSet& s, const ChainGroup& g, Node* node) {
+    const int none = int(o.x.size()) - 1;
+    lift(o.x.data(), none, s, g, [&](int k) -> F4& { return node[k].x.x; });
+    lift(o.y.data(), none, s, g, [&](int k) -> F4& { return node[k].x.y; });
+    lift(o.z.data(), none, s, g, [&](int k) -> F4& { return node[k].x.z; });
+    lift(o.ws.data(), none, s, g, [&](int k) -> F4& { return node[k].w; });
+}
+void scatter(Object& o, const ChainSet& s, const ChainGroup& g, const Node* node) {
+    drop(o.x.data(), s, g, [&](int k) { return node[k].x.x; });
+    drop(o.y.data(), s, g, [&](int k) { return node[k].x.y; });
+    drop(o.z.data(), s, g, [&](int k) { return node[k].x.z; });
+}
+void gatherShape(const Object& o, const ChainGroup& g, Node* node) {
+    for (int k = 0; k < g.points; ++k) node[k].shape = load3(o.gx, o.gy, o.gz, size_t(g.first + k * g.stride));
 }
 
 // The same as bendChain, but all points at once: (J W J^T + give) lambda = J x has five diagonals.
 // A wire is thousands of times stiffer than its masses / h^2; one after the other the points would
-// lose nearly all of that. Nothing moves yet: Node::nx ny nz is the push on every point.
+// lose nearly all of that. Nothing moves yet: Node::d is the push on every point.
 void bendStiff(Node* node, int points, const EdgeLanes* edge, F4 give, bool shaped) {
     const F4 two = splat(2), four = splat(4), none = zero(), one = splat(1);
     F4 d1 = none, d2 = none, l1 = none;          // inverse pivots of the two rows before; L(k - 1, k - 2)
-    V3x4 r1 = splat3(0, 0, 0), r2 = r1;
+    V3x4 r1 = zero3(), r2 = r1;
     M4 before = none > none, second = before;    // whether those rows exist
     for (int k = 1; k + 1 < points; ++k) {
         const Node &A = node[k - 1], &B = node[k], &C = node[k + 1];
         const M4 on = (loadu(edge[k - 1].rest) >= none) & (loadu(edge[k].rest) >= none);
-        V3x4 g{A.x - two * B.x + C.x, A.y - two * B.y + C.y, A.z - two * B.z + C.z};
-        if (shaped) g = g - V3x4{A.gx - two * B.gx + C.gx, A.gy - two * B.gy + C.gy, A.gz - two * B.gz + C.gz};
+        V3x4 g = A.x - B.x * two + C.x;
+        if (shaped) g = g - (A.shape - B.shape * two + C.shape);
         const F4 a1 = maskz(on & before, none - two * (A.w + B.w)), a2 = maskz(on & second, A.w);
         const F4 all = A.w + four * B.w + C.w, t = a1 - a2 * l1, u1 = t * d1, u2 = a2 * d2;
         const F4 pivot = maskz(on, one / (all + max(give, splat(1e-5f) * all) - a2 * u2 - t * u1));
         const V3x4 r = (g - r1 * u1 - r2 * u2) * maskz(on, one);
         Node& O = node[k];
-        O.nx = r.x * pivot; O.ny = r.y * pivot; O.nz = r.z * pivot; O.m = u1; O.inv = u2;
+        O.d = r * pivot; O.q = u1; O.inv = u2;
         r2 = r1; r1 = r; d2 = d1; d1 = pivot; l1 = u1; second = before; before = on;
     }
     // back: lambda, and at once what it does to the point after
-    V3x4 y1 = splat3(0, 0, 0), y2 = y1;          // lambda of k + 1, k + 2
+    V3x4 y1 = zero3(), y2 = y1;                  // lambda of k + 1, k + 2
     F4 m1 = none, i1 = none, i2 = none;          // L(k + 1, k), L(k + 1, k - 1), L(k + 2, k)
     for (int k = points - 1; k >= 0; --k) {
         Node& O = node[k];
         const bool inner = k > 0 && k + 1 < points;
-        const V3x4 y = inner ? V3x4{O.nx, O.ny, O.nz} - y1 * m1 - y2 * i2 : splat3(0, 0, 0);
-        m1 = inner ? O.m : none; i2 = i1; i1 = inner ? O.inv : none;
-        if (k + 1 < points) { const V3x4 p = y1 * two - y - y2; node[k + 1].nx = p.x; node[k + 1].ny = p.y; node[k + 1].nz = p.z; }
+        const V3x4 y = inner ? O.d - y1 * m1 - y2 * i2 : zero3();
+        m1 = inner ? O.q : none; i2 = i1; i1 = inner ? O.inv : none;
+        if (k + 1 < points) node[k + 1].d = y1 * two - y - y2;
         y2 = y1; y1 = y;
     }
-    node[0].nx = none - y2.x; node[0].ny = none - y2.y; node[0].nz = none - y2.z;
+    node[0].d = zero3() - y2;
+}
+
+// Slide: some points lie on a surface that does not give way. They move along it only: W = w (1 - n n^T).
+template <bool Slide> D3_INLINE V3x4 respond(const Node& p, V3x4 push) {
+    if constexpr (Slide) push = push - p.n * dot(p.n, push);
+    return push * p.w;
 }
 
 // a - 2b + c -> 0 (or the value it has in the rest shape): bending, 3 colours along the line.
+template <bool Slide>
 void bendChain(Node* node, int points, const EdgeLanes* edge, F4 give, bool shaped) {
     const F4 two = splat(2), four = splat(4), none = zero(), tiny = splat(1e-12f), one = splat(1);
     for (int c = 1; c <= 3; ++c)
         for (int k = c; k + 1 < points; k += 3) {
             Node &A = node[k - 1], &B = node[k], &C = node[k + 1];
             const M4 whole = (loadu(edge[k - 1].rest) >= none) & (loadu(edge[k].rest) >= none);
-            V3x4 g{A.x - two * B.x + C.x, A.y - two * B.y + C.y, A.z - two * B.z + C.z};
-            if (shaped) g = g - V3x4{A.gx - two * B.gx + C.gx, A.gy - two * B.gy + C.gy, A.gz - two * B.gz + C.gz};
-            const F4 s = maskz(whole, one / max(A.w + four * B.w + C.w + give, tiny));
-            const F4 sa = s * A.w, sb = s * two * B.w, sc = s * C.w;
-            A.x -= sa * g.x; A.y -= sa * g.y; A.z -= sa * g.z;
-            B.x += sb * g.x; B.y += sb * g.y; B.z += sb * g.z;
-            C.x -= sc * g.x; C.y -= sc * g.y; C.z -= sc * g.z;
+            V3x4 g = A.x - B.x * two + C.x;
+            if (shaped) g = g - (A.shape - B.shape * two + C.shape);
+            const V3x4 v = g * maskz(whole, one / max(A.w + four * B.w + C.w + give, tiny)), v2 = v * two;
+            A.x = A.x - respond<Slide>(A, v); B.x = B.x + respond<Slide>(B, v2); C.x = C.x - respond<Slide>(C, v);
+            if constexpr (Slide) { A.push = A.push - v; B.push = B.push + v2; C.push = C.push - v; }
         }
 }
 
 // All lengths of the line at once: (J W J^T + compliance) lambda = C is tridiagonal.
 // lambda is force * h^2 (positive: tension).
 // held(k, push): notes what pulls at the pinned particles and returns the inverse masses to move with: 0 for them.
-// crossed: Node::gx is the sideways stiffness of the lines that cross this one; lost: what it swallowed.
-// Returns whether the line is taut: then Node::gy is its own.
-template <class Held>
-bool stretchChain(Node* node, int points, const EdgeLanes* edge, float ih2, float slackening, float damp, float* longer, float* pull, bool holds, bool crossed, Vec3& lost, Held&& held) {
-    const F4 none = zero(), tiny = splat(1e-12f), one = splat(1), four = splat(4), k0 = splat(ih2), k1 = splat(ih2 * slackening);
+// crossed: Node::drag is the sideways stiffness of the lines that cross this one; lost: what it swallowed.
+// slack: 1 where an edge was hardly pushing at the end of the last sub-step.
+// Slide: Node::push gets what the line puts on every point.
+// Returns whether the line is taut: then Node::stiff is its own tension / length, of the edge after the point.
+template <bool Slide, class Held>
+bool stretchChain(Node* node, int points, const EdgeLanes* edge, float ih2, float slackening, float damp, float* longer, float* slack, float* pull, bool holds, bool crossed, Vec3& lost, Held&& held) {
+    const F4 none = zero(), tiny = splat(1e-12f), one = splat(1), four = splat(4), k1 = splat(ih2 * slackening);
     // Kelvin-Voigt: force = k (e + relax de/dt). Written out, the stiffness grows by 1 / (1 - damp) and
     // the last elongation, times damp, is not resisted; damp = relax / (relax + h).
-    const F4 keep = splat(damp), kt = k0 * splat(1 - damp);
+    const F4 keep = splat(damp), kt = splat(ih2 * (1 - damp));
     const int m = points - 1;
-    for (int k = 0; k < m; ++k) node[k].cut = none;
-    // A cut edge pushes with its limit, whatever the others do. The first pass does not know which
-    // edges those are; where that matters (a crumpled line: the neighbours would get a pull that
-    // holds against a push which does not exist) the line is solved again with them known, and those
-    // that would pull after all are let go (a primal-dual active set).
-    for (int pass = 0; pass < 6; ++pass) {
-    F4 px = none, py = none, pz = none, pinv = none, pr = none, known = none;
-    for (int k = 0; k < m; ++k) {
-        Node &A = node[k], &B = node[k + 1];
-        const F4 rest = loadu(edge[k].rest), soft = loadu(edge[k].k);
-        const F4 dx = B.x - A.x, dy = B.y - A.y, dz = B.z - A.z;
-        const F4 len = sqrt(dx * dx + dy * dy + dz * dz), sum = A.w + B.w;
-        const M4 on = (rest >= none) & (sum > none);
-        const F4 il = maskz(on, one / max(len, tiny));
-        const F4 nx = dx * il, ny = dy * il, nz = dz * il;
-        const F4 c = maskz(on, len - rest - keep * load(longer + 4 * k));
-        const F4 off = A.w * (px * nx + py * ny + pz * nz);          // minus the entry beside the diagonal
-        const F4 q = off * pinv;
-        const F4 inv = one / max(sum + soft * kt - off * q, tiny);
-        A.c = c; A.off = off; A.dia = sum + soft * kt;
-        // A thread hardly pushes: by its own compliance or four times its lightness, whichever is
-        // more. The sign of the force decides, so it is limited on the way back, not here: a taut
-        // line full of tiny errors must pull as one.
-        A.low = min(c, none) / max(sum + max(soft * k1, four * sum), tiny);
-        const F4 r = c + q * pr + off * known;
-        known = maskz(A.cut > none, A.low);
-        A.nx = nx; A.ny = ny; A.nz = nz; A.m = q; A.inv = select(A.cut > none, none, inv); A.r = r;
-        px = nx; py = ny; pz = nz; pinv = A.inv; pr = r;
-    }
-    F4 lam = none, wrong = none, some = none;
-    for (int k = m - 1; k >= 0; --k) {
-        Node& E = node[k];
-        const F4 raw = E.r * E.inv + (k + 1 < m ? node[k + 1].m * lam : none);
-        const M4 cut = (E.cut > none) | (raw < E.low);
-        wrong = max(wrong, maskz(E.cut <= none, (E.low - raw) * (E.w + node[k + 1].w) / max(abs(loadu(edge[k].rest)), tiny)));
-        lam = select(cut, E.low, raw);
-        E.cut = maskz(cut, one);
-        E.r = lam;
-        some = max(some, E.cut);
-    }
-    if (any(some > none)) for (int k = 0; k < m; ++k) {
-        Node& E = node[k];
-        const F4 want = (E.c + (k > 0 ? E.off * node[k - 1].r : none) + (k + 1 < m ? node[k + 1].off * node[k + 1].r : none)) / max(E.dia, tiny);
-        const M4 pulls = (E.cut > none) & (want > E.low);
-        wrong = max(wrong, maskz(pulls, (want - E.low) * (E.w + node[k + 1].w) / max(abs(loadu(edge[k].rest)), tiny)));
-        E.cut = select(pulls, none, E.cut);
-    }
-    if (!any(wrong > splat(0.2f))) break;
-    }
-    F4 qx = none, qy = none, qz = none;                              // of the edge after the point
-    F4 tight = none, after = none;                                   // stiffness across the line: tension / length
-    F4 tx = none, ty = none, tz = none;                              // direction of the edge after the point
-    for (int k = m; k >= 0; --k) {
-        Node& P = node[k];
-        F4 hx = none, hy = none, hz = none, mine = none, before = none, ex = none, ey = none, ez = none;
-        if (k > 0) {
-            Node& E = node[k - 1];
-            mine = E.r;
-            ex = E.nx; ey = E.ny; ez = E.nz;
-            hx = ex * mine; hy = ey * mine; hz = ez * mine;
-            float* e = longer + 4 * (k - 1);
-            store(e, maskz(mine > none, loadu(edge[k - 1].k) * kt * mine + keep * load(e)));
-            if (pull) store(pull + 4 * (k - 1), load(pull + 4 * (k - 1)) + mine);
-            before = max(mine, none) / max(loadu(edge[k - 1].rest), tiny);
+    {
+        V3x4 e = zero3();
+        F4 slip = none;                          // of the direction before along the normal
+        for (int k = 0; k < m; ++k) {
+            Node &A = node[k], &B = node[k + 1];
+            const F4 rest = loadu(edge[k].rest), soft = loadu(edge[k].k);
+            const V3x4 d = B.x - A.x;
+            const F4 len = sqrt(dot(d, d));
+            const M4 on = rest >= none;
+            const V3x4 now = d * maskz(on, one / max(len, tiny));
+            const F4 c = maskz(on, len - rest - keep * load(longer + 4 * k)), both = A.w + B.w;
+            F4 sum = both, off = dot(e, now);    // off: minus the entry beside the diagonal
+            if constexpr (Slide) {
+                const F4 a = dot(A.n, now), b = dot(B.n, now);
+                sum = max(A.w * (one - a * a) + B.w * (one - b * b), none);
+                off = off - slip * a;
+                slip = b;
+            }
+            const F4 dia = sum + soft * kt;
+            // A thread hardly pushes: by its own compliance or four times its lightness, whichever is
+            // more. The sign of the force decides, so it is limited on the way back, not here: a taut
+            // line full of tiny errors must pull as one.
+            const F4 low = min(c, none) / max(sum + max(soft * k1, four * sum), tiny);
+            A.e = now; A.c = c; A.off = off * A.w; A.dia = dia; A.low = low; A.both = both;
+            A.limit = splat(0.2f) * abs(rest);
+            A.on = on & ((Slide ? dia : sum) > none);
+            A.cut = (load(slack + 4 * k) > none) & (c < none);
+            e = now;
         }
-        P.nx = qx - hx; P.ny = qy - hy; P.nz = qz - hz;              // the push on the point
-        if (holds) P.w = held(k, V3x4{P.nx, P.ny, P.nz}, P.w);
-        P.r = after;
-        P.low = tx + ex; P.m = ty + ey; P.inv = tz + ez;             // the line at the point
-        tx = ex; ty = ey; tz = ez;
-        tight = max(tight, P.w * (before + after));
-        after = before;
-        qx = hx; qy = hy; qz = hz;
     }
-    const bool taut = any(tight > splat(0.25f));
+    // A cut edge pushes with its limit, whatever the others do. Which edges those are is a guess, the
+    // ones of the last sub-step; where it is wrong and matters (a crumpled line: the neighbours would
+    // get a pull that holds against a push which does not exist) the line is solved again with those
+    // known that push too much, and those let go that would pull after all (a primal-dual active set).
+    for (int pass = 0; pass < 6; ++pass) {
+        F4 inv = none, r = none, known = none, lam = none;
+        for (int k = 0; k < m; ++k) {
+            Node& A = node[k];
+            const F4 q = A.off * inv;
+            r = A.c + q * r + A.off * known;
+            inv = select(A.cut, none, maskz(A.on, one / max(A.dia - A.off * q, tiny)));
+            known = maskz(A.cut, A.low);
+            A.q = q; A.lam = r * inv;
+        }
+        M4 wrong = none > none, some = wrong;
+        F4 q = none;
+        for (int k = m - 1; k >= 0; --k) {
+            Node& E = node[k];
+            const F4 raw = E.lam + q * lam;
+            const M4 less = raw < E.low, cut = E.cut | less;
+            wrong = wrong | (less & ((E.low - raw) * E.both > E.limit));
+            lam = select(cut, E.low, raw);
+            E.cut = cut;
+            E.lam = lam;
+            q = E.q;
+            some = some | cut;
+        }
+        if (!any(some)) break;
+        F4 last = none;
+        for (int k = 0; k < m; ++k) {
+            Node& E = node[k];
+            const F4 more = E.c + E.off * last + (k + 1 < m ? node[k + 1].off * node[k + 1].lam : none) - E.low * E.dia;
+            const M4 pulls = E.cut & (more > none);
+            wrong = wrong | (pulls & (more * E.both > E.limit * E.dia));
+            E.cut = E.cut & (more <= none);
+            last = E.lam;
+        }
+        if (!any(wrong)) break;
+    }
+    M4 tight = none > none;                      // stiffness across the line, tension / length, against the mass
+    for (int k = 0; k < m; ++k) {
+        const Node& E = node[k];
+        const F4 lam = E.lam;
+        tight = tight | (lam * E.both > E.limit * splat(1.25f));
+        float* e = longer + 4 * k;
+        store(e, maskz(lam > none, loadu(edge[k].k) * kt * lam + keep * load(e)));
+        store(slack + 4 * k, maskz(E.cut, one));
+        if (pull) store(pull + 4 * k, load(pull + 4 * k) + lam);
+    }
+    const bool taut = any(tight);
     if (crossed && !taut) {
-        crossed = false;
-        for (int k = 0; k <= m; ++k) crossed = crossed || any(node[k].w * node[k].gx > splat(0.25f));
+        M4 much = none > none;
+        for (int k = 0; k <= m; ++k) much = much | (node[k].w * node[k].drag > splat(0.25f));
+        crossed = any(much);
     }
+    V3x4 had = zero3();
     if (!taut && !crossed) {
         for (int k = 0; k <= m; ++k) {
             Node& P = node[k];
-            P.x += P.w * P.nx; P.y += P.w * P.ny; P.z += P.w * P.nz;
+            V3x4 push = zero3() - had;
+            if (k < m) { had = P.e * P.lam; push = push + had; }
+            if (holds) P.w = held(k, push, P.w);
+            if constexpr (Slide) P.push = P.push + push;
+            P.x = P.x + respond<Slide>(P, push);
         }
         return false;
     }
@@ -259,42 +267,54 @@ bool stretchChain(Node* node, int points, const EdgeLanes* edge, float ih2, floa
     // tridiagonal, stable at any tension, and the sum of momenta stays. (Tournier et al. 2015,
     // "Stable Constrained Dynamics", https://doi.org/10.1145/2766969, put this stiffness into the
     // whole system; for a line the two directions can be taken apart.)
-    F4 c = none, dx = none, dy = none, dz = none;
-    after = none;
+    // On a surface D is kept in the tangent plane at every step of the elimination. That is exact
+    // where the surface is flat, and errs by the square of the angle between neighbours elsewhere.
+    V3x4 d = zero3(), e = d;
+    F4 c = none, before = none;
     for (int k = 0; k <= m; ++k) {
         Node& P = node[k];
-        const F4 back = P.w * after, next = P.w * P.r;
-        const F4 inv = one / (one + back + next - back * c + (crossed ? P.w * P.gx : none));
-        const F4 a = (P.nx * P.low + P.ny * P.m + P.nz * P.inv) / max(P.low * P.low + P.m * P.m + P.inv * P.inv, tiny);
-        const F4 ax = P.low * a, ay = P.m * a, az = P.inv * a;       // along the line: as it is
-        P.x += P.w * ax; P.y += P.w * ay; P.z += P.w * az;
-        dx = (P.w * (P.nx - ax) + back * dx) * inv; dy = (P.w * (P.ny - ay) + back * dy) * inv; dz = (P.w * (P.nz - az) + back * dz) * inv;
+        V3x4 push = zero3() - had, t = e;
+        F4 after = none;
+        if (k < m) {
+            had = P.e * P.lam; push = push + had;
+            e = P.e; t = t + e;
+            after = max(P.lam, none) / max(loadu(edge[k].rest), tiny);
+        }
+        if (holds) P.w = held(k, push, P.w);
+        if constexpr (Slide) P.push = P.push + push;
+        const F4 back = P.w * before, next = P.w * after;
+        F4 pivot = one + back + next - back * c;
+        if (crossed) pivot = pivot + P.w * P.drag;
+        const F4 tt = max(dot(t, t), tiny), i = one / (pivot * tt), inv = tt * i;  // one division for both
+        const V3x4 along = t * (dot(push, t) * (pivot * i));         // as it is
+        P.x = P.x + respond<Slide>(P, along);
+        d = (respond<Slide>(P, push - along) + d * back) * inv;
+        if constexpr (Slide) d = d - P.n * dot(P.n, d);
         c = next * inv;
-        after = P.r;
-        P.nx = dx; P.ny = dy; P.nz = dz; P.m = c;
+        P.d = d; P.q = c; P.stiff = after;
+        before = after;
     }
-    dx = dy = dz = none;
+    d = zero3();
     for (int k = m; k >= 0; --k) {
         Node& P = node[k];
-        dx = P.nx + P.m * dx; dy = P.ny + P.m * dy; dz = P.nz + P.m * dz;
-        P.x += dx; P.y += dy; P.z += dz;
-        P.nx = dx; P.ny = dy; P.nz = dz;
+        d = P.d + d * P.q;
+        if constexpr (Slide) d = d - P.n * dot(P.n, d);
+        P.x = P.x + d;
+        P.d = d;
     }
     // The turn of the line next to a pin changes what pulls at the pin.
-    if (holds) for (int k = 0; k <= m; ++k) {
-        V3x4 more = splat3(0, 0, 0);
-        if (k > 0) more = more + V3x4{node[k - 1].nx, node[k - 1].ny, node[k - 1].nz} * node[k - 1].r;
-        if (k < m) more = more + V3x4{node[k + 1].nx, node[k + 1].ny, node[k + 1].nz} * node[k].r;
-        held(k, more, none);
+    if (holds || Slide) for (int k = 0; k <= m; ++k) {
+        V3x4 more = zero3();
+        if (k > 0) more = (node[k - 1].d - node[k].d) * node[k - 1].stiff;
+        if (k < m) more = more + (node[k + 1].d - node[k].d) * node[k].stiff;
+        if (holds) held(k, more, none);
+        if constexpr (Slide) node[k].push = node[k].push + more;
     }
     if (crossed) {
-        V3x4 sum = splat3(0, 0, 0);
-        for (int k = 0; k <= m; ++k) { const F4 on = maskz(node[k].w > none, node[k].gx); sum = sum + V3x4{node[k].nx, node[k].ny, node[k].nz} * on; }
-        alignas(16) float t[3][4];
-        store(t[0], sum.x); store(t[1], sum.y); store(t[2], sum.z);
-        lost = {t[0][0] + t[0][1] + t[0][2] + t[0][3], t[1][0] + t[1][1] + t[1][2] + t[1][3], t[2][0] + t[2][1] + t[2][2] + t[2][3]};
+        V3x4 sum = zero3();
+        for (int k = 0; k <= m; ++k) sum = sum + node[k].d * maskz(node[k].w > none, node[k].drag);
+        lost = {sum4(sum.x), sum4(sum.y), sum4(sum.z)};
     }
-    if (taut) for (int k = 0; k <= m; ++k) node[k].gy = (k > 0 ? node[k - 1].r : none) + node[k].r;
     return taut;
 }
 
@@ -313,72 +333,85 @@ void solveBending(Object& o, ChainSet& s, float h, const Runner& run, std::vecto
         for (int i = b; i < e; ++i) {
             const ChainGroup& g = s.groups[size_t(i)];
             const bool heavy = s.heavy[size_t(i)] != 0;
-            if (!all && !heavy) continue;
+            if (!all && s.heavy[size_t(i)] != 2) continue;
             gather(o, s, g, node);
-            if (s.shaped) for (int k = 0; k < g.points; ++k) {
-                const size_t at = size_t(g.first + k * g.stride);
-                node[k].gx = load(&o.gx[at]); node[k].gy = load(&o.gy[at]); node[k].gz = load(&o.gz[at]);
-            }
+            if (s.shaped) gatherShape(o, g, node);
             bendStiff(node, g.points, &s.edges[size_t(g.edges)], give, s.shaped);
             if (!heavy) {
-                for (int k = 0; k < g.points; ++k) { Node& P = node[k]; P.x += P.w * P.nx; P.y += P.w * P.ny; P.z += P.w * P.nz; }
+                for (int k = 0; k < g.points; ++k) { Node& P = node[k]; P.x = P.x + P.d * P.w; }
                 scatter(o, s, g, node);
                 continue;
             }
             for (int k = 0; k < g.points; ++k) {
                 alignas(16) float t[3][4];
-                store(t[0], node[k].nx); store(t[1], node[k].ny); store(t[2], node[k].nz);
+                store(t[0], node[k].d.x); store(t[1], node[k].d.y); store(t[2], node[k].d.z);
                 for (int l = 0; l < 4; ++l) { const int p = particleOf(s, g, k, l); if (p >= 0) setAt(o, p, at(o, p) + weigh(o, p, {t[0][l], t[1][l], t[2][l]})); }
             }
         }
     });
 }
 
+template <bool Slide>
+void solveLine(Object& o, ChainSet& s, size_t i, bool crossed, bool soft, float h, Node* node) {
+    const ChainGroup& g = s.groups[i];
+    const EdgeLanes* edge = &s.edges[size_t(g.edges)];
+    const float ih2 = 1.0f / (h * h), damp = s.relax / (s.relax + h);
+    const int none = int(o.x.size()) - 1;
+    gather(o, s, g, node);
+    if constexpr (Slide) {
+        lift(o.ux.data(), none, s, g, [&](int k) -> F4& { return node[k].n.x; });
+        lift(o.uy.data(), none, s, g, [&](int k) -> F4& { return node[k].n.y; });
+        lift(o.uz.data(), none, s, g, [&](int k) -> F4& { return node[k].n.z; });
+        for (int k = 0; k < g.points; ++k) node[k].push = zero3();
+    }
+    if (s.shaped) gatherShape(o, g, node);
+    auto held = [&](int k, V3x4 push, F4 w) {
+        alignas(16) float t[4][4];
+        store(t[0], push.x); store(t[1], push.y); store(t[2], push.z); store(t[3], w);
+        for (int l = 0; l < 4; ++l) {
+            const int p = particleOf(s, g, k, l);
+            if (p < 0 || o.held[size_t(p)] == 0 || o.boundOf[size_t(p)] >= 0) continue;
+            o.pins[size_t(o.held[size_t(p)] - 1)].push += Vec3{t[0][l], t[1][l], t[2][l]};
+            t[3][l] = 0;
+        }
+        return load(t[3]);
+    };
+    if (soft) bendChain<Slide>(node, g.points, edge, splat(s.bend * ih2), s.shaped);
+    if (crossed) {
+        const ChainSet* had = nullptr;
+        for (const ChainSet& t : o.chains) {
+            if (&t == &s || !t.anyTaut) continue;
+            if (!had) lift(t.across.data(), none, s, g, [&](int k) -> F4& { return node[k].drag; });
+            else {
+                lift(t.across.data(), none, s, g, [&](int k) -> F4& { return node[k].q; });
+                for (int k = 0; k < g.points; ++k) node[k].drag += node[k].q;
+            }
+            had = &t;
+        }
+        if constexpr (Slide) for (int k = 0; k < g.points; ++k) node[k].drag = maskz(dot(node[k].n, node[k].n) <= zero(), node[k].drag);
+    }
+    Vec3& lost = s.lost[i] = {};
+    float *longer = &s.longer[size_t(g.edges) * 4], *pull = s.pull.empty() ? nullptr : &s.pull[size_t(g.edges) * 4];
+    const bool taut = stretchChain<Slide>(node, g.points, edge, ih2, s.slackening, damp, longer, &s.slack[size_t(g.edges) * 4], pull, g.holds, crossed, lost, held);
+    scatter(o, s, g, node);
+    if constexpr (Slide) {
+        drop<true>(o.fx.data(), s, g, [&](int k) { return node[k].push.x; });
+        drop<true>(o.fy.data(), s, g, [&](int k) { return node[k].push.y; });
+        drop<true>(o.fz.data(), s, g, [&](int k) { return node[k].push.z; });
+    }
+    if (!taut && !s.taut[i]) return;
+    s.taut[i] = taut;
+    drop(s.across.data(), s, g, [&](int k) { return !taut ? zero() : (k > 0 ? node[k - 1].stiff : zero()) + node[k].stiff; });
+}
+
+// All lines but those with a particle on a body that moves: solveBound.
 void solveChains(Object& o, ChainSet& s, bool crossed, float h, const Runner& run, std::vector<LineScratch>& scratch) {
-    const float ih2 = 1.0f / (h * h);
-    const F4 give = splat(s.bend * ih2);
     const bool soft = s.bend > 0 && !stiffBend(o, s, h);
     run.chunks(int(s.groups.size()), s.grain, [&](int, int b, int e, int worker) {
         Node* node = scratch[size_t(worker)].node.data();
-        for (int i = b; i < e; ++i) {
-            const ChainGroup& g = s.groups[size_t(i)];
-            if (s.heavy[size_t(i)]) continue;  // solveBound
-            const EdgeLanes* edge = &s.edges[size_t(g.edges)];
-            gather(o, s, g, node);
-            if (s.shaped) for (int k = 0; k < g.points; ++k) {
-                const size_t at = size_t(g.first + k * g.stride);
-                node[k].gx = load(&o.gx[at]); node[k].gy = load(&o.gy[at]); node[k].gz = load(&o.gz[at]);
-            }
-            auto held = [&](int k, V3x4 push, F4 w) {
-                if (!g.holds) return w;
-                alignas(16) float t[4][4];
-                store(t[0], push.x); store(t[1], push.y); store(t[2], push.z); store(t[3], w);
-                for (int l = 0; l < 4; ++l) {
-                    const int p = particleOf(s, g, k, l);
-                    if (p < 0 || o.held[size_t(p)] == 0) continue;
-                    o.pins[size_t(o.held[size_t(p)] - 1)].push += Vec3{t[0][l], t[1][l], t[2][l]};
-                    t[3][l] = 0;
-                }
-                return load(t[3]);
-            };
-            float *longer = &s.longer[size_t(g.edges) * 4], *pull = s.pull.empty() ? nullptr : &s.pull[size_t(g.edges) * 4];
-            const float damp = s.relax / (s.relax + h);
-            if (soft) bendChain(node, g.points, edge, give, s.shaped);
-            if (crossed) for (int k = 0; k < g.points; ++k) {
-                alignas(16) float t[4];
-                for (int l = 0; l < 4; ++l) { const int p = particleOf(s, g, k, l); t[l] = p < 0 ? 0.0f : crossing(o, s, p); }
-                node[k].gx = load(t);
-            }
-            Vec3& lost = s.lost[size_t(i)] = {};
-            const bool taut = stretchChain(node, g.points, edge, ih2, s.slackening, damp, longer, pull, g.holds, crossed, lost, held);
-            scatter(o, s, g, node);
-            if (!taut && !s.taut[size_t(i)]) continue;
-            s.taut[size_t(i)] = taut;
-            for (int k = 0; k < g.points; ++k) {
-                alignas(16) float t[4] = {};
-                if (taut) store(t, node[k].gy);
-                for (int l = 0; l < 4; ++l) { const int p = particleOf(s, g, k, l); if (p >= 0) s.across[size_t(p)] = t[l]; }
-            }
+        for (size_t i = size_t(b); i < size_t(e); ++i) {
+            if (s.heavy[i] == 0) solveLine<false>(o, s, i, crossed, soft, h, node);
+            else if (s.heavy[i] == 1) solveLine<true>(o, s, i, crossed, soft, h, node);
         }
     });
 }
@@ -392,7 +425,10 @@ D3_INLINE void take(const Object& o, const int32_t* i, bool row, V3x4& p, F4& w)
     p = {pick(o.x.data(), i), pick(o.y.data(), i), pick(o.z.data(), i)};
     w = pick(o.ws.data(), i);
 }
-D3_INLINE V3x4 takeLoad(const Object& o, const int32_t* i) { return {pick(o.lx.data(), i), pick(o.ly.data(), i), pick(o.lz.data(), i)}; }
+D3_INLINE V3x4 takeLoad(const Object& o, const int32_t* i, bool row) {
+    if (row) return {loadu(&o.lx[size_t(i[0])]), loadu(&o.ly[size_t(i[0])]), loadu(&o.lz[size_t(i[0])])};
+    return {pick(o.lx.data(), i), pick(o.ly.data(), i), pick(o.lz.data(), i)};
+}
 D3_INLINE void give(Object& o, const int32_t* i, bool row, V3x4 p, int last) {
     if (row) { storeu(&o.x[size_t(i[0])], p.x); storeu(&o.y[size_t(i[0])], p.y); storeu(&o.z[size_t(i[0])], p.z); return; }
     alignas(16) float t[3][4];
@@ -418,7 +454,7 @@ void solvePairs(Object& o, float h, const Runner& run) {
                 const V3x4 d = B - A;
                 const F4 len = sqrt(dot(d, d)), cc = len - rest;
                 if constexpr (Heavy) {
-                    const V3x4 la = takeLoad(o, p.a), lb = takeLoad(o, p.b), n = d * (one / max(len, tiny));
+                    const V3x4 la = takeLoad(o, p.a, ra), lb = takeLoad(o, p.b, rb), n = d * (one / max(len, tiny));
                     const F4 na = dot(la, n), nb = dot(lb, n);
                     const F4 s = maskz(rest >= none, cc / max(wa - na * na + wb - nb * nb + load(p.k) * select(cc < none, k1, k0), tiny));
                     give(o, p.a, ra, A + (n * wa - la * na) * s, last);
@@ -458,7 +494,7 @@ void solveBends(Object& o, float h, const Runner& run) {
                 }
                 for (int j = 0; j < 4; ++j) {
                     V3x4 move = g * w[j];
-                    if constexpr (Heavy) { const V3x4 l = takeLoad(o, t.p[j]); move = move - l * dot(l, g); }
+                    if constexpr (Heavy) { const V3x4 l = takeLoad(o, t.p[j], false); move = move - l * dot(l, g); }
                     give(o, t.p[j], false, p[j] - move * (s * load(t.c[j])), last);
                 }
             }
@@ -521,7 +557,7 @@ void solveTets(Object& o, float h, const Runner& run) {
                 for (int j = 0; j < 4; ++j) {
                     aa += w[j] * dot(a[j], a[j]); av += w[j] * dot(a[j], v[j]); vv += w[j] * dot(v[j], v[j]);
                     if constexpr (Heavy) {
-                        l[j] = takeLoad(o, t.p[j]);
+                        l[j] = takeLoad(o, t.p[j], false);
                         sa[j] = dot(l[j], a[j]); sv[j] = dot(l[j], v[j]);
                         aa -= sa[j] * sa[j]; av -= sa[j] * sv[j]; vv -= sv[j] * sv[j];
                     }

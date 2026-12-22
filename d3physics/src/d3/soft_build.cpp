@@ -171,7 +171,7 @@ void commonCloth(Object& o, const ClothDef& d) {
 void allocate(Object& o, int n) {
     o.n = n;
     const size_t size = (size_t(n) + 3) / 4 * 4 + 4;  // the last four are never used: padding of the lanes
-    for (AVec<float>* a : {&o.x, &o.y, &o.z, &o.px, &o.py, &o.pz, &o.vx, &o.vy, &o.vz, &o.w, &o.ws, &o.nx, &o.ny, &o.nz, &o.area, &o.sx, &o.sy, &o.sz, &o.press, &o.into, &o.lx, &o.ly, &o.lz}) a->assign(size, 0.0f);
+    for (AVec<float>* a : {&o.x, &o.y, &o.z, &o.px, &o.py, &o.pz, &o.vx, &o.vy, &o.vz, &o.w, &o.ws, &o.nx, &o.ny, &o.nz, &o.area, &o.sx, &o.sy, &o.sz, &o.press, &o.into, &o.lx, &o.ly, &o.lz, &o.ux, &o.uy, &o.uz, &o.fx, &o.fy, &o.fz}) a->assign(size, 0.0f);
     o.grip.assign(size, -1.0f);
     o.held.assign(size, 0);
     o.boundOf.assign(size, -1);
@@ -638,6 +638,7 @@ void mapGroups(Object& o) {
         c.groupOf.assign(size_t(o.n), -1);
         c.heavy.assign(c.groups.size(), 0);
         c.taut.assign(c.groups.size(), 0);
+        c.slack.assign(c.edges.size() * 4, 0.0f);
         c.lost.assign(c.groups.size(), Vec3{});
         c.across.assign(o.x.size(), 0.0f);
         for (size_t i = 0; i < c.groups.size(); ++i)
