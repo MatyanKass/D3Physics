@@ -39,11 +39,11 @@ static void premixed(Environment& e) {  // 10 648 cells of hot mixture, all of t
     }
 }
 
-// The best and the mean of `ticks` ticks, after `warm` ticks.
-static void run(const char* name, Environment& e, Jobs* jobs, int warm, int ticks, bool lit) {
+// The best, mean and worst of `ticks` ticks, after `warm` ticks. lit: room size to hold a pilot flame in, 0 = none.
+static void run(const char* name, Environment& e, Jobs* jobs, int warm, int ticks, int lit) {
     e.setJobs(jobs);
-    for (int i = 0; i < warm; ++i) { if (lit && i < 30) e.ignite({0.5 * 32 * 0.25, 0.4, 0.5 * 32 * 0.25}, 0.5f); e.step(kDt); }
-    double best = 1e9, sum = 0;
+    for (int i = 0; i < warm; ++i) { if (lit && i < 30) e.ignite({0.125 * lit, 0.4, 0.125 * lit}, 0.5f); e.step(kDt); }
+    double best = 1e9, sum = 0, worst = 0, chemistry = 0;
     int cells = 0;
     EnvStats at;
     for (int i = 0; i < ticks; ++i) {
@@ -51,11 +51,13 @@ static void run(const char* name, Environment& e, Jobs* jobs, int warm, int tick
         e.step(kDt);
         const double t = now() - t0;
         sum += t;
+        worst = std::max(worst, t);
+        chemistry = std::max(chemistry, double(e.stats().msChemistry));
         cells = std::max(cells, e.stats().reactingCells);
         if (t < best) { best = t; at = e.stats(); }
     }
-    std::printf("%-46s %7.3f ms best %7.3f mean | flow %.2f pressure %.2f transport %.2f chemistry %.2f solids %.2f | %d bricks, %d substeps, %d cells react\n", name, best, sum / ticks,
-                double(at.msFlow), double(at.msPressure), double(at.msTransport), double(at.msChemistry), double(at.msSolids), at.bricks, at.substeps, cells);
+    std::printf("%-46s %7.3f ms best %7.3f mean %7.3f worst | flow %.2f pressure %.2f transport %.2f chemistry %.2f (worst %.2f) solids %.2f | %d bricks, %d substeps, %d cells react\n", name, best, sum / ticks, worst,
+                double(at.msFlow), double(at.msPressure), double(at.msTransport), double(at.msChemistry), chemistry, double(at.msSolids), at.bricks, at.substeps, cells);
 }
 
 int main(int argc, char** argv) {
@@ -69,19 +71,19 @@ int main(int argc, char** argv) {
         room(e, 32);
         char name[80];
         std::snprintf(name, sizeof name, "burning room 32^3, quality %.1f, per step()", double(q));
-        run(name, e, jobs.get(), 240, 240, true);
+        run(name, e, jobs.get(), 240, 240, 32);
     }
     {
         Environment e;
         e.keepActive({0, 0, 0}, {8, 8, 8});
-        run("still room 32^3, a tick", e, jobs.get(), 30, 60, false);
+        run("still room 32^3, a tick", e, jobs.get(), 30, 60, 0);
     }
     {
         EnvParams p;
         p.maxBricks = 700;
         Environment e(p);
         room(e, 64);
-        run("burning room 64^3, a tick", e, jobs.get(), 60, 30, false);
+        run("burning room 64^3, a tick", e, jobs.get(), 60, 30, 64);
     }
     for (int k = 0; k < 2; ++k) {
         EnvParams p;
@@ -89,7 +91,7 @@ int main(int argc, char** argv) {
         Environment e(p);
         premixed(e);
         if (!k) e.ignite({3, 3, 3}, 6);
-        run(k ? "10648 cells of methane, kinetic, a tick" : "10648 cells of methane, simplified, a tick", e, jobs.get(), 0, 8, false);
+        run(k ? "10648 cells of methane, kinetic, a tick" : "10648 cells of methane, simplified, a tick", e, jobs.get(), 0, 8, 0);
     }
     return 0;
 }
