@@ -1,6 +1,7 @@
 // The 3D world against school physics, against brute force, and against itself (threads, snapshots,
 // places far from the origin). Joints: test_joints3d.cpp; the basics: test_world3d.cpp.
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <new>
@@ -12,8 +13,9 @@
 #include "d3/physics/d3/world.h"
 
 // counts what a step allocates
-static long g_allocations = 0;
+static std::atomic<long> g_allocations{0};
 void* operator new(size_t n) { ++g_allocations; if (void* p = std::malloc(n ? n : 1)) return p; throw std::bad_alloc(); }
+void* operator new(size_t n, const std::nothrow_t&) noexcept { ++g_allocations; return std::malloc(n ? n : 1); }
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, size_t) noexcept { std::free(p); }
 
@@ -692,7 +694,7 @@ static void noAllocations() {
     run(w, 240);
     const long before = g_allocations;
     run(w, 120);
-    CHECK(g_allocations == before, "%ld allocations in 120 settled steps", g_allocations - before);
+    CHECK(g_allocations == before, "%ld allocations in 120 settled steps", long(g_allocations) - before);
 }
 
 // ---------------------------------------------------------------- the same everywhere
@@ -895,6 +897,21 @@ static void extremes() {
             const RayHit hit = w.raycast({0, 3, 0}, {0, -6, 0});
             CHECK(hit.hit && std::fabs(hit.fraction - 0.5f) < 1e-5f, "a ray at a ground of height %g: fraction %g", h, hit.fraction);
         }
+    }
+    {   // a grain of dust made heavy, then something larger next to it with the same density
+        World w; w.params.gravity = {};
+        const int b = w.addSphere(at(0, 0, 0), 1e-5f);
+        ShapeDef s; s.density = 1000; s.sensor = false;
+        w.setMass(b, 1e-12f);
+        const int big = w.attachBox(b, s, {100, 100, 100});
+        w.setMass(b, 1e15f);
+        w.setMass(b, 1e-12f);
+        w.detachShape(big);
+        w.setMass(b, 1e15f);
+        w.attachBox(b, s, {1e6f, 1e6f, 1e6f});
+        w.setMass(b, 1e15f);
+        run(w, 3);
+        CHECK(std::isfinite(w.mass(b)) && std::isfinite(w.worldPosition(b).x), "dust and a mountain: %g kg at %g", w.mass(b), w.worldPosition(b).x);
     }
     {   // a joint that may not carry anything breaks when it does, not before
         World w; w.params.gravity = {};

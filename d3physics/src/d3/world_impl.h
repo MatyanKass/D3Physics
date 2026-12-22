@@ -35,6 +35,7 @@ inline int makeId(int slot, uint32_t gen) { return int((gen & 0x7FFu) << kSlotBi
 constexpr double kFarthest = 1e9;   // m from the origin; bodies stop there
 constexpr float kLargest = 1e6f;    // m, sizes and offsets of shapes; kg/m^3 for densities
 constexpr float kSmallest = 1e-6f;  // m
+constexpr float kHeaviest = 1e15f;  // kg, one shape
 inline bool sound(Vec3 v) { return finite(v); }
 inline bool sound(const DVec3& p) { return std::fabs(p.x) <= kFarthest && std::fabs(p.y) <= kFarthest && std::fabs(p.z) <= kFarthest; }  // false for NaN
 inline bool soundSize(float v) { return v >= kSmallest && v <= kLargest; }
