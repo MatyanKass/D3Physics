@@ -273,17 +273,24 @@ void World::Data::finishBodies(float dt) {
         }
 }
 
-// One part of a crew was stopped on the way: the others stop at the same moment.
+// One part of a crew was stopped on the way: the others stop at the same moment. Limbs that land one
+// after the other may cost it some time, but next to an edge one limb can be stopped again and again;
+// the whole thing would hang in the air, where gravity goes on making it faster. So only so much time
+// may be lost: one step, and 0.4 of every further one.
 void World::Data::stopCrews() {
     bool any = false;
-    for (int32_t k : awakeBodies) { const Body& b = bodies[size_t(k)]; if (b.crew >= 0) { bodies[size_t(b.crew)].least = 1; any = any || b.share < 1; } }
+    for (int32_t k : awakeBodies) { const Body& b = bodies[size_t(k)]; if (b.crew >= 0) { bodies[size_t(b.crew)].least = 1; any = true; } }
     if (!any) return;
     auto in = [](const Body& b) { return b.crew >= 0 && b.type == BodyType::Dynamic; };
     for (int32_t k : awakeBodies) { const Body& b = bodies[size_t(k)]; if (in(b)) { float& least = bodies[size_t(b.crew)].least; least = minf(least, b.share); } }
     for (size_t k = 0; k < awakeBodies.size(); ++k) {
         Body& b = bodies[size_t(awakeBodies[k])];
         if (!in(b)) continue;
-        const float back = bodies[size_t(b.crew)].least - b.share;
+        const float least = bodies[size_t(b.crew)].least;
+        b.lost = maxf(b.lost - 0.4f, 0.0f);
+        const float stop = maxf(least, minf(b.lost, 1.0f));
+        b.lost += 1 - stop;
+        const float back = stop - b.share;
         if (back >= 0) continue;
         b.x = moved(b.x, v3(state[k + 1].dp) * back);
         b.q = turned(b.q, v3(state[k + 1].dr) * back);

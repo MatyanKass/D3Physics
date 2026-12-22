@@ -89,9 +89,10 @@ struct Body {
     int32_t joints = -1;            // list: joint * 2 + side
     int32_t ring = -1;              // next body of the same sleeping island
     // Parts of one jointed thing name the same body here (its slot). If the sweep stops one of them, all
-    // stop at that moment of the step, so the joints do not open. For ragdolls; a long rope would crawl.
+    // stop at that moment of the step (see stopCrews), so the joints open less. For ragdolls; a long rope would crawl.
     int32_t crew = -1;
     float share = 1, least = 1;     // of the last step that was moved; the same for the whole crew
+    float lost = 0;                 // steps it did not get because of the others, lately
     uint32_t gen = 0;
     uint64_t userData = 0;
 };

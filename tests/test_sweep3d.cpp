@@ -60,6 +60,43 @@ int main() {
     }
     CHECK(through == 0, "%d of 400 boxes went through the wall", through);
 
+    // The same for chains of three thin boxes that are a crew: one part at an edge must not hold them all
+    // in the air. In flight nothing but gravity works, so the energy cannot grow.
+    float gain = 0;
+    int longest = 0;
+    for (int k = 0; k < 200; ++k) {
+        World w;
+        w.params.groundPlane = true;
+        BodyDef d;
+        d.type = BodyType::Static;
+        d.position = {0, 0.5, 0};
+        w.addBox(d, {1, 0.5f, 1});
+        d.type = BodyType::Dynamic;
+        d.linearVelocity = any(10);
+        d.angularVelocity = {};
+        const Vec3 at = any(1);
+        int id[3];
+        for (int i = 0; i < 3; ++i) {
+            d.position = {double(at.x) + 0.5 * i, 2.2 + double(at.y), double(at.z)};
+            id[i] = w.addBox(d, {0.24f, 0.03f, 0.05f});
+            if (i) w.createBallJoint(id[i], id[i - 1], {double(at.x) + 0.5 * i - 0.25, 2.2 + double(at.y), double(at.z)});
+            w.data().get(id[i])->crew = slotOf(id[0]);
+        }
+        float least = 1e9f, first = w.kineticEnergy() + w.potentialEnergy();
+        int still = 0;
+        for (int i = 0; i < 300; ++i) {
+            const DVec3 a = w.position(id[1]);
+            w.step(dt);
+            const float e = w.kineticEnergy() + w.potentialEnergy(), v = length(w.linearVelocity(id[1]));
+            still = v > 1 && length(between(a, DVec3(w.position(id[1])))) < 0.1f * v * dt ? still + 1 : 0;
+            longest = std::max(longest, still);
+            least = minf(least, e);
+            gain = maxf(gain, (e - least) / first);
+        }
+    }
+    std::printf("chains as crews: energy grows by %.3f at most, held in the air for %d steps at most\n", double(gain), longest);
+    CHECK(gain < 0.15f && longest <= 3, "a crew hangs in the air for %d steps and gains %g of its energy", longest, gain);
+
     // Two balls on a rod-like weld, one flies at a wall, the other past it. Stopped alone, the first
     // one tears the joint open for a step; as a crew both stop at the same moment. What still opens then
     // is the joint itself giving way to the blow: the third run starts at the wall, nothing is swept.
