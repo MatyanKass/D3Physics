@@ -97,6 +97,11 @@ void World::Data::updateMass(int slot) {
     double m = 0;
     double cx = 0, cy = 0, cz = 0;
     if (b.type == BodyType::Dynamic) {
+        // Solid shapes without any weight: nothing could hold such a body up, it would fall through the
+        // floor. It gets the density of air instead.
+        bool solid = false, weighs = false;
+        for (int32_t s = b.shape; s >= 0; s = shapes[size_t(s)].next) { const Shape& sh = shapes[size_t(s)]; solid = solid || !sh.sensor; weighs = weighs || (!sh.sensor && sh.density > 0); }
+        if (solid && !weighs) for (int32_t s = b.shape; s >= 0; s = shapes[size_t(s)].next) shapes[size_t(s)].density = 1.2f;
         for (int32_t s = b.shape; s >= 0; s = shapes[size_t(s)].next) {
             const Shape& sh = shapes[size_t(s)];
             if (sh.sensor || sh.density <= 0 || sh.c.type > ShapeType::Hull) continue;
@@ -246,10 +251,9 @@ void World::Data::refreshBoxes(int slot) {
         if (s.leaf < 0) s.leaf = tree.insert(s.fat, i); else tree.move(s.leaf, s.fat);
         queueShape(i);
         if (b.awake < 0) {  // something new appeared among the sleepers
-            list2.clear();
-            still.query(s.fat, [&](int32_t o) { const int32_t ob = shapes[size_t(o)].body; if (ob != slot && bodies[size_t(ob)].type == BodyType::Dynamic) list2.push_back(ob); });
-            std::vector<int32_t> hit(list2);
-            if (!s.sensor) for (int32_t o : hit) wakeBody(o);
+            std::vector<int32_t> hit;
+            still.query(s.fat, [&](int32_t o) { const int32_t ob = shapes[size_t(o)].body; if (ob != slot && bodies[size_t(ob)].type == BodyType::Dynamic) hit.push_back(ob); });
+            for (int32_t o : hit) wakeBody(o);
         }
     }
 }
@@ -370,7 +374,7 @@ void World::Data::wakeTouching(int slot) {
     std::vector<int32_t> hit;
     for (int32_t e = bodies[size_t(slot)].contacts; e >= 0;) {
         const Contact& c = contacts[size_t(e >> 1)];
-        if ((c.flags & kTouching) && !(c.flags & kSensor)) hit.push_back((e & 1) ? c.bodyA : c.bodyB);
+        if (c.flags & kTouching) hit.push_back((e & 1) ? c.bodyA : c.bodyB);
         e = (e & 1) ? c.nextB : c.nextA;
     }
     for (int32_t e = bodies[size_t(slot)].joints; e >= 0;) {

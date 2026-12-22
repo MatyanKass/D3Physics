@@ -54,7 +54,7 @@ struct BodyDef {
     Quat rotation;
     Vec3 linearVelocity, angularVelocity;
     // Surface and mass of the shape made together with the body (addBox and its friends).
-    float density = 1000.0f;   // kg/m^3
+    float density = 1000.0f;   // kg/m^3; a body all of whose shapes have 0 weighs like air (1.2)
     float friction = 0.6f;
     float restitution = 0.0f;
     float gravityScale = 1.0f;
@@ -63,7 +63,10 @@ struct BodyDef {
     float angularDamping = 0.0f;     // 1/s
     bool allowSleep = true;
     bool bullet = false;             // continuous collision against moving bodies too
-    uint8_t lockLinear = 0;          // bit 0, 1, 2: no motion along world x, y, z
+    // bit 0, 1, 2: no motion along world x, y, z. All three: carries any load. One or two: the solver
+    // still counts on the body giving way there, so what lies on it much heavier than itself sinks in
+    // by centimetres.
+    uint8_t lockLinear = 0;
     uint8_t lockAngular = 0;         // bit 0, 1, 2: no rotation about world x, y, z
     uint8_t material = 0;            // your own table; travels with contacts, rays and events
     bool sensor = false;
