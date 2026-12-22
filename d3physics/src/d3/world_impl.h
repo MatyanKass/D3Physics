@@ -203,10 +203,13 @@ struct JointWork {
     float error[6];                 // of the position
     float factor[21];               // L D L^T of the effective mass, packed by rows, 1/D on the diagonal
     JointRow axis, spin;            // the free direction; Wheel: also the spin
-    float axisMass = 0, spinMass = 0, value = 0;  // value: angle, way or length
+    float axisMass = 0, spinMass = 0;  // what a push along them moves
+    float springMass = 0;           // the same if the locked rows hold: what a spring swings
+    float value = 0;                // angle, way or length
     JointRow cone, twist;           // Ball
     float coneMass = 0, twistMass = 0, coneAngle = 0, twistAngle = 0;
-    Sym3 turnMass;                  // of the free rotation: springs of Ball and Weld, Motor
+    Sym3 turnMass;                  // of the free rotation; springs of Ball and Weld: springMass of it
+    float stiff = 0;                // of the spring, see below
     Vec3 turnError;
     Vec3 seenA, seenB;              // rotation of the bodies when the rows were made
     JointMemory m;

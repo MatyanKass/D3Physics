@@ -67,33 +67,43 @@ void solveBlock(const JointWork& j, float* x) {
     for (int i = n - 1; i > 0; --i) for (int k = 0; k < i; ++k) x[k] -= L[at(i, k)] * x[i];
 }
 
-// How much the locked rows let a push along r (or a turn) do: what K is without them, less what they
-// take away again. Without this a spring of 2 Hz would swing an arm that is hinged at its end at 1 Hz.
-float massBesideRows(const JointWork& j, const JointRow& r) {
+// What a spring along r swings: K without the locked rows, less what they take away again. Without this
+// a spring of 2 Hz would swing an arm that is hinged at its end at 1 Hz.
+// But the spring pushes the bare bodies first, and the rows follow; in a tangle of joints they do not
+// follow at once. A spring that is right for a heavy arm on a long lever and too quick for the bare body
+// within a sub-step then explodes. So it gets no stronger than kCarried times what the sub-step can
+// carry; `stiff` = w h (2 z + w h) of the spring. A quick spring on a long lever is softer than asked.
+constexpr float kCarried = 2;
+float massOfSpring(const JointWork& j, const JointRow& r, float bare) {
     const Vec3 ia = mul(j.IA, r.a), ib = mul(j.IB, r.b);
-    const float m = j.mA + j.mB, whole = m * lengthSq(r.n) + dot(r.a, ia) + dot(r.b, ib);
-    float c[6], x[6], k = whole;
+    const float m = j.mA + j.mB;
+    float c[6], x[6], k = m * lengthSq(r.n) + dot(r.a, ia) + dot(r.b, ib);
     for (int i = 0; i < j.rows; ++i) x[i] = c[i] = m * dot(j.row[i].n, r.n) + dot(j.row[i].a, ia) + dot(j.row[i].b, ib);
     solveBlock(j, x);
+    const float whole = k;
     for (int i = 0; i < j.rows; ++i) k -= c[i] * x[i];
-    return k > 1e-5f * whole ? 1.0f / k : 0.0f;
+    return k > 1e-5f * whole ? maxf(bare, minf(1.0f / k, bare * kCarried / j.stiff)) : 0.0f;
 }
-Sym3 turnMassBesideRows(const JointWork& j) {
+Sym3 turnMassOfSpring(const JointWork& j) {
     static const Vec3 kAxis[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-    Sym3 k = j.IA + j.IB;
-    if (j.rows) {
-        float c[3][6], x[3][6];
-        for (int a = 0; a < 3; ++a) {
-            const Vec3 ia = mul(j.IA, kAxis[a]), ib = mul(j.IB, kAxis[a]);
-            for (int i = 0; i < j.rows; ++i) x[a][i] = c[a][i] = dot(j.row[i].a, ia) + dot(j.row[i].b, ib);
-            solveBlock(j, x[a]);
-        }
-        const float some = 1e-5f * (k.xx + k.yy + k.zz);  // a turn the rows forbid entirely must not divide by zero
-        auto less = [&](int a, int b) { float s = 0; for (int i = 0; i < j.rows; ++i) s += c[a][i] * x[b][i]; return s; };
-        k.xx += some - less(0, 0); k.yy += some - less(1, 1); k.zz += some - less(2, 2);
-        k.xy -= less(0, 1); k.xz -= less(0, 2); k.yz -= less(1, 2);
+    const Sym3 bare = j.IA + j.IB;
+    Sym3 k = bare;
+    if (j.rows == 0) return inverse(k);
+    float c[3][6], x[3][6];
+    for (int a = 0; a < 3; ++a) {
+        const Vec3 ia = mul(j.IA, kAxis[a]), ib = mul(j.IB, kAxis[a]);
+        for (int i = 0; i < j.rows; ++i) x[a][i] = c[a][i] = dot(j.row[i].a, ia) + dot(j.row[i].b, ib);
+        solveBlock(j, x[a]);
     }
-    return inverse(k);
+    auto less = [&](int a, int b) { float s = 0; for (int i = 0; i < j.rows; ++i) s += c[a][i] * x[b][i]; return s; };
+    const float some = 1e-5f * (k.xx + k.yy + k.zz);  // a turn the rows forbid entirely must not divide by zero
+    k.xx += some - less(0, 0); k.yy += some - less(1, 1); k.zz += some - less(2, 2);
+    k.xy -= less(0, 1); k.xz -= less(0, 2); k.yz -= less(1, 2);
+    // the same bound in all directions: the largest ratio of the masses is at most this trace
+    const Sym3 mass = inverse(k);
+    const float ratio = mass.xx * bare.xx + mass.yy * bare.yy + mass.zz * bare.zz + 2 * (mass.xy * bare.xy + mass.xz * bare.xz + mass.yz * bare.yz);
+    const float add = j.stiff / kCarried - 1.0f / maxf(ratio, 1.0f);
+    return add > 0 ? inverse(k + bare * add) : mass;
 }
 
 JointPush total(const JointWork& j) {
@@ -197,11 +207,12 @@ void place(JointWork& j, const BodyState* s) {
     j.rows = n;
     factorize(j);
     if (def.motor || def.limit || def.rope || def.springHertz > 0) {
-        j.axisMass = massBesideRows(j, j.axis);
-        if (def.type == JointType::Wheel) j.spinMass = massBesideRows(j, j.spin);
+        j.axisMass = massOfRow(j, j.axis);
+        if (def.springHertz > 0) j.springMass = massOfSpring(j, j.axis, j.axisMass);
+        if (def.type == JointType::Wheel) j.spinMass = massOfRow(j, j.spin);
     }
     if (def.type == JointType::Motor) j.turnMass = inverse(j.IA + j.IB);
-    else if (def.springHertz > 0 && (def.type == JointType::Ball || def.type == JointType::Weld)) j.turnMass = turnMassBesideRows(j);
+    else if (def.springHertz > 0 && (def.type == JointType::Ball || def.type == JointType::Weld)) j.turnMass = turnMassOfSpring(j);
 }
 
 struct Numbers { Soft joint, spring; float h, invH; };
@@ -253,7 +264,7 @@ void solveOne(JointWork& j, BodyState* s, bool bias, const Numbers& q) {
             push(j, v, {}, dT, dT);
         } else {
             const float target = def.type == JointType::Distance ? def.length : def.springTarget;
-            const float x = -j.axisMass * q.spring.massScale * (speed(v, j.axis) + q.spring.biasRate * (j.value - target)) - q.spring.impulseScale * m.spring;
+            const float x = -j.springMass * q.spring.massScale * (speed(v, j.axis) + q.spring.biasRate * (j.value - target)) - q.spring.impulseScale * m.spring;
             m.spring += x;
             push(j, v, j.axis, x);
         }
@@ -340,6 +351,7 @@ void World::Data::prepareJoints(float h) {
         if (B) { j.rB0 = mul(B->R, jt.localB); j.qB0 = B->q * jt.frameB; j.d0 = between(pa, moved(B->x, j.rB0)); }
         else { j.qB0 = jt.frameB; j.d0 = between(pa, jt.worldPoint); }
         j.m = jt.mem;
+        if (jt.def.springHertz > 0) { const float wh = 6.2831853f * minf(jt.def.springHertz * h, 0.5f); j.stiff = wh * (2 * maxf(jt.def.springDamping, 0) + wh); }
         if (scale != 1.0f) {
             for (float& x : j.m.row) x *= scale;
             for (float* x : {&j.m.lower, &j.m.upper, &j.m.motor, &j.m.spring, &j.m.cone, &j.m.twistLower, &j.m.twistUpper}) *x *= scale;
@@ -432,6 +444,21 @@ void World::Data::finishJoints(float dt) {
 
 // ---------------------------------------------------------------- making and removing
 
+namespace {
+// Limits the wrong way round are meant the other way; a length is never negative (a joint that has to
+// get shorter than nothing would pull for ever); and nothing is farther away than kLargest.
+void tame(JointDef& d) {
+    auto fit = [](float& v) { v = clampf(v, -kLargest, kLargest); };
+    fit(d.motorSpeed); fit(d.springTarget); fit(d.length); fit(d.lower); fit(d.upper);
+    if (d.lower > d.upper) std::swap(d.lower, d.upper);
+    if (d.type == JointType::Distance) { d.lower = maxf(d.lower, 0); d.upper = maxf(d.upper, 0); }
+    d.springDamping = clampf(d.springDamping, 0, kLargest);
+    d.motorForce = maxf(d.motorForce, 0);
+    d.maxForce = maxf(d.maxForce, 0);
+    d.maxTorque = maxf(d.maxTorque, 0);
+}
+}  // namespace
+
 int World::Data::newJoint(const JointDef& def) {
     if (!valid(def.bodyA) || (def.bodyB != -1 && !valid(def.bodyB)) || def.bodyA == def.bodyB) return -1;
     const bool wheel = def.type == JointType::Wheel;
@@ -450,9 +477,7 @@ int World::Data::newJoint(const JointDef& def) {
     j.gen = gen;
     j.alive = true;
     j.def = def;
-    j.def.springDamping = maxf(def.springDamping, 0);
-    j.def.motorForce = maxf(def.motorForce, 0);
-    j.def.maxForce = maxf(def.maxForce, 0); j.def.maxTorque = maxf(def.maxTorque, 0);
+    tame(j.def);
     j.a = slotOf(wheel ? def.bodyB : def.bodyA);
     j.b = def.bodyB < 0 ? -1 : slotOf(wheel ? def.bodyA : def.bodyB);
     Body& A = bodies[size_t(j.a)];
@@ -595,6 +620,7 @@ void World::setJointMotor(int joint, bool on, float speedNow, float maxForce) {
     Joint& j = d_->joints[size_t(s)];
     if (j.def.motor == on && j.def.motorSpeed == speedNow && j.def.motorForce == maxForce) return;
     j.def.motor = on; j.def.motorSpeed = speedNow; j.def.motorForce = maxForce;
+    tame(j.def);
     if (!on) j.mem.motor = 0;
     d_->wakeBody(j.a);
     d_->wakeBody(j.b);
@@ -604,7 +630,8 @@ void World::setJointLimit(int joint, bool on, float lower, float upper) {
     if (s < 0 || lower != lower || upper != upper) return;
     Joint& j = d_->joints[size_t(s)];
     if (j.def.limit == on && j.def.lower == lower && j.def.upper == upper) return;
-    j.def.limit = on; j.def.lower = minf(lower, upper); j.def.upper = maxf(lower, upper);
+    j.def.limit = on; j.def.lower = lower; j.def.upper = upper;
+    tame(j.def);
     j.mem.lower = j.mem.upper = 0;
     d_->wakeBody(j.a);
     d_->wakeBody(j.b);
@@ -617,6 +644,7 @@ void World::setJointSpring(int joint, float hertz, float damping, float target) 
     if (j.def.springHertz == hertz && j.def.springDamping == damping && j.def.springTarget == target) return;
     j.def.springHertz = hertz; j.def.springDamping = damping; j.def.springTarget = target;
     if (j.def.type == JointType::Distance && target > 0) j.def.length = target;
+    tame(j.def);
     if (hertz <= 0) { j.mem.spring = 0; j.mem.turn = {}; }
     d_->wakeBody(j.a);
     d_->wakeBody(j.b);

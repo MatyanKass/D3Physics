@@ -616,6 +616,51 @@ static void tangle() {
     CHECK(most < 1.5f * e0 && w.kineticEnergy() < 0.2f * e0, "tangle: at most %g J, at the end %g J, had %g J of height", most, w.kineticEnergy(), e0);
 }
 
+// Springs between bodies that hang on several joints: at rest they must stay at rest. (A spring made
+// for the inertia of a body on a long lever is far too strong for the body itself.)
+static void springTangle() {
+    for (JointType type : {JointType::Ball, JointType::Weld, JointType::Slider, JointType::Wheel}) {
+        int wild = 0;
+        float most = 0;
+        for (uint32_t seed = 0; seed < 20; ++seed) {
+            World w; w.params.gravity = {}; w.params.enableSleep = false;
+            Rng r(seed * 31 + 7);
+            std::vector<int> ids;
+            for (int i = 0; i < 30; ++i) {
+                const float x = r.range(-4, 4), y = r.range(1, 6), z = r.range(-4, 4), a = r.range(0.1f, 0.8f), b = r.range(0.1f, 0.8f), c = r.range(0.1f, 0.8f);
+                BodyDef d; d.position = {double(x), double(y), double(z)}; d.density = r.range(100, 5000); d.filter.mask = 0;
+                ids.push_back(i % 2 ? w.addBox(d, {a, b, c}) : w.addSphere(d, a));
+            }
+            for (int i = 0; i < 25; ++i) {
+                JointDef d; d.type = type;
+                const size_t a = r.next() % 30, b = r.next() % 30;
+                if (a == b) continue;
+                d.bodyA = ids[a]; d.bodyB = i % 4 || type == JointType::Wheel ? ids[b] : -1;
+                const float x = r.range(-0.7f, 0.7f), y = r.range(-0.7f, 0.7f), z = r.range(-0.7f, 0.7f);
+                d.anchorA = w.position(d.bodyA) + Vec3{x, y, z};
+                d.axis = {x, 1, z}; d.axis2 = {1, 0, 0};
+                d.springHertz = r.range(1, 15); d.springDamping = r.range(0, 1);
+                w.createJoint(d);
+            }
+            // a touch, or it would be too easy
+            w.setAngularVelocity(ids[3], {0.01f, 0, 0});
+            float top = 0;
+            for (int s = 0; s < 400; ++s) w.step(kDt);
+            for (int id : ids) top = std::max(top, length(w.linearVelocity(id)));
+            wild += top > 0.1f;
+            most = std::max(most, top);
+        }
+        CHECK(wild == 0, "springs of type %d: %d of 20 tangles run wild, %g m/s", int(type), wild, most);
+    }
+    // limits the wrong way round mean the same, a distance cannot be negative
+    World w; w.params.gravity = {};
+    const int a = box(w, {1, 0, 0}, {0.1f, 0.1f, 0.1f});
+    JointDef d; d.type = JointType::Distance; d.bodyA = a; d.anchorA = {1, 0, 0}; d.anchorB = {0, 0, 0}; d.limit = true; d.lower = 0.5f; d.upper = -3;
+    const int j = w.createJoint(d);
+    run(w, 120);
+    CHECK(std::fabs(w.jointPosition(j) - 0.5f) < 0.01f && length(w.linearVelocity(a)) < 0.01f, "distance with limits 0.5 and -3 m: at %g m, %g m/s", w.jointPosition(j), length(w.linearVelocity(a)));
+}
+
 // Everything at once: the same bits with 1, 2 and 4 threads, after a snapshot, and with the golden hash.
 static void determinism() {
     auto build = [](World& w) {
@@ -654,7 +699,7 @@ static void determinism() {
     CHECK(h[0] == h[1] && h[0] == h[2], "joints: 1, 2 and 4 threads give different bits");
     CHECK(h[0] == h[3], "joints: a snapshot goes on differently");
     std::printf("3D joints hash: 0x%016llx\n", (unsigned long long)h[0]);
-    CHECK(h[0] == 0x9dbf359b05b1647cULL, "joints: hash differs from golden");
+    CHECK(h[0] == 0xdbeaf0094aa0e965ULL, "joints: hash differs from golden");
 }
 
 int main() {
@@ -671,6 +716,7 @@ int main() {
     momentum();
     changes();
     tangle();
+    springTangle();
     determinism();
     return finish("joints3d");
 }
