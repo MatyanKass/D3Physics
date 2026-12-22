@@ -127,6 +127,10 @@ void Environment::Data::rebuildLists() {
     std::sort(active.begin(), active.end(), before);
     std::sort(solidList.begin(), solidList.end(), before);
     for (int i : active) ((at(i).cx + at(i).cy + at(i).cz) & 1 ? odd : even).push_back(i);
+    for (size_t k = 0; k < active.size(); ++k) at(active[k]).last = int(k);
+    scratch2.clear();
+    for (int i : active) { int last = at(i).last; for (int n : at(i).nb) if (airAt(n)) last = std::max(last, at(n).last); scratch2.push_back(last); }
+    for (size_t k = 0; k < active.size(); ++k) at(active[k]).last = scratch2[k];
 }
 
 // ---------------------------------------------------------------- set-up
@@ -218,6 +222,7 @@ void Environment::Data::makeAmbient() {
     };
     page(kU, wind.x); page(kV, wind.y); page(kW, wind.z);
     page(kE, float(E)); page(kG, 0); page(kT, 0); page(kPE, 0); page(kLift, 0);
+    b.cur[kG] = ambientPage[kLift];
     for (int c : {cN2, cO2}) { page(channelField(c), channels[size_t(c)].ambient); b.channels |= 1u << c; }
     ambientE = double(float(E));
     ambientP = 0; ambientRho = 1;
@@ -228,6 +233,7 @@ void Environment::Data::makeAmbient() {
     ambientRho = rho;
     derive(b, ~uint64_t(0), false);
     ambientT = pool.at(ambientPage[kT])[0];
+    energyFlow(b, pool.at(ambientPage[kG]));
     float weight = 1.0f / (float(n) * maxf(1e-6f, orElse(p.wakeShare, 0.002f)));
     for (Channel& c : channels) c.foreign = &c == &channels[size_t(cN2)] || &c == &channels[size_t(cO2)] ? 0 : (c.gas > 0 ? weight : 1000 * weight);
 }
@@ -238,7 +244,6 @@ void Environment::Data::addChannel(Brick& b, int c) {
     if (b.channels >> c & 1u) return;
     b.channels |= 1u << c;
     b.cur[channelField(c)] = pool.take(0);
-    nxtOf(b, channelField(c)) = pool.take(0);
 }
 void Environment::Data::ensureChannels() {
     for (int i : active) {
@@ -276,8 +281,8 @@ bool Environment::Data::wakeAir(int x, int y, int z, World* world, float value) 
     b.fresh = ticks + 1;
     b.fed = 0;
     b.calm = 0;
-    for (int f = 0; f < kDouble; ++f) if (f != kFlame) { b.cur[f] = pool.take(0); b.nxt[f] = pool.take(0); }
-    for (int f : {kT, kPE, kLift, kP}) b.cur[f] = pool.take(0);
+    for (int f = 0; f < kDouble; ++f) if (f != kFlame) b.cur[f] = pool.take(0);
+    for (int f : {kT, kPE}) b.cur[f] = pool.take(0);
     for (int f : {kU, kV, kW}) if (!b.indoor) std::memcpy(cur(b, f), pool.at(ambientPage[f]), sizeof(Page));
     if (!b.indoor) for (int i = 0; i < 192; ++i) cur(b, kEdge)[i] = i < 64 ? ambientWind.x : (i < 128 ? ambientWind.y : ambientWind.z);
     // the faces shared with a neighbour that is already there keep their wind
@@ -335,7 +340,8 @@ void Environment::Data::life(float dt, World* world) {
     each(active, [&](int index) {  // how unusual is the air, and at which side
         Brick& b = at(index);
         const float* T = cur(b, kT);
-        const float* P = cur(b, kP);
+        alignas(16) float P[kCells];
+        pressures(index, P);
         const F4 ta = splat(ambientT), kT4 = splat(iT), kP4 = splat(1.0f / 500.0f);
         F4 all = zero(), side[6] = {zero(), zero(), zero(), zero(), zero(), zero()}, first = zero(), last = zero();
         const float* n[kMaxChannels];
@@ -384,7 +390,6 @@ void Environment::Data::life(float dt, World* world) {
                 b.present &= ~(1u << c);
             } else if (!(touched >> c & 1u)) {
                 pool.give(b.cur[channelField(c)]);
-                pool.give(nxtOf(b, channelField(c)));
                 b.channels &= ~(1u << c);
             }
         }
@@ -678,7 +683,7 @@ void Environment::ignite(const DVec3& p, float radius) {
     d.cellsIn(p, radius, true, [&](int i, int c) {
         Brick& b = d.at(i);
         if (d.airAt(i) && d.openCell(b, c)) {
-            if (b.cur[kFlame] < 0) { b.cur[kFlame] = d.pool.take(0); b.nxt[kFlame] = d.pool.take(0); }
+            if (b.cur[kFlame] < 0) b.cur[kFlame] = d.pool.take(0);
             d.cur(b, kFlame)[c] = 1;
         } else if (b.solid >= 0 && d.solids[size_t(b.solid)].mat[c]) {  // a match held against the surface
             Solid& s = d.solids[size_t(b.solid)];
@@ -802,7 +807,7 @@ AirSample Environment::Data::sample(const DVec3& p) const {
     const float u0 = pool.at(b.cur[kU])[c], v0 = pool.at(b.cur[kV])[c], w0 = pool.at(b.cur[kW])[c];
     s.velocity = {u0 + (upper(kU, x, 1, 14, y + 8 * z) - u0) * fx, v0 + (upper(kV, y, 8, 16, 64 + x + 8 * z) - v0) * fy, w0 + (upper(kW, z, 64, 22, 128 + x + 8 * y) - w0) * fz};
     s.temperature = pool.at(b.cur[kT])[c];
-    s.overpressure = pool.at(b.cur[kP])[c];
+    s.overpressure = pressureAt(i, c);
     float gas = 0;
     for (size_t k = 0; k < channels.size(); ++k)
         if (b.channels >> k & 1u) {
@@ -953,6 +958,7 @@ uint64_t Environment::stateHash() const {
             const float* p = d.pool.at(b.cur[f]);
             for (int c = 0; c < kCells; ++c) h.f32(p[c] == 0 ? 0.0f : p[c]);
         }
+        for (int c = 0; c < kCells; ++c) { const float p = d.pressureAt(i, c); h.f32(p == 0 ? 0.0f : p); }
     }
     for (int i : d.solidList) {
         const Solid& s = d.solids[size_t(d.at(i).solid)];

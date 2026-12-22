@@ -814,7 +814,8 @@ void Environment::Data::gatherEmitters() {
     }
     if (loudest >= 0) {
         const Brick& b = at(loudest);
-        const float* P = pool.at(b.cur[kP]);
+        alignas(16) float P[kCells];
+        pressures(loudest, P);
         double e = 0;
         for (int c = 0; c < kCells; ++c) e += double(maxf(P[c], 0));
         push(EnvEvent::Boom, centre(b, cellOf(4, 4, 4)), b.peak, float(e * cellVolume() / 0.4), 0);

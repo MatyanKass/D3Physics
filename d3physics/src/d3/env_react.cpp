@@ -117,15 +117,16 @@ void Environment::Data::burn(float dt) {
         b.heat = 0;
         b.reacting = 0;
         bool here = (b.present & fuelMask) != 0 && (b.present & oxygenBit) != 0;
-        if (here && b.cur[kFlame] < 0) { b.cur[kFlame] = pool.take(0); b.nxt[kFlame] = pool.take(0); }
+        if (here && b.cur[kFlame] < 0) b.cur[kFlame] = pool.take(0);
         if (here && b.cur[kHeat] < 0) b.cur[kHeat] = pool.take(0);
-        if (!here && b.cur[kFlame] >= 0) { pool.give(b.cur[kFlame]); pool.give(b.nxt[kFlame]); pool.give(b.cur[kHeat]); }
+        if (!here && b.cur[kFlame] >= 0) { pool.give(b.cur[kFlame]); pool.give(b.cur[kHeat]); }
         if (here) {
             for (const GasReaction& r : reactions) {  // room for the products
                 bool all = true;
                 for (const auto& q : r.in) all = all && (b.present >> q.first & 1u);
                 if (all) for (const auto& q : r.out) addChannel(b, q.first);
             }
+            b.nxt[kFlame] = pool.takeRaw();
             list.push_back(i);
         }
     }
@@ -365,7 +366,7 @@ void Environment::Data::burn(float dt) {
     }, 1);
     for (int i : list) {
         Brick& b = at(i);
-        std::swap(b.cur[kFlame], b.nxt[kFlame]);
+        renew(b, kFlame);
         radiatedEnergy += lost[size_t(i)];
         b.radiant = float(lost[size_t(i)] / double(dt));
         stats.reactingCells += b.reacting;

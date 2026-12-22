@@ -31,11 +31,14 @@ constexpr int kMaxChannels = 24;
 inline int bitCount(uint32_t m) { int n = 0; for (; m; m &= m - 1) ++n; return n; }
 inline int cellOf(int x, int y, int z) { return x + 8 * (y + 8 * z); }
 
-// Fields. The first kDouble of them exist as cur and nxt, so do the channels.
-enum Field : int { kU, kV, kW, kEdge, kE, kG, kFlame, kDouble, kT = kDouble, kPE, kLift, kP, kHeat, kOpenX, kOpenY, kOpenZ, kOpenHi, kFixed };
+// Fields. New values of the first kDouble of them and of the channels are written to a second page
+// (nxt), which lives only as long as a neighbour still needs the old one, see rolling().
+enum Field : int { kU, kV, kW, kEdge, kE, kG, kFlame, kDouble, kT = kDouble, kPE, kLift, kHeat, kOpenX, kOpenY, kOpenZ, kOpenHi, kFixed };
 // kE     internal energy above 298.15 K, J/m^3            kG  E + p + T0 * sum(cv n): the same on both
 // kPE    n R T - ambient pressure, Pa                         sides of a border between hot and cold air
-// kLift  (rho_a - rho) * 1.5 / (rho + rho_a / 2)          kP  overpressure found by the solver
+// kLift  (rho_a - rho) * 1.5 / (rho + rho_a / 2)
+// A brick has one page for kG and kLift: kG during the transport, kLift else. The page of kPE holds the
+// right side of the equations while the pressure is solved and is made anew by the transport.
 // kFlame 1: burns now, below 1: how far the flame has come, above 1: just lit, and how far beyond
 // kHeat  W/m^3 of burning                                 kOpen*  open share of the faces; absent = 1
 constexpr int kFields = kFixed + kMaxChannels;
@@ -69,6 +72,12 @@ public:
         for (int k = 0; k < kCells; ++k) f[k] = value;
         return i;
     }
+    int takeRaw() {  // with whatever was in it
+        if (free_.empty()) return take();
+        const int i = free_.back();
+        free_.pop_back();
+        return i;
+    }
     void give(int& i) { if (i >= 0) free_.push_back(i); i = -1; }
     size_t bytes() const { return chunks_.size() * kChunk * sizeof(Page) + free_.capacity() * sizeof(int); }
 private:
@@ -82,13 +91,13 @@ private:
 // holds the cells with (x + y + z) even or odd, four per row, so that a row of one colour is one
 // SIMD register. p has a ghost cell at both ends of a row.
 struct alignas(16) Pressure {
-    float p[2][kRows][8];
-    float rhs[2][kRows][4], inv[2][kRows][4];
-    float p1[16][8], r1[16][4], inv1[16][4], c1[6][16][4], s1[16][4];  // 4^3 cells
-    float p2[8], r2[8], inv2[8], c2[6][8];                 // 2^3
-    float p3, r3, inv3, c3[6];                             // the whole brick
+    float p[2][kRows][6];
+    float p1[16][8], r1[16][4], inv1[16][4];  // 4^3 cells
+    float p2[8], r2[8], inv2[8];              // 2^3
+    float p3, r3, inv3;                       // the whole brick
 };
-struct alignas(16) FineLinks { float a[6][2][kRows][4]; };  // -x +x -y +y -z +z, open share
+struct alignas(16) CoarseLinks { float c1[6][16][4], c2[6][8], c3[6]; };
+struct alignas(16) FineLinks { float a[6][2][kRows][4]; CoarseLinks coarse; };  // -x +x -y +y -z +z, open share
 
 struct Material {
     EnvMaterial def;
@@ -135,6 +144,10 @@ struct Brick {
     int32_t nb[27];                 // brick or -1; [13] is itself. Only with air = true elsewhere: see airAt
     int32_t cur[kFields], nxt[kDouble + kMaxChannels];
     int32_t solid = -1, links = -1;
+    int32_t last = 0;               // the last place in `active` that reads this brick
+    int32_t inv = -1;               // page of the solver, only while it runs
+    uint8_t border = 63;            // bit d: no air behind side d
+    bool waiting = false;           // its new pages are not in use yet
     uint32_t channels = 0;          // that have pages
     uint32_t present = 0, strong = 0;  // that are not zero everywhere; that are more than a trace
     float calm = 0;                 // s
@@ -306,6 +319,22 @@ struct Environment::Data {
         auto body = [&](int, int b, int e, int) { for (int i = b; i < e; ++i) fn(list[size_t(i)]); };
         if (jobs && jobs->threads() > 1) jobs->chunks(n, grain, body); else body(0, 0, n, 0);
     }
+    // fn(brick) writes new pages, take(brick) gets them, commit(brick) puts them in place of the old
+    // ones, which happens as soon as all neighbours have read those: so few second pages are in use.
+    template <class T, class F, class C> void rolling(T&& take, F&& fn, C&& commit) {
+        constexpr int kBatch = 32;
+        const int n = int(active.size());
+        int open = 0;
+        for (int s = 0; s < n; s += kBatch) {
+            const int e = std::min(n, s + kBatch);
+            for (int i = s; i < e; ++i) { Brick& b = at(active[size_t(i)]); take(b); b.waiting = true; }
+            auto body = [&](int, int from, int to, int) { for (int i = from; i < to; ++i) fn(active[size_t(s + i)]); };
+            if (jobs && jobs->threads() > 1) jobs->chunks(e - s, 1, body); else body(0, 0, e - s, 0);
+            for (int i = open; i < e; ++i) { Brick& b = at(active[size_t(i)]); if (b.waiting && b.last < e) { commit(b); b.waiting = false; } }
+            while (open < e && !at(active[size_t(open)]).waiting) ++open;
+        }
+    }
+    void renew(Brick& b, int f) { int& n = nxtOf(b, f); pool.give(b.cur[f]); b.cur[f] = n; n = -1; }
     double cellVolume() const { return double(h) * double(h) * double(h); }
     Brick& at(int i) { return bricks[size_t(i)]; }
     const Brick& at(int i) const { return bricks[size_t(i)]; }
@@ -314,7 +343,7 @@ struct Environment::Data {
     // The field as brick `n` has it, or ordinary air as seen by `viewer`.
     const float* see(const Brick& viewer, int n, int f) const {
         if (n >= 0 && bricks[size_t(n)].air) {
-            const int p = bricks[size_t(n)].cur[f];
+            const int p = bricks[size_t(n)].cur[f == kLift ? int(kG) : f];
             return pool.at(p >= 0 ? p : zeroPage);
         }
         return pool.at(viewer.indoor && f <= kW ? zeroPage : ambientPage[f]);
@@ -356,12 +385,16 @@ struct Environment::Data {
 
     // ---- env_flow.cpp
     void derive(Brick& b, uint64_t rows, bool fromNext);  // T, PE, G, lift from E and the channels
+    void energyFlow(const Brick& b, float* G) const;  // kG from E, T and the channels
     void refreshRows();                         // for all rows marked in Brick::rows
     void moveAir(float dt);                     // advection of velocity and lift
     void solvePressure(float dt);
     void carry(float dt);                       // transport of gases and energy
     void makeLinks();                           // open shares and coarse operators
     void measureSpeed(float dt);
+    // The overpressure found by the solver, Pa.
+    float pressureAt(int brick, int c) const { const int y = (c >> 3) & 7, z = c >> 6; return pressure[size_t(brick)].p[(c + y + z) & 1][c >> 3][1 + ((c & 7) >> 1)]; }
+    void pressures(int brick, float* P) const;  // all of them, as a page
 
     // ---- env_react.cpp
     void prepareReactions();
