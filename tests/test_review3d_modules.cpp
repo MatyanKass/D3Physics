@@ -301,6 +301,28 @@ static void cushion() {
         for (int j = 0; j < 60; ++j) s.step(w, dt);
         CHECK(w.position(load).y < 0, "case %d: %g kg hang on nothing at y = %g", k, w.mass(load), double(w.position(load).y));
     }
+    // The shelf under a sleeping cloth or cushion, or the pole that holds a flag, is destroyed, moved or let loose.
+    for (int thing = 0; thing < 3; ++thing) for (int how = 0; how < 3; ++how) {
+        World w;
+        w.params.groundPlane = true;
+        SoftWorld s;
+        BodyDef b;
+        b.type = BodyType::Static; b.position = {0, 1, 0};
+        const int shelf = w.addBox(b, {1, 0.1f, 1});
+        int c = -1;
+        if (thing == 0) c = s.addCloth(ClothDef{}, {0, 1.15, 0}, axisAngle({1, 0, 0}, 1.5707963f), 8, 8, 1, 1);
+        if (thing == 1) c = s.addSoftBox(SoftBodyDef{}, {0, 1.25, 0}, Quat{}, {0.2f, 0.1f, 0.2f}, 2, 1, 2);
+        if (thing == 2) { c = s.addRope({}, {1.2, 1, 0}, {1.2, 0.5, 0}, 6); s.pin(c, 0, shelf); }
+        int i = 0;
+        for (; i < 1200 && s.isAwake(c); ++i) s.step(w, dt);
+        if (how == 0) w.destroyBody(shelf);
+        if (how == 1) w.setTransform(shelf, {5, 1, 0}, Quat{});
+        if (how == 2) w.setBodyType(shelf, BodyType::Dynamic);
+        for (int j = 0; j < 120; ++j) s.step(w, dt);
+        const SoftView v = s.view(c);
+        const double x = v.origin.x + double(v.x[0]), y = v.origin.y + double(v.y[0]);
+        CHECK(i < 1200 && (thing == 2 && how == 1 ? x > 5.5 : y < 0.6), "thing %d, case %d: stays in the air at %g %g (slept after %d)", thing, how, x, y, i);
+    }
     // A step of a microsecond between two others, as from a clock that is read twice.
     World w;
     w.params.groundPlane = true;
@@ -447,6 +469,24 @@ static void longSteps() {
     ClothDef heavy;
     heavy.density = 1e30f;
     CHECK(s.addCloth(ClothDef{}, {}, Quat{}, 8, 8, 1e9f, 1) == -1 && s.addCloth(heavy, {}, Quat{}, 8, 8, 1, 1) == -1, "a cloth of a million km, or of 1e30 kg");
+    CHECK(s.addSoftBox(SoftBodyDef{}, {}, Quat{}, {3e-7f, 0.3f, 0.3f}, 2, 2, 2) == -1, "a jelly of 0.6 um");
+    // thrown or carried off with numbers of a typing error
+    for (int k = 0; k < 4; ++k) {
+        World far;
+        SoftWorld t;
+        BodyDef b;
+        b.density = 500;
+        const int box = far.addBox(b, {0.2f, 0.2f, 0.2f});
+        const int r = t.addRope({}, {0, 0, 0}, {2, 0, 0}, 10), other = t.addCloth(ClothDef{}, {0, -0.7, 0}, Quat{}, 6, 6, 1, 1);
+        t.pin(r, 0, box);
+        t.pin(other, 35, box);
+        if (k == 0) t.setVelocity(r, {1e30f, 0, 0});
+        if (k == 1) t.applyImpulse(r, 3, {0, 1e38f, 0});
+        if (k == 2) t.teleport(r, {1e30f, 0, 0});
+        if (k == 3) t.teleport(r, {1e6f, 5e5f, 0});
+        for (int i = 0; i < 60; ++i) t.step(far, dt);
+        CHECK(std::isfinite(t.view(r).x[5]) && std::isfinite(t.view(other).x[5]) && length(far.linearVelocity(box)) < 1001, "case %d: rope %g, cloth %g, box %g m/s", k, t.view(r).x[5], t.view(other).x[5], length(far.linearVelocity(box)));
+    }
 }
 
 static void whole() {
@@ -587,6 +627,75 @@ static void hardAir() {
     }
 }
 
+// A gale in a long frame, a light wire between two pins, and materials "that never give".
+void gale() {
+    for (float v : {300.0f, 1000.0f, 1e4f}) {
+        EnvParams p;
+        p.maxBricks = 40;
+        p.cellSize = 0.25f;
+        Environment a(p);
+        a.addWind({0.37, 0.77, -0.51}, 1, {v, 0, 0});
+        float hot = 0, fast = 0;
+        bool good = true;
+        for (int i = 0; i < 40; ++i) {
+            a.step(0.1f);
+            const EnvStats& s = a.stats();
+            good = good && std::isfinite(s.maxSpeed) && std::isfinite(s.maxTemperature) && std::isfinite(a.totals().energy);
+            hot = std::max(hot, s.maxTemperature);
+            fast = std::max(fast, s.maxSpeed);
+        }
+        // the gust holds m v^2 / 2 at most: v^2 / (2 cp) of warmth
+        CHECK(good && fast <= v && hot < 293.15f + 60 + v * v / 2000, "wind of %g m/s in frames of 0.1 s: %g m/s, %g K, finite %d", v, fast, hot, good);
+    }
+    for (float bend : {1e-4f, 1e-2f, 0.1f}) for (int n : {12, 60}) {
+        World w;
+        SoftWorld s;
+        RopeDef d;
+        d.density = 0.1f;  // 0.13 g/m
+        d.bend = bend;
+        const int r = s.addRope(d, {0, 2, 0}, {2, 2, 0}, n);
+        s.pin(r, 0, -1);
+        s.pin(r, n, -1);
+        float most = 0;
+        for (int i = 0; i < 240; ++i) { s.step(w, dt); for (int k = 0; k <= n; ++k) most = maxf(most, length(s.velocity(r, k))); }
+        CHECK(most < 1, "a light wire at rest between two pins, bend %g, %d pieces: %g m/s", bend, n, most);
+    }
+    for (int k = 0; k < 6; ++k) {
+        World w;
+        w.params.groundPlane = true;
+        SoftWorld s;
+        BodyDef b;
+        b.position = {0, 2, 0};
+        const int left = w.addBox(b, {0.2f, 0.2f, 0.2f});
+        b.position = {2, 2, 0};
+        const int right = w.addBox(b, {0.2f, 0.2f, 0.2f});
+        int c = -1;
+        if (k < 3) {
+            RopeDef d;
+            d.bend = k == 1 ? 1e30f : 0.1f;
+            if (k == 0) d.stretch = 1e30f;
+            if (k == 2) d.thickness = 1e-6f;
+            c = s.addRope(d, {0, 2, 0}, {2, 2, 0}, 12);
+        } else {
+            ClothDef d;
+            if (k == 3) d.friction = 1e30f;
+            if (k == 4) d.stretchDamping = 1e30f;
+            if (k == 5) d.stretch = 1e30f;
+            c = s.addCloth(d, {1, 2.5, 0}, Quat{}, 7, 7, 2, 1);
+        }
+        const int last = s.view(c).vertices - 1;
+        s.pin(c, 0, left);
+        s.pin(c, last, right);
+        bool good = true;
+        for (int i = 0; i < 180; ++i) {
+            s.step(w, dt);
+            const SoftView v = s.view(c);
+            for (int j = 0; j <= last; ++j) good = good && std::isfinite(v.x[j] + v.y[j] + v.z[j]);
+        }
+        CHECK(good && length(w.linearVelocity(left)) < 5, "limitless material %d: finite %d, box %g m/s", k, good, length(w.linearVelocity(left)));
+    }
+}
+
 int main() {
     air();
     water();
@@ -603,5 +712,6 @@ int main() {
     sticks();
     cushion();
     soft();
+    gale();
     return finish("review3d_modules");
 }
