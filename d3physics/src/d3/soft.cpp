@@ -88,9 +88,12 @@ void shift(Object& o, Vec3 d) {
         if (o.follow < 0) { o.tx[k] += d.x; o.ty[k] += d.y; o.tz[k] += d.z; }
     }
 }
+constexpr float kCalm = 3;  // an object is calmed down when its particles move less than this many sleepDistances (rms)
 void wakeUp(Object& o) {
     o.awake = true;
     o.still = 0;
+    o.restless = false;
+    o.settle = 0;
     o.touching.clear();
 }
 
@@ -144,6 +147,20 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
     const bool gust = wind.x != p.wind.x || wind.y != p.wind.y || wind.z != p.wind.z;
     wind = p.wind;
     active.clear();
+    const auto blown = [&](const Object& o) { return gust && p.airDensity > 0 && o.def.drag > 0; };
+    const auto visited = [&](const Object& o, float v2) {  // by a body faster than that
+        bool yes = false;
+        if (!o.def.collide) return yes;
+        const Vec3 at = toVec3(o.origin);
+        const float hair = 1e-6f * length(at) + 2 * o.def.thickness;
+        w.moving.query(grown({o.box.lo + at, o.box.hi + at}, hair), [&](int32_t i) {
+            const Shape& s = w.shapes[size_t(i)];
+            const Body& b = w.bodies[size_t(s.body)];
+            if (!s.sensor && passes(o.def.filter, s.filter) && lengthSq(b.v) + lengthSq(b.w) * b.outer * b.outer > v2) yes = true;
+            return !yes;
+        });
+        return yes;
+    };
     for (size_t k = 0; k < objects.size(); ++k) {
         Object& o = objects[k];
         o.active = false;
@@ -155,21 +172,11 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
             wakeUp(o);
         }
         if (!o.awake) {
-            bool up = !p.enableSleep || (gust && p.airDensity > 0 && o.def.drag > 0);
+            bool up = !p.enableSleep || blown(o) || visited(o, 0.01f);
             for (int32_t b : o.touching) up = up || !w.valid(b) || w.bodies[size_t(slotOf(b))].awake >= 0;
-            if (!up && o.def.collide) {
-                const Vec3 at = toVec3(o.origin);
-                const float hair = 1e-6f * length(at) + 2 * o.def.thickness;
-                w.moving.query(grown({o.box.lo + at, o.box.hi + at}, hair), [&](int32_t i) {
-                    const Shape& s = w.shapes[size_t(i)];
-                    const Body& b = w.bodies[size_t(s.body)];
-                    if (!s.sensor && passes(o.def.filter, s.filter) && lengthSq(b.v) + lengthSq(b.w) * b.outer * b.outer > 0.01f) up = true;
-                    return !up;
-                });
-            }
             if (!up) continue;
             wakeUp(o);
-        }
+        } else if (o.settle > 0 && (blown(o) || visited(o, 1e-6f))) wakeUp(o);
         const float q = clampf(p.quality, 0, 1) * clampf(o.def.quality, 0, 1);
         if (!(q > 0)) continue;
         o.simple = q < 0.5f;
@@ -184,7 +191,7 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
         o.debt = 0;
         o.steps = std::clamp(int(std::ceil(float(std::max(1, p.substeps)) * q)) * std::clamp(int(std::ceil(o.strain)), 1, std::max(1, p.loadSubsteps)), 1, 64);
         o.active = true;
-        o.moved = 0;
+        o.moved = o.spread = 0;
         o.tears.clear();
         active.push_back(int32_t(k));
 
@@ -522,6 +529,7 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
             passLoads(o, s, h);
             endPins(o, h);
             if (!o.selfPairs.empty()) solveSelf(o, h);
+            if (o.settle > 0) settleDown(o, run);  // before the contacts: they always get their way
             solveContacts(o, s, h, sub, run);
         }
         for (int k = first; k < last; ++k) finishVelocities(objects[size_t(groupOf[size_t(k)])], s, h, run);
@@ -535,11 +543,14 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
         if (o.edgeStrength < 1e29f) breakEdges(o, dt, s.params->maxTearsPerStep);
         if (o.kind == SoftKind::Cloth) o.strain = strainOf(o, proxies, h, o.strain);
         // how far from where it was when the watch started
-        F4 far = simd::zero();
+        F4 far = simd::zero(), all = far;
         for (size_t i = 0; i < size_t(o.n); i += 4) {
             const F4 x = simd::load(&o.x[i]) - simd::load(&o.sx[i]), y = simd::load(&o.y[i]) - simd::load(&o.sy[i]), z = simd::load(&o.z[i]) - simd::load(&o.sz[i]);
-            far = max(far, x * x + y * y + z * z);
+            const F4 d2 = x * x + y * y + z * z;
+            far = max(far, d2);
+            all += d2;
         }
+        o.spread = (simd::lane(all, 0) + simd::lane(all, 1) + simd::lane(all, 2) + simd::lane(all, 3)) / float(o.n);
         o.moved = maxf(maxf(simd::lane(far, 0), simd::lane(far, 1)), maxf(simd::lane(far, 2), simd::lane(far, 3)));
     }
 }
@@ -580,11 +591,23 @@ void SoftWorld::Data::afterwards(World& world, const SoftParams& p, float dt) {
             tears.push_back({idOf(o), o.pins[i].particle, -1, f});
             release(o, i);
         }
-        if (!(o.moved <= p.sleepDistance * p.sleepDistance)) {
+        // Three cases at the end of a watch: nothing moved, it sleeps; little moved, it is calmed
+        // down; it is under way, nothing happens.
+        const float reach = p.sleepDistance * p.sleepDistance;
+        const bool may = p.enableSleep && world.params.enableSleep && o.def.allowSleep, under = !(o.spread <= kCalm * kCalm * reach);
+        o.still += o.dt;
+        o.restless = o.restless || !(o.moved <= reach);
+        if (under || !may || (o.restless && o.still >= p.timeToSleep)) {
+            bool light = may && !under;
+            for (const Loaded& l : o.loaded) light = light && w.bodies[size_t(proxies[size_t(l.proxy)].body)].type == BodyType::Static;
+            for (const Pin& i : o.pins) light = light && i.body < 0;
+            o.settle = light && o.follow < 0 ? minf(o.settle + 0.3f, 0.9f) : 0.0f;
             o.sx = o.x; o.sy = o.y; o.sz = o.z;
             o.still = 0;
-        } else o.still += o.dt;
-        if (!p.enableSleep || !world.params.enableSleep || !o.def.allowSleep || o.still < p.timeToSleep) continue;
+            o.restless = false;
+            continue;
+        }
+        if (o.restless || o.still < p.timeToSleep) continue;
         // it sleeps together with what lies on it or hangs from it
         o.touching.clear();
         for (const Loaded& l : o.loaded) o.touching.push_back(w.bodyId(proxies[size_t(l.proxy)].body));
@@ -1034,7 +1057,7 @@ uint64_t SoftWorld::stateHash() const {
         h.f32(o.strain);
         h.u64(o.shown.size());
         for (float v : o.plastic) h.f32(v);
-        h.f32(o.still); h.f32(o.debt); h.f32(o.twist);
+        h.f32(o.still); h.f32(o.settle); h.f32(o.debt); h.f32(o.twist);
         for (const Pin& p : o.pins) { h.i32(p.particle); h.i32(p.body); h.f32(p.force.x); h.f32(p.force.y); h.f32(p.force.z); }
     }
     for (const BodyMemory& m : d_->memory) { h.i32(m.body); for (Vec3 v : {m.v, m.dv}) { h.f32(v.x); h.f32(v.y); h.f32(v.z); } }

@@ -243,7 +243,9 @@ struct Object {
 
     // sleeping and rate
     bool awake = true;
-    float still = 0, debt = 0;
+    float still = 0, debt = 0;    // s: age of the watch; time not simulated yet
+    bool restless = false;        // a particle went farther than sleepDistance since the watch started
+    float settle = 0;             // 0..0.9: the part of every move that is taken back, see settleDown
     AVec<float> sx, sy, sz;       // positions when the watch started
     std::vector<int32_t> touching;  // World ids of the bodies it fell asleep with
 
@@ -279,7 +281,7 @@ struct Object {
     std::vector<uint32_t> cellKey;
     int32_t contactCount = 0;
     std::vector<SoftTear> tears;
-    float moved = 0;              // farthest from the watch position
+    float moved = 0, spread = 0;  // m^2 from the watch position: the farthest particle and the mean
 };
 
 struct Node { F4 x, y, z, w, nx, ny, nz, m, inv, r, low, cut, c, off, dia, gx, gy, gz; };  // a chain while it is solved
@@ -323,6 +325,7 @@ struct Scratch { AVec<Node> node; AVec<float> bay; };   // per worker
 void solveInside(Object& o, const Step& s, float h, const Runner& run, std::vector<Scratch>& scratch, bool odd);
 // Lets the soft forces on pinned particles show as displacement, then hands over to the chains.
 void settlePins(Object& o);
+void settleDown(Object& o, const Runner& run);
 void finishVelocities(Object& o, const Step& s, float h, const Runner& run);
 void updateNormals(Object& o, const Runner& run);
 void flow(Object& o, float dt);                        // plastic

@@ -9,7 +9,7 @@
 using namespace d3;
 using namespace d3::phys::dim3;
 
-static constexpr float kDt = 1.0f / 60.0f, kG = 9.81f, kPi = 3.14159265f;
+static constexpr float kDt = 1.0f / 60.0f, kG = 9.81f;
 static const Quat kFlat = axisAngle({1, 0, 0}, -1.5707963f);
 
 static void ball(float R, int around, int up, std::vector<Vec3>& v, std::vector<uint32_t>& t) {

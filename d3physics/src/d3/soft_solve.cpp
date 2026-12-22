@@ -554,6 +554,21 @@ void moveFree(Object& o, const Step& s, float h, const Runner& run) {
     });
 }
 
+// A sheet that cannot stretch does not fit on a round body: threads and diagonals disagree by a
+// millimetre and answer each other in turns, so the folds flutter and creep for ever. Once the
+// whole object hardly gets anywhere, a growing part of every move is taken back. What is in
+// balance stays in balance; the rest fades until the object can sleep.
+void settleDown(Object& o, const Runner& run) {
+    const F4 back = splat(o.settle);
+    run.chunks((o.n + 3) & ~3, kFree, [&](int, int b, int e, int) {
+        for (size_t i = size_t(b); i < size_t(e); i += 4) {
+            const M4 on = load(&o.ws[i]) > zero();
+            const V3x4 x = load3(o.x, o.y, o.z, i), d = (load3(o.px, o.py, o.pz, i) - x) * maskz(on, back);
+            store(&o.x[i], x.x + d.x); store(&o.y[i], x.y + d.y); store(&o.z[i], x.z + d.z);
+        }
+    });
+}
+
 void finishVelocities(Object& o, const Step&, float h, const Runner& run) {
     const F4 k = splat(1.0f / h);
     run.chunks((o.n + 3) & ~3, kFree, [&](int, int b, int e, int) {

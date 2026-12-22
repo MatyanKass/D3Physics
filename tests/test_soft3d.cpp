@@ -37,7 +37,7 @@ int main() {
     // 1. A hanging rope is a catenary: length L between points D apart gives L = 2a sinh(D / 2a),
     //    sag = a (cosh(D / 2a) - 1), tension in the middle = weight per metre * a.
     {
-        World w; SoftWorld s; RopeDef d; d.thickness = 0.01f; d.stretch = 1e7f;
+        World w; SoftWorld s; RopeDef d; d.thickness = 0.01f; d.stretch = 1e7f; d.damping = 0.6f;
         const int r = s.addRope(d, {-4, 10, 0}, {4, 10, 0}, 200, 10.0f), end = s.ropeEnd(r);
         s.pin(r, 0); s.pin(r, end);
         for (int i = 0; i < 1800; ++i) s.step(w, kDt);
@@ -89,7 +89,7 @@ int main() {
     }
     // 4. A cloth that hangs from its top edge: its weight at the pins, its length W L / 2 / (E b).
     {
-        World w; SoftWorld s; ClothDef d; d.stretch = 200; d.density = 0.4f;
+        World w; SoftWorld s; ClothDef d; d.stretch = 200; d.density = 0.4f; d.shear = 0;  // the diagonals would carry too
         const int N = 33, c = s.addCloth(d, {0, 3, 0}, {}, N, N, 1, 2);
         for (int i = 0; i < N; ++i) s.pin(c, i);
         for (int i = 0; i < 1200; ++i) s.step(w, kDt);
