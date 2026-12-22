@@ -213,12 +213,12 @@ void Environment::Data::burn(float dt) {
                     for (int step = 0; step < kMost && m > 0; ++step) {
                         const F4 tt = heatNow(s, en, cv);
                         rates(s, tt, w, lim);
-                        F4 power = zero(), hurry = zero();
+                        F4 hurry = zero();
                         for (int j = 0; j < m; ++j) {
                             const F4 p = w[j] * splat(-fast[j]->du) / cv;                 // K/s
-                            power += p;
-                            hurry = max(hurry, abs(p) * splat(fast[j]->activation) / (tt * tt) * splat(8.0f));  // the rate grows by e in 1/8 of this
-                            hurry = max(hurry, w[j] / max(lim[j], splat(kQuantum)) * splat(4.0f));
+                            const M4 matters = lim[j] * splat(std::fabs(fast[j]->du)) > cv + cv;  // could still change T by 2 K
+                            hurry = max(hurry, maskz(matters, abs(p) * splat(fast[j]->activation) / (tt * tt) * splat(8.0f)));  // the rate grows by e in 1/8 of this
+                            hurry = max(hurry, maskz(matters, w[j] / max(lim[j], splat(kQuantum)) * splat(4.0f)));
                         }
                         F4 hh = left;
                         if (step < kMost - 1) hh = min(left, max(splat(1) / max(hurry, splat(1e-20f)), left * splat(1.0f / 512.0f)));
@@ -253,9 +253,27 @@ void Environment::Data::burn(float dt) {
                         ++steps;
                         if (!any(left > splat(dt * 1e-6f))) break;
                     }
-                    for (int j = 0; j < m; ++j) run(*fast[j], downToQuanta(min(extent[j], limitOf(*fast[j]))));
-                    for (int j = 0; j < used; ++j)  // side roads that have no kinetics: soot
-                        if (use[j]->table.empty()) run(*use[j], downToQuanta(maskz(temp >= splat(use[j]->ignition), limitOf(*use[j]) * splat(dt / (maxf(use[j]->time, mixTime) + dt)))));
+                    // side roads without a law of their own (soot) take a share of the fuel that burned
+                    for (int j = 0; j < m; ++j) {
+                        const GasReaction& g = *fast[j];
+                        F4 xi = min(extent[j], limitOf(g));
+                        if (g.speed > 0 && g.fuel >= 0) {
+                            const auto fuel = g.in[size_t(g.fuel)];
+                            const F4 burned = xi * splat(float(fuel.second));
+                            const float tau = minf(mixTime, h / g.speed);
+                            float kept = 1;
+                            for (int q2 = 0; q2 < used; ++q2) {
+                                const GasReaction& o = *use[q2];
+                                if (!o.table.empty() || o.fuel < 0 || o.in[size_t(o.fuel)].first != fuel.first || !(o.time > 0)) continue;
+                                const float part = minf(tau / o.time, 0.25f);
+                                if (part >= kept) continue;
+                                run(o, downToQuanta(min(burned * splat(part / float(o.in[size_t(o.fuel)].second)), limitOf(o))));
+                                kept -= part;
+                            }
+                            xi = min(xi * splat(kept), limitOf(g));
+                        }
+                        run(g, downToQuanta(xi));
+                    }
                     store(f1 + i, before);
                 } else {
                     // Enough oxygen to keep a flame? The heat that brings the mixture to the critical temperature
