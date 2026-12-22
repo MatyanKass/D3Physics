@@ -569,7 +569,7 @@ void passLoads(Object& o, const Step& s, float h) {
             continue;
         }
         const float into = -dot(b.J, b.n), w = o.w[i];
-        if (!(into > 0)) { o.into[i] = o.press[i] = 0; o.grip[i] = -1; continue; }  // pulled off
+        if (!(into > 0)) { o.into[i] = -1; o.press[i] = 0; o.grip[i] = -1; continue; }  // pulled off: touching is no reason to hold it again
         const float t = length(b.J + b.n * into), limit = b.mu * into;
         // the drag grows or shrinks until friction is at its limit, or the particle stands still
         const float had = b.wt > 0 ? maxf(1.0f / b.wt - 1.0f / w, 0.05f / w) : 1e4f / w;

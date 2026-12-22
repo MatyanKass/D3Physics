@@ -205,10 +205,12 @@ struct Object {
     std::vector<int32_t> triStart, triList;  // triangles around a particle
     bool torn = false;
     uint32_t version = 1;
+    float lightest = 0, mass = 0;         // 1/kg: the largest inverse mass; kg: all together
     int32_t gridX = 0, gridY = 0;         // of a sheet, 0: a general mesh
     float cell = 0;                       // typical distance of neighbours
     bool closed = false;
     float gauge = 0, restVolume = 0;      // Pa; m^3
+    double freeVolume = 0;                // m^3 the gas would have reached in the last sub-step without the threads
     float edgeStrength = 1e30f;           // N per metre (cloth) or N (rope)
     float perStretch = 0;                 // cloth: 1 / ClothDef::stretch
 

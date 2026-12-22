@@ -99,6 +99,41 @@ void scatter(Object& o, const ChainSet& s, const ChainGroup& g, Node* node) {
     }
 }
 
+// The same as bendChain, but all points at once: (J W J^T + give) lambda = J x has five diagonals.
+// A wire is thousands of times stiffer than its masses / h^2; one after the other the points would
+// lose nearly all of that. Nothing moves yet: Node::nx ny nz is the push on every point.
+void bendStiff(Node* node, int points, const EdgeLanes* edge, F4 give, bool shaped) {
+    const F4 two = splat(2), four = splat(4), none = zero(), one = splat(1);
+    F4 d1 = none, d2 = none, l1 = none;          // inverse pivots of the two rows before; L(k - 1, k - 2)
+    V3x4 r1 = splat3(0, 0, 0), r2 = r1;
+    M4 before = none > none, second = before;    // whether those rows exist
+    for (int k = 1; k + 1 < points; ++k) {
+        const Node &A = node[k - 1], &B = node[k], &C = node[k + 1];
+        const M4 on = (loadu(edge[k - 1].rest) >= none) & (loadu(edge[k].rest) >= none);
+        V3x4 g{A.x - two * B.x + C.x, A.y - two * B.y + C.y, A.z - two * B.z + C.z};
+        if (shaped) g = g - V3x4{A.gx - two * B.gx + C.gx, A.gy - two * B.gy + C.gy, A.gz - two * B.gz + C.gz};
+        const F4 a1 = maskz(on & before, none - two * (A.w + B.w)), a2 = maskz(on & second, A.w);
+        const F4 all = A.w + four * B.w + C.w, t = a1 - a2 * l1, u1 = t * d1, u2 = a2 * d2;
+        const F4 pivot = maskz(on, one / (all + max(give, splat(1e-5f) * all) - a2 * u2 - t * u1));
+        const V3x4 r = (g - r1 * u1 - r2 * u2) * maskz(on, one);
+        Node& O = node[k];
+        O.nx = r.x * pivot; O.ny = r.y * pivot; O.nz = r.z * pivot; O.m = u1; O.inv = u2;
+        r2 = r1; r1 = r; d2 = d1; d1 = pivot; l1 = u1; second = before; before = on;
+    }
+    // back: lambda, and at once what it does to the point after
+    V3x4 y1 = splat3(0, 0, 0), y2 = y1;          // lambda of k + 1, k + 2
+    F4 m1 = none, i1 = none, i2 = none;          // L(k + 1, k), L(k + 1, k - 1), L(k + 2, k)
+    for (int k = points - 1; k >= 0; --k) {
+        Node& O = node[k];
+        const bool inner = k > 0 && k + 1 < points;
+        const V3x4 y = inner ? V3x4{O.nx, O.ny, O.nz} - y1 * m1 - y2 * i2 : splat3(0, 0, 0);
+        m1 = inner ? O.m : none; i2 = i1; i1 = inner ? O.inv : none;
+        if (k + 1 < points) { const V3x4 p = y1 * two - y - y2; node[k + 1].nx = p.x; node[k + 1].ny = p.y; node[k + 1].nz = p.z; }
+        y2 = y1; y1 = y;
+    }
+    node[0].nx = none - y2.x; node[0].ny = none - y2.y; node[0].nz = none - y2.z;
+}
+
 // a - 2b + c -> 0 (or the value it has in the rest shape): bending, 3 colours along the line.
 void bendChain(Node* node, int points, const EdgeLanes* edge, F4 give, bool shaped) {
     const F4 two = splat(2), four = splat(4), none = zero(), tiny = splat(1e-12f), one = splat(1);
@@ -259,9 +294,46 @@ bool stretchChain(Node* node, int points, const EdgeLanes* edge, float ih2, floa
     return taut;
 }
 
+// Where one point after the other would lose more than a small part of the stiffness.
+bool stiffBend(const Object& o, const ChainSet& s, float h) { return s.bend < 6 * o.lightest * h * h; }
+
+// Bending that has to be solved as a whole, and that of lines with loads. Before the loads are
+// settled: bound particles move with their share of the body and hand it over then.
+void solveBending(Object& o, ChainSet& s, float h, const Runner& run, std::vector<Scratch>& scratch) {
+    if (!(s.bend > 0)) return;
+    const bool all = stiffBend(o, s, h);
+    if (!all && o.bound.empty()) return;
+    const F4 give = splat(s.bend / (h * h));
+    run.chunks(int(s.groups.size()), s.grain, [&](int, int b, int e, int worker) {
+        Node* node = scratch[size_t(worker)].node.data();
+        for (int i = b; i < e; ++i) {
+            const ChainGroup& g = s.groups[size_t(i)];
+            const bool heavy = s.heavy[size_t(i)] != 0;
+            if (!all && !heavy) continue;
+            gather(o, s, g, node);
+            if (s.shaped) for (int k = 0; k < g.points; ++k) {
+                const size_t at = size_t(g.first + k * g.stride);
+                node[k].gx = load(&o.gx[at]); node[k].gy = load(&o.gy[at]); node[k].gz = load(&o.gz[at]);
+            }
+            bendStiff(node, g.points, &s.edges[size_t(g.edges)], give, s.shaped);
+            if (!heavy) {
+                for (int k = 0; k < g.points; ++k) { Node& P = node[k]; P.x += P.w * P.nx; P.y += P.w * P.ny; P.z += P.w * P.nz; }
+                scatter(o, s, g, node);
+                continue;
+            }
+            for (int k = 0; k < g.points; ++k) {
+                alignas(16) float t[3][4];
+                store(t[0], node[k].nx); store(t[1], node[k].ny); store(t[2], node[k].nz);
+                for (int l = 0; l < 4; ++l) { const int p = particleOf(s, g, k, l); if (p >= 0) setAt(o, p, at(o, p) + weigh(o, p, {t[0][l], t[1][l], t[2][l]})); }
+            }
+        }
+    });
+}
+
 void solveChains(Object& o, ChainSet& s, bool crossed, float h, const Runner& run, std::vector<Scratch>& scratch) {
     const float ih2 = 1.0f / (h * h);
     const F4 give = splat(s.bend * ih2);
+    const bool soft = s.bend > 0 && !stiffBend(o, s, h);
     run.chunks(int(s.groups.size()), s.grain, [&](int, int b, int e, int worker) {
         Node* node = scratch[size_t(worker)].node.data();
         for (int i = b; i < e; ++i) {
@@ -287,7 +359,7 @@ void solveChains(Object& o, ChainSet& s, bool crossed, float h, const Runner& ru
             };
             float *longer = &s.longer[size_t(g.edges) * 4], *pull = s.pull.empty() ? nullptr : &s.pull[size_t(g.edges) * 4];
             const float damp = s.relax / (s.relax + h);
-            if (s.bend > 0) bendChain(node, g.points, edge, give, s.shaped);
+            if (soft) bendChain(node, g.points, edge, give, s.shaped);
             if (crossed) for (int k = 0; k < g.points; ++k) {
                 alignas(16) float t[4];
                 for (int l = 0; l < 4; ++l) { const int p = particleOf(s, g, k, l); t[l] = p < 0 ? 0.0f : crossing(o, s, p); }
@@ -471,11 +543,12 @@ void solvePressure(Object& o, float h) {
     std::fill(o.gx.begin(), o.gx.end(), 0.0f);
     std::fill(o.gy.begin(), o.gy.end(), 0.0f);
     std::fill(o.gz.begin(), o.gz.end(), 0.0f);
-    double volume = 0;
+    double volume = 0, start = 0;
     for (size_t t = 0; t + 2 < o.shown.size(); t += 3) {
         const int a = int(o.shown[t]), b = int(o.shown[t + 1]), c = int(o.shown[t + 2]);
         const Vec3 pa = at(o, a), pb = at(o, b), pc = at(o, c), s = cross(pb - pa, pc - pa) * (1.0f / 6.0f);
         volume += double(dot(pa, s));
+        start += double(dot(before(o, a), cross(before(o, b) - before(o, a), before(o, c) - before(o, a)))) / 6;
         for (int i : {a, b, c}) { o.gx[size_t(i)] += s.x; o.gy[size_t(i)] += s.y; o.gz[size_t(i)] += s.z; }
     }
     double gain = 0;
@@ -488,12 +561,14 @@ void solvePressure(Object& o, float h) {
     gain *= double(h) * double(h);
     constexpr double kAir = 101325.0;
     const double gas = (kAir + double(o.gauge)) * double(o.restVolume), least = 0.05 * double(o.restVolume);
+    // p = gas / V - air and V = volume + gain p: a quadratic equation for V. The threads and what
+    // touches the skin will push it back afterwards: about as much as in the last sub-step.
+    const double free = volume;
+    if (o.freeVolume > 0) volume += start - o.freeVolume;
     volume = std::max(volume, least);
-    double p = gas / volume - kAir;
-    for (int k = 0; k < 4; ++k) {
-        const double V = std::max(volume + gain * p, least);
-        p -= (p - gas / V + kAir) / (1.0 + gain * gas / (V * V));
-    }
+    const double b = volume - gain * kAir, c = gain * gas, root = std::sqrt(b * b + 4 * c);
+    const double V = b > 0 ? 0.5 * (b + root) : 2 * c / (root - b), p = gas / std::max(V, least) - kAir;
+    o.freeVolume = free + gain * p;
     const float push = float(p) * h * h;
     for (size_t i = 0; i < n; ++i) {
         const float k = push * o.ws[i];
@@ -541,20 +616,21 @@ void moveFree(Object& o, const Step& s, float h, const Runner& run) {
         for (size_t i = size_t(b); i < size_t(e); i += 4) {
             const F4 w = load(&o.w[i]);
             const M4 on = w > none;
-            V3x4 v = load3(o.vx, o.vy, o.vz, i) + g;
+            const V3x4 had = load3(o.vx, o.vy, o.vz, i);
+            V3x4 v = had + g;
             if (air) {
-                // normal and wind-wise parts of the drag, taken at the end of the sub-step (never overshoots)
-                const V3x4 u = wind - v, m = load3(o.nx, o.ny, o.nz, i);
+                // normal and wind-wise parts of the drag; at most all of the difference within a sub-step
+                const V3x4 u = wind - had, m = load3(o.nx, o.ny, o.nz, i);
                 const F4 k = load(&o.area[i]) * w, speed = sqrt(dot(u, u));
                 F4 un = dot(u, m), c1, c2;
                 if (plain) {  // m is the tangent: only the part across it counts
                     const V3x4 a = u - m * un;
                     c1 = (along + across) * k * sqrt(dot(a, a));
-                    v = v + a * (c1 / (one + c1));
+                    v = v + a * min(c1, one);
                 } else {
                     c1 = along * k * abs(un);
                     c2 = across * k * speed;
-                    const F4 div = one / (one + c1 + c2);
+                    const F4 div = one / max(one, c1 + c2);
                     v = v + (u * c1 + m * (c2 * un)) * div;
                 }
             }
@@ -725,6 +801,37 @@ void settlePins(Object& o) {
     }
 }
 
+struct Motion { Vec3 push, spin; };  // of the whole thing * h, about c: sum m (x - p), sum m p x x
+static Motion motionOf(const Object& o, Vec3 c) {
+    double t[6] = {};
+    for (int i = 0; i < o.n; ++i) {
+        const float w = o.w[size_t(i)];
+        if (!(w > 0)) continue;
+        const Vec3 p = before(o, i) - c, x = at(o, i) - c, a = (x - p) * (1.0f / w), b = cross(p, x) * (1.0f / w);
+        t[0] += double(a.x); t[1] += double(a.y); t[2] += double(a.z);
+        t[3] += double(b.x); t[4] += double(b.y); t[5] += double(b.z);
+    }
+    return {{float(t[0]), float(t[1]), float(t[2])}, {float(t[3]), float(t[4]), float(t[5])}};
+}
+
+// The sideways stiffness of taut lines turns a thing a little. A balloon in the air has nothing to
+// hold it, so it would begin to spin: give it back the motion it had.
+static void turnBack(Object& o, Vec3 c, const Motion& had) {
+    const Motion now = motionOf(o, c);
+    Sym3 I{};
+    for (int i = 0; i < o.n; ++i) {
+        const float w = o.w[size_t(i)];
+        if (!(w > 0)) continue;
+        const Vec3 r = at(o, i) - c;
+        const float m = 1.0f / w;
+        I.xx += m * (r.y * r.y + r.z * r.z); I.yy += m * (r.x * r.x + r.z * r.z); I.zz += m * (r.x * r.x + r.y * r.y);
+        I.xy -= m * r.x * r.y; I.xz -= m * r.x * r.z; I.yz -= m * r.y * r.z;
+    }
+    const Vec3 turn = mul(inverse(I), had.spin - now.spin), move = (had.push - now.push) * (1.0f / o.mass);
+    if (!finite(turn)) return;
+    for (int i = 0; i < o.n; ++i) if (o.w[size_t(i)] > 0) setAt(o, i, at(o, i) + move + cross(turn, at(o, i) - c));
+}
+
 void solveInside(Object& o, const Step& st, float h, const Runner& run, std::vector<Scratch>& scratch, bool odd) {
     if (!o.hold.empty()) {  // strands swing back to their shape
         const F4 h2 = splat(h * h), one = splat(1), none = zero();
@@ -736,6 +843,16 @@ void solveInside(Object& o, const Step& st, float h, const Runner& run, std::vec
             }
         });
     }
+    // Taking turns keeps a cloth from leaning to one side. Under gas pressure two directions share a
+    // great load, the last one gets more of it, and turns would make the skin tremble.
+    const bool gas = o.closed && o.gauge != 0, loose = gas && o.pins.empty() && o.bound.empty();
+    if (gas) odd = false;
+    Vec3 center;
+    Motion motion;
+    if (loose) {
+        for (int i = 0; i < o.n; ++i) if (o.w[size_t(i)] > 0) center += before(o, i) * (1.0f / (o.w[size_t(i)] * o.mass));
+        motion = motionOf(o, center);
+    }
     if (!o.coarse.empty()) solveCoarse(o, h, run, scratch, odd);
     if (o.closed && o.gauge != 0 && o.restVolume > 0) solvePressure(o, h);
     const bool heavy = !o.bound.empty();
@@ -743,18 +860,20 @@ void solveInside(Object& o, const Step& st, float h, const Runner& run, std::vec
     if (!o.bends.blocks.empty()) heavy ? solveBends<true>(o, h, run) : solveBends<false>(o, h, run);
     if (!o.pairs.blocks.empty()) heavy ? solvePairs<true>(o, h, run) : solvePairs<false>(o, h, run);
     if (!o.tethers.empty()) solveTethers(o);
+    for (ChainSet& c : o.chains) solveBending(o, c, h, run, scratch);
     settlePins(o);
     settleLoads(o, st, h);
     const int m = int(o.chains.size());
     for (int c = 0; c < m; ++c) {
         ChainSet& set = o.chains[size_t(odd ? m - 1 - c : c)];
         bool crossed = false;
-        for (const ChainSet& t : o.chains) crossed = crossed || (&t != &set && t.anyTaut);
+        if (!gas) for (const ChainSet& t : o.chains) crossed = crossed || (&t != &set && t.anyTaut);  // the gas pushes all the time: the drag would hold a part of that
         solveChains(o, set, crossed, h, run, scratch);
         if (heavy) solveBound(o, set, crossed, st, h, run, scratch);
         if (crossed) giveBack(o, set, st, h);
         set.anyTaut = std::find(set.taut.begin(), set.taut.end(), uint8_t(1)) != set.taut.end();
     }
+    if (loose) turnBack(o, center, motion);
 }
 
 // ---------------------------------------------------------------- normals

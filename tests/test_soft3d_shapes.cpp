@@ -98,12 +98,13 @@ int main() {
         bd.position.x = R; bd.density = 5000 * ratio; const int b = w.addBox(bd, {0.05f, 0.1f, 0.05f});
         s.pin(r, 0, a); s.pin(r, s.ropeEnd(r), b);
         for (int i = 0; i < 60; ++i) s.step(w, kDt);
-        const float y0 = w.position(b).y; for (int i = 0; i < 30; ++i) s.step(w, kDt);
+        // (later the light body would arrive at the post)
+        const float v = -w.linearVelocity(b).y, y0 = w.position(b).y; for (int i = 0; i < 30; ++i) s.step(w, kDt);
         // slipping: (M2 - M1 e) g = (M2 + M1 e) a with e = exp(mu pi), ropes without mass
-        const float e = std::exp(0.3f * 3.14159265f), want = ratio > e ? (ratio - e) / (ratio + e) * 9.81f : 0, v = -w.linearVelocity(b).y;
-        std::printf("post, ratio %.1f (holds to %.2f): moved %.4f in 0.5 s, speed at 1.5 s %.3f (%.3f)\n", double(ratio), double(e), double(y0 - w.position(b).y), double(v), double(want * 1.5f));
+        const float e = std::exp(0.3f * 3.14159265f), want = ratio > e ? (ratio - e) / (ratio + e) * 9.81f : 0;
+        std::printf("post, ratio %.1f (holds to %.2f): moved %.4f in 0.5 s, speed after 1 s %.3f (%.3f)\n", double(ratio), double(e), double(y0 - w.position(b).y), double(v), double(want));
         if (ratio < e) CHECK(std::fabs(y0 - w.position(b).y) < 0.005f, "the rope slips although friction holds it");
-        else CHECK(std::fabs(v / (want * 1.5f) - 1) < 0.25f, "slipping speed %g, formula %g", double(v), double(want * 1.5f));
+        else CHECK(std::fabs(v / want - 1) < 0.15f, "slipping speed %g, formula %g", double(v), double(want));
     }
     // 4. A cloth on a slope slides with a = g (sin - mu cos), or stays.
     for (float mu : {0.2f, 0.8f}) {

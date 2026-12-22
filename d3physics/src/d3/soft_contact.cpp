@@ -464,7 +464,7 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
     const int none = int(o.x.size()) - 1;
     const F4 zero4 = zero(), one = splat(1), tiny = splat(1e-20f), H = splat(h), ih = splat(1.0f / h), up = splat(raise);
     for (auto& p : o.pressed) p.clear();
-    const bool carries = o.kind != SoftKind::Strands;
+    const bool carries = !o.chains.empty() && o.kind != SoftKind::Strands;  // only lines need to know their load; the rest would stick
     // What lies on the ground by its own weight is no load; what is pressed hard is, and so is a taut
     // line: it would cut into the body as if that gave way, and be pushed out again.
     const float heavy = 10 * length(s.gravity) * h * h;
@@ -568,7 +568,7 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
                 }
                 int load = !carries ? 0 : (b.dynamic ? bits(hit) : bits(d > splat(heavy)));
                 if (carries && !b.dynamic && anyTaut) for (int l = 0; l < 4; ++l) if (((bits(hit) >> l) & 1) && taut(q.p[l], 0.25f)) load |= 1 << l;
-                if (load) for (int l = 0; l < 4; ++l) if (((load >> l) & 1) && q.p[l] != none) o.pressed[size_t(k)].push_back({q.p[l], c.proxy, {lane(n.x, l), lane(n.y, l), lane(n.z, l)}, 0, q.mu[l], -1, c.round, round ? o.near[size_t(c.round)].shape : -1, {q.nx[l], q.ny[l], q.nz[l]}, q.offset[l]});
+                if (load) for (int l = 0; l < 4; ++l) if (((load >> l) & 1) && q.p[l] != none && o.into[size_t(q.p[l])] >= 0) o.pressed[size_t(k)].push_back({q.p[l], c.proxy, {lane(n.x, l), lane(n.y, l), lane(n.z, l)}, 0, q.mu[l], -1, c.round, round ? o.near[size_t(c.round)].shape : -1, {q.nx[l], q.ny[l], q.nz[l]}, q.offset[l]});
             }
             auto sum = [](V3x4 v) { alignas(16) float t[3][4]; store(t[0], v.x); store(t[1], v.y); store(t[2], v.z); return Vec3{t[0][0] + t[0][1] + t[0][2] + t[0][3], t[1][0] + t[1][1] + t[1][2] + t[1][3], t[2][0] + t[2][1] + t[2][2] + t[2][3]}; };
             o.pushes[size_t(k)] = {sum(J), sum(L), 0};

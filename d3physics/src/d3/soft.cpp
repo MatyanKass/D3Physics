@@ -367,7 +367,7 @@ void beginPins(Object& o, const Step& s, float h, float share) {
         // Lines report their pull themselves. The other forces show in how far the point gives way:
         // a little, about 0.02 mm.
         const float pull = maxf(length(p.force), 10.0f / maxf(o.w[i], 1e-20f));
-        o.ws[i] = maxf(minf(0.1f * o.w[i], 2e-5f / (h * h * pull)), o.chains.empty() ? 0.0f : 1e-3f * o.w[i]);
+        o.ws[i] = maxf(minf(0.1f * o.w[i], 2e-5f / (h * h * pull)), o.chains.empty() ? 0.0f : 1e-4f * o.w[i]);
         p.push = {};
         setAt(o, p.particle, p.now);
     }
@@ -724,6 +724,10 @@ int SoftWorld::Data::place(Object&& o, const DVec3& position, Quat rotation) {
     for (int i = 0; i < o.n; ++i) { o.restAt[size_t(i)] = soft::at(o, i); setAt(o, i, rotate(q, soft::at(o, i))); }
     if (o.kind == SoftKind::Strands) { o.gx = o.tx = o.x; o.gy = o.ty = o.y; o.gz = o.tz = o.z; }
     o.rootTurn = q;
+    for (int i = 0; i < o.n; ++i) if (o.w[size_t(i)] > 0) {
+        o.lightest = maxf(o.lightest, o.w[size_t(i)]);
+        o.mass += 1.0f / o.w[size_t(i)];
+    }
     o.px = o.sx = o.x; o.py = o.sy = o.y; o.pz = o.sz = o.z;
     o.alive = true;
     o.box = boxAt(o);
@@ -1064,7 +1068,7 @@ uint64_t SoftWorld::stateHash() const {
         h.u64(o.shown.size());
         for (float v : o.plastic) h.f32(v);
         for (const TetBlock& t : o.tets.blocks) for (const auto& q : t.q) for (float v : q) h.f32(v);
-        h.f32(o.still); h.f32(o.settle); h.f32(o.debt); h.f32(o.twist);
+        h.f32(o.still); h.f32(o.settle); h.f32(float(o.freeVolume)); h.f32(o.debt); h.f32(o.twist);
         for (const Pin& p : o.pins) { h.i32(p.particle); h.i32(p.body); h.f32(p.force.x); h.f32(p.force.y); h.f32(p.force.z); }
     }
     for (const BodyMemory& m : d_->memory) { h.i32(m.body); for (Vec3 v : {m.v, m.dv}) { h.f32(v.x); h.f32(v.y); h.f32(v.z); } }
