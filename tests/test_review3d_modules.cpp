@@ -696,6 +696,69 @@ void gale() {
     }
 }
 
+// Soft against soft: the gap of a snapped rope holds nothing, and a new or moved sheet is on the side where it is.
+void softOnSoft() {
+    for (int first = 0; first < 2; ++first) {
+        World w;
+        SoftWorld s;
+        s.params.maxTearsPerStep = 1;
+        RopeDef d;
+        d.damping = 3;
+        int torn = -1, falls = -1;
+        const auto other = [&] {
+            falls = s.addRope(RopeDef{}, {0, 1.6, -0.3}, {0, 1.6, 0.3}, 12);
+            s.pin(falls, 0, -1);
+            s.pin(falls, 12, -1);
+        };
+        if (!first) other();
+        torn = s.addRope(d, {-1, 1, 0}, {1, 1, 0}, 4);
+        if (first) other();
+        for (int i : {0, 1, 3, 4}) s.pin(torn, i, -1);
+        s.setTearForce(torn, 2000);
+        s.movePin(torn, 3, {0.52, 1, 0});
+        int cuts = 0;
+        for (int i = 0; i < 300; ++i) {
+            s.step(w, dt);
+            cuts += int(s.tears().size());
+            if (cuts) s.setTearForce(torn, 1e30f);
+        }
+        s.unpin(falls, 0);
+        s.unpin(falls, 12);
+        for (int i = 0; i < 60; ++i) s.step(w, dt);
+        const SoftView v = s.view(falls);
+        const double y = v.origin.y + double(v.y[6]);
+        CHECK(cuts == 1 && y < -2, "a rope falls through the gap of a snapped one (%d cuts): y = %g after 1 s", cuts, y);
+    }
+    const Quat flat = axisAngle({1, 0, 0}, 1.5707963f);
+    for (int how = 0; how < 2; ++how) {
+        World w;
+        w.params.gravity = {0, 0, 0};
+        SoftWorld s;
+        s.params.airDensity = 0;
+        const int a = s.addCloth(ClothDef{}, {0, 1, 0}, flat, 17, 17, 1, 1);
+        int b = s.addCloth(ClothDef{}, {0.013, 1.011, 0.017}, flat, 9, 9, 0.5f, 0.5f);
+        s.setVelocity(b, {0, -0.2f, 0});
+        const auto mean = [&](int o) {
+            const SoftView v = s.view(o);
+            double y = 0;
+            for (int k = 0; k < v.vertices; ++k) y += v.origin.y + double(v.y[k]);
+            return y / v.vertices;
+        };
+        int contacts = 0;
+        for (int i = 0; i < 4; ++i) { s.step(w, dt); contacts += s.stats().contacts; }
+        const double below = mean(a) - 0.012;
+        if (how == 0) {
+            s.destroy(b);
+            b = s.addCloth(ClothDef{}, {0.013, below, 0.017}, flat, 9, 9, 0.5f, 0.5f);
+        } else {
+            s.teleport(b, {0, float(below - mean(b)), 0});
+            s.setVelocity(b, {0, 0, 0});
+        }
+        for (int i = 0; i < 60; ++i) s.step(w, dt);
+        CHECK(contacts > 0 && mean(b) < mean(a), "a sheet %s below another ends %g m above it", how ? "moved" : "made", mean(b) - mean(a));
+    }
+}
+
 int main() {
     air();
     water();
@@ -713,5 +776,6 @@ int main() {
     cushion();
     soft();
     gale();
+    softOnSoft();
     return finish("review3d_modules");
 }

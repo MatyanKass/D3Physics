@@ -1073,10 +1073,15 @@ int SoftWorld::addSoftMesh(const SoftBodyDef& d, const DVec3& position, Quat rot
     return d_->place(std::move(o), position, rotation);
 }
 
+// On which side the others were of a thing that is gone, or somewhere else now, says nothing any more.
+static void forgetSides(std::vector<Object>& all, int32_t slot) {
+    for (Object& o : all) o.meetings.erase(std::remove_if(o.meetings.begin(), o.meetings.end(), [&](const Meeting& m) { return m.points == slot || m.solid == slot; }), o.meetings.end());
+}
 void SoftWorld::destroy(int id) {
     Object* o = d_->get(id);
     if (!o) return;
     d_->orphans.insert(d_->orphans.end(), o->touching.begin(), o->touching.end());
+    forgetSides(d_->objects, slotOf(id));
     const uint32_t gen = o->gen + 1;
     *o = Object{};
     o->gen = gen;
@@ -1194,6 +1199,7 @@ void SoftWorld::teleport(int id, Vec3 offset) {
     Object* o = d_->get(id);
     if (!o || !finite(offset) || !good(moved(o->origin, offset))) return;
     o->origin = moved(o->origin, offset);
+    forgetSides(d_->objects, slotOf(id));
     for (Pin& p : o->pins) if (p.body < 0) p.place = moved(p.place, offset);
     wakeUp(*o);
 }
