@@ -171,6 +171,14 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
         o.active = false;
         if (!o.alive) continue;
         for (size_t i = o.pins.size(); i-- > 0;) if (o.pins[i].body >= 0 && !w.valid(o.pins[i].body)) { release(o, i); wakeUp(o); }
+        for (size_t i = o.pins.size(); i-- > 0;) {  // to a place 100 km away nothing holds: the pull would be nan
+            const Pin& pin = o.pins[i];
+            if (pin.body < 0 && pin.fresh) continue;                       // its place is not known yet
+            const DVec3 to = pin.body >= 0 ? w.bodies[size_t(slotOf(pin.body))].x : pin.place;
+            if (std::fabs(to.x - o.origin.x) < 1e5 && std::fabs(to.y - o.origin.y) < 1e5 && std::fabs(to.z - o.origin.z) < 1e5) continue;
+            release(o, i);
+            wakeUp(o);
+        }
         if (o.follow >= 0 && !w.valid(o.follow)) {  // the head is gone, the hair stays where it is
             o.follow = -1;
             o.tx = o.gx; o.ty = o.gy; o.tz = o.gz;
@@ -792,6 +800,7 @@ void SoftWorld::step(World& world, float dt) { advance(world, dt); world.step(dt
 
 namespace {
 bool good(float v) { return v > 0 && std::isfinite(v); }
+Vec3 slow(Vec3 v) { return {clampf(v.x, -1e6f, 1e6f), clampf(v.y, -1e6f, 1e6f), clampf(v.z, -1e6f, 1e6f)}; }  // m/s: its square fits a float
 bool good(const DVec3& p) { return std::fabs(p.x) < 1e12 && std::fabs(p.y) < 1e12 && std::fabs(p.z) < 1e12; }  // squares of distances fit a float
 bool good(Quat q) { return std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && std::isfinite(q.w) && q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w > 1e-12f && q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w < 1e30f; }
 bool good(const SoftDef& d) {
@@ -1029,13 +1038,14 @@ Vec3 SoftWorld::velocity(int id, int i) const {
 void SoftWorld::setVelocity(int id, Vec3 v) {
     Object* o = d_->get(id);
     if (!o || !finite(v)) return;
+    v = slow(v);
     for (int i = 0; i < o->n; ++i) if (o->w[size_t(i)] > 0) setSpeed(*o, i, v);
     wakeUp(*o);
 }
 void SoftWorld::applyImpulse(int id, int i, Vec3 J) {
     Object* o = d_->get(id);
     if (!o || i < 0 || i >= o->n || !finite(J)) return;
-    setSpeed(*o, i, speed(*o, i) + J * o->w[size_t(i)]);
+    setSpeed(*o, i, slow(speed(*o, i) + J * o->w[size_t(i)]));
     wakeUp(*o);
 }
 void SoftWorld::explode(const DVec3& center, float radius, float impulse) {
@@ -1052,14 +1062,14 @@ void SoftWorld::explode(const DVec3& center, float radius, float impulse) {
             if (l >= radius || l < 1e-6f) continue;
             const Vec3 dir = d * (1 / l);
             const float f = dot(dir, n), face = line ? std::sqrt(maxf(0, 1 - f * f)) : std::fabs(f);
-            setSpeed(o, i, speed(o, i) + dir * (impulse * (1 - l / radius) * o.area[k] * face * o.w[k]));
+            setSpeed(o, i, slow(speed(o, i) + dir * (impulse * (1 - l / radius) * o.area[k] * face * o.w[k])));
         }
         wakeUp(o);
     }
 }
 void SoftWorld::teleport(int id, Vec3 offset) {
     Object* o = d_->get(id);
-    if (!o || !finite(offset)) return;
+    if (!o || !finite(offset) || !good(moved(o->origin, offset))) return;
     o->origin = moved(o->origin, offset);
     for (Pin& p : o->pins) if (p.body < 0) p.place = moved(p.place, offset);
     wakeUp(*o);

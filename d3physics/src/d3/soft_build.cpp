@@ -9,6 +9,24 @@
 namespace d3::phys::dim3::soft {
 
 namespace {
+// "Never stretches" is often written as 1e30. Numbers beyond any material would only make infinities: they mean the hardest one here.
+template <class Def> Def tame(Def d) {
+    d.thickness = minf(d.thickness, 1.0f);
+    d.friction = minf(d.friction, 100.0f);
+    d.damping = minf(d.damping, 1e4f);
+    d.stretchDamping = minf(d.stretchDamping, 0.5f);
+    d.gravityScale = clampf(d.gravityScale, -1000.0f, 1000.0f);
+    d.drag = clampf(d.drag, -100.0f, 100.0f);
+    d.lift = clampf(d.lift, -100.0f, 100.0f);
+    if constexpr (requires { d.density; }) d.density = maxf(d.density, 1e-4f);  // kg/m^2: a soap film has 1e-3
+    if constexpr (requires { d.stretch; }) d.stretch = clampf(d.stretch, 1e-3f, 1e10f);
+    if constexpr (requires { d.shear; }) d.shear = minf(d.shear, 1e10f);
+    if constexpr (requires { d.bend; }) d.bend = minf(d.bend, 1e8f);
+    if constexpr (requires { d.twist; }) d.twist = clampf(d.twist, 0.0f, 1e8f);
+    if constexpr (requires { d.young; }) d.young = clampf(d.young, 1e-2f, 1e12f);
+    return d;
+}
+
 
 float inverse(float k) { return k > 1e-20f ? minf(1.0f / k, 1e20f) : 1e20f; }
 
@@ -198,7 +216,8 @@ float surfaceVolume(const Object& o) {
 
 // ---------------------------------------------------------------- a sheet
 
-void buildSheet(Object& o, const ClothDef& d, int nx, int ny, float width, float height) {
+void buildSheet(Object& o, const ClothDef& wanted, int nx, int ny, float width, float height) {
+    const ClothDef d = tame(wanted);
     allocate(o, nx * ny);
     commonCloth(o, d);
     o.gridX = nx;
@@ -380,7 +399,8 @@ void cutCoarse(Object& o) {
 
 // ---------------------------------------------------------------- any surface
 
-void buildSurface(Object& o, const ClothDef& d, const Vec3* v, int n, const uint32_t* t, int count) {
+void buildSurface(Object& o, const ClothDef& wanted, const Vec3* v, int n, const uint32_t* t, int count) {
+    const ClothDef d = tame(wanted);
     allocate(o, n);
     commonCloth(o, d);
     for (int i = 0; i < n; ++i) setAt(o, i, v[i]);
@@ -438,7 +458,8 @@ void buildSurface(Object& o, const ClothDef& d, const Vec3* v, int n, const uint
 
 // ---------------------------------------------------------------- ropes and strands
 
-void buildRope(Object& o, const RopeDef& d, const std::vector<Vec3>& pts) {
+void buildRope(Object& o, const RopeDef& wanted, const std::vector<Vec3>& pts) {
+    const RopeDef d = tame(wanted);
     const int n = int(pts.size());
     allocate(o, n);
     o.kind = SoftKind::Rope;
@@ -446,7 +467,7 @@ void buildRope(Object& o, const RopeDef& d, const std::vector<Vec3>& pts) {
     o.surface = n;
     o.edgeStrength = d.breakForce;
     std::vector<float> m(size_t(n), 0.0f);
-    const float perMetre = d.density * 3.14159265f * d.thickness * d.thickness;
+    const float perMetre = maxf(d.density * 3.14159265f * d.thickness * d.thickness, 1e-7f);  // a thread of silk has 1e-6 kg/m
     ChainSet s;
     ChainGroup g;
     g.points = n;
@@ -461,7 +482,9 @@ void buildRope(Object& o, const RopeDef& d, const std::vector<Vec3>& pts) {
         m[size_t(i) + 1] += 0.5f * perMetre * len;
         o.area[size_t(i)] += d.thickness * len;  // half of the shadow of the piece
         o.area[size_t(i) + 1] += d.thickness * len;
-        s.edges.push_back({{len, -1, -1, -1}, {len * inverse(d.stretch), 0, 0, 0}});
+        // A line pinned at both ends is held by its give alone. Below a millionth of what its masses
+        // yield in 1/240 s a float loses it, and a light wire would thrash: so no less than that.
+        s.edges.push_back({{len, -1, -1, -1}, {maxf(len * inverse(d.stretch), 3.5e-11f / maxf(perMetre * len, 1e-9f)), 0, 0, 0}});
         o.tris.push_back(uint32_t(i));
         o.tris.push_back(uint32_t(i + 1));
     }
@@ -479,7 +502,8 @@ void buildRope(Object& o, const RopeDef& d, const std::vector<Vec3>& pts) {
 }
 
 // Four strands side by side: point k of strand s is particle s / 4 * 4 * points + 4 * k + s % 4.
-void buildStrands(Object& o, const StrandsDef& d, const Vec3* roots, const Vec3* along, int count) {
+void buildStrands(Object& o, const StrandsDef& wanted, const Vec3* roots, const Vec3* along, int count) {
+    const StrandsDef d = tame(wanted);
     const int K = d.points, bundles = (count + 3) / 4;
     allocate(o, bundles * 4 * K);
     o.kind = SoftKind::Strands;
@@ -535,7 +559,8 @@ void buildStrands(Object& o, const StrandsDef& d, const Vec3* roots, const Vec3*
 
 // ---------------------------------------------------------------- tetrahedra
 
-void buildTets(Object& o, const SoftBodyDef& d, const std::vector<Vec3>& v, const std::vector<int32_t>& tets) {
+void buildTets(Object& o, const SoftBodyDef& wanted, const std::vector<Vec3>& v, const std::vector<int32_t>& tets) {
+    const SoftBodyDef d = tame(wanted);
     // the outside: faces that belong to one tetrahedron only
     struct Face { int32_t key[3], v[3]; };
     std::vector<Face> f;
