@@ -35,14 +35,6 @@ bool nearest(const ConvexPoints& a, const ConvexPoints& b, const Transform& x, f
     return true;
 }
 
-// Room for up to N of something, not cleared: clearing these arrays was a tenth of the time of two hulls.
-template <class T, int N> struct Scratch {
-    static_assert(std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T>);
-    alignas(T) unsigned char raw[size_t(N) * sizeof(T)];
-    operator T*() { return reinterpret_cast<T*>(raw); }
-    operator const T*() const { return reinterpret_cast<const T*>(raw); }
-};
-
 struct Mat { float m[3][3]; };  // m[i][j] = dot(axis i of A, axis j of B)
 
 // ---------------------------------------------------------------- clipping
@@ -731,15 +723,15 @@ void capsuleFacet(float half, float r, const Facet& f, float margin, LocalManifo
     if (t1 - t0 > 1e-3f && h1 - r <= margin && h1 > -r) out.pts[out.count++] = {lerp(p, q, t1) - f.n * r, h1 - r, id | 3};
 }
 
-void hullFacet(const HullView& h, Vec3 center, const Facet& f, float margin, LocalManifold& out) {
+bool hullFacet(const HullView& h, Vec3 center, const Facet& f, float margin, LocalManifold& out, LocalPoint* every) {
     using namespace simd;
     const float d = dot(f.n, f.v[0]);
-    if (dot(f.n, center) < d) return;  // behind the surface
+    if (dot(f.n, center) < d) return false;  // behind the surface
     // the plane of the facet
     float sf = 1e30f;
     int low = 0;
     for (int i = 0; i < h.vertCount; ++i) { const float s = dot(f.n, h.verts[i]) - d; if (s < sf) { sf = s; low = i; } }
-    if (sf > margin) return;
+    if (sf > margin) return false;
     // the faces of the hull
     float sh = -1e30f;
     int face = 0;
@@ -747,7 +739,7 @@ void hullFacet(const HullView& h, Vec3 center, const Facet& f, float margin, Loc
         float s = 1e30f;
         for (int i = 0; i < f.count; ++i) s = minf(s, dot(h.normals[k], f.v[i]));
         s -= h.offsets[k];
-        if (s > margin) return;
+        if (s > margin) return false;
         if (s > sh) { sh = s; face = k; }
     }
     const FacetEdges e = edgesOf(f);
@@ -789,10 +781,10 @@ void hullFacet(const HullView& h, Vec3 center, const Facet& f, float margin, Loc
                     en = normalize(Vec3{lane(a.x, k), lane(a.y, k), lane(a.z, k)});
                 }
         }
-        if (se > margin) return;
+        if (se > margin) return false;
     }
     const uint32_t id = uint32_t(f.index) << 16;
-    Scratch<LocalPoint, Hull::kMaxVerts * 2 + 8> pts;
+    Scratch<LocalPoint, kFacetPoints> pts;
     Scratch<Vert3, Hull::kMaxVerts> poly;
     Scratch<Vec3, Hull::kMaxVerts> corners;
     const bool edgeFree = eh >= 0 && !leansOverFlat(f, e, -en);
@@ -809,7 +801,7 @@ void hullFacet(const HullView& h, Vec3 center, const Facet& f, float margin, Loc
         if (out.count) out.pts[0].id = id | 0x7FFFu;
         return true;
     };
-    if (edgeFree && se > maxf(sf, sh) + kAxisTol) { if (!(se > 0 && apart())) crossing(); return; }
+    if (edgeFree && se > maxf(sf, sh) + kAxisTol) { if (!(se > 0 && apart())) crossing(); return false; }
     int m = 0;
     if (sh > sf + kAxisTol && !leansOverFlat(f, e, -h.normals[face])) {
         for (int i = 0; i < f.count; ++i) poly[i] = {f.v[i], uint8_t(i)};
@@ -824,11 +816,17 @@ void hullFacet(const HullView& h, Vec3 center, const Facet& f, float margin, Loc
         for (int i = 0; i < m; ++i) pts[i].id = id ^ pts[i].id ^ 0x4000u;
     }
     if (misses(pts, m, depth)) {
-        if (depth > 0 && apart()) return;
-        if (edgeFree && se >= maxf(sf, sh) - 1e-4f) { crossing(); return; }
+        if (depth > 0 && apart()) return false;
+        if (edgeFree && se >= maxf(sf, sh) - 1e-4f) { crossing(); return false; }
+    }
+    if (every) {
+        out.count = m;
+        for (int i = 0; i < m; ++i) every[i] = pts[i];
+        return true;
     }
     out.count = m > 4 ? reducePoints(pts, m, out.n) : m;
     for (int i = 0; i < out.count; ++i) out.pts[i] = pts[i];
+    return false;
 }
 
 }  // namespace
@@ -956,16 +954,18 @@ void collidePlane(const Convex& a, Vec3 n, float d, float margin, LocalManifold&
     for (int i = 0; i < out.count; ++i) out.pts[i] = pts[i];
 }
 
-void collideFacet(const Convex& a, const Facet& f, float margin, LocalManifold& out) {
+void collideFacet(const Convex& a, const Facet& f, float margin, LocalManifold& out, LocalPoint* every) {
     out.count = 0;
     out.gap = 0;
     BoxHullStorage s;
+    bool there = false;  // the points are in `every` already
     switch (a.type) {
-        case ShapeType::Sphere: ballFacet(a.radius, f, margin, out); return;
-        case ShapeType::Capsule: capsuleFacet(a.half.y, a.radius, f, margin, out); return;
-        case ShapeType::Box: hullFacet(viewOfBox(a.half, s), {}, f, margin, out); return;
-        default: hullFacet(viewOf(*a.hull), a.hull->centroid, f, margin, out); return;
+        case ShapeType::Sphere: ballFacet(a.radius, f, margin, out); break;
+        case ShapeType::Capsule: capsuleFacet(a.half.y, a.radius, f, margin, out); break;
+        case ShapeType::Box: there = hullFacet(viewOfBox(a.half, s), {}, f, margin, out, every); break;
+        default: there = hullFacet(viewOf(*a.hull), a.hull->centroid, f, margin, out, every); break;
     }
+    if (every && !there) for (int i = 0; i < out.count; ++i) every[i] = out.pts[i];
 }
 
 // ---------------------------------------------------------------- helpers

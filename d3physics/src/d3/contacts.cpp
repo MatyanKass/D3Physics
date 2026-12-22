@@ -267,6 +267,38 @@ void convert(const LocalManifold& l, const Frames& f, Manifold& m) {
 
 }  // namespace
 
+namespace {
+struct Exit { Vec3 p, n; uint8_t material = 0; };  // a point of the surface and its normal
+// The nearest face of the solid blocks around p, looking along the axes. False: p is not inside.
+// Of equally near ones the upper wins, then -x, +x, -z, +z, -y.
+bool wayOut(const VoxelGrid& g, Vec3 p, Exit& out) {
+    const float k = 1.0f / g.cell;
+    const int c[3] = {detail::cellFloor(p.x * k), detail::cellFloor(p.y * k), detail::cellFloor(p.z * k)};
+    if (!g.at(c[0], c[1], c[2])) return false;
+    static const int kWay[6][2] = {{1, 1}, {0, -1}, {0, 1}, {2, -1}, {2, 1}, {1, -1}};  // axis, side
+    float best = 1e30f;
+    for (const auto& w : kWay) {
+        int at[3] = {c[0], c[1], c[2]};
+        uint8_t last = 0;
+        for (;;) {
+            const uint8_t m = g.at(at[0], at[1], at[2]);
+            if (!m) break;
+            last = m;
+            at[w[0]] += w[1];
+        }
+        const float face = float(w[1] > 0 ? at[w[0]] : at[w[0]] + 1) * g.cell, way = (face - get(p, w[0])) * float(w[1]);
+        if (way >= best) continue;
+        best = way;
+        out.p = p;
+        setAt(out.p, w[0], face);
+        out.n = {};
+        setAt(out.n, w[0], float(w[1]));
+        out.material = last;
+    }
+    return true;
+}
+}  // namespace
+
 // A convex against everything with a surface: facets with the same normal become one contact.
 void World::Data::collideFacets(Contact& c, const Shape& a, const Shape& b, const Transform& rel, float margin, Manifold* old, int oldCount) {
     // the box of A in the frame of B
@@ -278,42 +310,54 @@ void World::Data::collideFacets(Contact& c, const Shape& a, const Shape& b, cons
                    std::fabs(R.cz.x) * half.x + std::fabs(R.cz.y) * half.y + std::fabs(R.cz.z) * half.z};
     const Aabb box{mid - ext - Vec3{margin, margin, margin}, mid + ext + Vec3{margin, margin, margin}};
 
-    constexpr int kGroups = 1 + kMoreManifolds, kPoints = 24;
-    struct Group { Vec3 n; float deepest; int count; uint8_t material; LocalPoint pts[kPoints]; };
+    constexpr int kGroups = 1 + kMoreManifolds, kPoints = 72;  // a flat end of 64 corners across a seam
+    struct Group { Vec3 n; float deepest; int count; uint8_t material; LocalPoint* pts; };
     Group g[kGroups];
+    Scratch<LocalPoint, kGroups * kPoints> room;
+    Scratch<LocalPoint, kFacetPoints> pts;
     int groups = 0;
-    auto take = [&](const Triangle& t) {
-        Facet f = facetOf(t, rel);
-        if (lengthSq(f.n) < 0.5f) return;
-        LocalManifold m;
-        collideFacet(a.c, f, margin, m);
-        if (!m.count) return;
+    auto add = [&](const LocalManifold& m, uint8_t material) {  // its points are in pts
         float deep = 1e30f;
-        for (int i = 0; i < m.count; ++i) deep = minf(deep, m.pts[i].s);
+        for (int i = 0; i < m.count; ++i) deep = minf(deep, pts[i].s);
         int at = -1;
         for (int i = 0; i < groups; ++i) if (dot(g[i].n, m.n) > 0.9995f) { at = i; break; }
         if (at < 0) {
-            if (groups < kGroups) at = groups++;
+            if (groups < kGroups) { at = groups++; g[at].pts = room + at * kPoints; }
             else {  // no room: replace the shallowest if this one is deeper
                 int worst = 0;
                 for (int i = 1; i < kGroups; ++i) if (g[i].deepest > g[worst].deepest) worst = i;
                 if (g[worst].deepest <= deep) return;
                 at = worst;
             }
-            g[at].n = m.n; g[at].count = 0; g[at].deepest = 1e30f; g[at].material = f.material;
+            g[at].n = m.n; g[at].count = 0; g[at].deepest = 1e30f; g[at].material = material;
         }
         Group& o = g[at];
-        if (deep < o.deepest) { o.deepest = deep; o.n = m.n; o.material = f.material; }
+        if (deep < o.deepest) { o.deepest = deep; o.n = m.n; o.material = material; }
         for (int i = 0; i < m.count; ++i) {
             bool twin = false;  // neighbours report shared corners twice
             for (int k = 0; k < o.count && !twin; ++k)
-                if (lengthSq(o.pts[k].p - m.pts[i].p) < 1e-6f) { twin = true; if (m.pts[i].s < o.pts[k].s) o.pts[k] = m.pts[i]; }
+                if (lengthSq(o.pts[k].p - pts[i].p) < 1e-6f) { twin = true; if (pts[i].s < o.pts[k].s) o.pts[k] = pts[i]; }
             if (twin) continue;
             if (o.count == kPoints) o.count = reducePoints(o.pts, o.count, o.n);
-            o.pts[o.count++] = m.pts[i];
+            o.pts[o.count++] = pts[i];
         }
     };
-    if (b.c.type == ShapeType::Mesh) forTriangles(*b.mesh, box, take);
+    auto take = [&](const Triangle& t) {
+        const Facet f = facetOf(t, rel);
+        if (lengthSq(f.n) < 0.5f) return;
+        LocalManifold m;
+        collideFacet(a.c, f, margin, m, pts);
+        if (m.count) add(m, f.material);
+    };
+    Exit out;
+    if (b.c.type == ShapeType::Voxels && wayOut(*b.voxels, applyInv(rel, a.c.type == ShapeType::Hull ? a.c.hull->centroid : Vec3{}), out)) {
+        // The middle is inside the rock, where no surface faces it: pushed out by the shortest way.
+        const Vec3 n = rotate(rel.q, out.n);
+        LocalManifold m;
+        collidePlane(a.c, n, dot(n, apply(rel, out.p)), margin, m);
+        for (int i = 0; i < m.count; ++i) pts[i] = m.pts[i];
+        if (m.count) add(m, out.material);
+    } else if (b.c.type == ShapeType::Mesh) forTriangles(*b.mesh, box, take);
     else if (b.c.type == ShapeType::HeightField) forTriangles(*b.field, box, take);
     else forTriangles(*b.voxels, box, take);
 

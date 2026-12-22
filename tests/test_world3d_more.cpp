@@ -372,8 +372,7 @@ static void seams() {
         const Vec3 want = slide(0, shape);
         for (int floor = 1; floor < 4; ++floor) {
             const Vec3 got = slide(floor, shape);
-            // a cylinder rests on up to four of its corners per triangle, which is not quite even: it drifts by 2 degrees
-            const float far = shape == 1 ? 0.35f : 0.05f;
+            const float far = shape == 1 ? 0.01f : 0.05f;  // a cylinder rests on the same corners whatever the floor is made of
             CHECK(std::fabs(got.x - want.x) < far && std::fabs(got.z - want.z) < far && got.y < 0.301f, "seams, floor %d, shape %d: ends at %g %g instead of %g %g, highest %g", floor, shape, got.x, got.z, want.x, want.z, got.y);
         }
     }
