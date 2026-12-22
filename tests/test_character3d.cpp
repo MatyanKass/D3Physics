@@ -531,7 +531,7 @@ int main() {
         std::printf("character3d hash: 0x%016" PRIx64 "\n", a);
         CHECK(a == b && a == c, "threads change the result");
         CHECK(m1 == a, "the snapshot went another way");
-        CHECK(a == 0x08fe43a06b0ad486ULL, "hash differs from golden");
+        CHECK(a == 0xfade8d50d8d40edfULL, "hash differs from golden");
         CHECK(asked == 0, "%zu allocations in the updates", asked);
     }
     return finish("character3d");

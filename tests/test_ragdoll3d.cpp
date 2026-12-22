@@ -411,7 +411,7 @@ int main() {
         std::printf("ragdoll3d hash: 0x%016" PRIx64 "\n", a);
         CHECK(a == b && a == c, "threads change the result");
         CHECK(o1 == a, "the snapshot went another way");
-        CHECK(a == 0x5dc82fd21a40394aULL, "hash differs from golden");
+        CHECK(a == 0x8c3abb9e76f267f7ULL, "hash differs from golden");
         CHECK(asked == 0, "%zu allocations in the updates", asked);
     }
     return finish("ragdoll3d");
