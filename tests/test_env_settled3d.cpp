@@ -118,7 +118,7 @@ int main() {
     const uint64_t phone = phoneScene(1);
     for (int t : {2, 4}) CHECK(phoneScene(t) == phone, "%d threads give other bits on a phone", t);
     std::printf("golden phone hash: 0x%016llx\n", static_cast<unsigned long long>(phone));
-    CHECK(phone == 0x9ffc8e79fc8b0bc6ULL, "golden hash changed: 0x%016llx", static_cast<unsigned long long>(phone));
+    CHECK(phone == 0xa411ba41eaa605cbULL, "golden hash changed: 0x%016llx", static_cast<unsigned long long>(phone));
     noAllocations(1, false, 1.0f);
     noAllocations(1, false, 0.5f);
     noAllocations(1, true, 1.0f);

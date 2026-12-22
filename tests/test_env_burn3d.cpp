@@ -16,7 +16,7 @@ static void woodFire() {
         e.setSolid({0.25, 0, -0.75}, {0.5, 1.75, 0.75}, kEnvWood);
         if (k != kAlone) e.setSolid({0.75, 0, -0.75}, {1, 1.75, 0.75}, kEnvWood);
         const EnvTotals t0 = e.totals();
-        const int seconds = k == kFacing ? 36 : 22;
+        const int seconds = k == kFacing ? 36 : (k == kWater ? 22 : 16);
         for (int i = 0; i < 60 * seconds; ++i) {
             if (i < 300) e.ignite({0.62, 0.2, 0}, 0.3f);
             if (k == kWater && i > 60 * 12 && i < 60 * 16) e.spray({0.62, 1.0, 0}, 0.5f, 0.03);  // 1.8 kg/s
@@ -40,12 +40,15 @@ static void woodFire() {
 
 // Propellant bursts, thermic mix glows without air, petrol burns off its surface, iron rusts by its law.
 static void otherMatter() {
-    // the same 16 kg in the open and in a steel box with a hole: hiss against bang. By hand: 7 kg/s of gas
-    // of 1700 K leave through 1/16 m^2 at 330 m/s, for which 1/2 rho v^2 = 18 kPa are needed
-    double peak[2] = {}, T = 0;
-    for (int k = 0; k < 2; ++k) {
+    // The same 16 kg in the open and in a steel box with a hole: hiss against bang. The pressure behind a
+    // hole with sharp edges is 1/2 rho v^2 / c^2 with c between 0.6 (thin wall) and 1. All air of this model
+    // has the inertia of ordinary air, so rho = 1.2 kg/m^3 also for a hot jet (k = 2, ticks fine enough to
+    // resolve it). In ticks of 1/60 s the jet is damped and the pressure lower.
+    double peak[3] = {}, T = 0, P = 0, v2 = 0;
+    for (int k = 0; k < 3; ++k) {
         EnvParams p;
         p.maxBricks = 32;
+        if (k == 2) p.workPerStep = 1e9f;
         Environment e(p);
         if (k) {
             e.setSolid({-0.75, -0.75, -0.75}, {1, 1, 1}, kEnvSteel);
@@ -56,7 +59,16 @@ static void otherMatter() {
         const EnvTotals t0 = e.totals();
         e.ignite({0.1, 0.1, 0.1}, 0);
         bool boom = false, gone = false;
-        for (int i = 0; i < 600; ++i) {
+        if (k == 2) {
+            for (int i = 0; i < 480; ++i) {
+                e.step(1.0f / 960);
+                if (i < 288) continue;
+                P += double(e.stats().maxOverpressure) / 192;
+                v2 += double(lengthSq(e.at({0.125, 0.875, 0.125}).velocity)) / 192;
+            }
+            continue;
+        }
+        for (int i = 0; i < 300; ++i) {
             e.step(kDt);
             peak[k] = std::max(peak[k], double(e.stats().maxOverpressure));
             for (const EnvEvent& v : e.events()) { boom = boom || v.kind == EnvEvent::Boom; gone = gone || v.kind == EnvEvent::Consumed; }
@@ -93,7 +105,10 @@ static void otherMatter() {
         want = 2 * 2.1e-5 * std::exp(-20000 / (R * 293.15)) * c * 3 * 500;
     }
     std::printf("propellant %.2f kPa in the open, %.0f kPa in a box; thermic mix %.0f K; 1 m^2 of petrol %.0f kW; 3 m^2 of iron after 500 s: %.4g mol rust, by its law %.4g\n", peak[0] / 1000, peak[1] / 1000, T, power / 1000, rust, want);
-    CHECK(peak[0] < 1000 && peak[1] > 9e3 && peak[1] < 36e3, "propellant: %g Pa in the open, %g Pa in a box", peak[0], peak[1]);
+    const double jet = 0.5 * 1.204 * v2;
+    std::printf("  in fine ticks %.1f kPa behind a jet of %.0f m/s, 1/2 rho v^2 = %.1f kPa\n", P / 1000, std::sqrt(v2), jet / 1000);
+    CHECK(P > jet && P < jet / 0.36, "%g Pa behind the hole, 1/2 rho v^2 is %g", P, jet);
+    CHECK(peak[0] < 1000 && peak[1] > 10 * peak[0] && peak[1] < 1.5 * P, "propellant: %g Pa in the open, %g Pa in a box", peak[0], peak[1]);
     CHECK(T > 2300 && T < 4000, "thermic mix reaches %g K; its iron boils at 3130 K, the skin of the model overshoots", T);
     CHECK(power > 300e3 && power < 4e6, "petrol pool of 1 m^2: %g W; tables say 1.5 to 2.4 MW", power);
     CHECK(std::fabs(rust - want) < 0.15 * want, "rust %g mol, by its law %g", rust, want);

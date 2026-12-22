@@ -21,6 +21,9 @@
 // Honest limits
 //   * Inertia is that of ordinary air everywhere; a hot bubble gets the lift that gives it the right
 //     acceleration of a sphere instead. Sound waves are damped, not propagated.
+//   * So the pressure in a vessel that a hot jet leaves through a small hole is an order of magnitude and
+//     not a value: fine ticks give 1/2 rho v^2 with the density of ordinary air, five times too much for
+//     gas of 1700 K, and ticks of 1/60 s damp the jet and give a tenth to a half of that.
 //   * Kinetic energy is not part of the energy balance. Air moves at most a few cells per tick
 //     (maxSubsteps); a faster flow is throttled, not wrong in mass or energy.
 //   * One step() does a bounded amount of work, counted and not timed (workPerStep), so a blast costs

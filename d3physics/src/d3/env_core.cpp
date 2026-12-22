@@ -502,9 +502,9 @@ void Environment::Data::freeze() {
 // microsecond on a 2 GHz core. Within the limit the plan that lets air move fastest wins; ties go to
 // the shorter tick, and if the air is faster still the clock of the grid slows down. Too much of everything: the tick is spread over 4 calls with one substep.
 void Environment::Data::plan(float dt) {
-    constexpr float kFlow = 12, kLife = 4, kWake = 25, kSolve = 5, kCycle = 5, kCarry = 3, kField = 1.9f, kBurn = 5, kStep = 0.25f;
+    constexpr float kFlow = 12, kLife = 4, kWake = 25, kSolve = 5, kCycle = 5, kCarry = 3, kField = 2.7f, kMinor = 1.5f, kBurn = 5, kStep = 0.25f;
     workLimit = use.workPerStep > 0 ? maxf(100, use.workPerStep) : maxf(1500, 9000 * quality);
-    float fastest = 0, fields = 0, burning = 0;
+    float fastest = 0, fields = 0, minors = 0, burning = 0;
     for (int i : movers) {
         const Brick& b = at(i);
         fastest = maxf(fastest, b.outflow);
@@ -515,15 +515,15 @@ void Environment::Data::plan(float dt) {
     // Where the grid may still grow by itself: as many as even the longest tick can pay for, with room
     // for two more gases in each, or for all that a fire makes.
     const float gases = now > 0 ? fields / now : 3, later = burning > 0 ? maxf(gases + 1, 8) : gases + 2;
-    const float dearest = maxf(maxf(kLife + kFlow, kSolve + kCycle), kCarry + kField * later);
+    const float dearest = maxf(maxf(kLife + kFlow, kSolve + kCycle), kCarry + kField * 5.5f + kMinor * maxf(later - 5.5f, 0));
     crowd = std::min(brickBudget, std::max(8, int(workLimit / dearest)));
     if (fastest * dt > 1) woken = std::max(8, int(workLimit / 200));  // a blast is about to wake its surroundings
     woken = std::clamp(crowd - int(active.size()), 0, woken);
     const float n = now + float(woken), grown = now > 0 ? n / now : 1;  // it goes on growing as it did
-    const float air = kFlow * n, carry = (kCarry * now + kField * fields) * grown;
+    const float air = kFlow * n;
     burning = maxf(kBurn * burning, use.kinetic ? kStep * float(stats.chemistrySteps) : 0.0f) * grown;
     auto price = [&](int s, int sub) {
-        const float a = kLife * n + kWake * float(woken) + air * float(sub), p = (kSolve + kCycle * float(cycles)) * n, c = carry * float(sub), r = burning;
+        const float a = kLife * n + kWake * float(woken) + air * float(sub), p = (kSolve + kCycle * float(cycles)) * n, c = (kCarry * now + kField * (fields - minors) + kMinor * minors) * grown * float(sub), r = burning;
         return s == 1 ? a + p + c + r : (s == 2 ? maxf(a + p, c + r) : maxf(maxf(a, p), maxf(c, r)));
     };
     int bestStages = 4, bestSub = 1;
@@ -533,6 +533,7 @@ void Environment::Data::plan(float dt) {
         float top[kMaxChannels] = {};
         for (int i : active) for (int c = 0; c < int(channels.size()); ++c) if (at(i).present >> c & 1u) top[c] = maxf(top[c], at(i).top[c]);
         for (int c = 0; c < int(channels.size()); ++c) if (c != cN2 && c != cO2 && top[c] < 0.02f * (channels[size_t(cN2)].ambient + channels[size_t(cO2)].ambient)) minorMask |= 1u << c;
+        for (int i : movers) minors += float(bitCount(at(i).channels & minorMask));
     }
     float best = 0;
     for (int s = stages; s <= 4; s *= 2) {
