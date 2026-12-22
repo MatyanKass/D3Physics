@@ -41,6 +41,12 @@ D3_INLINE F4 flux(F4 qm, F4 q0, F4 q1, F4 q2, F4 c, F4 corr, F4 mix) {
     const F4 slope = maskz(up * d > zero(), min(max(mean, -most), most));
     return c * (q + corr * slope) - mix * d;
 }
+// Whole quanta: x + 1.5 * 2^8 has the quantum as its last bit while |x| < 128; above that 8 quanta.
+D3_INLINE F4 toQuanta(F4 x) {
+    const F4 round = select(abs(x) < splat(127.0f), splat(384.0f), splat(3072.0f));
+    return (x + round) - round;
+}
+D3_INLINE F4 flux1(F4 q0, F4 q1, F4 c, F4 mix) { return c * select(c > zero(), q0, q1) - mix * (q1 - q0); }
 D3_INLINE F4 slopeWeight(F4 c, F4 smooth) { return (select(c > zero(), splat(0.5f), splat(-0.5f)) - splat(0.5f) * c) * smooth; }
 
 // Courant number and flux of the velocity component f through the faces at i, along Dir; the
@@ -215,8 +221,7 @@ void Environment::Data::derive(Brick& b, uint64_t rows, bool fromNext) {
             gas[count++] = channels[size_t(k)].gas > 0;
         }
     const float* E = pool.at(fromNext ? b.nxt[kE] : b.cur[kE]);
-    float* G = pool.at(fromNext ? b.nxt[kG] : b.cur[kG]);
-    float *T = cur(b, kT), *PE = cur(b, kPE), *lift = cur(b, kLift);
+    float *T = cur(b, kT), *PE = cur(b, kPE), *lift = pool.at(fromNext ? b.nxt[kG] : b.cur[kG]);
     const F4 t0 = splat(float(kT0)), R = splat(float(kGasR)), p0 = splat(ambientP), rho = splat(ambientRho), half = splat(0.5f * ambientRho);
     const F4 tiny = splat(1e-6f), coldest = splat(-250.0f), one5 = splat(1.5f);
     for (int r = 0; r < kRows; ++r) {
@@ -234,9 +239,35 @@ void Environment::Data::derive(Brick& b, uint64_t rows, bool fromNext) {
             const F4 temp = t0 + t, p = R * temp * N;
             store(T + i, temp);
             store(PE + i, p - p0);
-            store(G + i, e + p + t0 * A);
             store(lift + i, (rho - M) * one5 / (M + half));
         }
+    }
+}
+
+void Environment::Data::energyFlow(const Brick& b, float* G) const {
+    const float *E = pool.at(b.cur[kE]), *T = pool.at(b.cur[kT]);
+    const float* n[kMaxChannels];
+    F4 a[kMaxChannels];
+    int count = 0, gases = 0;
+    for (int pass = 0; pass < 2; ++pass)  // gases first
+        for (int k = 0; k < int(channels.size()); ++k)
+            if ((b.channels >> k & 1u) && (channels[size_t(k)].gas > 0) == (pass == 0)) { n[count] = pool.at(b.cur[channelField(k)]); a[count++] = splat(channels[size_t(k)].a); gases += pass == 0; }
+    const F4 t0 = splat(float(kT0)), R = splat(float(kGasR));
+    for (int i = 0; i < kCells; i += 4) {
+        F4 A = zero(), N = zero();
+        for (int k = 0; k < gases; ++k) { const F4 x = load(n[k] + i); A += a[k] * x; N += x; }
+        for (int k = gases; k < count; ++k) A += a[k] * load(n[k] + i);
+        store(G + i, load(E + i) + R * load(T + i) * N + t0 * A);
+    }
+}
+void Environment::Data::pressures(int brick, float* P) const {
+    const Pressure& me = pressure[size_t(brick)];
+    for (int r = 0; r < kRows; ++r) {
+        F4 e = loadu(me.p[0][r] + 1), o = loadu(me.p[1][r] + 1), l, m;
+        if ((r + (r >> 3)) & 1) std::swap(e, o);
+        simd_ext::zip(e, o, l, m);
+        store(P + 8 * r, l);
+        store(P + 8 * r + 4, m);
     }
 }
 
@@ -247,22 +278,24 @@ void Environment::Data::refreshRows() {
 // ---------------------------------------------------------------- velocity
 
 void Environment::Data::moveAir(float dt) {
+    if (movers.empty()) return;
     const bool fine = secondOrder;
     int steps = 1;
     float fastest = 0;
     for (int i : active) fastest = maxf(fastest, at(i).outflow);
     steps = std::max(1, std::min(substepLimit, int(std::ceil(fastest * dt / 0.7f))));
     const float sub = dt / float(steps), k = sub / h;
-    for (int i : active) { Brick& b = at(i); const float s = b.outflow * sub; b.throttle = s > 0.95f ? 0.95f / s : 1.0f; }
+    const float throttle = fastest * sub > 0.95f ? 0.95f / (fastest * sub) : 1.0f;  // the same for all: what flows in must flow out
     const Vec3 g = use.gravity;
     const float mix = minf(use.mixing * sub / (h * h), 0.12f);
     for (int s = 0; s < steps; ++s) {
-        each(active, [&](int index) {
+        auto take = [&](Brick& b) { for (int f : {kU, kV, kW}) b.nxt[f] = pool.takeRaw(); b.nxt[kEdge] = pool.take(0); };
+        rolling(take, [&](int index) {
             Brick& b = at(index);
             Local q[3], lift;
             for (int c = 0; c < 3; ++c) gatherVelocity(*this, b, c, q[c].f);
             gather(*this, b, kLift, lift.f);
-            const Wind wind{0.5f * k * b.throttle, mix, 0.04f * k};
+            const Wind wind{0.5f * k * throttle, mix, 0.04f * k};
             float* edge = pool.at(b.nxt[kEdge]);
             for (int c = 0; c < 3; ++c) {
                 const bool more = !airAt(b.nb[c == 0 ? 14 : (c == 1 ? 16 : 22)]);  // the upper faces are ours
@@ -279,8 +312,7 @@ void Environment::Data::moveAir(float dt) {
                 const float* o = pool.at(b.cur[kOpenHi]);
                 for (int i = 0; i < 192; ++i) if (!(o[i] > 0)) edge[i] = 0;
             }
-        }, 1);
-        for (int i : active) { Brick& b = at(i); for (int f : {kU, kV, kW, kEdge}) std::swap(b.cur[f], b.nxt[f]); }
+        }, [&](Brick& b) { for (int f : {kU, kV, kW, kEdge}) renew(b, f); });
     }
 }
 
@@ -319,27 +351,72 @@ void Environment::Data::measureSpeed(float) {
     }, 4);
 }
 
+// The same factor everywhere: then what flows into a cell still flows out of it. A limit for each
+// face would pile up gas where it bites.
+void Environment::Data::calmDown(float dt) {
+    float fastest = 0;
+    for (int i : active) fastest = maxf(fastest, at(i).outflow);
+    const float can = 0.94f * float(substepLimit);
+    stats.throttled = 1;
+    if (!(fastest * dt > can)) return;
+    const float share = can / (fastest * dt);
+    stats.throttled = share;
+    each(active, [&](int i) {
+        Brick& b = at(i);
+        for (int f : {kU, kV, kW, kEdge}) { float* v = cur(b, f); for (int c = 0; c < kCells; c += 4) store(v + c, load(v + c) * splat(share)); }
+        b.outflow *= share;
+        b.speed *= share;
+        for (float& s : b.sideSpeed) s *= share;
+    }, 4);
+}
+
 // ---------------------------------------------------------------- transport
+// A float counts single quanta up to 512 mol/m^3 only, some 12 atmospheres. Where a cell holds more, the
+// sums are made again in doubles and what the rounding dropped goes to the emptiest cell of the brick.
+// Returns what found no place there.
+template<class Faces> static double keepQuanta(const Faces& F, const float* now, float* next) {
+    double rest = 0;
+    int least = 0;
+    for (int c = 0; c < kCells; ++c) {
+        const int r = c >> 3, x = c & 7, ry = (r & 7) + 9 * (r >> 3);
+        const double n = double(now[c]) + (double(F.x[r][x]) - double(F.x[r][x + 1])) + (double(F.y[ry][x]) - double(F.y[ry + 1][x])) + (double(F.z[r][x]) - double(F.z[r + 8][x]));
+        next[c] = float(n);
+        rest += n - double(next[c]);
+        if (next[c] < next[least]) least = c;
+    }
+    const double sum = double(next[least]) + rest;
+    if (sum < 0 || double(float(sum)) != sum) return rest;
+    next[least] = float(sum);
+    return 0;
+}
+
 
 void Environment::Data::carry(float dt) {
+    stats.substeps = 0;
+    if (movers.empty()) return;
     float fastest = 0;
     for (int i : active) fastest = maxf(fastest, at(i).outflow);
     const int steps = std::max(1, std::min(substepLimit, int(std::ceil(fastest * dt / 0.7f))));
-    const float sub = dt / float(steps), k = sub / h, mix = minf(use.mixing * sub / (h * h), 0.12f);
+    const float sub = dt / float(steps), mix = minf(use.mixing * sub / (h * h), 0.12f);
+    const float throttle = fastest * sub > 0.95f ? 0.95f / (fastest * sub) : 1.0f, k = sub * throttle / h;
     stats.substeps = steps;
-    stats.throttled = 1;
+    stats.throttled = minf(stats.throttled, throttle);
     for (int i : active) {
         Brick& b = at(i);
-        const float s = b.outflow * sub;
-        b.throttle = s > 0.95f ? 0.95f / s : 1.0f;
+        const float s = b.outflow * sub * throttle;
         // the limited value may be up to 1 + smooth times that of the cell: the cell must not run dry
         b.smooth = s > 0.5f ? minf(1.0f, 1.0f / minf(s, 0.95f) - 1.0f) : 1.0f;
-        stats.throttled = minf(stats.throttled, b.throttle);
     }
     const int channelCount = int(channels.size());
     for (int s = 0; s < steps; ++s) {
         ensureChannels();
-        each(active, [&](int index) {
+        each(active, [&](int index) { const Brick& b = at(index); energyFlow(b, pool.at(b.cur[kG])); }, 4);
+        auto take = [&](Brick& b) {
+            for (int f : {kE, kG}) b.nxt[f] = pool.takeRaw();
+            for (int ch = 0; ch < channelCount; ++ch) if (b.channels >> ch & 1u) nxtOf(b, channelField(ch)) = pool.takeRaw();
+        };
+        const double V = cellVolume();
+        rolling(take, [&](int index) {
             Brick& b = at(index);
             Faces c, w, F, FE;  // Courant numbers, slope weights, flux, flux of energy
             Local q;
@@ -350,11 +427,11 @@ void Environment::Data::carry(float dt) {
                 for (int d = 0; d < 6; ++d) {
                     const int n = b.nb[kSideNb[d]];
                     smooth[d] = airAt(n) ? minf(b.smooth, at(n).smooth) : b.smooth;
-                    slow[d] = airAt(n) ? minf(b.throttle, at(n).throttle) : b.throttle;
+                    slow[d] = airAt(n) && at(n).frozen ? 0.0f : 1.0f;
                 }
-                const F4 kk = splat(k * b.throttle), sm = splat(b.smooth);
+                const F4 kk = splat(k), sm = splat(b.smooth);
                 auto prepare = [&](float* cc, float* ww, F4 kh, F4 sh) { const F4 v = load(cc) * kh; store(cc, v); store(ww, slopeWeight(v, sh)); };
-                const F4 kx0 = set(k * slow[0], k * b.throttle, k * b.throttle, k * b.throttle), sx0 = set(smooth[0], b.smooth, b.smooth, b.smooth);
+                const F4 kx0 = set(k * slow[0], k, k, k), sx0 = set(smooth[0], b.smooth, b.smooth, b.smooth);
                 for (int r = 0; r < kRows; ++r) {
                     prepare(c.x[r], w.x[r], kx0, sx0);
                     prepare(c.x[r] + 4, w.x[r] + 4, kk, sm);
@@ -371,8 +448,15 @@ void Environment::Data::carry(float dt) {
                 }
             }
             Faces mx;
-            const bool walls = b.cur[kOpenX] >= 0;
-            if (walls) {  // no mixing through walls
+            bool walls = b.cur[kOpenX] >= 0;
+            if (!walls) {
+                for (int d = 0; d < 6; ++d) walls = walls || (airAt(b.nb[kSideNb[d]]) && at(b.nb[kSideNb[d]]).frozen);
+                if (walls) {
+                    float* to = &mx.x[0][0];
+                    static_assert(sizeof mx == (kRows * 12 + 2 * 9 * 8 * 8) * sizeof(float));
+                    for (size_t i = 0; i < sizeof mx / sizeof(float); i += 4) store(to + i, splat(mix));
+                }
+            } else {  // no mixing through walls
                 const float *ox = pool.at(b.cur[kOpenX]), *oy = pool.at(b.cur[kOpenY]), *oz = pool.at(b.cur[kOpenZ]), *oh = pool.at(b.cur[kOpenHi]);
                 const F4 m4 = splat(mix);
                 auto share8 = [&](float* a, const float* o) { store(a, m4 * load(o)); store(a + 4, m4 * load(o + 4)); };
@@ -383,21 +467,26 @@ void Environment::Data::carry(float dt) {
                     share8(mx.z[64 + z], oh + 128 + 8 * z);
                 }
             }
-            auto fluxes = [&](auto&& keep) {
+            if (walls) for (int d = 0; d < 6; ++d) if (airAt(b.nb[kSideNb[d]]) && at(b.nb[kSideNb[d]]).frozen) for (int i = 0; i < 64; ++i) {
+                if (d < 2) mx.x[i][8 * d] = 0;
+                else if (d < 4) mx.y[9 * (i >> 3) + 8 * (d - 2)][i & 7] = 0;
+                else mx.z[64 * (d - 4) + (i >> 3)][i & 7] = 0;
+            }
+            auto fluxes = [&](bool simple, auto&& keep) {
                 const F4 m0 = splat(mix);
                 for (int z = 0; z < 8; ++z)
                     for (int y = 0; y < 8; ++y) {
                         const int r = y + 8 * z;
                         const float* p = q.f + spot(0, y, z);
                         for (int x = 0; x < 12; x += 4)
-                            keep(F.x[r] + x, FE.x[r] + x, flux(loadu(p + x - 2), loadu(p + x - 1), load(p + x), loadu(p + x + 1), load(c.x[r] + x), load(w.x[r] + x), walls ? load(mx.x[r] + x) : m0));
+                            keep(F.x[r] + x, FE.x[r] + x, simple ? flux1(loadu(p + x - 1), load(p + x), load(c.x[r] + x), walls ? load(mx.x[r] + x) : m0) : flux(loadu(p + x - 2), loadu(p + x - 1), load(p + x), loadu(p + x + 1), load(c.x[r] + x), load(w.x[r] + x), walls ? load(mx.x[r] + x) : m0));
                     }
                 for (int z = 0; z < 8; ++z)
                     for (int y = 0; y < 9; ++y) {
                         const int r = y + 9 * z;
                         const float* p = q.f + spot(0, y, z);
                         for (int x = 0; x < 8; x += 4)
-                            keep(F.y[r] + x, FE.y[r] + x, flux(load(p + x - 2 * kLx), load(p + x - kLx), load(p + x), load(p + x + kLx), load(c.y[r] + x), load(w.y[r] + x), walls ? load(mx.y[r] + x) : m0));
+                            keep(F.y[r] + x, FE.y[r] + x, simple ? flux1(load(p + x - kLx), load(p + x), load(c.y[r] + x), walls ? load(mx.y[r] + x) : m0) : flux(load(p + x - 2 * kLx), load(p + x - kLx), load(p + x), load(p + x + kLx), load(c.y[r] + x), load(w.y[r] + x), walls ? load(mx.y[r] + x) : m0));
                     }
                 constexpr int sz = kLx * kLy;
                 for (int z = 0; z < 9; ++z)
@@ -405,7 +494,7 @@ void Environment::Data::carry(float dt) {
                         const int r = y + 8 * z;
                         const float* p = q.f + spot(0, y, z);
                         for (int x = 0; x < 8; x += 4)
-                            keep(F.z[r] + x, FE.z[r] + x, flux(load(p + x - 2 * sz), load(p + x - sz), load(p + x), load(p + x + sz), load(c.z[r] + x), load(w.z[r] + x), walls ? load(mx.z[r] + x) : m0));
+                            keep(F.z[r] + x, FE.z[r] + x, simple ? flux1(load(p + x - sz), load(p + x), load(c.z[r] + x), walls ? load(mx.z[r] + x) : m0) : flux(load(p + x - 2 * sz), load(p + x - sz), load(p + x), load(p + x + sz), load(c.z[r] + x), load(w.z[r] + x), walls ? load(mx.z[r] + x) : m0));
                     }
             };
             auto lost = [&](const Faces& f) {  // through missing neighbours
@@ -427,24 +516,28 @@ void Environment::Data::carry(float dt) {
             for (int ch = 0; ch < channelCount; ++ch) {
                 if (!(b.channels >> ch & 1u)) continue;
                 gather(*this, b, channelField(ch), q.f);
-                const F4 round = splat(384.0f), e = splat(-float(kT0) * channels[size_t(ch)].a);
-                if (first) fluxes([&](float* f, float* fe, F4 v) { const F4 n = (v + round) - round; store(f, n); store(fe, n * e); });
-                else fluxes([&](float* f, float* fe, F4 v) { const F4 n = (v + round) - round; store(f, n); store(fe, load(fe) + n * e); });
+                const F4 e = splat(-float(kT0) * channels[size_t(ch)].a);
+                const bool simple = minorMask >> ch & 1u;
+                if (first) fluxes(simple, [&](float* f, float* fe, F4 v) { const F4 n = toQuanta(v); store(f, n); store(fe, n * e); });
+                else fluxes(simple, [&](float* f, float* fe, F4 v) { const F4 n = toQuanta(v); store(f, n); store(fe, load(fe) + n * e); });
                 first = false;
                 const float* now = pool.at(b.cur[channelField(ch)]);
                 float* next = pool.at(nxtOf(b, channelField(ch)));
-                F4 most = zero();
+                F4 most = zero(), sums = zero();
                 for (int z = 0; z < 8; ++z)
                     for (int y = 0; y < 8; ++y) {
                         const int r = y + 8 * z, ry = y + 9 * z;
                         for (int x = 0; x < 8; x += 4) {
-                            const F4 dF = (load(F.x[r] + x) - loadu(F.x[r] + x + 1)) + (load(F.y[ry] + x) - load(F.y[ry + 1] + x)) + (load(F.z[r] + x) - load(F.z[r + 8] + x));
-                            const F4 n = load(now + 8 * r + x) + dF;
+                            const F4 dx = load(F.x[r] + x) - loadu(F.x[r] + x + 1), dy = load(F.y[ry] + x) - load(F.y[ry + 1] + x), dz = load(F.z[r] + x) - load(F.z[r + 8] + x);
+                            const F4 dF = dx + dy + dz, n = load(now + 8 * r + x) + dF;
                             most = max(most, abs(n));
+                            sums = max(sums, max(max(abs(dx), abs(dy)), max(abs(dx + dy), abs(dF))));
                             store(next + 8 * r + x, n);
                         }
                     }
                 const float m = hmax(most);
+                if (maxf(m, hmax(sums)) > 500) b.out[ch] += keepQuanta(F, now, next);
+                b.top[ch] = m;
                 if (m > 0) present |= 1u << ch;
                 if (m > 16 * kQuantum) strong |= 1u << ch;
                 if (open) b.out[ch] += lost(F);
@@ -452,7 +545,7 @@ void Environment::Data::carry(float dt) {
             b.present = present;
             b.strong = strong;
             gather(*this, b, kG, q.f);
-            fluxes([&](float*, float* fe, F4 v) { store(fe, v + load(fe)); });
+            fluxes(false, [&](float*, float* fe, F4 v) { store(fe, v + load(fe)); });
             const float* now = pool.at(b.cur[kE]);
             float* next = pool.at(b.nxt[kE]);
             for (int z = 0; z < 8; ++z)
@@ -465,20 +558,19 @@ void Environment::Data::carry(float dt) {
                 }
             if (open) b.outE += lost(FE);
             derive(b, ~uint64_t(0), true);
-        }, 1);
-        const double V = cellVolume();
+        }, [&](Brick& b) {
+            renew(b, kE);
+            renew(b, kG);
+            for (int ch = 0; ch < channelCount; ++ch) if (b.channels >> ch & 1u) renew(b, channelField(ch));
+        });
         for (int i : active) {
             Brick& b = at(i);
-            std::swap(b.cur[kE], b.nxt[kE]);
-            std::swap(b.cur[kG], b.nxt[kG]);
-            for (int ch = 0; ch < channelCount; ++ch) {
-                if (b.channels >> ch & 1u) std::swap(b.cur[channelField(ch)], nxtOf(b, channelField(ch)));
-                if (b.out[ch] != 0) { ventedMoles[size_t(channels[size_t(ch)].substance)] += b.out[ch]; b.out[ch] = 0; }
-            }
+            for (int ch = 0; ch < channelCount; ++ch) if (b.out[ch] != 0) { ventedMoles[size_t(channels[size_t(ch)].substance)] += b.out[ch]; b.out[ch] = 0; }
             ventedEnergy += b.outE * V;
             b.outE = 0;
         }
     }
+    if (movers.size() < active.size()) each(active, [&](int i) { if (at(i).frozen) derive(at(i), ~uint64_t(0), false); }, 4);  // their pages were borrowed
 }
 
 // ---------------------------------------------------------------- pressure
@@ -487,7 +579,37 @@ namespace {
 
 alignas(16) const float kNothing[8] = {};
 
-struct Around { Pressure* side[6]; };  // null where there is no air
+// Links of the coarse grids: open area over distance. Beyond the border (bit d of the mask) the
+// pressure is zero half a fine cell away, whatever the level.
+template <class Link> void coarsen(CoarseLinks& to, int border, Link&& link) {
+    for (int d = 0; d < 6; ++d) {
+        const int axis = d >> 1;
+        auto coarse = [&](int size, int cx, int cy, int cz) {
+            const int lo[3] = {cx * size, cy * size, cz * size};
+            const bool out = (d & 1) ? lo[axis] + size == 8 : lo[axis] == 0;
+            float sum = 0;
+            for (int i = 0; i < size; ++i)
+                for (int j = 0; j < size; ++j) {
+                    int p[3] = {lo[0], lo[1], lo[2]};
+                    p[axis] += (d & 1) ? size - 1 : 0;
+                    p[(axis + 1) % 3] += i;
+                    p[(axis + 2) % 3] += j;
+                    sum += link(cellOf(p[0], p[1], p[2]), d);
+                }
+            return sum / ((border >> d & 1) && out ? 0.5f * float(size) + 0.5f : float(size));
+        };
+        for (int c = 0; c < 64; ++c) to.c1[d][c >> 2][c & 3] = coarse(2, c & 3, (c >> 2) & 3, c >> 4);
+        for (int c = 0; c < 8; ++c) to.c2[d][c] = coarse(4, c & 1, (c >> 1) & 1, c >> 2);
+        to.c3[d] = coarse(8, 0, 0, 0);
+    }
+}
+// Bricks without walls differ only in where the air ends: one table for all.
+const CoarseLinks& openLinks(int border) {
+    struct Table { CoarseLinks of[64]; Table() { for (int m = 0; m < 64; ++m) coarsen(of[m], m, [](int, int) { return 1.0f; }); } };
+    static const Table table;
+    return table.of[border];
+}
+constexpr float kEnough = 0.02f;  // share of the imbalance at which another cycle is not worth it
 
 // Unknown P, the overpressure at the end of the step:
 //   (sum of links + s) P - sum of links * P(neighbour) = s * PE - h rho / dt * (outflow through the faces)
@@ -509,7 +631,7 @@ template <bool Walls> void sweep(Pressure& me, const Around& a, const FineLinks*
             } else {
                 s = (loadu(c + shift) + loadu(c + shift + 1)) + (loadu(ym + 1) + loadu(yp + 1)) + (loadu(zm + 1) + loadu(zp + 1));
             }
-            storeu(me.p[color][r] + 1, (load(me.rhs[color][r]) + s) * load(me.inv[color][r]));
+            storeu(me.p[color][r] + 1, (load(a.rhs + 256 * color + 4 * r) + s) * load(a.inv + 256 * color + 4 * r));
         }
 }
 void ghosts(Pressure& me, const Around& a, int color) {
@@ -548,8 +670,8 @@ template <bool Walls> double restrictTo1(Pressure& me, const Around& a, const Fi
                 } else {
                     s = (loadu(c + shift) + loadu(c + shift + 1)) + (loadu(ym + 1) + loadu(yp + 1)) + (loadu(zm + 1) + loadu(zp + 1));
                 }
-                const F4 inv = load(me.inv[color][r]);
-                const F4 e = maskz(inv > zero(), (load(me.rhs[color][r]) + s) - loadu(me.p[color][r] + 1) / max(inv, splat(1e-9f)));
+                const F4 inv = load(a.inv + 256 * color + 4 * r);
+                const F4 e = maskz(inv > zero(), (load(a.rhs + 256 * color + 4 * r) + s) - loadu(me.p[color][r] + 1) / max(inv, splat(1e-9f)));
                 norm += e * e;
                 float* t = me.r1[(y >> 1) + 4 * (z >> 1)];
                 store(t, load(t) + e);
@@ -573,8 +695,8 @@ void smooth1(Pressure& me, const Around& a, int times) {
                     const float* yp = y < 3 ? me.p1[r + 1] : (a.side[3] ? a.side[3]->p1[r - 3] : kNothing);
                     const float* zm = z > 0 ? me.p1[r - 4] : (a.side[4] ? a.side[4]->p1[r + 12] : kNothing);
                     const float* zp = z < 3 ? me.p1[r + 4] : (a.side[5] ? a.side[5]->p1[r - 12] : kNothing);
-                    const F4 s = loadu(me.p1[r]) * load(me.c1[0][r]) + loadu(me.p1[r] + 2) * load(me.c1[1][r]) + loadu(ym + 1) * load(me.c1[2][r]) +
-                                 loadu(yp + 1) * load(me.c1[3][r]) + loadu(zm + 1) * load(me.c1[4][r]) + loadu(zp + 1) * load(me.c1[5][r]);
+                    const F4 s = loadu(me.p1[r]) * load(a.links->c1[0][r]) + loadu(me.p1[r] + 2) * load(a.links->c1[1][r]) + loadu(ym + 1) * load(a.links->c1[2][r]) +
+                                 loadu(yp + 1) * load(a.links->c1[3][r]) + loadu(zm + 1) * load(a.links->c1[4][r]) + loadu(zp + 1) * load(a.links->c1[5][r]);
                     const F4 n = (load(me.r1[r]) + s) * load(me.inv1[r]);
                     const M4 mine = ((y + z + color) & 1) ? odd > zero() : odd == zero();
                     storeu(me.p1[r] + 1, select(mine, n, loadu(me.p1[r] + 1)));
@@ -593,8 +715,8 @@ void restrictTo2(Pressure& me, const Around& a) {
             const float* yp = y < 3 ? me.p1[r + 1] : (a.side[3] ? a.side[3]->p1[r - 3] : kNothing);
             const float* zm = z > 0 ? me.p1[r - 4] : (a.side[4] ? a.side[4]->p1[r + 12] : kNothing);
             const float* zp = z < 3 ? me.p1[r + 4] : (a.side[5] ? a.side[5]->p1[r - 12] : kNothing);
-            const F4 s = loadu(me.p1[r]) * load(me.c1[0][r]) + loadu(me.p1[r] + 2) * load(me.c1[1][r]) + loadu(ym + 1) * load(me.c1[2][r]) +
-                         loadu(yp + 1) * load(me.c1[3][r]) + loadu(zm + 1) * load(me.c1[4][r]) + loadu(zp + 1) * load(me.c1[5][r]);
+            const F4 s = loadu(me.p1[r]) * load(a.links->c1[0][r]) + loadu(me.p1[r] + 2) * load(a.links->c1[1][r]) + loadu(ym + 1) * load(a.links->c1[2][r]) +
+                         loadu(yp + 1) * load(a.links->c1[3][r]) + loadu(zm + 1) * load(a.links->c1[4][r]) + loadu(zp + 1) * load(a.links->c1[5][r]);
             const F4 inv = load(me.inv1[r]);
             alignas(16) float e[4];
             store(e, maskz(inv > zero(), (load(me.r1[r]) + s) - loadu(me.p1[r] + 1) / max(inv, splat(1e-9f))));
@@ -605,42 +727,51 @@ void restrictTo2(Pressure& me, const Around& a) {
 }
 inline float around2(const Pressure& me, const Around& a, int i) {
     const int x = i & 1, y = (i >> 1) & 1, z = i >> 2;
-    float s = me.c2[0][i] * (x ? me.p2[i - 1] : (a.side[0] ? a.side[0]->p2[i + 1] : 0.0f));
-    s += me.c2[1][i] * (!x ? me.p2[i + 1] : (a.side[1] ? a.side[1]->p2[i - 1] : 0.0f));
-    s += me.c2[2][i] * (y ? me.p2[i - 2] : (a.side[2] ? a.side[2]->p2[i + 2] : 0.0f));
-    s += me.c2[3][i] * (!y ? me.p2[i + 2] : (a.side[3] ? a.side[3]->p2[i - 2] : 0.0f));
-    s += me.c2[4][i] * (z ? me.p2[i - 4] : (a.side[4] ? a.side[4]->p2[i + 4] : 0.0f));
-    s += me.c2[5][i] * (!z ? me.p2[i + 4] : (a.side[5] ? a.side[5]->p2[i - 4] : 0.0f));
+    float s = a.links->c2[0][i] * (x ? me.p2[i - 1] : (a.side[0] ? a.side[0]->p2[i + 1] : 0.0f));
+    s += a.links->c2[1][i] * (!x ? me.p2[i + 1] : (a.side[1] ? a.side[1]->p2[i - 1] : 0.0f));
+    s += a.links->c2[2][i] * (y ? me.p2[i - 2] : (a.side[2] ? a.side[2]->p2[i + 2] : 0.0f));
+    s += a.links->c2[3][i] * (!y ? me.p2[i + 2] : (a.side[3] ? a.side[3]->p2[i - 2] : 0.0f));
+    s += a.links->c2[4][i] * (z ? me.p2[i - 4] : (a.side[4] ? a.side[4]->p2[i + 4] : 0.0f));
+    s += a.links->c2[5][i] * (!z ? me.p2[i + 4] : (a.side[5] ? a.side[5]->p2[i - 4] : 0.0f));
     return s;
 }
 constexpr int kOrder2[8] = {0, 3, 5, 6, 1, 2, 4, 7};  // even places, then odd ones
 void smooth2(Pressure& me, const Around& a, int times) {
     for (int t = 0; t < times; ++t) for (int i : kOrder2) me.p2[i] = (me.r2[i] + around2(me, a, i)) * me.inv2[i];
 }
-inline float around3(const Pressure& me, const Around& a) {
-    float s = 0;
-    for (int d = 0; d < 6; ++d) if (a.side[d]) s += me.c3[d] * a.side[d]->p3;
-    return s;
-}
 
 }  // namespace
 
 void Environment::Data::solvePressure(float dt) {
-    if (active.empty()) return;
     if (linksDirty) makeLinks();
+    if (movers.empty()) return;
     const float k = h * ambientRho / dt, s0 = h * h * ambientRho / (dt * dt * 1.4f * ambientP);
-    auto around = [&](const Brick& b) {
-        Around a;
-        for (int d = 0; d < 6; ++d) a.side[d] = airAt(b.nb[kSideNb[d]]) ? &pressure[size_t(b.nb[kSideNb[d]])] : nullptr;
-        return a;
-    };
+    arounds.resize(bricks.size());
+    auto around = [&](int i) -> const Around& { return arounds[size_t(i)]; };
     std::vector<int>& all = active;
+    std::vector<double>& norm = norms;
+    norm.assign(bricks.size(), 0.0);
+    for (int i : all) at(i).inv = pool.takeRaw();
+    for (int i : all) {
+        const Brick& b = at(i);
+        Around& a = arounds[size_t(i)];
+        for (int d = 0; d < 6; ++d) a.side[d] = airAt(b.nb[kSideNb[d]]) ? &pressure[size_t(b.nb[kSideNb[d]])] : nullptr;
+        a.rhs = pool.at(b.cur[kPE]);
+        a.inv = pool.at(b.inv);
+        a.walls = b.links >= 0 ? &fineLinks[size_t(b.links)] : nullptr;
+        a.links = a.walls ? &a.walls->coarse : &openLinks(b.border);
+    }
     each(all, [&](int index) {
         Brick& b = at(index);
         Pressure& me = pressure[size_t(index)];
+        const Around& ar = around(index);
+        const CoarseLinks& co = *ar.links;
+        double size = 0;
         Faces f;
         gatherFaces(*this, b, f);
-        const float* PE = pool.at(b.cur[kPE]);
+        float* PE = pool.at(b.cur[kPE]);  // becomes the right side, sorted by colour
+        alignas(16) float pe8[kCells];
+        std::memcpy(pe8, PE, sizeof pe8);
         const F4 kk = splat(-k), p0 = splat(ambientP), low = splat(0.05f * ambientP), s0p = splat(s0 * ambientP), six = splat(6.0f), one = splat(1.0f);
         alignas(16) float s1[16][4] = {};
         for (int z = 0; z < 8; ++z)
@@ -649,7 +780,7 @@ void Environment::Data::solvePressure(float dt) {
                 F4 rhs[2], s[2];
                 for (int x = 0; x < 8; x += 4) {
                     const F4 div = (loadu(f.x[r] + x + 1) - load(f.x[r] + x)) + (load(f.y[ry + 1] + x) - load(f.y[ry] + x)) + (load(f.z[r + 8] + x) - load(f.z[r] + x));
-                    const F4 pe = load(PE + 8 * r + x);
+                    const F4 pe = load(pe8 + 8 * r + x);
                     s[x >> 2] = s0p / max(p0 + pe, low);
                     rhs[x >> 2] = s[x >> 2] * pe + kk * div;
                 }
@@ -667,56 +798,93 @@ void Environment::Data::solvePressure(float dt) {
                     re = maskz(me0, re); ro = maskz(me1, ro);
                     se = maskz(me0, se); so = maskz(me1, so);
                 } else { ie = one / (six + se); io = one / (six + so); }
-                store(me.rhs[0][r], re); store(me.rhs[1][r], ro);
-                store(me.inv[0][r], ie); store(me.inv[1][r], io);
+                store(PE + 4 * r, re); store(PE + 256 + 4 * r, ro);
+                size += hsum(re * re + ro * ro);
+                store(ar.inv + 4 * r, ie); store(ar.inv + 256 + 4 * r, io);
                 float* t = s1[(y >> 1) + 4 * (z >> 1)];
                 store(t, load(t) + (se + so));
             }
         // the coarse levels: the same balance with the compressibility summed up
         float s2[8] = {}, s3 = 0;
         for (int r = 0; r < 16; ++r) {
-            const F4 sum = load(me.c1[0][r]) + load(me.c1[1][r]) + load(me.c1[2][r]) + load(me.c1[3][r]) + load(me.c1[4][r]) + load(me.c1[5][r]);
+            const F4 sum = load(co.c1[0][r]) + load(co.c1[1][r]) + load(co.c1[2][r]) + load(co.c1[3][r]) + load(co.c1[4][r]) + load(co.c1[5][r]);
             store(me.inv1[r], maskz(sum > zero(), one / max(sum + load(s1[r]), splat(1e-9f))));
             float* t = s2 + 2 * (((r & 3) >> 1) + 2 * (r >> 3));
             t[0] += s1[r][0] + s1[r][1];
             t[1] += s1[r][2] + s1[r][3];
         }
         for (int i = 0; i < 8; ++i) {
-            const float sum = me.c2[0][i] + me.c2[1][i] + me.c2[2][i] + me.c2[3][i] + me.c2[4][i] + me.c2[5][i];
+            const float sum = co.c2[0][i] + co.c2[1][i] + co.c2[2][i] + co.c2[3][i] + co.c2[4][i] + co.c2[5][i];
             me.inv2[i] = sum > 0 || s2[i] > 0 ? 1.0f / (sum + s2[i]) : 0.0f;
             s3 += s2[i];
         }
-        const float sum = me.c3[0] + me.c3[1] + me.c3[2] + me.c3[3] + me.c3[4] + me.c3[5];
+        const float sum = co.c3[0] + co.c3[1] + co.c3[2] + co.c3[3] + co.c3[4] + co.c3[5];
         me.inv3 = sum > 0 || s3 > 0 ? 1.0f / (sum + s3) : 0.0f;
+        norm[size_t(index)] = size;
     }, 2);
+    tops.assign(all.size() + 1, TopCell{});
+    for (size_t k = 0; k < all.size(); ++k) {
+        const Brick& b = at(all[k]);
+        TopCell& t = tops[k];
+        t.inv = pressure[size_t(all[k])].inv3;
+        for (int d = 0; d < 6; ++d) { const int n = b.nb[kSideNb[d]]; t.nb[d] = int32_t(airAt(n) ? size_t(at(n).order) : all.size()); t.c[d] = around(all[k]).links->c3[d]; }
+    }
+    double whole = 0, left = 0;
+    for (int i : all) whole += norm[size_t(i)];
 
-    auto links = [&](const Brick& b) { return b.links >= 0 ? &fineLinks[size_t(b.links)] : nullptr; };
-    double left = 0, whole = 0;
-    std::vector<double>& norm = norms;
-    norm.assign(all.size(), 0.0);
+    auto pre = [&](int i, int times) {
+        const Around& a = around(i);
+        smooth(pressure[size_t(i)], a, a.walls, times);
+    };
+    auto down = [&](int i) {
+        Pressure& p = pressure[size_t(i)];
+        const Around& a = around(i);
+        norm[size_t(i)] = a.walls ? restrictTo1<true>(p, a, a.walls) : restrictTo1<false>(p, a, nullptr);
+        std::memset(p.p1, 0, sizeof p.p1); std::memset(p.p2, 0, sizeof p.p2);
+    };
+    auto up = [&](int i) {
+        Pressure& me = pressure[size_t(i)];
+        const float* inv = pool.at(at(i).inv);
+        for (int c = 0; c < 2; ++c)
+            for (int r = 0; r < kRows; ++r) {
+                const F4 e = maskz(load(inv + 256 * c + 4 * r) > zero(), loadu(me.p1[((r & 7) >> 1) + 4 * (r >> 4)] + 1));
+                storeu(me.p[c][r] + 1, loadu(me.p[c][r] + 1) + e);
+            }
+    };
     for (int cycle = 0; cycle < cycles; ++cycle) {
-        for (const auto* list : {&even, &odd}) each(*list, [&](int i) { smooth(pressure[size_t(i)], around(at(i)), links(at(i)), 2); });
-        if (jobs && jobs->threads() > 1) jobs->chunks(int(all.size()), 2, [&](int, int s, int e, int) { for (int j = s; j < e; ++j) { const int i = all[size_t(j)]; const FineLinks* w = links(at(i)); norm[size_t(j)] = w ? restrictTo1<true>(pressure[size_t(i)], around(at(i)), w) : restrictTo1<false>(pressure[size_t(i)], around(at(i)), w); } });
-        else for (size_t j = 0; j < all.size(); ++j) { const int i = all[j]; const FineLinks* w = links(at(i)); norm[j] = w ? restrictTo1<true>(pressure[size_t(i)], around(at(i)), w) : restrictTo1<false>(pressure[size_t(i)], around(at(i)), w); }
-        each(all, [&](int i) { Pressure& p = pressure[size_t(i)]; std::memset(p.p1, 0, sizeof p.p1); std::memset(p.p2, 0, sizeof p.p2); p.p3 = 0; }, 16);
-        for (const auto* list : {&even, &odd}) each(*list, [&](int i) { smooth1(pressure[size_t(i)], around(at(i)), 2); }, 8);
-        each(all, [&](int i) { restrictTo2(pressure[size_t(i)], around(at(i))); }, 8);
-        for (const auto* list : {&even, &odd}) for (int i : *list) smooth2(pressure[size_t(i)], around(at(i)), 2);
+        // Even bricks, then odd ones. What needs only finished neighbours is done in the same visit:
+        // a brick that is in the cache is worth using.
+        each(even, [&](int i) { pre(i, 1); });
+        each(odd, [&](int i) { pre(i, 1); down(i); });
+        each(even, down);
+        left = 0;
+        for (int i : all) left += norm[size_t(i)];
+        if (cycle > 0 && left <= double(kEnough) * double(kEnough) * whole) break;
+        for (const auto* list : {&even, &odd}) each(*list, [&](int i) { smooth1(pressure[size_t(i)], around(i), 2); }, 8);
+        each(all, [&](int i) { restrictTo2(pressure[size_t(i)], around(i)); }, 8);
+        for (const auto* list : {&even, &odd}) for (int i : *list) smooth2(pressure[size_t(i)], around(i), 2);
         for (int i : all) {
             Pressure& me = pressure[size_t(i)];
-            const Around a = around(at(i));
+            const Around& a = around(i);
             float r = 0;
             for (int j = 0; j < 8; ++j) if (me.inv2[j] > 0) r += me.r2[j] + around2(me, a, j) - me.p2[j] / me.inv2[j];
-            me.r3 = r;
+            tops[size_t(at(i).order)].r = r;
         }
         // one number per brick: over-relaxed sweeps, more for a larger region
         const int sweeps = all.size() == 1 ? 1 : 6 + int(std::sqrt(double(all.size())));
         const float over = all.size() == 1 ? 1.0f : 1.4f;
+        for (TopCell& t : tops) t.p = 0;
         for (int t = 0; t < sweeps; ++t)
             for (const auto* list : {&even, &odd})
-                for (int i : *list) { Pressure& me = pressure[size_t(i)]; me.p3 += over * ((me.r3 + around3(me, around(at(i)))) * me.inv3 - me.p3); }
+                for (int i : *list) {
+                    TopCell& me = tops[size_t(at(i).order)];
+                    float sum = me.r;
+                    for (int d = 0; d < 6; ++d) sum += me.c[d] * tops[size_t(me.nb[d])].p;
+                    me.p += over * (sum * me.inv - me.p);
+                }
+        for (int i : all) { Pressure& me = pressure[size_t(i)]; const float v3 = tops[size_t(at(i).order)].p; for (float& v : me.p2) v += v3; }
         for (int i : all) { Pressure& me = pressure[size_t(i)]; for (float& v : me.p2) v += me.p3; }
-        for (const auto* list : {&even, &odd}) for (int i : *list) smooth2(pressure[size_t(i)], around(at(i)), 2);
+        for (const auto* list : {&even, &odd}) for (int i : *list) smooth2(pressure[size_t(i)], around(i), 2);
         for (int i : all) {
             Pressure& me = pressure[size_t(i)];
             for (int r = 0; r < 16; ++r) {
@@ -724,59 +892,42 @@ void Environment::Data::solvePressure(float dt) {
                 storeu(me.p1[r] + 1, loadu(me.p1[r] + 1) + set(t[0], t[0], t[1], t[1]));
             }
         }
-        for (const auto* list : {&even, &odd}) each(*list, [&](int i) { smooth1(pressure[size_t(i)], around(at(i)), 2); }, 8);
-        each(all, [&](int i) {
-            Pressure& me = pressure[size_t(i)];
-            for (int c = 0; c < 2; ++c)
-                for (int z = 0; z < 8; ++z)
-                    for (int y = 0; y < 8; ++y) {
-                        const int r = y + 8 * z;
-                        const F4 e = maskz(load(me.inv[c][r]) > zero(), loadu(me.p1[(y >> 1) + 4 * (z >> 1)] + 1));
-                        storeu(me.p[c][r] + 1, loadu(me.p[c][r] + 1) + e);
-                    }
-        }, 4);
-        for (const auto* list : {&even, &odd}) each(*list, [&](int i) { smooth(pressure[size_t(i)], around(at(i)), links(at(i)), 2); });
+        for (const auto* list : {&even, &odd}) each(*list, [&](int i) { smooth1(pressure[size_t(i)], around(i), 2); }, 8);
+        each(odd, up, 4);
+        each(even, [&](int i) { up(i); pre(i, 2); });
+        each(odd, [&](int i) { pre(i, 2); });
     }
-    for (size_t j = 0; j < all.size(); ++j) left += norm[j];
-    for (int i : all) { const Pressure& me = pressure[size_t(i)]; double s = 0; for (const auto& c : me.rhs) for (const auto& r : c) for (float v : r) s += double(v) * double(v); whole += s; }
     stats.residual = whole > 0 ? float(std::sqrt(left / whole)) : 0.0f;
+    for (int i : all) pool.give(at(i).inv);
 
-    each(all, [&](int index) {
-        Brick& b = at(index);
-        const Pressure& me = pressure[size_t(index)];
-        float* P = pool.at(b.cur[kP]);
-        F4 most = zero();
-        for (int z = 0; z < 8; ++z)
-            for (int y = 0; y < 8; ++y) {
-                const int r = y + 8 * z;
-                F4 e = loadu(me.p[0][r] + 1), o = loadu(me.p[1][r] + 1), l, m;
-                if ((y + z) & 1) std::swap(e, o);
-                simd_ext::zip(e, o, l, m);
-                store(P + 8 * r, l);
-                store(P + 8 * r + 4, m);
-                most = max(most, max(l, m));
-            }
-        b.peak = hmax(most);
-    }, 4);
     const F4 g = splat(dt / (ambientRho * h));
+    // A guard against nonsense, far above what the plan of a tick lets happen.
+    const float fastest = 16 * float(substepLimit) * h / dt;
+    const F4 top = splat(fastest);
     each(all, [&](int index) {
         Brick& b = at(index);
-        const float* P = pool.at(b.cur[kP]);
-        const float *px = see(b, b.nb[12], kP), *py = see(b, b.nb[10], kP), *pz = see(b, b.nb[4], kP);
+        alignas(16) float P[kCells], px[kRows] = {}, py[64] = {}, pz[64] = {};
+        pressures(index, P);
+        F4 most = zero();
+        for (int i = 0; i < kCells; i += 4) most = max(most, load(P + i));
+        b.peak = hmax(most);
+        if (const int n = b.nb[12]; airAt(n)) for (int r = 0; r < kRows; ++r) px[r] = pressure[size_t(n)].p[(r + (r >> 3) + 1) & 1][r][4];
+        if (const int n = b.nb[10]; airAt(n)) for (int i = 0; i < 64; ++i) py[i] = pressureAt(n, cellOf(i & 7, 7, i >> 3));
+        if (const int n = b.nb[4]; airAt(n)) for (int i = 0; i < 64; ++i) pz[i] = pressureAt(n, 448 + i);
         float *u = pool.at(b.cur[kU]), *v = pool.at(b.cur[kV]), *w = pool.at(b.cur[kW]), *e = pool.at(b.cur[kEdge]);
         const bool walls = b.cur[kOpenX] >= 0;
         const float *ox = walls ? pool.at(b.cur[kOpenX]) : nullptr, *oy = walls ? pool.at(b.cur[kOpenY]) : nullptr, *oz = walls ? pool.at(b.cur[kOpenZ]) : nullptr;
         for (int z = 0; z < 8; ++z)
             for (int y = 0; y < 8; ++y) {
                 const int i = 8 * (y + 8 * z);
-                const float* down = y > 0 ? P + i - 8 : py + i + 56;
-                const float* back = z > 0 ? P + i - 64 : pz + i + 448;
+                const float* down = y > 0 ? P + i - 8 : py + 8 * z;
+                const float* back = z > 0 ? P + i - 64 : pz + i;
                 for (int x = 0; x < 8; x += 4) {
                     const F4 c = load(P + i + x);
-                    const F4 l = x == 0 ? set(px[i + 7], P[i], P[i + 1], P[i + 2]) : loadu(P + i + x - 1);
+                    const F4 l = x == 0 ? set(px[i >> 3], P[i], P[i + 1], P[i + 2]) : loadu(P + i + x - 1);
                     F4 nu = load(u + i + x) - g * (c - l), nv = load(v + i + x) - g * (c - load(down + x)), nw = load(w + i + x) - g * (c - load(back + x));
                     if (walls) { nu = maskz(load(ox + i + x) > zero(), nu); nv = maskz(load(oy + i + x) > zero(), nv); nw = maskz(load(oz + i + x) > zero(), nw); }
-                    store(u + i + x, nu); store(v + i + x, nv); store(w + i + x, nw);
+                    store(u + i + x, min(max(nu, -top), top)); store(v + i + x, min(max(nv, -top), top)); store(w + i + x, min(max(nw, -top), top));
                 }
             }
         const float gg = dt / (ambientRho * h);
@@ -784,9 +935,9 @@ void Environment::Data::solvePressure(float dt) {
         for (int j = 0; j < 8; ++j)
             for (int i = 0; i < 8; ++i) {
                 const int n = i + 8 * j;
-                if (!airAt(b.nb[14])) e[n] = walls && !(oh[n] > 0) ? 0 : e[n] + gg * P[7 + 8 * n];
-                if (!airAt(b.nb[16])) e[64 + n] = walls && !(oh[64 + n] > 0) ? 0 : e[64 + n] + gg * P[cellOf(i, 7, j)];
-                if (!airAt(b.nb[22])) e[128 + n] = walls && !(oh[128 + n] > 0) ? 0 : e[128 + n] + gg * P[cellOf(i, j, 7)];
+                if (!airAt(b.nb[14])) e[n] = walls && !(oh[n] > 0) ? 0 : clampf(e[n] + gg * P[7 + 8 * n], -fastest, fastest);
+                if (!airAt(b.nb[16])) e[64 + n] = walls && !(oh[64 + n] > 0) ? 0 : clampf(e[64 + n] + gg * P[cellOf(i, 7, j)], -fastest, fastest);
+                if (!airAt(b.nb[22])) e[128 + n] = walls && !(oh[128 + n] > 0) ? 0 : clampf(e[128 + n] + gg * P[cellOf(i, j, 7)], -fastest, fastest);
             }
     }, 2);
 }
@@ -841,7 +992,7 @@ void Environment::Data::makeLinks() {
             for (int f = kOpenX; f <= kOpenHi; ++f) pool.give(b.cur[f]);
             if (b.links >= 0) { freeLinks.push_back(b.links); b.links = -1; }
         } else if (b.links < 0) {
-            if (freeLinks.empty()) { freeLinks.push_back(int(fineLinks.size())); fineLinks.emplace_back(); }
+            if (freeLinks.empty()) { freeLinks.push_back(int(fineLinks.size())); addOne(fineLinks); }
             b.links = freeLinks.back();
             freeLinks.pop_back();
         }
@@ -862,30 +1013,9 @@ void Environment::Data::makeLinks() {
                     w.a[d][color][y + 8 * z][x >> 1] = link(c, d);
                 }
         }
-        // A link of the coarse grid: open area over distance. Beyond the border the pressure is zero half
-        // a fine cell away, whatever the level.
-        Pressure& me = pressure[size_t(index)];
-        for (int d = 0; d < 6; ++d) {
-            const int axis = d >> 1;
-            const bool border = !airAt(b.nb[kSideNb[d]]);
-            auto coarse = [&](int size, int cx, int cy, int cz) {
-                int lo[3] = {cx * size, cy * size, cz * size};
-                const bool out = (d & 1) ? lo[axis] + size == 8 : lo[axis] == 0;
-                float sum = 0;
-                for (int i = 0; i < size; ++i)
-                    for (int j = 0; j < size; ++j) {
-                        int p[3] = {lo[0], lo[1], lo[2]};
-                        p[axis] += (d & 1) ? size - 1 : 0;
-                        p[(axis + 1) % 3] += i;
-                        p[(axis + 2) % 3] += j;
-                        sum += link(cellOf(p[0], p[1], p[2]), d);
-                    }
-                return sum / (border && out ? 0.5f * float(size) + 0.5f : float(size));
-            };
-            for (int c = 0; c < 64; ++c) me.c1[d][c >> 2][c & 3] = coarse(2, c & 3, (c >> 2) & 3, c >> 4);
-            for (int c = 0; c < 8; ++c) me.c2[d][c] = coarse(4, c & 1, (c >> 1) & 1, c >> 2);
-            me.c3[d] = coarse(8, 0, 0, 0);
-        }
+        b.border = 0;
+        for (int d = 0; d < 6; ++d) if (!airAt(b.nb[kSideNb[d]])) b.border |= uint8_t(1u << d);
+        if (shut) coarsen(fineLinks[size_t(b.links)].coarse, b.border, link);
     }
 }
 

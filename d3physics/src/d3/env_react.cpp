@@ -54,7 +54,6 @@ D3_INLINE F4 look(const float* table, F4 T) {
 }
 D3_INLINE F4 downToQuanta(F4 x) { return tofloat(trunc(x * splat(32768.0f))) * splat(kQuantum); }
 inline float hsum4(F4 a) { alignas(16) float t[4]; store(t, a); return (t[0] + t[1]) + (t[2] + t[3]); }
-inline int bitCount(int m) { return (m & 1) + ((m >> 1) & 1) + ((m >> 2) & 1) + ((m >> 3) & 1); }
 }  // namespace
 
 void Environment::Data::prepareReactions() {
@@ -118,19 +117,23 @@ void Environment::Data::burn(float dt) {
         b.heat = 0;
         b.reacting = 0;
         bool here = (b.present & fuelMask) != 0 && (b.present & oxygenBit) != 0;
-        if (here && b.cur[kFlame] < 0) { b.cur[kFlame] = pool.take(0); b.nxt[kFlame] = pool.take(0); }
+        if (here && b.cur[kFlame] < 0) b.cur[kFlame] = pool.take(0);
         if (here && b.cur[kHeat] < 0) b.cur[kHeat] = pool.take(0);
-        if (!here && b.cur[kFlame] >= 0) { pool.give(b.cur[kFlame]); pool.give(b.nxt[kFlame]); pool.give(b.cur[kHeat]); }
+        if (!here && b.cur[kFlame] >= 0) { pool.give(b.cur[kFlame]); pool.give(b.cur[kHeat]); }
         if (here) {
             for (const GasReaction& r : reactions) {  // room for the products
                 bool all = true;
                 for (const auto& q : r.in) all = all && (b.present >> q.first & 1u);
                 if (all) for (const auto& q : r.out) addChannel(b, q.first);
             }
+            b.nxt[kFlame] = pool.takeRaw();
             list.push_back(i);
         }
     }
     if (list.empty()) return;
+    // Kinetic: a step of four cells costs about 0.2 units. If all of them ignite at once, they share
+    // half of the work of a step().
+    const int kMost = std::clamp(int(0.5f * workLimit / 0.2f / (128.0f * float(list.size()))), 1, 64);
     const float gravity = maxf(0.1f, length(use.gravity)), mixTime = std::sqrt(2 * h / gravity);
     const float share = clampf(use.radiantShare, 0, 0.9f), tc = use.criticalFlame - float(kT0);
     std::vector<double>& lost = norms;
@@ -172,13 +175,16 @@ void Environment::Data::burn(float dt) {
                 for (int k = 0; k < n; ++k) if ((fuelMask >> k & 1u) && page[k]) fuel = max(fuel, load(page[k] + i));
                 const F4 before = load(f0 + i);
                 if (!any(fuel > zero())) { store(f1 + i, max(before - splat(dt * 3), zero())); store(heat + i, zero()); continue; }
-                F4 q[kMaxChannels], A = splat(1e-6f), B = zero(), N = zero();
-                for (int k = 0; k < n; ++k) if (page[k]) { q[k] = load(page[k] + i); A += a[k] * q[k]; B += c[k] * q[k]; N += gas[k] * q[k]; }
+                F4 q[kMaxChannels], A = splat(1e-6f), B = zero(), N = zero(), most = zero();
+                for (int k = 0; k < n; ++k) if (page[k]) { q[k] = load(page[k] + i); A += a[k] * q[k]; B += c[k] * q[k]; N += gas[k] * q[k]; most = max(most, q[k]); }
+                const M4 dense = most > splat(250.0f);  // no longer room for odd quanta in a float: steps of 8
+                const bool anyDense = any(dense);
                 const F4 temp = load(T + i), e0 = load(E + i);
                 F4 e = e0, Q = zero();
                 M4 did = zero() > zero();
                 auto limitOf = [&](const GasReaction& g) { F4 l = splat(1e30f); for (const auto& p : g.in) l = min(l, q[p.first] * splat(1.0f / float(p.second))); return max(l, zero()); };
                 auto run = [&](const GasReaction& g, F4 xi) {  // whole quanta
+                    if (anyDense) xi = select(dense, downToQuanta(xi * splat(0.125f)) * splat(8.0f), xi);
                     for (const auto& p : g.in) q[p.first] -= xi * splat(float(p.second));
                     for (const auto& p : g.out) { q[p.first] += xi * splat(float(p.second)); }
                     Q -= xi * splat(g.du);
@@ -212,7 +218,6 @@ void Environment::Data::burn(float dt) {
                     auto used1 = [](F4 x) { return splat(1) - splat(1) / (splat(1) + x * (splat(1) + splat(0.5f) * x)); };
                     F4 w[kMaxReactions], lim[kMaxReactions], v[kMaxChannels], cv;
                     const F4 pilot = maskz(before > splat(0.999f), splat(kPilot));
-                    constexpr int kMost = 64;
                     for (int step = 0; step < kMost && m > 0; ++step) {
                         const F4 tt = max(heatNow(s, en, cv), pilot);
                         rates(s, tt, w, lim);
@@ -224,7 +229,7 @@ void Environment::Data::burn(float dt) {
                             hurry = max(hurry, maskz(matters, w[j] / max(lim[j], splat(kQuantum)) * splat(4.0f)));
                         }
                         F4 hh = left;
-                        if (step < kMost - 1) hh = min(left, max(splat(1) / max(hurry, splat(1e-20f)), left * splat(1.0f / 512.0f)));
+                        if (step < kMost - 1) hh = min(left, max(splat(1) / max(hurry, splat(1e-20f)), left * splat(1.0f / float(8 * (kMost - step)))));
                         // to the middle
                         const F4 half = hh * splat(0.5f);
                         F4 em = en;
@@ -366,7 +371,7 @@ void Environment::Data::burn(float dt) {
     }, 1);
     for (int i : list) {
         Brick& b = at(i);
-        std::swap(b.cur[kFlame], b.nxt[kFlame]);
+        renew(b, kFlame);
         radiatedEnergy += lost[size_t(i)];
         b.radiant = float(lost[size_t(i)] / double(dt));
         stats.reactingCells += b.reacting;

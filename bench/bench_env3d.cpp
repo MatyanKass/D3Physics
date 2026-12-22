@@ -60,6 +60,34 @@ static void run(const char* name, Environment& e, Jobs* jobs, int warm, int tick
                 double(at.msFlow), double(at.msPressure), double(at.msTransport), double(at.msChemistry), chemistry, double(at.msSolids), at.bricks, at.substeps, cells);
 }
 
+// The cloud goes off, eight times over. The same input does the same work, so the least time of a step
+// over the runs is its own time without that of other programs; the worst of these counts.
+static void blast(bool kinetic, float quality, Jobs* jobs) {
+    constexpr int kSteps = 60;
+    double least[kSteps], work = 0;
+    std::fill(least, least + kSteps, 1e9);
+    int bricks = 0;
+    for (int turn = 0; turn < 8; ++turn) {
+        EnvParams p;
+        p.kinetic = kinetic;
+        p.quality = quality;
+        Environment e(p);
+        e.setJobs(jobs);
+        premixed(e);
+        if (!kinetic) e.ignite({3, 3, 3}, 6);
+        for (double& t : least) {
+            const double t0 = now();
+            e.step(kDt);
+            t = std::min(t, now() - t0);
+            work = std::max(work, double(e.stats().work));
+            bricks = std::max(bricks, e.stats().bricks);
+        }
+    }
+    double sum = 0;
+    for (double t : least) sum += t;
+    std::printf("10648 cells of methane%s, quality %.1f, per step(): %7.3f ms mean %7.3f worst | work %.0f, %d bricks\n", kinetic ? ", kinetic" : "", double(quality), sum / kSteps, *std::max_element(least, least + kSteps), work, bricks);
+}
+
 int main(int argc, char** argv) {
     const int threads = argc > 1 ? std::atoi(argv[1]) : 1;
     std::unique_ptr<Jobs> jobs = threads > 1 ? std::make_unique<Jobs>(threads) : nullptr;
@@ -85,13 +113,16 @@ int main(int argc, char** argv) {
         room(e, 64);
         run("burning room 64^3, a tick", e, jobs.get(), 60, 30, 64);
     }
-    for (int k = 0; k < 2; ++k) {
-        EnvParams p;
-        p.kinetic = k == 1;
-        Environment e(p);
-        premixed(e);
-        if (!k) e.ignite({3, 3, 3}, 6);
-        run(k ? "10648 cells of methane, kinetic, a tick" : "10648 cells of methane, simplified, a tick", e, jobs.get(), 0, 8, 0);
+    {
+        Environment e;
+        e.keepActive({0, 0, 0}, {8, 8, 8});
+        EnvSource warm;  // a person: 100 W keep the air of the whole room moving
+        warm.position = {4, 1, 4};
+        warm.radius = 0.4f;
+        warm.heat = 100;
+        e.addSource(warm);
+        run("room 32^3 with a warm body, a tick", e, jobs.get(), 120, 60, 0);
     }
+    for (int k = 0; k < 2; ++k) for (float q : {1.0f, 0.4f}) blast(k == 1, q, jobs.get());
     return 0;
 }

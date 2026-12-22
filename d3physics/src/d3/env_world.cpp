@@ -327,6 +327,7 @@ void Environment::Data::airToBodies(World& world, float dt) {
             const float k = 0.5f * ambientRho * cd * area * speed;
             push += rel * minf(k, 1 / (dt * b.invMass));  // never past the speed of the air
         }
+        if (seen > 0) push = push * pace;  // in slow motion it lasts longer
         return finite(push) ? push : Vec3{};
     };
     float mass = 0;
@@ -366,6 +367,7 @@ void Environment::Data::bodiesToAir(World& world, float dt) {
         w.moving.query({lo, hi}, see);
         w.still.query({lo, hi}, see);
         std::sort(found.begin(), found.end());
+        if (!found.empty()) b.stirred = true;
         for (int i : found) {
             const Shape& s = w.shapes[size_t(i)];
             const Body& k = w.bodies[size_t(s.body)];
@@ -499,7 +501,6 @@ void Environment::Data::measureBody(BodyHeat& b, const World& world) const {
 
 void Environment::Data::warmBodies(float tickDt, World* world) {
     if (!world || bodyHeat.empty()) return;
-    const float dt = tickDt * float(heatSplit);
     const World::Data& w = world->data();
     const int turn = heatTurn % heatSplit;
     size_t kept = 0;
@@ -510,6 +511,8 @@ void Environment::Data::warmBodies(float tickDt, World* world) {
         if (b.volume <= 0) { measureBody(b, *world); if (b.volume > 0) enterBody(b, 1); }
         if (int(n % size_t(heatSplit)) == turn && b.volume > 0) {
             const Material& m = materials[b.mat];
+            const float dt = float(clock + double(tickDt) - b.done);
+            b.done = clock + double(tickDt);
             Aabb box;
             for (int i = k->shape; i >= 0; i = w.shapes[size_t(i)].next) box = unite(box, shapeBox(w.shapes[size_t(i)], *k));
             const Vec3 half = (box.hi - box.lo) * 0.5f, mid = center(box);

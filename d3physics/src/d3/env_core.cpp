@@ -66,7 +66,7 @@ int Environment::Data::makeBrick(int x, int y, int z) {
     }
     int id;
     if (!freeBricks.empty()) { id = freeBricks.back(); freeBricks.pop_back(); }
-    else { id = int(bricks.size()); bricks.emplace_back(); pressure.emplace_back(); }
+    else { id = int(bricks.size()); addOne(bricks); addOne(pressure); }
     Brick& b = at(id);
     b = Brick();
     b.cx = x; b.cy = y; b.cz = z; b.used = true;
@@ -112,7 +112,7 @@ void Environment::Data::rebuildLists() {
     if (!listsDirty) return;
     listsDirty = false;
     linksDirty = true;
-    active.clear(); solidList.clear(); even.clear(); odd.clear();
+    active.clear(); solidList.clear(); even.clear(); odd.clear(); movers.clear();
     for (int i = 0; i < int(bricks.size()); ++i) {
         Brick& b = at(i);
         if (!b.used) continue;
@@ -127,6 +127,11 @@ void Environment::Data::rebuildLists() {
     std::sort(active.begin(), active.end(), before);
     std::sort(solidList.begin(), solidList.end(), before);
     for (int i : active) ((at(i).cx + at(i).cy + at(i).cz) & 1 ? odd : even).push_back(i);
+    for (int i : active) if (!at(i).frozen) movers.push_back(i);
+    for (size_t k = 0; k < active.size(); ++k) at(active[k]).order = at(active[k]).last = int(k);
+    scratch2.clear();
+    for (int i : active) { int last = at(i).last; for (int n : at(i).nb) if (airAt(n)) last = std::max(last, at(n).last); scratch2.push_back(last); }
+    for (size_t k = 0; k < active.size(); ++k) at(active[k]).last = scratch2[k];
 }
 
 // ---------------------------------------------------------------- set-up
@@ -218,6 +223,7 @@ void Environment::Data::makeAmbient() {
     };
     page(kU, wind.x); page(kV, wind.y); page(kW, wind.z);
     page(kE, float(E)); page(kG, 0); page(kT, 0); page(kPE, 0); page(kLift, 0);
+    b.cur[kG] = ambientPage[kLift];
     for (int c : {cN2, cO2}) { page(channelField(c), channels[size_t(c)].ambient); b.channels |= 1u << c; }
     ambientE = double(float(E));
     ambientP = 0; ambientRho = 1;
@@ -228,6 +234,7 @@ void Environment::Data::makeAmbient() {
     ambientRho = rho;
     derive(b, ~uint64_t(0), false);
     ambientT = pool.at(ambientPage[kT])[0];
+    energyFlow(b, pool.at(ambientPage[kG]));
     float weight = 1.0f / (float(n) * maxf(1e-6f, orElse(p.wakeShare, 0.002f)));
     for (Channel& c : channels) c.foreign = &c == &channels[size_t(cN2)] || &c == &channels[size_t(cO2)] ? 0 : (c.gas > 0 ? weight : 1000 * weight);
 }
@@ -238,7 +245,6 @@ void Environment::Data::addChannel(Brick& b, int c) {
     if (b.channels >> c & 1u) return;
     b.channels |= 1u << c;
     b.cur[channelField(c)] = pool.take(0);
-    nxtOf(b, channelField(c)) = pool.take(0);
 }
 void Environment::Data::ensureChannels() {
     for (int i : active) {
@@ -276,8 +282,8 @@ bool Environment::Data::wakeAir(int x, int y, int z, World* world, float value) 
     b.fresh = ticks + 1;
     b.fed = 0;
     b.calm = 0;
-    for (int f = 0; f < kDouble; ++f) if (f != kFlame) { b.cur[f] = pool.take(0); b.nxt[f] = pool.take(0); }
-    for (int f : {kT, kPE, kLift, kP}) b.cur[f] = pool.take(0);
+    for (int f = 0; f < kDouble; ++f) if (f != kFlame) b.cur[f] = pool.take(0);
+    for (int f : {kT, kPE}) b.cur[f] = pool.take(0);
     for (int f : {kU, kV, kW}) if (!b.indoor) std::memcpy(cur(b, f), pool.at(ambientPage[f]), sizeof(Page));
     if (!b.indoor) for (int i = 0; i < 192; ++i) cur(b, kEdge)[i] = i < 64 ? ambientWind.x : (i < 128 ? ambientWind.y : ambientWind.z);
     // the faces shared with a neighbour that is already there keep their wind
@@ -335,7 +341,8 @@ void Environment::Data::life(float dt, World* world) {
     each(active, [&](int index) {  // how unusual is the air, and at which side
         Brick& b = at(index);
         const float* T = cur(b, kT);
-        const float* P = cur(b, kP);
+        alignas(16) float P[kCells];
+        pressures(index, P);
         const F4 ta = splat(ambientT), kT4 = splat(iT), kP4 = splat(1.0f / 500.0f);
         F4 all = zero(), side[6] = {zero(), zero(), zero(), zero(), zero(), zero()}, first = zero(), last = zero();
         const float* n[kMaxChannels];
@@ -384,7 +391,6 @@ void Environment::Data::life(float dt, World* world) {
                 b.present &= ~(1u << c);
             } else if (!(touched >> c & 1u)) {
                 pool.give(b.cur[channelField(c)]);
-                pool.give(nxtOf(b, channelField(c)));
                 b.channels &= ~(1u << c);
             }
         }
@@ -396,13 +402,14 @@ void Environment::Data::life(float dt, World* world) {
     for (int i : active) {
         Brick& b = at(i);
         const float fast = b.speed / still;
-        bool needed = b.keep || b.dev > 0.7f || fast > 0.8f || b.heat > 0;
+        const bool crowded = int(active.size()) > movedBudget;  // then wind alone is no reason to stay
+        bool needed = b.keep || b.dev > 0.7f || (fast > 0.8f && !crowded) || b.heat > 0;
         for (int d = 0; d < 6; ++d) {
             if (!(b.sideOpen >> d & 1u)) continue;
             const float v = maxf(b.side[d], b.sideSpeed[d] / still);
             const int n = b.nb[kSideNb[d]];
-            if (v > 1 && !airAt(n)) wishes.push_back({v, b.cx + kDir[d][0], b.cy + kDir[d][1], b.cz + kDir[d][2]});
-            if (airAt(n)) needed = needed || maxf(at(n).side[d ^ 1], at(n).sideSpeed[d ^ 1] / still) > 1;
+            if (v > 1 && !airAt(n) && (b.side[d] > 1 || int(active.size()) < movedBudget)) wishes.push_back({v, b.cx + kDir[d][0], b.cy + kDir[d][1], b.cz + kDir[d][2]});
+            if (airAt(n)) needed = needed || maxf(at(n).side[d ^ 1], crowded ? 0.0f : at(n).sideSpeed[d ^ 1] / still) > 1;
         }
         b.calm = needed ? 0 : b.calm + dt;
     }
@@ -417,7 +424,11 @@ void Environment::Data::life(float dt, World* world) {
     std::sort(wishes.begin(), wishes.end(), [](const Wish& a, const Wish& b) {
         return a.value != b.value ? a.value > b.value : (a.z != b.z ? a.z < b.z : (a.y != b.y ? a.y < b.y : a.x < b.x));
     });
-    for (const Wish& w : wishes) wakeAir(w.x, w.y, w.z, world, w.value);
+    int left = wakeLimit;
+    woken = 0;
+    std::swap(brickBudget, crowd);
+    for (const Wish& w : wishes) if (!airAt(find(w.x, w.y, w.z))) { if (left-- <= 0) break; woken += wakeAir(w.x, w.y, w.z, world, w.value); }
+    std::swap(brickBudget, crowd);
     for (int i : solidList) {  // walls that have cooled down where no air is left
         const Brick& b = at(i);
         if (!b.used || b.air || solids[size_t(b.solid)].warm || solids[size_t(b.solid)].authored) continue;
@@ -463,13 +474,94 @@ void Environment::Data::tune() {
     if (s <= 0) s = q >= 0.95f ? 1 : (q >= 0.35f ? 2 : 4);
     stages = s >= 3 ? 4 : (s == 2 ? 2 : 1);
     cycles = use.pressureCycles > 0 ? std::min(use.pressureCycles, 50) : (q >= 0.7f ? 2 : 1);
-    substepLimit = use.maxSubsteps > 0 ? std::min(use.maxSubsteps, 32) : (q >= 0.7f ? 4 : 2);
+    substepLimit = use.maxSubsteps > 0 ? std::min(use.maxSubsteps, 32) : (q >= 0.7f ? 16 : 8);  // plan() allows what fits
     secondOrder = q >= 0.3f;
     heatSplit = q >= 0.7f ? 2 : 4;
     brickBudget = std::max(1, int(float(std::max(1, use.maxBricks)) * (0.25f + 0.75f * q)));
 }
 
 // ---------------------------------------------------------------- the step
+
+// At rest: a centimetre per second, a twentieth of a degree, 10 Pa, no fire, no source.
+void Environment::Data::freeze() {
+    for (int i : active) {
+        Brick& b = at(i);
+        b.quiet = b.dev < 0.02f && b.speed < 0.01f && !(b.heat > 0) && !b.stirred && b.fed != ticks + 1 && b.fresh != ticks + 1;
+        b.stirred = false;
+    }
+    movers.clear();
+    for (int i : active) {
+        Brick& b = at(i);
+        b.frozen = b.quiet;
+        for (int n : b.nb) if (airAt(n)) b.frozen = b.frozen && at(n).quiet;
+        if (!b.frozen) movers.push_back(i);
+    }
+}
+
+// Bounds the work of one step() by counting, never by the clock. Prices in units of about a
+// microsecond on a 2 GHz core. Within the limit the plan that lets air move fastest wins; ties go to
+// the shorter tick, and if the air is faster still the clock of the grid slows down. Too much of everything: the tick is spread over 4 calls with one substep.
+void Environment::Data::plan(float dt) {
+    constexpr float kFlow = 12, kLife = 4, kWake = 25, kSolve = 5, kCycle = 5, kCarry = 3, kField = 2.7f, kMinor = 1.5f, kBurn = 5, kStep = 0.25f;
+    workLimit = use.workPerStep > 0 ? maxf(100, use.workPerStep) : maxf(1500, 9000 * quality);
+    float fastest = 0, fields = 0, minors = 0, burning = 0;
+    for (int i : movers) {
+        const Brick& b = at(i);
+        fastest = maxf(fastest, b.outflow);
+        fields += float(bitCount(b.channels)) + 1;
+        burning += b.cur[kFlame] >= 0;
+    }
+    const float now = float(movers.size());
+    // Where the grid may still grow by itself: as many as even the longest tick can pay for, with room
+    // for two more gases in each, or for all that a fire makes.
+    const float gases = now > 0 ? fields / now : 3, later = burning > 0 ? maxf(gases + 1, 8) : gases + 2;
+    const float dearest = maxf(maxf(kLife + kFlow, kSolve + kCycle), kCarry + kField * 5.5f + kMinor * maxf(later - 5.5f, 0));
+    crowd = std::min(brickBudget, std::max(8, int(workLimit / dearest)));
+    if (fastest * dt > 1) woken = std::max(8, int(workLimit / 200));  // a blast is about to wake its surroundings
+    woken = std::clamp(crowd - int(active.size()), 0, woken);
+    const float n = now + float(woken), grown = now > 0 ? n / now : 1;  // it goes on growing as it did
+    const float air = kFlow * n;
+    burning = maxf(kBurn * burning, use.kinetic ? kStep * float(stats.chemistrySteps) : 0.0f) * grown;
+    auto price = [&](int s, int sub) {
+        const float a = kLife * n + kWake * float(woken) + air * float(sub), p = (kSolve + kCycle * float(cycles)) * n, c = (kCarry * now + kField * (fields - minors) + kMinor * minors) * grown * float(sub), r = burning;
+        return s == 1 ? a + p + c + r : (s == 2 ? maxf(a + p, c + r) : maxf(maxf(a, p), maxf(c, r)));
+    };
+    int bestStages = 4, bestSub = 1;
+    // short of work: what there is little of is carried at first order
+    minorMask = 0;
+    if (price(stages, 1) > workLimit) {
+        float top[kMaxChannels] = {};
+        for (int i : active) for (int c = 0; c < int(channels.size()); ++c) if (at(i).present >> c & 1u) top[c] = maxf(top[c], at(i).top[c]);
+        for (int c = 0; c < int(channels.size()); ++c) if (c != cN2 && c != cO2 && top[c] < 0.02f * (channels[size_t(cN2)].ambient + channels[size_t(cO2)].ambient)) minorMask |= 1u << c;
+        for (int i : movers) minors += float(bitCount(at(i).channels & minorMask));
+    }
+    float best = 0;
+    for (int s = stages; s <= 4; s *= 2) {
+        const int need = std::clamp(int(std::ceil(minf(fastest * dt * float(s) / 0.7f, 1000.0f))), 1, substepLimit);
+        for (int sub = need; sub >= 1; --sub) {
+            if (price(s, sub) > workLimit) continue;
+            const float reach = sub == need && need < substepLimit ? 1e9f : float(sub) / float(s);
+            if (reach > best) {
+                best = reach;
+                bestStages = s;
+                for (bestSub = sub; bestSub < substepLimit && price(s, bestSub + 1) <= workLimit;) ++bestSub;  // in case it gets faster within the tick
+            }
+            break;
+        }
+    }
+    if (best == 0 && now > 0) cycles = 1;
+    const float each = n > 0 ? price(stages, 1) / n : 40;
+    movedBudget = int(workLimit / maxf(each, 20));  // beyond this many, air that merely moves gets no bricks
+    wakeLimit = std::max(8, int(workLimit / 200));
+    stages = n > 0 ? bestStages : stages;
+    if (n > 0) substepLimit = bestSub;
+    // Air too fast for that many substeps: the tick covers less time, down to a quarter. Shorter ticks
+    // damp less and make the air faster still, so what is left is done by calmDown().
+    const float way = fastest * dt * float(stages), can = 0.9f * float(substepLimit);
+    pace = way > can ? maxf(can / way, 0.25f) : 1.0f;
+    stats.pace = pace;
+    stats.work = now > 0 ? price(stages, bestSub) : 0;
+}
 
 void Environment::Data::runStage(int s, float dt, World* world) {
     auto t0 = Clock::now();
@@ -485,6 +577,7 @@ void Environment::Data::runStage(int s, float dt, World* world) {
             life(dt, world);
             if (world) bodiesToAir(*world, dt);
             if (linksDirty) makeLinks();
+            freeze();
             refreshRows();
             moveAir(dt);
             stats.msFlow = since(t0);
@@ -493,6 +586,7 @@ void Environment::Data::runStage(int s, float dt, World* world) {
             refreshRows();
             solvePressure(dt);
             measureSpeed(dt);
+            calmDown(dt);
             stats.msPressure = since(t0);
             break;
         case 2:
@@ -520,7 +614,7 @@ void Environment::step(float dt, World* world) {
     if (!(dt > 0) || !std::isfinite(dt)) return;
     d.params = &params;
     d.events.clear();
-    if (d.stage == 0) { d.tune(); d.tickDt = dt * float(d.stages); }
+    if (d.stage == 0) { d.tune(); d.rebuildLists(); d.plan(dt); d.tickDt = dt * float(d.stages) * d.pace; }
     ++d.calls;
     d.time += double(dt);
     auto t0 = Clock::now();
@@ -532,7 +626,7 @@ void Environment::step(float dt, World* world) {
     const float msWorld = since(t0);
     const int per = 4 / d.stages;
     for (int k = 0; k < per; ++k) { d.rebuildLists(); d.runStage(d.stage * per + k, d.tickDt, world); }
-    if (++d.stage >= d.stages) { d.stage = 0; ++d.ticks; }
+    if (++d.stage >= d.stages) { d.stage = 0; ++d.ticks; d.clock += double(d.tickDt); }
     EnvStats& s = d.stats;
     s.msWorld = msWorld;
     s.msTotal = s.msFlow + s.msPressure + s.msTransport + s.msChemistry + s.msSolids + s.msWorld;
@@ -639,7 +733,7 @@ void Environment::ignite(const DVec3& p, float radius) {
     d.cellsIn(p, radius, true, [&](int i, int c) {
         Brick& b = d.at(i);
         if (d.airAt(i) && d.openCell(b, c)) {
-            if (b.cur[kFlame] < 0) { b.cur[kFlame] = d.pool.take(0); b.nxt[kFlame] = d.pool.take(0); }
+            if (b.cur[kFlame] < 0) b.cur[kFlame] = d.pool.take(0);
             d.cur(b, kFlame)[c] = 1;
         } else if (b.solid >= 0 && d.solids[size_t(b.solid)].mat[c]) {  // a match held against the surface
             Solid& s = d.solids[size_t(b.solid)];
@@ -763,7 +857,7 @@ AirSample Environment::Data::sample(const DVec3& p) const {
     const float u0 = pool.at(b.cur[kU])[c], v0 = pool.at(b.cur[kV])[c], w0 = pool.at(b.cur[kW])[c];
     s.velocity = {u0 + (upper(kU, x, 1, 14, y + 8 * z) - u0) * fx, v0 + (upper(kV, y, 8, 16, 64 + x + 8 * z) - v0) * fy, w0 + (upper(kW, z, 64, 22, 128 + x + 8 * y) - w0) * fz};
     s.temperature = pool.at(b.cur[kT])[c];
-    s.overpressure = pool.at(b.cur[kP])[c];
+    s.overpressure = pressureAt(i, c);
     float gas = 0;
     for (size_t k = 0; k < channels.size(); ++k)
         if (b.channels >> k & 1u) {
@@ -914,6 +1008,7 @@ uint64_t Environment::stateHash() const {
             const float* p = d.pool.at(b.cur[f]);
             for (int c = 0; c < kCells; ++c) h.f32(p[c] == 0 ? 0.0f : p[c]);
         }
+        for (int c = 0; c < kCells; ++c) { const float p = d.pressureAt(i, c); h.f32(p == 0 ? 0.0f : p); }
     }
     for (int i : d.solidList) {
         const Solid& s = d.solids[size_t(d.at(i).solid)];
@@ -981,7 +1076,8 @@ void Environment::registerProperties(PropertyRegistry& reg, const std::string& p
     whole("stepsPerTick", &params.stepsPerTick, 0, 4, "Steps over which the work of one tick is spread; 0 = by quality");
     whole("pressureCycles", &params.pressureCycles, 0, 50, "Multigrid cycles per tick; 0 = by quality");
     whole("maxSubsteps", &params.maxSubsteps, 0, 32, "Transport sub-steps for fast air; 0 = by quality");
-    whole("maxBricks", &params.maxBricks, 1, 1e6, "Most bricks with moving air, about 50 KB each");
+    number("workPerStep", &params.workPerStep, "1", 0, 1e9, "Most work of one step, about microseconds on a 2 GHz core; 0 = 9000 * quality", O::Tuned);
+    whole("maxBricks", &params.maxBricks, 1, 1e6, "Most bricks with moving air, about 30 KB each");
     number("ambientTemperature", &params.ambientTemperature, "K", 100, 1000, "Of ordinary air", O::Exact);
     number("ambientPressure", &params.ambientPressure, "Pa", 1000, 1e6, "Of ordinary air", O::Exact);
     number("ambientOxygen", &params.ambientOxygen, "1", 0, 1, "Share of the molecules", O::Measured);

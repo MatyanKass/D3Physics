@@ -40,20 +40,25 @@ static void adiabatic() {
         CHECK(std::fabs(t1.energy - t0.energy) < 5, "energy drifts by %g J of %g", t1.energy - t0.energy, t1.gasEnergy);
         CHECK(peak > 6e5 && peak < 1.1e6, "peak pressure %g Pa; closed vessels reach 7 to 8 bar over", peak);
     }
-    double hot[2] = {};
-    for (int fine = 0; fine < 2; ++fine) {  // free cloud: burns at constant pressure
+    double hot[3] = {};
+    for (int k = 0; k < 3; ++k) {  // free cloud: burns at constant pressure; k = 2: with the limit of work per step in force
+        const bool fine = k > 0;
         EnvParams p;
         p.radiantShare = 0;
         p.cellSize = 0.1f;
+        if (k < 2) p.workPerStep = 1e9f;
         Environment e(p, c);
         premix(e, {-0.8, -0.8, -0.8}, {0.8, 0.8, 0.8}, "CH4", 0.2095 / 2 / (1 + 0.2095 / 2));
         for (int i = 0; i < 6; ++i) e.step(kDt);  // the gas that was added needs room
         e.ignite({0, 0, 0}, 0.15f);
-        for (int i = 0; i < (fine ? 120 : 30); ++i) { e.step(fine ? kDt / 4 : kDt); hot[fine] = std::max(hot[fine], double(e.at({0.05, 0.05, 0.05}).temperature)); }
+        for (int i = 0; i < (fine ? 80 : 30); ++i) { e.step(fine ? kDt / 4 : kDt); hot[k] = std::max(hot[k], double(e.at({0.05, 0.05, 0.05}).temperature)); }
     }
     std::printf("free cloud: %.0f K in the middle with ticks of 1/240 s, %.0f K with 1/60 s; complete combustion %.0f K, table with dissociation 2226 K; constant volume %.0f K\n", hot[1], hot[0], Tp, Tv);
     CHECK(std::fabs(hot[1] - Tp) < 0.04 * Tp, "flame %g K, by hand %g K", hot[1], Tp);
     CHECK(std::fabs(hot[1] - 2226) < 0.04 * 2226, "flame %g K, table 2226 K", hot[1]);
+    // short of work the air is held back and the cloud burns partly at constant volume: between the two limits
+    std::printf("the same with the work per step limited: %.0f K\n", hot[2]);
+    CHECK(hot[2] < Tv && hot[2] > 0.9 * Tp, "flame %g K with limited work", hot[2]);
     // in a long tick a cell burns first and expands afterwards: colder, as stated in environment.h
     CHECK(hot[0] < Tp && hot[0] > 0.88 * Tp, "flame %g K with long ticks", hot[0]);
 }
@@ -75,6 +80,36 @@ static void limits() {
     CHECK(burnt[0] < 0.25 && burnt[1] < 0.5, "a lean cloud burned: %g, %g", burnt[0], burnt[1]);
     CHECK(burnt[2] > 0.95 && burnt[3] > 0.95 && burnt[4] > 0.9, "a good cloud did not burn: %g, %g, %g", burnt[2], burnt[3], burnt[4]);
     CHECK(burnt[6] < 0.1, "a rich cloud burned: %g", burnt[6]);
+}
+
+// A large mixed cloud goes off: the work of a step stays within its limit, by count, and what is lost is
+// speed, not matter or energy. At quality 0.4 the air once ran away to 1e18 m/s here.
+static void bigCloud() {
+    for (float q : {1.0f, 0.4f}) for (bool kinetic : {false, true}) {
+        EnvParams p;
+        p.quality = q;
+        p.kinetic = kinetic;
+        Environment e(p);
+        const double L = 24 * 0.25;
+        e.keepActive({0, 0, 0}, {L, L, L});
+        premix(e, {0.25, 0.25, 0.25}, {L - 0.25, L - 0.25, L - 0.25}, "CH4", 0.06);
+        if (kinetic) eachCell(0.25, {0.25, 0.25, 0.25}, {L - 0.25, L - 0.25, L - 0.25}, [&](const DVec3& c) { e.addHeat(c, 0, 12000); });
+        else e.ignite({3, 3, 3}, 6);
+        const EnvTotals t0 = e.totals();
+        double work = 0, speed = 0, peak = 0;
+        for (int i = 0; i < 60; ++i) {
+            e.step(kDt);
+            work = std::max(work, double(e.stats().work));
+            speed = std::max(speed, double(e.stats().maxSpeed));
+            peak = std::max(peak, double(e.stats().maxOverpressure));
+        }
+        const EnvTotals t1 = e.totals();
+        std::printf("10648 cells go off, quality %.1f%s: work %.0f, fastest %.1f m/s, peak %.0f Pa, energy off by %.1f J\n", double(q), kinetic ? ", kinetic" : "", work, speed, peak, t1.energy - t0.energy);
+        CHECK(work <= 9000 * double(q) * 1.05, "work %g", work);
+        CHECK(speed < 0.25 * 60 * 4 * std::sqrt(3.0) + 1 && peak < 1e6, "%g m/s, %g Pa", speed, peak);
+        CHECK(worstAtoms(t0, t1) == 0, "atoms %g", worstAtoms(t0, t1));
+        CHECK(std::fabs(t1.energy - t0.energy) < 50, "energy %g J", t1.energy - t0.energy);
+    }
 }
 
 // A burner in a closed room with cold copper walls: burns until the oxygen is too thin. Every mole
@@ -175,18 +210,19 @@ static void frontSpeed() {
             EnvParams p;
             p.cellSize = k ? 0.125f : 0.25f;
             p.gravity = {0, 0, 0};
+            p.workPerStep = 1e9f;  // the law of the flame, not what a phone can pay for
             Environment e(p);
             const double h = double(p.cellSize);
-            e.setSolid({-h, -h, -h}, {8, 1 + h, 1 + h}, foam(e));
-            e.setSolid({0, 0, 0}, {8, 1, 1}, 0);
+            e.setSolid({-h, -h, -h}, {7, 1 + h, 1 + h}, foam(e));
+            e.setSolid({0, 0, 0}, {7, 1, 1}, 0);
             if (!shut) e.setSolid({-h, 0, 0}, {0, 1, 1}, 0);
-            e.keepActive({0, 0, 0}, {8, 1, 1});
-            premix(e, {0, 0, 0}, {8, 1, 1}, "CH4", 0.09);
+            e.keepActive({0, 0, 0}, {7, 1, 1});
+            premix(e, {0, 0, 0}, {7, 1, 1}, "CH4", 0.09);
             for (int i = 0; i < 180; ++i) e.step(kDt);  // the filling makes a wind: let it settle
             const float dt = k ? 1.0f / 240 : 1.0f / 120;  // the front crosses at most one cell per tick
             for (double y = 0.5 * h; y < 1; y += h) for (double z = 0.5 * h; z < 1; z += h) e.ignite({0.5 * h, y, z}, 0);
             double t1 = 0, t2 = 0, heat = 0;
-            const double fuel = e.moles("CH4") / 8;  // mol/m^3
+            const double fuel = e.moles("CH4") / 7;  // mol/m^3
             for (int i = 0; i < 800 && t2 == 0; ++i) {
                 e.step(dt);
                 if (t1 > 0) heat += double(e.stats().heatRelease) * double(dt);
@@ -209,6 +245,7 @@ int main(int argc, char** argv) {
     if (argc > 1) only = argv[1];
     timed("adiabatic", adiabatic);
     timed("limits", limits);
+    timed("bigCloud", bigCloud);
     timed("sealedRoomFire", sealedRoomFire);
     timed("bangOrBurn", bangOrBurn);
     timed("frontSpeed", frontSpeed);
