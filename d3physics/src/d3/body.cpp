@@ -92,6 +92,8 @@ void World::Data::updateMass(int slot) {
     Body& b = bodies[size_t(slot)];
     const Quat ru = userRotation(b);
     const DVec3 pu = userPosition(b);
+    const Vec3 oldCenter = b.center;
+    const Quat oldAxes = b.axes;
     double m = 0;
     double cx = 0, cy = 0, cz = 0;
     if (b.type == BodyType::Dynamic) {
@@ -149,6 +151,17 @@ void World::Data::updateMass(int slot) {
         if (sh.centred) sh.local = Transform{};
         if (!sh.sensor) b.inner = minf(b.inner, innerRadius(sh));
         b.outer = maxf(b.outer, length(sh.local.p) + outerRadius(sh));
+    }
+    // and the joints: their anchors stay where they are on the body
+    if (b.joints < 0 || (lengthSq(b.center - oldCenter) == 0 && b.axes.x == oldAxes.x && b.axes.y == oldAxes.y && b.axes.z == oldAxes.z && b.axes.w == oldAxes.w)) return;
+    const Quat turn = conj(b.axes) * oldAxes;
+    for (int32_t e = b.joints; e >= 0;) {
+        Joint& j = joints[size_t(e >> 1)];
+        Vec3& p = (e & 1) ? j.localB : j.localA;
+        Quat& f = (e & 1) ? j.frameB : j.frameA;
+        p = invRotate(b.axes, oldCenter + rotate(oldAxes, p) - b.center);
+        f = normalize(turn * f);
+        e = (e & 1) ? j.nextB : j.nextA;
     }
 }
 
