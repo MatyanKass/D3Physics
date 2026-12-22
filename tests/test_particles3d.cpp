@@ -1,5 +1,6 @@
 // Matter made of particles: pressure, floating, friction, bonds, tightness, balance, determinism.
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -15,7 +16,7 @@
 #include "d3/physics/d3/world.h"
 
 // counts what a step allocates
-static long g_allocations = 0;
+static std::atomic<long> g_allocations{0};  // worker threads allocate too
 void* operator new(size_t n) { ++g_allocations; if (void* p = std::malloc(n ? n : 1)) return p; std::abort(); }
 void* operator new(size_t n, const std::nothrow_t&) noexcept { ++g_allocations; return std::malloc(n ? n : 1); }
 void operator delete(void* p) noexcept { std::free(p); }
@@ -232,7 +233,7 @@ static void balance() {
     run(p, w, 200);  // everything has its size now
     const long before = g_allocations;
     for (int i = 0; i < 60; ++i) p.step(kDt, &w);
-    CHECK(g_allocations - before <= 2, "%ld allocations in 60 steps with a running tap", g_allocations - before);
+    CHECK(g_allocations.load() - before <= 2, "%ld allocations in 60 steps with a running tap", g_allocations.load() - before);
     p.setSourceSpeed(tap, 0);
     const int gone = p.removeBox({-1, 0, -1}, {0, 2, 1});
     const ParticleStats& s = p.stats();
