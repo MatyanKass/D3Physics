@@ -223,6 +223,15 @@ struct World::Data {
     bool validShape(int s) const { return s >= 0 && size_t(s) < shapes.size() && shapes[size_t(s)].body >= 0; }
     bool validJoint(int j) const { return j >= 0 && size_t(j) < joints.size() && joints[size_t(j)].alive; }
 
+    // Is there the fat box of a shape? No: nothing can touch anything inside `box`.
+    bool anyShape(const Box2& box) const {
+        bool any = false;
+        auto visit = [&](int32_t) { any = true; return false; };
+        moving.query(box, visit);
+        if (!any) still.query(box, visit);
+        return any;
+    }
+
     // ---- bodies and shapes (body.cpp)
     int newShape(int body, Shape&& s);
     void freeShape(int shape);
