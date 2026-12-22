@@ -95,6 +95,8 @@ struct Body {
     Vec3 inertia;
     float gravityScale = 1, linearDamping = 0, angularDamping = 0;
     float sleepTime = 0;
+    DVec3 restX;                    // where it was when sleepTime began
+    Quat restQ;
     Vec3 force, torque;             // for the next step
     Vec3 center;                    // core frame seen from the body frame
     Quat axes;

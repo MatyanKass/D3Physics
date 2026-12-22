@@ -103,7 +103,7 @@ struct WorldParams {
     float jointHertz = 60.0f;
     float jointDampingRatio = 2.0f;
     bool enableSleep = true;
-    float sleepLinear = 0.05f;         // m/s: slower than this counts as still
+    float sleepLinear = 0.05f;         // m/s: what gets on slower than this over timeToSleep counts as still
     float sleepAngular = 0.05f;        // rad/s
     float timeToSleep = 0.5f;          // s of stillness before an island falls asleep
     bool continuous = true;            // fast bodies are swept so that they cannot pass through walls

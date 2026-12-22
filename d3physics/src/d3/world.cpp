@@ -215,7 +215,9 @@ void World::Data::finishBodies(float dt) {
     constexpr int kGrain = 64;
     const int chunks = (n + kGrain - 1) / kGrain;
     if (int(listChunks.size()) < chunks) { listChunks.resize(size_t(chunks)); fastChunks.resize(size_t(chunks)); }
-    const float lin2 = p.sleepLinear * p.sleepLinear, ang2 = p.sleepAngular * p.sleepAngular;
+    const float lin2 = p.sleepLinear * p.sleepLinear * dt * dt, ang2 = p.sleepAngular * p.sleepAngular * dt * dt;
+    const float steps = maxf(p.timeToSleep, dt) / dt, window = steps * steps;
+    constexpr float kRattle = 25;  // 5 times the threshold speed, squared
     auto place = [&](Body& b, const DVec3& from, Quat q, Vec3 dp, Vec3 dr, float share) {
         b.x = moved(from, share < 1 ? dp * share : dp);
         if (!sound(b.x)) b.x = from;  // the end of the world
@@ -275,9 +277,17 @@ void World::Data::finishBodies(float dt) {
                 w = mul(b.R, dim3::mul(l, b.invI));
             }
             b.w = w;
-            const float w2 = lengthSq(w);
-            const bool calm = lengthSq(v) < lin2 && w2 < ang2 && w2 * b.outer * b.outer < 4 * lin2;
-            b.sleepTime = calm ? b.sleepTime + dt : 0;
+            // Still is what gets nowhere: since it was last disturbed it went less than a body at the
+            // threshold speed goes in timeToSleep. The speed itself says little in a wedged pile, where a
+            // body may rattle within a tenth of a millimetre, or have a speed left over from the last pass
+            // of the solver that the next sub-step takes away again, for ever. It only must not be large.
+            const Vec3 gone = between(b.restX, b.x);
+            const Quat turn = conj(b.restQ) * b.q;
+            const float w2 = lengthSq(dr), t2 = 4 * (turn.x * turn.x + turn.y * turn.y + turn.z * turn.z), o2 = b.outer * b.outer * 0.25f;
+            const bool calm = lengthSq(dp) < kRattle * lin2 && w2 < kRattle * ang2 && w2 * o2 < kRattle * lin2 &&
+                              lengthSq(gone) < lin2 * window && t2 < ang2 * window && t2 * o2 < lin2 * window;
+            if (calm) b.sleepTime += dt;
+            else { b.sleepTime = 0; b.restX = b.x; b.restQ = b.q; }
             boxes(b, out);
         }
     });
