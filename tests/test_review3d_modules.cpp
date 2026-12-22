@@ -58,6 +58,8 @@ static void water() {
                 w.step(dt);
                 CHECK(lake.bodyWater(old).found, "a ball under water is not found");
                 w.destroyBody(old);
+                w.step(dt);     // the slot is free only after a step of the world
+                w.step(dt);
             } else { lake.step(dt, &w); w.step(dt); }
             const int ball = w.addSphere(b, 0.2f);
             CHECK(k == 0 || !lake.bodyWater(ball).found, "a new body has the forces of the last one in its slot");
@@ -77,6 +79,101 @@ static void levels() {
     lake.fill(1800);
     const WaterSample a = lake.sample(0, 0);
     CHECK(a.wet && a.depth > 1500 && lake.volume() > 0, "depth %g, volume %g", a.depth, double(lake.volume()));
+}
+
+// Rafts rocked for ever, and stronger with time: the water got work from them that they did not do.
+static void raft() {
+    struct Case { float half, high, density; bool sea; } cases[] = {{1, 0.4f, 500, true}, {1, 0.2f, 300, true}, {0.5f, 0.2f, 300, false}};
+    for (const Case& k : cases) {
+        World w;
+        WaterDesc d;
+        d.nx = d.nz = 40; d.cell = 0.2f; d.seaLevel = 0.8f;
+        d.edge = k.sea ? WaterDesc::Sea : WaterDesc::Wall;
+        WaterSurface lake(d);
+        lake.setGround([](double, double) { return 0.0; });
+        lake.fill(0.8);
+        BodyDef b;
+        b.density = k.density;
+        b.position = {0, 0.8 + double(k.high) * (1 - 2 * double(k.density) / 1000) + 0.12, 0};     // 12 cm above its place
+        const int raft = w.addBox(b, {k.half, k.high, k.half});
+        const float m = w.mass(raft);
+        const int64_t water = lake.volumeUnits() - lake.inflowUnits();
+        w.params.enableSleep = false;
+        float speed = 0, tilt = 0;
+        double low = 9, top = -9;
+        for (int i = 0; i < 90 * 60; ++i) {
+            lake.step(dt, &w);
+            w.step(dt);
+            if (i < 70 * 60) continue;
+            const Vec3 up = rotate(w.rotation(raft), {0, 1, 0});
+            speed = std::fmax(speed, length(w.linearVelocity(raft)));
+            tilt = std::fmax(tilt, std::sqrt(up.x * up.x + up.z * up.z));
+            const double y = double(w.position(raft).y);
+            low = std::min(low, y); top = std::max(top, y);
+        }
+        CHECK(top - low < 0.025 && speed < 0.06f && tilt < 0.03f, "raft of %g kg after 70 s: bobs by %g m, %g m/s, tilt %g", m, top - low, speed, tilt);
+        CHECK(lake.kineticEnergy() < 10, "raft of %g kg: %g J in the water", m, double(lake.kineticEnergy()));
+        CHECK(lake.volumeUnits() - lake.inflowUnits() == water, "water made or lost under a raft");
+        const double draught = 0.8 + double(k.high) * (1 - 2 * double(k.density) / 1000) + (k.sea ? 0 : double(m) / 1000 / 64);
+        CHECK(std::fabs(0.5 * (low + top) - draught) < 0.01, "raft of %g kg floats at %g, Archimedes says %g", m, 0.5 * (low + top), draught);
+        w.params.enableSleep = true;
+        for (int i = 0; i < 20 * 60 && w.isAwake(raft); ++i) { lake.step(dt, &w); w.step(dt); }
+        CHECK(!w.isAwake(raft), "a raft of %g kg at rest never sleeps", m);
+    }
+}
+
+// The ground taken from the world again and again, as a game does whose level changes.
+static void beds() {
+    World w;
+    BodyDef b;
+    b.type = BodyType::Static;
+    b.position = {0, -0.5, 0}; w.addBox(b, {60, 0.5f, 60});
+    b.position = {-2, 2, 0}; w.addBox(b, {0.8f, 0.1f, 4});      // a bridge, 1.1 m above the water
+    b.position = {2, 0.2, 0}; w.addBox(b, {0.6f, 0.2f, 0.6f});  // a step under water, 0.4 m high
+    WaterSurface lake(pool());
+    lake.setGroundFrom(w, 10, -10, -3);
+    CHECK(std::fabs(lake.sample(-2, 0).surface - 0) < 1e-3 && std::fabs(lake.sample(2, 0).surface - 0.4) < 1e-3, "bed under a bridge at %g, on a step %g", lake.sample(-2, 0).surface, lake.sample(2, 0).surface);
+    lake.fill(0.8);
+    const int64_t before = lake.volumeUnits();
+    lake.push(0, 1, 1.5f, {1.5f, 0, 0});
+    double wave[2] = {0, 0};
+    float energy[2] = {0, 0};
+    for (int i = 0; i < 1200; ++i) {
+        if (i % 10 == 0) lake.setGroundFrom(w, 10, -10, -3);
+        lake.step(dt, &w);
+        double lo = 9, hi = -9;
+        for (int q = 0; q < 32; ++q) { const double y = lake.sample(-3.9 + 0.25 * q, 0.9).surface; lo = std::min(lo, y); hi = std::max(hi, y); }
+        if (i < 120 || i >= 1080) { wave[i > 600] = std::max(wave[i > 600], hi - lo); energy[i > 600] = std::fmax(energy[i > 600], float(lake.kineticEnergy())); }
+    }
+    CHECK(wave[1] < 0.5 * wave[0] && energy[1] < 0.5f * energy[0], "waves of %g m, %g J became %g m, %g J", wave[0], energy[0], wave[1], energy[1]);
+    CHECK(lake.volumeUnits() == before, "volume %lld became %lld", (long long)before, (long long)lake.volumeUnits());
+    const WaterSample under = lake.sample(-2, 0), on = lake.sample(2, 0);
+    CHECK(std::fabs(under.depth - 0.8) < 0.1 && std::fabs(on.depth - 0.4) < 0.1, "depth %g under the bridge, %g on the step", under.depth, on.depth);
+}
+
+// A wrong number in a parameter went into bodies and drops: nan, or a crate shot off with 1000 m/s.
+static void odd() {
+    for (float x : {std::nanf(""), INFINITY, -INFINITY, 1e30f, -1e30f}) for (int which = 0; which < 10; ++which) {
+        World w;
+        WaterSurface lake(pool());
+        lake.setGround([](double, double) { return -1.0; });
+        lake.fill(0);
+        BodyDef b;
+        b.density = 500; b.position = {0, 0.5, 0}; b.linearVelocity = {2, -6, 0};
+        const int box = w.addBox(b, {0.4f, 0.2f, 0.4f});
+        float* p[] = {&lake.params.gravity, &lake.params.density, &lake.params.formDrag, &lake.params.skinFriction, &lake.params.addedMass,
+                      &lake.params.damping, &lake.params.quality, &lake.params.jetEnergy, &lake.params.crown, &lake.params.dropDrag};
+        float most = 0;
+        bool sound = true;
+        for (int i = 0; i < 80; ++i) {
+            if (i == 20) *p[which] = x;
+            lake.step(dt, &w); w.step(dt);
+            const float v = length(w.linearVelocity(box));
+            most = v < 1e6f ? std::fmax(most, v) : 1e6f;
+            for (const SprayDrop& o : lake.drops()) sound = sound && std::isfinite(o.position.x + double(length(o.velocity)));
+        }
+        CHECK(most < 50 && sound && std::isfinite(lake.sample(1, 1).surface), "water parameter %d = %g: a crate of %g m/s, drops %s", which, x, most, sound ? "sound" : "nan");
+    }
 }
 
 static void soft() {
@@ -166,6 +263,88 @@ static float lowest(const ParticleMatter& p) {
     return y;
 }
 
+// Thin sticks thrown at cloth and ropes: the push of a sub-step turned them about the axis along which they weigh
+// nearly nothing, up to nan. Energy: nothing may come out faster than the stick came.
+// A crate dropped on a cushion was shot off with 900 m/s, or trembled on it for ever.
+static void cushion() {
+    for (float density : {100.0f, 500.0f}) {
+        World w;
+        w.params.groundPlane = true;
+        SoftWorld s;
+        BodyDef b;
+        b.density = density; b.position = {0, 0.9, 0};
+        const int crate = w.addBox(b, {0.2f, 0.2f, 0.2f});
+        const int c = s.addSoftBox(SoftBodyDef{}, {0, 0.35, 0}, Quat{}, {0.4f, 0.3f, 0.4f}, 4, 4, 4);
+        float most = 0;
+        int i = 0;
+        for (; i < 1200 && (w.isAwake(crate) || s.isAwake(c)); ++i) { s.step(w, dt); most = std::fmax(most, length(w.linearVelocity(crate))); }
+        CHECK(most < 2, "a crate of %g kg fell 10 cm on a cushion and got %g m/s", w.mass(crate), most);
+        CHECK(i < 1200 && std::fabs(w.position(crate).y - 0.8) < 0.05, "a crate of %g kg does not come to rest on a cushion (y %g)", w.mass(crate), double(w.position(crate).y));
+    }
+    // A rope sleeps with its load, then it is made weaker, as when it burns, or taken away: the load hung on in the air.
+    for (int k = 0; k < 4; ++k) for (float side : {0.1f, 0.5f}) {
+        World w;
+        SoftWorld s;
+        const int r = s.addRope({}, {0, 3, 0}, {0, 2, 0}, 8);
+        s.pin(r, 0);
+        BodyDef b;
+        b.density = 1000; b.position = {0, 2, 0};
+        const int load = w.addBox(b, {side, side, side});
+        s.pin(r, s.ropeEnd(r), load);
+        int i = 0;
+        for (; i < 3600 && (s.isAwake(r) || w.isAwake(load)); ++i) s.step(w, dt);
+        CHECK(i < 3600, "%g kg on a rope never come to rest", w.mass(load));
+        if (k == 0) s.setPinStrength(r, 0, 20);
+        if (k == 1) s.setTearForce(r, 20);
+        if (k == 2) s.unpin(r, 0);
+        if (k == 3) s.destroy(r);
+        for (int j = 0; j < 60; ++j) s.step(w, dt);
+        CHECK(w.position(load).y < 0, "case %d: %g kg hang on nothing at y = %g", k, w.mass(load), double(w.position(load).y));
+    }
+    // A step of a microsecond between two others, as from a clock that is read twice.
+    World w;
+    w.params.groundPlane = true;
+    SoftWorld s;
+    BodyDef b;
+    b.density = 500; b.position = {0, 0.21, 0};
+    const int box = w.addBox(b, {0.2f, 0.2f, 0.2f});
+    const int c = s.addCloth(ClothDef{}, {0, 1, 0}, Quat{}, 16, 16, 1, 1);
+    float most = 0, cloth = 0;
+    for (int i = 0; i < 200; ++i) {
+        s.step(w, i % 7 == 3 ? 1e-6f : dt);
+        most = std::fmax(most, length(w.linearVelocity(box)));
+        for (int k = 0; k < 256; ++k) cloth = std::fmax(cloth, length(s.velocity(c, k)));
+    }
+    CHECK(most < 0.5f && cloth < 20, "steps of 1e-6 s: a box at rest gets %g m/s, a cloth %g m/s", most, cloth);
+}
+
+static void sticks() {
+    int wild = 0, all = 0;
+    uint64_t seed = 77;
+    auto u = [&] { seed = seed * 6364136223846793005ULL + 1442695040888963407ULL; return float(seed >> 40) / float(1 << 24); };
+    for (int kind = 0; kind < 3; ++kind) for (float thin : {0.0001f, 0.001f, 0.005f}) for (int k = 0; k < 15; ++k) {
+        World w;
+        SoftWorld s;
+        const int o = kind ? s.addCloth(ClothDef{}, {0, 0, 0}, {0.70710678f, 0, 0, 0.70710678f}, 12, 12, 2, 2) : s.addRope(RopeDef{}, {-1, 0, 0}, {1, 0, 0}, 6);
+        Vec3 v;
+        v.x = u() - 0.5f; v.y = u() - 0.5f; v.z = u() - 0.5f;
+        v = normalize(v) * 6;
+        Quat q;
+        q.x = u() - 0.5f; q.y = u() - 0.5f; q.z = u() - 0.5f; q.w = u() - 0.5f;
+        BodyDef b;
+        b.density = kind == 2 ? 8000.0f : 1000.0f; b.linearVelocity = v; b.rotation = normalize(q);
+        b.position = moved(DVec3{double(u()) - 0.5, 0, 0}, v * -0.02f);
+        const int stick = w.addBox(b, {thin, thin, 0.05f + 0.25f * u()});
+        float fastest = 0;
+        for (int i = 0; i < 60; ++i) { s.step(w, dt); fastest = std::fmax(fastest, length(w.linearVelocity(stick)) - 9.81f * dt * float(i + 1)); }
+        const SoftView view = s.view(o);
+        bool fine = fastest < 7;  // false for nan too
+        for (int i = 0; i < view.vertices; ++i) fine = fine && std::fabs(view.x[i]) + std::fabs(view.y[i]) + std::fabs(view.z[i]) < 15;
+        wild += !fine; ++all;
+    }
+    CHECK(wild == 0, "%d of %d sticks blow up what they hit", wild, all);
+}
+
 static void particles() {
     // Sand asleep on a floor that is destroyed, and on a lift slower than 0.1 m/s. It hung in the air; the lift went
     // through it.
@@ -240,6 +419,36 @@ static void particles() {
     }
 }
 
+// The world takes no step longer than a second; the modules did, and cloth became nan.
+static void longSteps() {
+    World w;
+    w.params.groundPlane = true;
+    SoftWorld s;
+    Environment e;
+    ParticleMatter p(ParticleDesc{});
+    const int c = s.addCloth(ClothDef{}, {0, 3, 0}, Quat{}, 8, 8, 1, 1);
+    p.addBox({-0.3, 0.5, -0.3}, {0.3, 1, 0.3}, p.addMatter(Matter::water()));
+    e.addHeat({0, 1, 0}, 0.5f, 1e6);
+    const int all = p.count();
+    for (int i = 0; i < 40; ++i) {
+        const float h = i == 10 ? 1e9f : i == 20 ? 3e38f : dt;
+        p.step(h, &w); e.step(h, &w); s.step(w, h);
+    }
+    const SoftView v = s.view(c);
+    float far = 0;
+    for (int i = 0; i < v.vertices; ++i) far = std::fabs(v.x[i]) + std::fabs(v.y[i]) + std::fabs(v.z[i]) < 100 ? far : 1e9f;
+    CHECK(far == 0, "the cloth flew away");
+    CHECK(p.count() == all, "%d of %d particles left after a long step", p.count(), all);
+    CHECK(std::isfinite(e.stats().maxTemperature + e.stats().maxSpeed) && std::isfinite(e.at({0, 1, 0}).temperature), "air: nan");
+    s.params.wind = {0, 0, 1e30f};
+    for (int i = 0; i < 30; ++i) s.step(w, dt);
+    CHECK(std::isfinite(s.view(c).x[0] + s.view(c).z[0]), "a wind of 1e30 m/s makes nan");
+    // sizes and masses that no float can hold
+    ClothDef heavy;
+    heavy.density = 1e30f;
+    CHECK(s.addCloth(ClothDef{}, {}, Quat{}, 8, 8, 1e9f, 1) == -1 && s.addCloth(heavy, {}, Quat{}, 8, 8, 1, 1) == -1, "a cloth of a million km, or of 1e30 kg");
+}
+
 static void whole() {
     // Real time from a clock that jumps (or a caller that passes the time since 1970): the simulation stood still for ever.
     {
@@ -248,6 +457,21 @@ static void whole() {
         int steps = 0;
         for (int i = 0; i < 60; ++i) steps += s.update(dt);
         CHECK(steps >= 58 && steps <= 62, "%d steps in the second after a jump of the clock", steps);
+    }
+    // The lake or the cushion under a sleeping crate is removed: it hung on in the air.
+    for (int k = 0; k < 2; ++k) {
+        Simulation s;
+        s.world.params.groundPlane = true;
+        BodyDef b;
+        b.density = 300; b.position = {0, k ? 0.9 : 1.2, 0};
+        const int crate = s.world.addBox(b, {0.2f, 0.2f, 0.2f});
+        if (k) s.soft().addSoftBox(SoftBodyDef{}, {0, 0.35, 0}, Quat{}, {0.4f, 0.3f, 0.4f}, 4, 4, 4);
+        else { s.water(pool(16)).setGround([](double, double) { return 0.0; }); s.water().fill(1); }
+        int i = 0;
+        for (; i < 3600 && s.world.isAwake(crate); ++i) s.step(dt);
+        s.remove(k ? Part::Soft : Part::Water);
+        for (int j = 0; j < 90; ++j) s.step(dt);
+        CHECK(i < 3600 && std::fabs(s.world.position(crate).y - 0.2) < 0.03, "%s removed: the crate stays at y = %g (slept after %d)", k ? "cushion" : "lake", double(s.world.position(crate).y), i);
     }
     // A blast 200 m above a lake pressed as deep a hole into it as one at the surface.
     {
@@ -277,12 +501,107 @@ static void air() {
     CHECK(hot > 500 && hot < 6000, "a fire ball of %g K", hot);
 }
 
+// Numbers no game means, but a typing error or a division makes: they had to stay where they were put.
+static void hugeNumbers() {
+    for (int which = 0; which < 6; ++which) {
+        World w;
+        w.params.gravity = {0, 0, 0};
+        Environment e;
+        BodyDef b;
+        b.position = {0, 1.5, 0};
+        const int log = w.addBox(b, {0.1f, 0.1f, 0.1f});
+        EnvBody wood;
+        wood.material = kEnvWood;
+        e.bindBody(log, wood);
+        e.addHeat({0, 1, 0}, 0.3f, 1e4);
+        for (int i = 0; i < 4; ++i) e.step(dt, &w);
+        if (which == 0) e.setSolid({0, 1, 0}, {0.6, 1.3, 0.6}, kEnvWood, 1e25f);
+        if (which == 1) e.setSolid({0, 1, 0}, {0.6, 1.3, 0.6}, kEnvWood, 300);
+        if (which == 1) for (int i = 0; i < 4; ++i) e.step(dt, &w);
+        if (which == 1) e.addHeat({0.3, 1.1, 0.3}, 0.3f, -1e20);
+        if (which == 2) e.heatBody(log, 1e30);
+        if (which == 3) e.heatBody(log, -1e30);
+        if (which == 4) e.addGas({0, 1, 0}, 0.3f, "CH4", 1e35, 300);
+        if (which == 5) e.addHeat({0, 1, 0}, 0.3f, -1e30);
+        for (int i = 0; i < 60; ++i) e.step(dt, &w);
+        const float t = e.stats().maxTemperature, v = e.stats().maxSpeed;
+        CHECK(std::isfinite(v) && t > 0 && t < 40000 && std::isfinite(e.totals().energy), "case %d: air of %g K, %g m/s, energy %g", which, t, v, e.totals().energy);
+    }
+    for (int which = 0; which < 3; ++which) {
+        World w;
+        w.params.groundPlane = true;
+        Flux f;
+        BodyDef b;
+        b.type = BodyType::Static; b.position = {1, 0.5, 0};
+        const int box = w.addBox(b, {0.5f, 0.5f, 0.5f});
+        LampDef lamp;
+        lamp.position = {0, 2, 0};
+        lamp.intensity = which == 0 ? Radiant{3e38f, 10, 10, 1} : Radiant{10, 10, 10, 1};
+        f.addLamp(lamp);
+        if (which == 1) f.setBodyGlow(box, {1, 0, 0, 0}, 1e30f);
+        if (which == 2) f.params.ambientTemperature = std::nanf("");
+        for (int i = 0; i < 60; ++i) f.update(w, {0, 1, 0});
+        const Radiant e = f.irradiance({0, 1, 0}, {1, 0, 0});
+        CHECK(std::isfinite(e.r + e.g + e.b) && std::isfinite(e.heat), "light case %d: %g %g %g %g", which, e.r, e.g, e.b, e.heat);
+    }
+}
+
+// Every body that ever glowed kept its place: after 60000 sparks nothing new could shine.
+static void sparks() {
+    World w;
+    w.params.groundPlane = true;
+    Flux f;
+    for (int i = 0; i < 60000; ++i) f.setBodyGlow(1000000 + i, {1, 0, 0, 0}, 0);  // of bodies long gone
+    f.update(w, {0, 1, 0});
+    BodyDef b;
+    b.type = BodyType::Static; b.position = {0, 1, 0};
+    f.setBodyGlow(w.addBox(b, {1, 1, 1}), {100, 100, 100, 0}, 0);
+    for (int i = 0; i < 200; ++i) f.update(w, {2, 1, 0});
+    CHECK(f.irradiance({2, 1, 0}, {-1, 0, 0}).r > 1, "a glowing body gives %g W/m^2", f.irradiance({2, 1, 0}, {-1, 0, 0}).r);
+}
+
+// More heat than any fire holds, and a body whose skin is faster than the grid can follow.
+static void hardAir() {
+    Environment e;
+    e.addHeat({0, 1, 0}, 0.3f, 1e11);
+    for (int i = 0; i < 30; ++i) e.step(dt, nullptr);
+    CHECK(std::isfinite(e.stats().maxTemperature) && e.stats().maxTemperature < 30000, "1e11 J: %g K", e.stats().maxTemperature);
+    for (float spin : {300.0f, 1e4f}) {
+        Simulation s;
+        s.governor.params.fixed = 0;
+        s.world.params.gravity = {0, 0, 0};
+        BodyDef b;
+        const int id = s.world.addBox(b, {0.5f, 0.5f, 0.5f});
+        EnvBody iron;
+        iron.material = kEnvIron; iron.temperature = 1500;
+        s.air().bindBody(id, iron);
+        float top = 0;
+        for (int i = 0; i < 60; ++i) {
+            s.world.setAngularVelocity(id, {spin * 0.6f, spin * 0.8f, 0});
+            s.step(dt);
+            const float v = s.air().stats().maxSpeed;
+            top = v >= 0 && v < 1e9f ? std::fmax(top, v) : 1e9f;
+        }
+        // no air is faster than the skin (its corners), or than sound, by more than the draught of the heat
+        CHECK(top < std::fmin(spin * 0.87f, 350.0f) * 1.5f + 20, "air at a body with %g rad/s: %g m/s", spin, top);
+    }
+}
+
 int main() {
     air();
     water();
     levels();
+    raft();
+    beds();
+    odd();
+    hardAir();
+    hugeNumbers();
+    sparks();
+    longSteps();
     whole();
     particles();
+    sticks();
+    cushion();
     soft();
     return finish("review3d_modules");
 }

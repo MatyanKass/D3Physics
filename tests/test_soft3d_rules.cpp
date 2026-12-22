@@ -127,7 +127,7 @@ int main() {
         CHECK(one == golden, "hash differs from golden");
     }
     {
-        const uint64_t one = otherScene(1), golden = 0xc94d32f583fb3413ULL;
+        const uint64_t one = otherScene(1), golden = 0x5c65cc38e0bbe3d8ULL;
         std::printf("other scene hash: 0x%016" PRIx64 "\n", one);
         CHECK(one == otherScene(2) && one == otherScene(4), "other scene: other bits with threads");
         CHECK(one == golden, "other scene: hash differs from golden");

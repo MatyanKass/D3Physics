@@ -44,6 +44,9 @@ struct WaterSurface::Data {
     std::vector<int32_t> b, h;    // with a border of 4 cells left and right, 1 above and below
     std::vector<float> u, w;
     std::vector<float> rest, rest1;  // slow mean of the surface: what is subtracted before the pyramid
+    std::vector<float> ground, headShare;  // m; share of the pressure head the filter works on. Follow from b and rest:
+    // Whoever writes b, rest or rest1 must set stale (only depthPass keeps up by itself); refresh() runs before the next use.
+    bool stale = true;
     std::vector<float> disp;      // m of water displaced by bodies
     std::vector<float> load;      // disp + pressure head
     std::vector<float> limit;     // 1, less where a cell would give more than it has
@@ -82,6 +85,7 @@ struct WaterSurface::Data {
         Vec3 v1, w1;              // velocities after the step if nothing but water, gravity and applied forces acts
         float level = 0, slopeX = 0, slopeZ = 0;
         float share = 0;          // submerged share of the volume
+        Vec3 blurred;             // slope, height, slope of the blurred part of the pressure under it
         bool asleep = false;
         WaterSurface::BodyWater out;
     };
@@ -89,6 +93,7 @@ struct WaterSurface::Data {
     std::vector<Floater> floaters2;
     struct Column { float x, z, lo, hi, level; };
     std::vector<Column> columns;
+    std::vector<std::pair<int32_t, int32_t>> carried;  // cell and units, of the dip that goes along with a body
     template <class F> void eachUnder(const Hump& u, F&& fn) const {
         const int i0 = std::max(0, int(std::floor((u.x - double(u.reachX) - left()) / double(dx)))), i1 = std::min(nx - 1, int(std::floor((u.x + double(u.reachX) - left()) / double(dx))));
         const int j0 = std::max(0, int(std::floor((u.z - double(u.reachZ) - top()) / double(dx)))), j1 = std::min(nz - 1, int(std::floor((u.z + double(u.reachZ) - top()) / double(dx))));
@@ -125,6 +130,7 @@ struct WaterSurface::Data {
 
     // the flow (water3d.cpp)
     void findRuns();
+    void refresh();
     void coarseWeights(int slice, int slices);
     void balance(int rounds);
     std::vector<float> part;          // r of the dispersion filter, see balance()
@@ -134,7 +140,7 @@ struct WaterSurface::Data {
     void coarsePass();
     void velocityPass(const Run& r, float* s, const WaterParams& p, float dt, bool dispersion, float deepest);
     void limitPass(const Run& r, float* s, float dt, float deepest);
-    void depthPass(const Run& r, float* s, float dt, float deepest);
+    template <bool kLimits> void depthPass(const Run& r, float* s, float dt, float deepest);
     void seaEdges(const Ocean& ocean, float dt);
     void sleepTiles(const WaterParams& p, float dt);
     void sourcesStep(float dt);
@@ -142,13 +148,13 @@ struct WaterSurface::Data {
     int64_t give(int i, int j, int64_t units);  // to one cell, whole units; returns what fitted
     // surface with the hump of displaced water, bilinear over wet cells; false: dry or outside
     bool levelAt(double x, double z, float& y) const;
-    float correctionAt(size_t c) const;
-    Vec3 slopeAt(size_t c) const;
+    float correctionAt(size_t c, float& blurred) const;
+    Vec3 slopeAt(size_t c, Vec3& blurred) const;
     Vec3 currentAt(double x, double z) const;
 
     // bodies (water3d_bodies.cpp)
     void clearLoads();
-    void carryDip(const Hump& from, const Hump& to, float share);
+    void carryDip(const Hump& from, const Hump& to, float share, float g);
     void addLoad(double x, double z, float volumeDisplaced, float headVolume);
     void coupleBodies(const WaterParams& p, const Ocean& ocean, World& world, float dt);
     void splashStep(const WaterParams& p, World* world, float dt);

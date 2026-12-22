@@ -577,6 +577,7 @@ void Environment::Data::runStage(int s, float dt, World* world) {
             life(dt, world);
             if (world) bodiesToAir(*world, dt);
             if (linksDirty) makeLinks();
+            if (swept * 6 / h * dt > 0.2f) measureSpeed(dt);  // the steps are planned for the wind there is now
             freeze();
             refreshRows();
             moveAir(dt);
@@ -612,6 +613,7 @@ void Environment::Data::runStage(int s, float dt, World* world) {
 void Environment::step(float dt, World* world) {
     Data& d = *d_;
     if (!(dt > 0) || !std::isfinite(dt)) return;
+    dt = minf(dt, 0.1f);  // as the lake does: in a second hot air gets so fast that the steps planned for it are too long
     d.params = &params;
     d.events.clear();
     if (d.stage == 0) { d.tune(); d.rebuildLists(); d.plan(dt); d.tickDt = dt * float(d.stages) * d.pace; }
@@ -639,7 +641,7 @@ void Environment::step(float dt, World* world) {
 
 // ---------------------------------------------------------------- things put in
 
-void Environment::addHeat(const DVec3& p, float radius, double joules) { d_->params = &params; d_->addHeat(p, radius, joules, 1e300); }
+void Environment::addHeat(const DVec3& p, float radius, double joules) { d_->params = &params; d_->addHeat(p, radius, joules, 2e7); }  // J/m^3: about 23000 K
 void Environment::Data::addHeat(const DVec3& p, float radius, double joules, double most) {
     Data& d = *this;
     if (!std::isfinite(joules) || joules == 0) return;
@@ -647,21 +649,22 @@ void Environment::Data::addHeat(const DVec3& p, float radius, double joules, dou
     std::vector<std::pair<int, int>> list;
     d.cellsIn(p, radius, true, [&](int b, int c) { if (d.airAt(b) || !d.openCell(d.at(b), c)) list.emplace_back(b, c); });
     if (list.empty()) return;
-    const double each = std::min(joules / d.cellVolume() / double(list.size()), most);
+    const double each = joules / d.cellVolume() / double(list.size());
     for (auto [i, c] : list) {
         Brick& b = d.at(i);
         double got = each;
         if (d.openCell(b, c)) {
             float& e = d.cur(b, kE)[c];
             const float old = e;
-            e = maxf(float(double(e) + each), -2e5f);
+            e = maxf(float(std::min(double(e) + each, std::max(double(old), most))), -2e5f);
             got = double(e) - double(old);
             d.derive(b, uint64_t(1) << (c >> 3), false);
         } else {
             Solid& s = d.solids[size_t(b.solid)];
             const Material& m = d.materials[s.mat[c]];
-            s.H[c] += each;
-            s.skin[c] += each;
+            got = each > 0 ? std::min(each, 1000 * most) : std::min(0.0, std::max(each, d.solidEnthalpy(m, 100) - std::min(s.H[c], s.skin[c])));  // not below 100 K
+            s.H[c] += got;
+            s.skin[c] += got;
             s.T[c] = d.coreTemperature(m, s.H[c], s.skin[c], m.skin);
             s.warm = true;
         }
@@ -693,13 +696,14 @@ double Environment::Data::release(const DVec3& p, float radius, int ch, double m
     const double total = left;
     const int n = int(list.size() / 2);
     for (int k = 0; k < n && left > 0; ++k) {
-        const double part = wholeQuanta(left / double(n - k));
-        if (!(part > 0)) continue;
-        left -= part;
         Brick& b = at(list[size_t(2 * k)]);
-        b.fed = ticks + 1;
         const int c = list[size_t(2 * k + 1)];
         addChannel(b, ch);
+        // no gas is denser than a liquid
+        const double part = wholeQuanta(std::min(left / double(n - k), 5e4 - double(cur(b, channelField(ch))[c])));
+        if (!(part > 0)) continue;
+        left -= part;
+        b.fed = ticks + 1;
         b.present |= 1u << ch;
         b.strong |= 1u << ch;
         cur(b, channelField(ch))[c] += float(part);
@@ -797,7 +801,7 @@ void Environment::Data::applySources(float dt) {
                 b.fed = ticks + 1;
                 float& e = cur(b, kE)[list[i + 1]];
                 const float old = e;
-                e = maxf(float(double(e) + each), -2e5f);
+                e = maxf(float(std::min(double(e) + each, std::max(double(old), 2e7))), -2e5f);
                 addedEnergy += (double(e) - double(old)) * cellVolume();
                 b.rows |= uint64_t(1) << (list[i + 1] >> 3);
             }

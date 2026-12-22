@@ -37,6 +37,7 @@ button:focus-visible{outline:2px solid var(--hot);outline-offset:2px}
 #card .row{display:flex;gap:8px;flex-wrap:wrap}
 @media (hover:hover) and (pointer:fine){#stick,#pedals{display:none}}
 @media (max-width:420px){#speed b{font-size:32px}#speed{bottom:calc(178px + env(safe-area-inset-bottom))}#pedals{grid-template-columns:74px 74px}#stick{width:136px}}
+@media (max-height:380px){#top{gap:4px;top:6px;flex-wrap:nowrap;overflow-x:auto;pointer-events:auto;scrollbar-width:none}#top button{min-height:34px;padding:0 9px;font-size:12px;white-space:nowrap;flex:none}#stat{top:46px;font-size:11px;line-height:1.25;columns:2;column-gap:14px;white-space:pre}#speed{bottom:calc(6px + env(safe-area-inset-bottom))}#speed b{font-size:26px}#rpm{margin-top:3px}#stick{bottom:calc(16px + env(safe-area-inset-bottom))}#pedals{bottom:calc(12px + env(safe-area-inset-bottom))}#pedals button{height:50px}#pedals .gas{height:68px}}
 </style>
 </head>
 <body>

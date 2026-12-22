@@ -187,6 +187,7 @@ void Environment::setSolid(const DVec3& lo, const DVec3& hi, uint8_t material, f
     int64_t a[3], b[3];
     if (!d.locate(lo, a) || !d.locate(hi, b)) return;
     if (double(b[0] - a[0] + 1) * double(b[1] - a[1] + 1) * double(b[2] - a[2] + 1) > 6.4e7) return;
+    if (temperature > 6000) temperature = 6000;  // as bodies: nothing is solid there
     const double h = double(d.h);
     for (int64_t z = a[2]; z <= b[2]; ++z)
         for (int64_t y = a[1]; y <= b[1]; ++y)
@@ -456,7 +457,7 @@ double Environment::Data::regress(const Lump& l, double H) const {
 }
 
 float Environment::Data::rateAt(const SolidReaction& r, float T) const {
-    const float x = clampf(T - 200, 0, 4000 - 0.01f);
+    const float x = T > 200 ? minf(T - 200, 4000 - 0.01f) : 0.0f;  // nan is cold: it must not become an index
     const int i = int(x);
     return r.table[size_t(i)] + (x - float(i)) * (r.table[size_t(i) + 1] - r.table[size_t(i)]);
 }
@@ -642,10 +643,13 @@ void Environment::heatBody(int body, double joules) {
     if (!std::isfinite(joules)) return;
     for (BodyHeat& b : d_->bodyHeat)
         if (b.body == body && b.volume > 0) {
-            b.H += joules / double(b.volume);
-            b.skin += joules / double(b.volume);
-            b.T = float(d_->solidTemperature(d_->materials[b.mat], b.skin));
-            d_->addedEnergy += joules;
+            // not below 100 K, and not more than 2e10 J/m^3 at once: hotter than anything that is still a solid
+            const Material& m = d_->materials[b.mat];
+            const double got = joules > 0 ? std::min(joules / double(b.volume), 2e10) : std::min(0.0, std::max(joules / double(b.volume), d_->solidEnthalpy(m, 100) - std::min(double(b.H), double(b.skin))));
+            b.H += got;
+            b.skin += got;
+            b.T = float(d_->solidTemperature(m, b.skin));
+            d_->addedEnergy += got * double(b.volume);
         }
 }
 

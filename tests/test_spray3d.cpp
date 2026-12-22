@@ -79,18 +79,57 @@ static void surface() {
     }
     q.setJobs(nullptr);
     std::printf("surface hash 0x%016llx\n", (unsigned long long)one);
-    CHECK(one == 0xea139f2494ce7225ULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
+    CHECK(one == 0xd26d0ec251973e80ULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
     s.update(q, sand); s.buildEllipsoids();
     int grains = 0; for (int i = 0; i < q.count(); ++i) grains += q.matterOf(i) == sand;
     CHECK(int(s.ellipsoids().size()) == grains, "one matter alone: %zu of %d", s.ellipsoids().size(), grains);
-    // two particles a kilometre apart: the grid gets coarse, not huge
-    ParticleMatter far; const int k = far.addMatter(Matter::water()); far.add({0, 0, 0}, k); far.add({90, 0, 40}, k);
-    s.update(far); s.buildMesh();
-    CHECK(double(s.nx()) * s.ny() * s.nz() <= 1500000 && look(s).open == 0, "%d x %d x %d", s.nx(), s.ny(), s.nz());
+    // when nodes run out the cells get coarse, not the memory huge
+    s.params.maxNodes = 30000;
+    s.update(q); s.buildMesh();
+    CHECK(s.field().size() <= 30000 && s.cell() > 0.04f && look(s).open == 0, "%zu nodes, cells of %.3f m", s.field().size(), s.cell());
+    s.params = {};
     ParticleMatter none; s.update(none); s.buildMesh(); s.buildEllipsoids();
     CHECK(s.field().empty() && s.indices().empty() && s.ellipsoids().empty() && s.distance({0, 0, 0}) > 1, "nothing");
     s.params.cell = std::numeric_limits<float>::quiet_NaN(); s.params.reach = -1; s.params.maxNodes = -5; s.update(q); s.buildMesh();
     CHECK(s.nx() > 0, "nonsense parameters");
+}
+
+// The grid is sparse: far drops cost no more than near ones. Its field is the sum over all centres, done here node by node.
+static void sparse() {
+    double volume = 0;
+    size_t nodes = 0, bytes = 0;
+    for (double apart : {0.6, 40.0}) {
+        ParticleMatter p; const int m = p.addMatter(Matter::water());
+        for (int i = 0; i < 6; ++i) p.addBall({apart * (i % 3), 0.02 * i, apart * (i / 3)}, 0.21f, m);  // the origin is a corner of a cell of particles
+        MatterSurface s;
+        s.update(p); s.buildMesh(); s.buildEllipsoids();
+        const MeshFacts f = look(s);
+        CHECK(f.open == 0 && f.wrong == 0 && std::fabs(s.cell() - 0.75f * p.desc().spacing) < 1e-6f, "%.1f m apart: %d open, %d turned, cells of %.3f m", apart, f.open, f.wrong, s.cell());
+        if (apart < 1) { volume = f.volume; nodes = s.field().size(); bytes = s.memoryBytes(); }
+        else CHECK(std::fabs(f.volume / volume - 1) < 0.02 && s.field().size() < 4 * nodes && s.memoryBytes() < 4 * bytes, "far apart: %.4f of %.4f m^3, %zu nodes instead of %zu", f.volume, volume, s.field().size(), nodes);
+        const float reach = 2.2f * p.desc().spacing, radius = 0.9f * p.desc().spacing;
+        double worst = 0;
+        int inside = 0, compared = 0;
+        const int step = apart < 1 ? 1 : 0;
+        std::vector<float> all;
+        if (step) s.dense(all);
+        for (size_t b = 0; b < s.bricks().size(); ++b) for (int n = 0; n < 512; ++n) {
+            const auto k = s.bricks()[b];
+            const int x = k.x * 8 + n % 8, y = k.y * 8 + n / 8 % 8, z = k.z * 8 + n / 64;
+            const Vec3 at = Vec3{float(x), float(y), float(z)} * s.cell();
+            double w = 0, o[3] = {};
+            for (const MatterEllipsoid& e : s.ellipsoids()) {
+                const Vec3 d = e.centre - at;
+                const double u = 1 - double(lengthSq(d)) / (double(reach) * reach), q = u > 0 ? u * u * u : 0;
+                w += q; o[0] += q * double(d.x); o[1] += q * double(d.y); o[2] += q * double(d.z);
+            }
+            const float v = s.value(x, y, z);
+            if (w > 0.01) { worst = std::max(worst, std::fabs(double(v) - (std::sqrt(o[0] * o[0] + o[1] * o[1] + o[2] * o[2]) / w - double(radius) * std::min(1.0, 20 * w)))); ++compared; }
+            inside += v < 0;
+            CHECK(v == s.field()[b * 512 + size_t(n)] && (!step || x >= s.nx() || y >= s.ny() || z >= s.nz() || v == all[size_t(x) + size_t(s.nx()) * (size_t(y) + size_t(s.ny()) * size_t(z))]), "node %d %d %d", x, y, z);
+        }
+        CHECK(compared > 1000 && inside > 100 && worst < (apart < 1 ? 1e-4 : 1e-3), "field off by %.6f m at %d nodes", worst, compared);
+    }
 }
 
 static WaterDesc lakeDesc() { WaterDesc d; d.nx = d.nz = 64; d.cell = 0.1f; return d; }
@@ -197,7 +236,7 @@ static void foam() {
 }
 
 int main(int argc, char** argv) {
-    struct { const char* name; void (*f)(); } all[] = {{"surface", surface}, {"trade", trade}, {"splash", splash}, {"foam", foam}};
+    struct { const char* name; void (*f)(); } all[] = {{"surface", surface}, {"sparse", sparse}, {"trade", trade}, {"splash", splash}, {"foam", foam}};
     for (auto& t : all) if (argc < 2 || !std::strcmp(argv[1], t.name)) t.f();
     return finish("spray3d");
 }

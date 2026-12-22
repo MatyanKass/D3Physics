@@ -98,7 +98,7 @@ Vehicle::Vehicle(World& w, const VehicleDef& d, const DVec3& where, Quat rotatio
 Vehicle::Vehicle(World& w, const VehicleDef& d, int chassisBody) : def(d), body_(chassisBody) { refresh(w); reset(); }
 
 void Vehicle::reset() {
-    for (int i = 0; i < kMaxWheels; ++i) { bendX_[i] = bendY_[i] = spin_[i] = angle_[i] = 0; push_[i] = {}; wheels_[i] = {}; contact_[i] = {}; }
+    for (int i = 0; i < kMaxWheels; ++i) { bendX_[i] = bendY_[i] = spin_[i] = angle_[i] = 0; push_[i] = {}; footing_[i] = {}; wheels_[i] = {}; contact_[i] = {}; }
     engine_ = def.engine.idleRpm * kRpm;
     steer_ = shift_ = limiter_ = lying_ = 0;
     sinceShift_ = 1;
@@ -204,12 +204,23 @@ void Vehicle::readGround(const World& w, float dt) {
         if (def.surfaces) { const Surface& t = def.surfaces->of[best.material]; c.grip = maxf(t.grip, 0); c.slide = t.slide; c.rolling = t.rolling; drag = t.drag; }
         c.ground = {};
         c.soft = 1;
+        c.give = c.away = 0;
+        c.most = 1e30f;
         const Body* g = d.get(best.body);
         if (g) {
             c.moves = g->type != BodyType::Static;
             c.ground = g->v + cross(g->w, between(g->x, s.point));
             c.ground += beltOf(*g, d.shapes[size_t(slotOf(best.shape))]);
             if (g->type == BodyType::Dynamic && g->mass > 0) {
+                // A loose brick under a wheel is no road: it goes away, and must not get the load of a car for
+                // a whole step. What it held in the last step without going away it holds again, twice as much
+                // if need be; beyond that only what brings it to the speed of the wheel and a little more.
+                const Vec3 lever = between(g->x, s.point), bend = tmul(g->R, cross(lever, c.push)), hub = c_.v + cross(c_.w, c.r);
+                c.give = 1.0f / (g->invMass + dot(mul(bend, bend), g->invI));
+                c.away = -dot(c.ground, c.push);
+                const Footing& was = footing_[i];
+                const float held = was.body == best.body ? clampf(was.load - was.give * (c.away - was.away), 0.0f, was.load) : 0.0f;
+                c.most = (2 * held + c.give * maxf(2.0f - dot(hub, c.push) - c.away, 0.0f)) / dt;
                 // The answer of a movable ground comes one step later. A light one must not be shaken by that.
                 const float stiff = 3 * wd.tyre.grip * load0_[i] / maxf(wd.tyre.relaxation * wd.tyre.peakSlip, 1e-3f);
                 c.soft = clampf(0.1f * g->mass / (dt * dt * stiff), 0.02f, 1.0f);
@@ -666,7 +677,7 @@ void Vehicle::drive(float dt) {
             const float damper = (rate > 0 ? k.cUp : k.cDown) + h * stiff;
             force += damper * rate / (1 + h * damper / maxf(c.share, 1e-3f));
             if (z[i] > k.bump) force = maxf(force, c.share * (minf(0.2f * (z[i] - k.bump) * invH, 1.0f) + rate) * invH);  // the metal stop
-            N[i] = maxf(force, 0.0f) / c.lift;
+            N[i] = minf(maxf(force, 0.0f) / c.lift, c.most);
             if (N[i] > 0 && !wheels_[i].grounded) hit = maxf(hit, rate);
         }
 
@@ -813,6 +824,7 @@ void Vehicle::drive(float dt) {
         s.grounded = sumN[i] > 0;
         down += s.grounded;
         s.load = sumN[i] * part;
+        footing_[i] = {contact_[i].near && contact_[i].give > 0 ? s.body : -1, contact_[i].away, contact_[i].give, s.load * dt};
         s.forceLong = sumX[i] * part; s.forceSide = sumY[i] * part;
         s.spin = spin_[i]; s.angle = angle_[i];
         s.travel = clampf(contact_[i].near ? contact_[i].z : -ww[i].droop, -ww[i].droop, ww[i].bump);
@@ -891,6 +903,7 @@ uint64_t Vehicle::stateHash() const {
     for (int i = 0; i < count_; ++i) {
         for (float x : {bendX_[i], bendY_[i], spin_[i], angle_[i], wheels_[i].load, wheels_[i].forceLong, wheels_[i].forceSide, wheels_[i].slip, wheels_[i].travel, wheels_[i].steer}) h.f32(x);
         h.u8(wheels_[i].grounded); h.i32(wheels_[i].body);
+        if (footing_[i].body >= 0) for (float x : {footing_[i].away, footing_[i].give, footing_[i].load}) h.f32(x);
     }
     return h.value();
 }

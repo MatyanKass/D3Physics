@@ -315,7 +315,7 @@ public:
     Vec3 angularVelocity(int b) const;
     Vec3 velocityAt(int b, const DVec3& worldPoint) const;
     float mass(int b) const;
-    void setMass(int b, float kg);               // keeps the shape of the inertia
+    void setMass(int b, float kg);               // keeps the shape of the inertia; no effect before the body has a solid shape
     void setLinearVelocity(int b, Vec3 v);
     void setAngularVelocity(int b, Vec3 w);
     void setTransform(int b, const DVec3& position, Quat rotation);             // teleport
@@ -335,6 +335,13 @@ public:
     void wake(int b);
     void sleep(int b);                           // together with everything it touches
     int awakeCount() const;
+    /// For big worlds: only what is within `radius` m of one of these points is computed. Islands wholly
+    /// outside stop in time after timeToSleep and go on with the same velocities when a point comes near, when
+    /// something hits them, or when they are pushed. Call it every frame with the places of the players; no
+    /// points: everything is computed (the default). Part of the input: the same points give the same bits.
+    /// Bodies with allowSleep = false, and what touches them, never stop.
+    void setFocus(const DVec3* points, int count, float radius);
+    bool isHeld(int b) const;                    // stopped that way
 
     void applyForce(int b, Vec3 force, const DVec3& worldPoint);  // for the next step
     void applyForce(int b, Vec3 force);                            // at the centre of mass

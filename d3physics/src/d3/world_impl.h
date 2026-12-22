@@ -110,6 +110,9 @@ struct Body {
     int32_t contactCount = 0;
     int32_t joints = -1;            // list: joint * 2 + side
     int32_t ring = -1;              // next body of the same sleeping island
+    bool held = false;              // stopped in time because nobody is near; goes on with these velocities
+    Vec3 heldV, heldW;
+    float farTime = 0;              // s since it left the focus or was last touched
     // Parts of one jointed thing name the same body here (its slot). If the sweep stops one of them, all
     // stop at that moment of the step (see stopCrews), so the joints open less. For ragdolls; a long rope would crawl.
     int32_t crew = -1;
@@ -262,6 +265,9 @@ struct World::Data {
     std::vector<Joint> joints;
     std::vector<int32_t> freeJoints;
     std::vector<int32_t> awakeBodies, awakeContacts;
+    std::vector<DVec3> focus;       // where somebody looks; empty: everywhere
+    float focusRadius = 0;
+    std::vector<int32_t> heldBodies;  // in no order, may name bodies that woke or died
     std::vector<int32_t> liveContacts;                // of this step: touching now or until now
     std::vector<int32_t> deadBodies, deadContacts;    // freed, but maybe still listed above: reusable after tidy()
     bool untidy = false;                              // the two lists contain dead entries or are out of order
@@ -328,6 +334,8 @@ struct World::Data {
     void wakeTouching(int slot);          // the neighbours: what touches it or is joined to it
     void sleepBody(int slot);             // only this one; tidy() afterwards
     void tidy();                          // drops dead entries, restores the order
+    bool nearFocus(const Body& b, float radius) const;
+    void wakeHeld();
     void updateSleep(float dt);
 
     // ---- contacts (contacts.cpp)

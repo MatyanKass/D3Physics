@@ -284,9 +284,12 @@ void Environment::Data::moveAir(float dt) {
     float fastest = 0;
     for (int i : active) fastest = maxf(fastest, at(i).outflow);
     steps = std::max(1, std::min(substepLimit, int(std::ceil(fastest * dt / 0.7f))));
-    const float sub = dt / float(steps), k = sub / h;
-    const float throttle = fastest * sub > 0.95f ? 0.95f / (fastest * sub) : 1.0f;  // the same for all: what flows in must flow out
+    // Lift is at most 3 g, on two faces of a cell for each axis: in a long tick, or under a strong pull, the air gets faster than it was.
     const Vec3 g = use.gravity;
+    const float reach = fastest + 5 * length(g) * dt / h;
+    if (reach * dt > 0.95f * float(steps)) steps = std::max(steps, std::min(substepLimit, int(std::ceil(minf(reach * dt / 0.9f, 1000.0f)))));
+    const float sub = dt / float(steps), k = sub / h;
+    const float throttle = reach * sub > 0.95f ? 0.95f / (reach * sub) : 1.0f;  // the same for all: what flows in must flow out
     const float mix = minf(use.mixing * sub / (h * h), 0.12f);
     for (int s = 0; s < steps; ++s) {
         auto take = [&](Brick& b) { for (int f : {kU, kV, kW}) b.nxt[f] = pool.takeRaw(); b.nxt[kEdge] = pool.take(0); };

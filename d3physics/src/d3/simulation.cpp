@@ -99,6 +99,9 @@ bool Simulation::has(Part part) const {
 }
 
 void Simulation::remove(Part part) {
+    // what slept floating, buried or hung up has lost its hold
+    if ((part == Part::Water && p_->water) || (part == Part::Particles && p_->particles) || (part == Part::Soft && p_->soft))
+        for (int b : world.bodies()) world.wake(b);
     switch (part) {
         case Part::Debris: p_->fracture.reset(); p_->perHit = p_->perStep = p_->debris = {}; break;
         case Part::Spray: p_->spray.reset(); p_->spraying = {}; break;
@@ -193,6 +196,7 @@ void Simulation::applyQuality() {
 
 void Simulation::step(float dt) {
     if (!(dt > 1e-6f) || !std::isfinite(dt)) return;
+    dt = minf(dt, 1);  // as the world does
     using Clock = std::chrono::steady_clock;
     Parts& p = *p_;
     stats_.ms.fill(0);
@@ -203,6 +207,8 @@ void Simulation::step(float dt) {
     };
     applyQuality();
     if (beforeStep) timed(Part::Rigid, [&] { beforeStep(*this, dt); });
+    if (focusRadius > 0) { world.setFocus(&viewer, 1, focusRadius); focused_ = true; }
+    else if (focused_) { world.setFocus(nullptr, 0, 0); focused_ = false; }
     if (p.air) timed(Part::Air, [&] { p.air->step(dt, &world); });
     if (p.water) timed(Part::Water, [&] { p.water->step(dt, &world); });
     if (p.particles) timed(Part::Particles, [&] { p.particles->step(dt, &world); });
@@ -247,7 +253,7 @@ std::unique_ptr<Simulation> Simulation::clone() const {
     s.world = world;
     s.world.setJobs(s.jobs_.get());
     s.governor = governor;
-    s.viewer = viewer;
+    s.viewer = viewer; s.focusRadius = focusRadius; s.focused_ = focused_;
     if (p.fracture) s.p_->fracture = std::make_unique<Fracture>(*p.fracture, s.world);
     if (p.soft) { s.p_->soft = std::make_unique<SoftWorld>(*p.soft); s.p_->soft->setJobs(s.jobs_.get()); }
     if (p.water) { s.p_->water = std::make_unique<WaterSurface>(*p.water); s.p_->water->setJobs(s.jobs_.get()); }
