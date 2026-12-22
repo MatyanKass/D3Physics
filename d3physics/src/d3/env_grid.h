@@ -35,7 +35,7 @@ enum Field : int { kU, kV, kW, kEdge, kE, kG, kFlame, kDouble, kT = kDouble, kPE
 // kE     internal energy above 298.15 K, J/m^3            kG  E + p + T0 * sum(cv n): the same on both
 // kPE    n R T - ambient pressure, Pa                         sides of a border between hot and cold air
 // kLift  (rho_a - rho) * 1.5 / (rho + rho_a / 2)          kP  overpressure found by the solver
-// kFlame 1: burns now, below 1: how far the flame has come
+// kFlame 1: burns now, below 1: how far the flame has come, above 1: just lit, and how far beyond
 // kHeat  W/m^3 of burning                                 kOpen*  open share of the faces; absent = 1
 constexpr int kFields = kFixed + kMaxChannels;
 inline int channelField(int c) { return kFixed + c; }
@@ -86,6 +86,7 @@ struct Material {
     double liquidC = 1e6, latent = 0;  // J/(m^3 K), J/m^3
     double h0 = 0, h1 = 0;          // enthalpy where melting starts and ends, J/m^3 above T0
     float k = 1, liquidK = 1;
+    float skinDepth = 0;            // m
     double skin = 1;                // share of an exposed cell that has a temperature of its own; 1 = all of it
     std::vector<int> parts;         // substances
     std::vector<double> amount;     // mol/m^3 of a fresh cell
@@ -130,6 +131,7 @@ struct Brick {
     float speed = 0, sideSpeed[6] = {}, side[6] = {}, dev = 0;  // disturbance in units of the wake limits
     float smooth = 1, throttle = 1; // of the transport
     float heat = 0, peak = 0;       // W; largest overpressure of the last tick
+    float hottest = 0;              // K
     uint64_t rows = 0;              // rows whose derived fields must be made again
     int32_t reacting = 0, steps = 0;
     float glow = 0; Vec3 glowAt;    // W of hot solids; sum of power times cell
@@ -172,6 +174,7 @@ struct SolidReaction {
     std::vector<std::pair<int, int>> gasIn, gasOut;  // channels
     std::vector<std::pair<int, int>> solidIn, solidOut;  // substances
     bool surface = false;
+    float speed = 0;                // m/s, the fastest it eats into the solid; 0 = no limit
     std::vector<float> table;       // rate constant, 200 .. 4200 K by 1 K
 };
 
@@ -417,7 +420,7 @@ D3_INLINE float quantized(float x) { return (x + 384.0f) - 384.0f; }
 inline double maxd(double a, double b) { return a > b ? a : b; }
 // Share of a cell or layer that is its skin, see env_solid.cpp.
 constexpr float kSkin = 0.015f, kThinnest = 0.002f;  // m^2 K/W, m
-inline double skinShare(float k, float depth) { const float d = maxf(kSkin * k, kThinnest); return d < 0.5f * depth ? double(d) / double(depth) : 1.0; }
+inline double skinShare(float skinDepth, float depth) { return skinDepth < 0.5f * depth ? double(skinDepth) / double(depth) : 1.0; }
 constexpr double kFullCell = 448;  // mol/m^3 of gas; above 512 a float no longer holds every quantum
 // x in whole quanta, up or down by a throw of dice, so that the mean is right however small x is;
 // never more than `most`. The dice are a hash: the same on every machine.

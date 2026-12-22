@@ -52,7 +52,7 @@ int Environment::Data::makeMaterial(const EnvMaterial& in) {
     m.k = in.conductivity;
     m.liquidK = positive(in.liquidConductivity) ? in.liquidConductivity : in.conductivity;
     m.C = double(in.density) * double(in.heatCapacity);
-    m.skin = skinShare(m.k, h);
+    m.skinDepth = maxf(kSkin * m.k, kThinnest);
     m.liquidC = positive(in.liquidHeatCapacity) ? double(in.density) * double(in.liquidHeatCapacity) : m.C;
     if (in.meltTemperature > 0) {
         m.latent = double(in.density) * double(in.latentHeat);
@@ -89,6 +89,8 @@ int Environment::Data::makeMaterial(const EnvMaterial& in) {
         for (const auto& q : x.solidIn) m.isFuel[size_t(place(q.first))] = 1;
     }
     for (size_t k = 0; k < m.parts.size(); ++k) if (m.isFuel[k]) m.fuel += m.amount[k] * chem.substance(m.parts[k]).molarMass * 1e-3;
+    for (int r : m.reactions) m.skinDepth = maxf(m.skinDepth, 0.5f * solidReactions[size_t(r)].speed);  // no more than half of it is eaten per step
+    m.skin = skinShare(m.skinDepth, h);
     m.restless = m.water >= 0;
     for (int r : m.reactions) m.restless = m.restless || rateAt(solidReactions[size_t(r)], ambientT) > 1e-9f;
     for (int r : m.reactions) m.vapour = m.vapour || (!solidReactions[size_t(r)].surface && !solidReactions[size_t(r)].gasOut.empty() && rateAt(solidReactions[size_t(r)], ambientT) > 1e-6f);
@@ -385,7 +387,12 @@ void Environment::Data::react(Lump& l, const Exit* exits, int n, double face, fl
         const SolidReaction& r = solidReactions[size_t(ri)];
         double least = 1e300;  // extent the solid allows, mol per m^3 of the cell
         for (const auto& q : r.solidIn)
-            for (size_t k = 0; k < m.parts.size(); ++k) if (m.parts[k] == q.first) least = std::min(least, l.amount[k * size_t(l.stride)] * l.scale / q.second);  // of the skin
+            for (size_t k = 0; k < m.parts.size(); ++k)
+                if (m.parts[k] == q.first) {
+                    const double left = l.amount[k * size_t(l.stride)];
+                    // of the skin; where a front eats in, the skin is fresh matter to the end
+                    least = std::min(least, (r.speed > 0 ? std::min(left * l.whole, m.amount[k] * l.scale) : left * l.scale) / q.second);
+                }
         if (!(least > double(kQuantum)) || least > 1e299) continue;
         const chem::Reaction& x = chem.reaction(r.id);
         const double T = double(l.T), k = double(rateAt(r, l.T));
@@ -394,7 +401,9 @@ void Environment::Data::react(Lump& l, const Exit* exits, int n, double face, fl
         if (!r.surface) {  // in the bulk; the gas needs a way out
             const double kt = std::min(k * dT, 1e6);
             const double brake = dH > 0 ? kt * least / l.scale * dH * x.Ea / (kGasR * T * T) / m.C : 0;
-            const double extent = least * kt / (1 + kt + brake);
+            // a front eats into it no faster than the table says: what is behind must stay hot enough to go on
+            const double limit = r.speed > 0 ? std::min(0.5, double(r.speed) * outs * dT / double(l.depth)) : 1;
+            const double extent = least * std::min(kt / (1 + kt + brake), limit);
             int made = 0;
             for (const auto& q : r.gasOut) made += q.second;
             for (int j = 0; j < outs; ++j) {
@@ -548,11 +557,11 @@ void Environment::Data::heatSolids(float tickDt) {
                 outside = l.T - ambientT;
                 if (l.gasMade > 0 || l.burned > 0) s.authored = true;  // no longer what the World says
                 if (l.glow > 0) { b.glow += l.glow; b.glowAt += toVec3({double(c & 7), double((c >> 3) & 7), double(c >> 6)}) * l.glow; }
-                if (l.gasMade > 0 && m.def.conductivity < 1) {  // wood crackles: more gas, more often
+                if (l.gasMade > 0 && m.def.conductivity < 1) {  // wood crackles, about 20 times per mole of gas
                     uint64_t r = (ticks * 0x9E3779B97F4A7C15ULL) ^ (uint64_t(uint32_t(b.cx)) << 40) ^ (uint64_t(uint32_t(b.cy)) << 20) ^ uint64_t(uint32_t(b.cz)) ^ (uint64_t(c) << 52);
                     r ^= r >> 29; r *= 0xBF58476D1CE4E5B9ULL; r ^= r >> 32;
                     const double u = double(r & 0xFFFFFF) / 16777216.0;
-                    if (u < l.gasMade * V * 0.5) push(EnvEvent::Crackle, centre(b, c), float(1.0 - u / (l.gasMade * V * 0.5)), 0, mat);
+                    if (u < l.gasMade * V * 20) push(EnvEvent::Crackle, centre(b, c), float(1.0 - u / (l.gasMade * V * 20)), 0, mat);
                 }
                 if (!m.reactions.empty()) {  // burned away?
                     double left = 0, whole = 0;
@@ -662,7 +671,7 @@ void Environment::spray(const DVec3& p, float radius, double kg) {
                 d.derive(b, uint64_t(1) << (c >> 3), false);
             }
         }
-        // the rest falls on the first solid below, or runs away
+        // the rest falls on the first solid below, runs down over it, or runs away
         int64_t q[3];
         d.locate(d.centre(b, c), q);
         for (int fall = 0; fall < 32 && left > 0; ++fall, --q[1]) {
@@ -670,12 +679,11 @@ void Environment::spray(const DVec3& p, float radius, double kg) {
             if (k < 0) { if (fall > 8) break; continue; }
             if (d.openCell(d.at(k), cell)) continue;
             Solid& s = d.solids[size_t(d.at(k).solid)];
-            const double room = maxd(5.0 * 55.5 / double(d.h) - s.wet[cell], 0);  // a film of 5 mm at most
+            const double room = maxd(2.0 * 55.5 / double(d.h) - s.wet[cell], 0);  // a film of 2 mm at most
             const double n = wholeQuanta(std::min(left, room));
             s.wet[cell] += n;
             s.warm = true;
             left -= n;
-            break;
         }
         if (left > 0) d.ventedMoles[size_t(d.waterId)] += left;
     }
@@ -765,13 +773,20 @@ void Environment::Data::gatherEmitters() {
     int loudest = -1;
     for (int i : active) {
         Brick& b = at(i);
+        const float* warm = cur(b, kT);
+        simd::F4 top = simd::load(warm);
+        for (int c = 4; c < kCells; c += 4) top = simd::max(top, simd::load(warm + c));
+        alignas(16) float tops[4];
+        simd::store(tops, top);
+        b.hottest = maxf(maxf(tops[0], tops[1]), maxf(tops[2], tops[3]));
         const bool burns = b.heat > 0;
         if (burns != b.burning && (burns || b.heat <= 0)) {
             if (burns) { b.burning = true; b.fade = 0; push(EnvEvent::Ignition, centre(b, cellOf(4, 4, 4)), b.heat, 0, 0); }
             else if (++b.fade > 15) { b.burning = false; push(EnvEvent::Extinguished, centre(b, cellOf(4, 4, 4)), 0, 0, 0); }
         } else b.fade = 0;
-        if (b.peak > 1000 && b.peak > 2 * b.lastPeak && (loudest < 0 || b.peak > at(loudest).peak)) loudest = i;
-        b.lastPeak = b.peak;
+        // a bang: above 500 Pa and twice what it was in the last fifth of a second
+        if (b.peak > 500 && b.peak > 2 * b.lastPeak) { if (loudest < 0 || b.peak > at(loudest).peak) loudest = i; b.lastPeak = b.peak; }
+        else b.lastPeak += (b.peak - b.lastPeak) * minf(1, tickDt * 5);
         if (b.radiant > 1 && burns) {
             const float *q = cur(b, kHeat), *T = cur(b, kT);
             double w = 0, x = 0, y = 0, z = 0, t = 0;

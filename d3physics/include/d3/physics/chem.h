@@ -146,7 +146,7 @@ public:
     //   equilibrium H+ + OH- <-> water | logK 14.0
     //
     // Units: hf and Ea kJ/mol, cp J/(mol*K) and its slope J/(mol*K^2), concentrations mol/m^3,
-    // T in K, speed m/s, time s. A '~' before a number marks an estimate. Substances are named by
+    // T in K, speed m/s (of a flame through a cloud; of a reaction inside a solid: how fast it eats in), time s. A '~' before a number marks an estimate. Substances are named by
     // name or formula; a name wins. Phases: gas, liquid, solid, aqueous. A reaction with `ignite`
     // but without A works only in the simplified model.
     // A bad line is refused and reported as "line N: reason"; nothing of the text is then added.

@@ -9,7 +9,8 @@
 // has reached it, and if the oxygen in it could heat its own mixture above the critical flame
 // temperature; both the rule and the mixing time sqrt(2 h / g) are those of the Fire Dynamics
 // Simulator, https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.1018e6.pdf (5.2.3, 5.2.4).
-// A flame crosses a mixed cloud at the speed given in the table, whatever the size of the cells.
+// A flame crosses a mixed cloud at the speed given in the table through the gas, whatever the size of
+// the cells; the wind of its own expansion carries it on. At most one cell per tick.
 //
 // Kinetic (EXPERIMENTAL). Global Arrhenius laws, k(T) from a table with 1 K steps. Every group of
 // four cells takes its own small steps: short while the temperature runs away, long before and
@@ -91,6 +92,7 @@ void Environment::Data::prepareReactions() {
         SolidReaction s;  // with a solid or liquid
         s.id = r;
         s.surface = x.surface;
+        s.speed = float(x.flameSpeed);
         bool bad = false;
         for (const auto& q : x.reactants) { const int c = channelOf(q.first); if (chem.substance(q.first).phase == chem::Phase::Gas) { bad = bad || c < 0; s.gasIn.emplace_back(c, q.second); } else s.solidIn.emplace_back(q.first, q.second); }
         for (const auto& q : x.products) { const int c = channelOf(q.first); if (c >= 0) s.gasOut.emplace_back(c, q.second); else s.solidOut.emplace_back(q.first, q.second); }
@@ -153,6 +155,8 @@ void Environment::Data::burn(float dt) {
         float* f1 = nxt(b, kFlame);
         const float* side[6];
         for (int d = 0; d < 6; ++d) { constexpr int nb[6] = {12, 14, 10, 16, 4, 22}; side[d] = see(b, b.nb[nb[d]], kFlame); }
+        const float *face[3], *upper[3], *edge = pool.at(b.cur[kEdge]);  // the wind on the faces
+        for (int d = 0; d < 3; ++d) { constexpr int nb[3] = {14, 16, 22}; face[d] = cur(b, kU + d); upper[d] = airAt(b.nb[nb[d]]) ? pool.at(at(b.nb[nb[d]]).cur[kU + d]) : nullptr; }
         const float* open[4] = {};
         if (b.cur[kOpenX] >= 0) for (int k = 0; k < 4; ++k) open[k] = pool.at(b.cur[kOpenX + k]);
         double released = 0;
@@ -275,7 +279,7 @@ void Environment::Data::burn(float dt) {
                         // a front runs only through a mixture that can heat itself to a flame
                         speed = max(speed, maskz(alive[j] & (lim[j] * du >= need), splat(g.speed)));
                     }
-                    F4 near;
+                    F4 coming = zero();  // how far the fastest front that enters gets in this tick, in cells
                     {
                         const float* ym = y > 0 ? f0 + i - 8 : side[2] + i + 56;
                         const float* yp = y < 7 ? f0 + i + 8 : side[3] + i - 56;
@@ -293,12 +297,19 @@ void Environment::Data::burn(float dt) {
                             d2 = pass(d2, load(open[2] + i));
                             d3 = pass(d3, z < 7 ? load(open[2] + i + 64) : load(open[3] + 128 + x + 8 * y));
                         }
-                        near = max(max(l, u), max(max(d0, d1), max(d2, d3)));
+                        const F4 ux = x == 4 ? set(face[0][i + 1], face[0][i + 2], face[0][i + 3], upper[0] ? upper[0][i - 4] : edge[y + 8 * z]) : loadu(face[0] + i + 1);
+                        const F4 uy = y < 7 ? load(face[1] + i + 8) : (upper[1] ? load(upper[1] + i - 56) : load(edge + 64 + x + 8 * z));
+                        const F4 uz = z < 7 ? load(face[2] + i + 64) : (upper[2] ? load(upper[2] + i - 448) : load(edge + 128 + x + 8 * y));
+                        auto from = [&](F4 fl, F4 wind) { coming = max(coming, maskz(fl >= splat(1), (speed + max(wind, zero())) * splat(dt / h) + (fl - splat(1)))); };  // what it had left over comes along
+                        from(l, load(face[0] + i)); from(u, zero() - ux);
+                        from(d0, load(face[1] + i)); from(d1, zero() - uy);
+                        from(d2, load(face[2] + i)); from(d3, zero() - uz);
+                        coming = maskz(speed > zero(), coming);
                     }
                     const F4 one = splat(1);
-                    F4 f = select(near >= one, min(before + splat(dt / h) * speed, one), max(before - splat(dt * 2), zero()));
+                    F4 f = select(coming > zero(), min(before + coming, splat(2)), max(before - splat(dt * 2), zero()));
                     const M4 on = can & ((before >= one) | hot);
-                    f = select(on, one, select(can, f, min(f, max(before - splat(dt * 3), zero()))));
+                    f = select(on, one, select(can, f, min(f, max(min(before, one) - splat(dt * 3), zero()))));
                     store(f1 + i, f);
                     for (int j = 0; j < used; ++j) {
                         const GasReaction& g = *use[j];

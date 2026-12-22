@@ -537,7 +537,8 @@ void Environment::step(float dt, World* world) {
     s.bricks = int(d.active.size());
     s.solidBricks = int(d.solidList.size());
     s.maxSpeed = s.maxOverpressure = s.heatRelease = 0;
-    for (int i : d.active) { const Brick& b = d.at(i); s.maxSpeed = maxf(s.maxSpeed, b.speed); s.maxOverpressure = maxf(s.maxOverpressure, b.peak); s.heatRelease += b.heat; }
+    s.maxTemperature = d.active.empty() ? d.ambientT : 0;
+    for (int i : d.active) { const Brick& b = d.at(i); s.maxSpeed = maxf(s.maxSpeed, b.speed); s.maxOverpressure = maxf(s.maxOverpressure, b.peak); s.heatRelease += b.heat; s.maxTemperature = maxf(s.maxTemperature, b.hottest); }
 }
 
 // ---------------------------------------------------------------- things put in
@@ -779,19 +780,29 @@ float Environment::opticalDepth(const DVec3& from, const DVec3& to) const {
     int64_t a[3], b[3];
     if (d.cSoot < 0 || !d.locate(from, a) || !d.locate(to, b)) return 0;
     const Vec3 way = between(from, to);
-    const float len = length(way), perMole = d.channels[size_t(d.cSoot)].mass * params.smokeExtinction;
-    const int n = std::min(100000, int(len / (0.5f * d.h)) + 1);
-    float sum = 0;
+    const float perMole = d.channels[size_t(d.cSoot)].mass * params.smokeExtinction;
+    // from cell to cell, with the length in each
+    const double hh = double(d.h), start[3] = {from.x, from.y, from.z}, dir[3] = {to.x - from.x, to.y - from.y, to.z - from.z};
+    double sum = 0, t = 0;
     int last = -2;
     int64_t bx = 0, by = 0, bz = 0;
-    for (int k = 0; k < n; ++k) {
-        int64_t c[3];
-        if (!d.locate(moved(from, way * ((float(k) + 0.5f) / float(n))), c)) continue;
-        if (last == -2 || c[0] >> 3 != bx || c[1] >> 3 != by || c[2] >> 3 != bz) { bx = c[0] >> 3; by = c[1] >> 3; bz = c[2] >> 3; last = d.find(int(bx), int(by), int(bz)); }
-        if (d.airAt(last) && (d.at(last).channels >> d.cSoot & 1u)) sum += d.pool.at(d.at(last).cur[channelField(d.cSoot)])[cellOf(int(c[0] & 7), int(c[1] & 7), int(c[2] & 7))];
+    for (int k = 0; k < 100000 && t < 1; ++k) {
+        double next = 1;
+        int axis = -1;
+        for (int q = 0; q < 3; ++q) {
+            if (dir[q] == 0) continue;
+            const double at = (double(a[q] + (dir[q] > 0 ? 1 : 0)) * hh - start[q]) / dir[q];
+            if (at < next) { next = at; axis = q; }
+        }
+        if (last == -2 || a[0] >> 3 != bx || a[1] >> 3 != by || a[2] >> 3 != bz) { bx = a[0] >> 3; by = a[1] >> 3; bz = a[2] >> 3; last = d.find(int(bx), int(by), int(bz)); }
+        if (next > t && d.airAt(last) && (d.at(last).channels >> d.cSoot & 1u)) sum += double(d.pool.at(d.at(last).cur[channelField(d.cSoot)])[cellOf(int(a[0] & 7), int(a[1] & 7), int(a[2] & 7))]) * (next - t);
+        if (axis < 0) break;
+        t = maxd(t, next);
+        a[axis] += dir[axis] > 0 ? 1 : -1;
     }
-    return sum * perMole * len / float(n);
+    return float(sum * double(length(way)) * double(perMole));
 }
+
 double Environment::moles(const std::string& name) const {
     const Data& d = *d_;
     const int s = d.chem.findSubstance(name);
