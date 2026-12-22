@@ -275,6 +275,7 @@ struct World::Data {
     std::vector<int32_t> parent, list, list2, fastBodies;
     std::vector<uint8_t> marks;
     std::vector<std::vector<int32_t>> listChunks, fastChunks;
+    Vec3 shiftKinematic, shiftAll;                    // the farthest any (kinematic) body went in this step, per axis
     std::vector<int32_t> sweptIn;                     // per chunk
     struct ContactChunk { std::vector<int32_t> gone, wake, live; int full = 0; };
     std::vector<ContactChunk> contactChunks;
@@ -321,7 +322,7 @@ struct World::Data {
     void addVelocities(bool first);
     void addPositions(float h);
     void finishBodies(float dt);
-    float sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, bool amongMoving) const;
+    float sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, bool amongMoving, Vec3* along = nullptr) const;
 
     // ---- joints (joints.cpp)
     int newJoint(const JointDef& def);

@@ -157,8 +157,9 @@ void World::Data::addPositions(float h) {
     });
 }
 
-// Which share of `move` can the body go before it hits something? 1: all of it.
-float World::Data::sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, bool amongMoving) const {
+// Which share of `move` can the body go before it hits something? 1: all of it. `along`: how the
+// obstacle moves in this step.
+float World::Data::sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, bool amongMoving, Vec3* along) const {
     const Body& b = bodies[size_t(slot)];
     float best = 1;
     for (int32_t i = b.shape; i >= 0; i = shapes[size_t(i)].next) {
@@ -171,10 +172,11 @@ float World::Data::sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, boo
             const Body& tb = bodies[size_t(t.body)];
             if (t.sensor || !shouldCollide(i, o)) return best;
             Moving m{&s.c, at, turn, move, 1};
+            Vec3 d;
             if (amongMoving) {
                 // doors and lifts stop every fast body, other bodies only a bullet; seen from the obstacle
                 if (tb.type == BodyType::Dynamic && (!b.bullet || tb.bullet)) return best;
-                const Vec3 d = v3(state[size_t(tb.awake) + 1].dp);
+                d = v3(state[size_t(tb.awake) + 1].dp);
                 m.at = moved(at, d);
                 m.move = move - d;
             }
@@ -182,21 +184,23 @@ float World::Data::sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, boo
             // stopping the body there again would freeze whatever rolls or topples over an edge (the
             // sweep knows nothing of its rotation). So only a smaller copy must stay outside, and if
             // that touches too, the middle.
-            for (float size : {1.0f, 0.7f, 0.02f}) {
+            for (float size : {1.0f, 0.7f, 0.001f}) {
                 RayCastOut r;
                 m.shrink = size;
                 if (!castShape(m, t, tb, best, r)) return best;
-                const float into = -dot(r.normal, m.move);
-                if (r.fraction > 0 && into <= params->linearSlop) return best;  // it slides along
-                if (r.fraction <= 0 || (size == 1 && r.fraction * into <= params->speculativeDistance)) continue;
+                const float into = -dot(r.normal, m.move);  // 0 when they overlap for good: then it must get out by itself
+                const bool last = size < 0.1f;
+                if ((r.fraction > 0 || last) && into <= params->linearSlop) return best;  // it slides along
+                if (!last && (r.fraction <= 0 || (size == 1 && r.fraction * into <= params->speculativeDistance))) continue;
                 best = minf(best, r.fraction);
+                if (along) *along = d;
                 break;
             }
             return maxf(best, 1e-30f);
         };
         const Aabb box = boxOf(s.c, at, turn);
         const Vec3 o = center(box), e = (box.hi - box.lo) * 0.5f;
-        if (amongMoving) moving.ray(o, move, best, e, visit);
+        if (amongMoving) moving.ray(o, move, best, e + (b.bullet ? shiftAll : shiftKinematic), visit);
         else {
             for (int32_t p : planes) visit(p);
             still.ray(o, move, best, e, visit);
@@ -294,6 +298,16 @@ void World::Data::finishBodies(float dt) {
     if (renew) moving.rebuild(&runner());
 
     // second pass for what may hit something that moves; one after another, in order
+    shiftKinematic = shiftAll = {};
+    bool some = false;
+    for (int c = 0; c < chunks; ++c) some = some || !fastChunks[size_t(c)].empty();
+    if (some)  // the boxes in the tree are those after the step: look as far around as they may have come from
+        for (int k = 0; k < n; ++k) {
+            const Vec3 d = v3(state[size_t(k) + 1].dp), a{std::fabs(d.x), std::fabs(d.y), std::fabs(d.z)};
+            if (!finite(a)) continue;
+            shiftAll = vmax(shiftAll, a);
+            if (bodies[size_t(awakeBodies[size_t(k)])].type == BodyType::Kinematic) shiftKinematic = vmax(shiftKinematic, a);
+        }
     for (int c = 0; c < chunks; ++c)
         for (int32_t k : fastChunks[size_t(c)]) {
             const int slot = awakeBodies[size_t(k)];
@@ -303,9 +317,13 @@ void World::Data::finishBodies(float dt) {
             const Vec3 dp = v3(state[size_t(k) + 1].dp) * gone, dr = v3(state[size_t(k) + 1].dr) * gone;
             const Quat q = turned(b.q, -dr);
             const DVec3 from = moved(b.x, -dp);
-            const float share = sweepBody(slot, from, q, dp, true);
+            Vec3 along;
+            const float share = sweepBody(slot, from, q, dp, true, &along);
             if (share >= 1) continue;
             place(b, from, q, dp, dr, share);
+            // the obstacle has already gone on to its place at the end of the step and takes the body along
+            along = along * (1 - share);
+            b.x = moved(b.x, along * sweepBody(slot, b.x, b.q, along, false));
             list.clear();
             boxes(b, list);
             for (int32_t i : list) { moving.move(shapes[size_t(i)].leaf, shapes[size_t(i)].fat); queueShape(i); }
