@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 #include "d3/core/detmath.h"
@@ -34,6 +35,8 @@ const Element kElements[] = {
     {82, "Pb", "lead", 207.2, 2.33, {2, 4, 0}, 0},        {92, "U", "uranium", 238.03, 1.38, {6, 4, 0}, 0},
 };
 const int kElementCount = int(sizeof kElements / sizeof kElements[0]);
+
+constexpr double kLeastConcentration = 0.01;  // mol/m^3, floor for negative orders
 
 int gcd(int a, int b) { while (b) { int t = a % b; a = b; b = t; } return a; }
 
@@ -96,6 +99,16 @@ bool parseFormula(const std::string& text, Formula& out) {
     return !text.empty() && parseGroup(text, i, out, 0) && i == text.size() && !out.empty();
 }
 
+bool parseFormula(const std::string& text, Formula& out, int& charge) {
+    charge = 0;
+    size_t e = text.size();
+    int n = 0, place = 1;
+    while (e > 0 && text[e - 1] >= '0' && text[e - 1] <= '9' && place < 1000) { n += place * (text[--e] - '0'); place *= 10; }
+    if (e < 2 || (text[e - 1] != '+' && text[e - 1] != '-')) return parseFormula(text, out);
+    charge = (place == 1 ? 1 : n) * (text[e - 1] == '+' ? 1 : -1);
+    return parseFormula(text.substr(0, e - 1), out);
+}
+
 double molarMass(const Formula& f) {
     double m = 0;
     for (const auto& p : f) m += kElements[p.first].molarMass * p.second;
@@ -130,7 +143,7 @@ std::vector<std::string> oxides(int el) {
 
 int Chemistry::addSubstance(const std::string& name, const std::string& formula, double hfKJ, double cp, Phase phase) {
     Substance s;
-    if (!parseFormula(formula, s.formula)) return -1;
+    if (!parseFormula(formula, s.formula, s.charge)) return -1;
     s.name = name; s.formulaText = formula;
     s.molarMass = molarMass(s.formula);
     s.hf = hfKJ * 1000.0; s.cp = cp; s.phase = phase;
@@ -167,25 +180,35 @@ bool Chemistry::parseSide(const std::string& side, std::vector<std::pair<int, in
     return !out.empty();
 }
 
-int Chemistry::addReaction(const std::string& text, double A, double EaKJ, std::string* error) {
-    size_t arrow = text.find("->");
-    if (arrow == std::string::npos) { if (error) *error = "no '->'"; return -1; }
-    Reaction r;
-    r.text = text; r.A = A; r.Ea = EaKJ * 1000.0;
-    if (!parseSide(text.substr(0, arrow), r.reactants, error) || !parseSide(text.substr(arrow + 2), r.products, error)) return -1;
+bool Chemistry::parseEquation(const std::string& text, const char* arrow, std::vector<std::pair<int, int>>& lhs,
+                              std::vector<std::pair<int, int>>& rhs, double& deltaH, std::string* error) const {
+    const size_t at = text.find(arrow), len = std::strlen(arrow);
+    if (at == std::string::npos) { if (error) *error = std::string("no '") + arrow + "'"; return false; }
+    if (!parseSide(text.substr(0, at), lhs, error) || !parseSide(text.substr(at + len), rhs, error)) return false;
     // every element must appear the same number of times on both sides
     std::vector<int> net(size_t(kElementCount), 0);
-    for (const auto& p : r.reactants)
+    int charge = 0;
+    for (const auto& p : lhs) {
+        charge += substances_[size_t(p.first)].charge * p.second;
         for (const auto& a : substances_[size_t(p.first)].formula) net[size_t(a.first)] += a.second * p.second;
-    for (const auto& p : r.products)
+    }
+    for (const auto& p : rhs) {
+        charge -= substances_[size_t(p.first)].charge * p.second;
         for (const auto& a : substances_[size_t(p.first)].formula) net[size_t(a.first)] -= a.second * p.second;
+    }
     for (int e = 0; e < kElementCount; ++e)
         if (net[size_t(e)] != 0) {
             if (error) *error = std::string("not balanced in ") + kElements[e].symbol;
-            return -1;
+            return false;
         }
-    for (const auto& p : r.products) r.deltaH += p.second * substances_[size_t(p.first)].hf;   // Hess's law
-    for (const auto& p : r.reactants) r.deltaH -= p.second * substances_[size_t(p.first)].hf;
+    if (charge != 0) { if (error) *error = "not balanced in charge"; return false; }
+    deltaH = 0;
+    for (const auto& p : rhs) deltaH += p.second * substances_[size_t(p.first)].hf;   // Hess's law
+    for (const auto& p : lhs) deltaH -= p.second * substances_[size_t(p.first)].hf;
+    return true;
+}
+
+int Chemistry::addParsed(Reaction&& r) {
     int id = int(reactions_.size());
     std::vector<int> key;
     for (const auto& p : r.reactants) { key.push_back(p.first); bySubstance_[size_t(p.first)].push_back(id); }
@@ -194,6 +217,173 @@ int Chemistry::addReaction(const std::string& text, double A, double EaKJ, std::
     index_.emplace_back(std::move(key), id);
     std::sort(index_.begin(), index_.end());
     return id;
+}
+
+int Chemistry::addReaction(const std::string& text, double A, double EaKJ, std::string* error) {
+    Reaction r;
+    r.text = text; r.A = A; r.Ea = EaKJ * 1000.0;
+    if (!parseEquation(text, "->", r.reactants, r.products, r.deltaH, error)) return -1;
+    return addParsed(std::move(r));
+}
+
+int Chemistry::addEquilibrium(const std::string& text, double log10K, std::string* error) {
+    Equilibrium q;
+    q.text = text; q.log10K = log10K;
+    if (!std::isfinite(log10K)) { if (error) *error = "logK is not a number"; return -1; }
+    if (!parseEquation(text, "<->", q.reactants, q.products, q.deltaH, error)) return -1;
+    equilibria_.push_back(std::move(q));
+    return int(equilibria_.size()) - 1;
+}
+
+namespace {
+// Numbers of the text format. strtod depends on the locale, so this is written out: digits, point,
+// exponent; '~' in front marks an estimate.
+bool readNumber(const std::string& s, size_t& i, double& out, bool& estimate) {
+    while (i < s.size() && s[i] == ' ') ++i;
+    if (i < s.size() && s[i] == '~') { estimate = true; ++i; }
+    double sign = 1;
+    if (i < s.size() && (s[i] == '-' || s[i] == '+')) sign = s[i++] == '-' ? -1 : 1;
+    double m = 0;
+    int digits = 0, scale = 0;
+    for (bool frac = false; i < s.size(); ++i) {
+        if (s[i] == '.' && !frac) { frac = true; continue; }
+        if (s[i] < '0' || s[i] > '9') break;
+        if (digits < 17) { m = m * 10 + (s[i] - '0'); scale -= frac; } else scale += !frac;
+        ++digits;
+    }
+    if (digits == 0) return false;
+    if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
+        size_t j = i + 1;
+        int es = 1, e = 0, n = 0;
+        if (j < s.size() && (s[j] == '-' || s[j] == '+')) es = s[j++] == '-' ? -1 : 1;
+        while (j < s.size() && s[j] >= '0' && s[j] <= '9' && n < 4) { e = e * 10 + (s[j++] - '0'); ++n; }
+        if (n == 0) return false;
+        scale += es * e;
+        i = j;
+    }
+    if (scale > 300 || scale < -300) return false;
+    double p = 1;
+    for (int k = 0; k < (scale < 0 ? -scale : scale); ++k) p *= 10;
+    out = sign * (scale < 0 ? m / p : m * p);
+    return i >= s.size() || s[i] == ' ';
+}
+std::string word(const std::string& s, size_t& i) {
+    while (i < s.size() && s[i] == ' ') ++i;
+    size_t b = i;
+    while (i < s.size() && s[i] != ' ') ++i;
+    return s.substr(b, i - b);
+}
+}  // namespace
+
+bool Chemistry::load(const std::string& text, std::string* error) {
+    Chemistry out = *this;  // so that a mistake leaves nothing half done
+    int number = 0;
+    size_t at = 0;
+    while (at < text.size()) {
+        size_t end = text.find('\n', at);
+        if (end == std::string::npos) end = text.size();
+        std::string line = text.substr(at, end - at);
+        at = end + 1;
+        ++number;
+        for (char& c : line) if (c == '\t' || c == '\r') c = ' ';
+        line = trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        std::string why;
+        auto fail = [&](const std::string& s) { if (error) *error = "line " + std::to_string(number) + ": " + s; return false; };
+        std::vector<std::string> f;
+        for (size_t b = 0; b <= line.size();) {
+            size_t e = line.find('|', b);
+            if (e == std::string::npos) e = line.size();
+            f.push_back(trim(line.substr(b, e - b)));
+            b = e + 1;
+        }
+        size_t p = 0;
+        const std::string kind = word(f[0], p), head = trim(f[0].substr(p));
+        bool estimate = false;
+        std::string source;
+        if (kind == "substance") {
+            if (f.size() < 5 || head.empty()) return fail("a substance needs: name | formula | phase | hf | cp");
+            Phase phase;
+            if (f[2] == "gas") phase = Phase::Gas;
+            else if (f[2] == "liquid") phase = Phase::Liquid;
+            else if (f[2] == "solid") phase = Phase::Solid;
+            else if (f[2] == "aqueous") phase = Phase::Aqueous;
+            else return fail("unknown phase: " + f[2]);
+            for (const Substance& s : out.substances_) if (s.name == head) return fail("already known: " + head);
+            double hf = 0, cp = 0, slope = 0;
+            bool gotHf = false, gotCp = false;
+            for (size_t k = 3; k < f.size(); ++k) {
+                size_t i = 0;
+                const std::string key = word(f[k], i);
+                if (key == "hf") { if (!readNumber(f[k], i, hf, estimate)) return fail("bad hf"); gotHf = true; }
+                else if (key == "cp") {
+                    if (!readNumber(f[k], i, cp, estimate)) return fail("bad cp");
+                    if (!trim(f[k].substr(i)).empty() && !readNumber(f[k], i, slope, estimate)) return fail("bad slope of cp");
+                    gotCp = true;
+                } else if (key == "source") source = trim(f[k].substr(i));
+                else if (!key.empty()) return fail("unknown field: " + key);
+            }
+            if (!gotHf || !gotCp) return fail("hf or cp is missing");
+            if (slope < 0 || (cp <= 0 && phase != Phase::Aqueous)) return fail("cp must be positive and must not fall with the temperature");
+            const int id = out.addSubstance(head, f[1], hf, cp, phase);
+            if (id < 0) return fail("bad formula: " + f[1]);
+            Substance& s = out.substances_[size_t(id)];
+            s.cpSlope = slope; s.estimate = estimate; s.source = source;
+        } else if (kind == "reaction" || kind == "surface") {
+            Reaction r;
+            r.text = head;
+            r.kinetic = false;
+            r.surface = kind == "surface";
+            r.A = 0;
+            if (!out.parseEquation(head, "->", r.reactants, r.products, r.deltaH, &why)) return fail(why);
+            for (size_t k = 1; k < f.size(); ++k) {
+                size_t i = 0;
+                const std::string key = word(f[k], i);
+                double v = 0;
+                if (key == "source") { source = trim(f[k].substr(i)); continue; }
+                if (key == "order") {
+                    while (!trim(f[k].substr(i)).empty()) {
+                        const std::string who = word(f[k], i);
+                        const int s = out.findSubstance(who);
+                        if (s < 0) return fail("unknown substance in order: " + who);
+                        if (!readNumber(f[k], i, v, estimate) || v < -4 || v > 4) return fail("bad order of " + who);
+                        r.orders.emplace_back(s, v);
+                    }
+                    continue;
+                }
+                if (key.empty()) continue;
+                if (!readNumber(f[k], i, v, estimate)) return fail("bad number after " + key);
+                if (key == "A") { r.A = v; r.kinetic = true; }
+                else if (key == "Ea") r.Ea = v * 1000;
+                else if (key == "n") r.n = v;
+                else if (key == "ignite") r.ignition = v;
+                else if (key == "time") r.burnTime = v;
+                else if (key == "speed") r.flameSpeed = v;
+                else return fail("unknown field: " + key);
+                if (v < 0 && key != "n") return fail(key + " must not be negative");
+            }
+            if (!r.kinetic && r.ignition <= 0) return fail("a reaction needs A and Ea, or ignite");
+            r.estimate = estimate; r.source = source;
+            out.addParsed(std::move(r));
+        } else if (kind == "equilibrium") {
+            double logK = 0;
+            bool got = false;
+            for (size_t k = 1; k < f.size(); ++k) {
+                size_t i = 0;
+                const std::string key = word(f[k], i);
+                if (key == "source") source = trim(f[k].substr(i));
+                else if (key == "logK") { if (!readNumber(f[k], i, logK, estimate)) return fail("bad logK"); got = true; }
+                else if (!key.empty()) return fail("unknown field: " + key);
+            }
+            if (!got) return fail("logK is missing");
+            const int id = out.addEquilibrium(head, logK, &why);
+            if (id < 0) return fail(why);
+            out.equilibria_[size_t(id)].estimate = estimate;
+            out.equilibria_[size_t(id)].source = source;
+        } else return fail("unknown word: " + kind);
+    }
+    *this = std::move(out);
+    return true;
 }
 
 std::string Chemistry::balance(const std::string& text) const {
@@ -261,7 +451,11 @@ int Chemistry::findReaction(const int* subs, int count) const {
     return index_[lo].second;
 }
 
-double Chemistry::rateConstant(const Reaction& r, double T) { return T > 0 ? r.A * det::expd(-r.Ea / (kGasConstant * T)) : 0.0; }
+double Chemistry::rateConstant(const Reaction& r, double T) {
+    if (!(T > 0)) return 0.0;
+    const double k = r.A * det::expd(-r.Ea / (kGasConstant * T));
+    return r.n == 0 ? k : k * det::powd(T / kStandardT, r.n);
+}
 
 Chemistry Chemistry::standard() {
     Chemistry c;
@@ -316,7 +510,8 @@ RateTable::RateTable(const Chemistry& c, double tMin, double tMax, int points) :
     for (int r = 0; r < c.reactionCount(); ++r)
         for (int i = 0; i < points; ++i) {
             double inv = invMin_ + double(i) / scale_;
-            table_[size_t(r) * size_t(points) + size_t(i)] = c.reaction(r).A * det::expd(-c.reaction(r).Ea / kGasConstant * inv);
+            table_[size_t(r) * size_t(points) + size_t(i)] = c.reaction(r).A * det::expd(-c.reaction(r).Ea / kGasConstant * inv)
+                                                              * (c.reaction(r).n == 0 ? 1.0 : det::powd(1.0 / (inv * kStandardT), c.reaction(r).n));
         }
 }
 
@@ -348,18 +543,38 @@ double Mixture::elementMoles(int el) const {
 }
 double Mixture::heatCapacity() const {
     double c = 0;
-    for (size_t i = 0; i < moles_.size(); ++i) c += moles_[i] * chem_->substance(int(i)).cp;
+    for (size_t i = 0; i < moles_.size(); ++i) {
+        const Substance& s = chem_->substance(int(i));
+        c += moles_[i] * (s.cpSlope == 0 ? s.cp : s.cp + s.cpSlope * (T_ - kStandardT));
+    }
     return c;
 }
 double Mixture::enthalpy() const {
     double h = 0;
     for (size_t i = 0; i < moles_.size(); ++i) {
         const Substance& s = chem_->substance(int(i));
-        h += moles_[i] * (s.hf + s.cp * (T_ - kStandardT));
+        h += moles_[i] * (s.hf + (s.cpSlope == 0 ? s.cp * (T_ - kStandardT) : sensible(s.cp, s.cpSlope, T_)));
     }
     return h;
 }
+// H = F + a t + b t^2 / 2 with t = T - 298.15, solved exactly for t.
+void Mixture::settle(double H) {
+    double a = 0, b = 0, formation = 0;
+    for (size_t i = 0; i < moles_.size(); ++i) {
+        const Substance& s = chem_->substance(int(i));
+        a += moles_[i] * s.cp;
+        b += moles_[i] * s.cpSlope;
+        formation += moles_[i] * s.hf;
+    }
+    if (!(a > 0)) return;
+    if (b == 0) { T_ = kStandardT + (H - formation) / a; return; }
+    const double e = H - formation, d = a * a + 2 * b * e;
+    T_ = kStandardT + 2 * e / (a + std::sqrt(d > 0 ? d : 0));
+}
 void Mixture::addHeat(double joules) {
+    bool flat = true;
+    for (size_t i = 0; i < moles_.size() && flat; ++i) flat = moles_[i] == 0 || chem_->substance(int(i)).cpSlope == 0;
+    if (!flat) { settle(enthalpy() + joules); return; }
     double c = heatCapacity();
     if (c > 0) T_ += joules / c;
 }
@@ -368,6 +583,7 @@ double Mixture::step(double dt, const RateTable* table) {
     double H = enthalpy(), released = 0;
     for (int ri = 0; ri < chem_->reactionCount(); ++ri) {
         const Reaction& r = chem_->reaction(ri);
+        if (!r.kinetic || r.surface) continue;
         // scarcest reactant: how many moles of reaction can still happen
         double limit = 1e300;
         bool present = true;
@@ -379,9 +595,16 @@ double Mixture::step(double dt, const RateTable* table) {
         if (!present) continue;
         double k = table ? table->k(ri, T_) : Chemistry::rateConstant(r, T_);
         double rate = k;  // mass action on concentrations, mol/m^3
-        for (const auto& p : r.reactants) {
-            double conc = moles_[size_t(p.first)] / volume_;
-            for (int e = 0; e < p.second; ++e) rate *= conc;
+        if (r.orders.empty()) {
+            for (const auto& p : r.reactants) {
+                double conc = moles_[size_t(p.first)] / volume_;
+                for (int e = 0; e < p.second; ++e) rate *= conc;
+            }
+        } else {
+            for (const auto& o : r.orders) {  // a negative order must not blow up at the end
+                const double conc = moles_[size_t(o.first)] / volume_;
+                rate *= det::powd(o.second < 0 ? std::max(conc, kLeastConcentration) : conc, o.second);
+            }
         }
         double xi = std::min(rate * volume_ * dt, limit);
         if (!(xi > 0)) continue;
@@ -393,11 +616,157 @@ double Mixture::step(double dt, const RateTable* table) {
         for (const auto& p : r.products) moles_[size_t(p.first)] += xi * p.second;
         released -= xi * r.deltaH;
     }
-    // temperature from the conserved enthalpy with the new composition
-    double c = heatCapacity(), formation = 0;
-    for (size_t i = 0; i < moles_.size(); ++i) formation += moles_[i] * chem_->substance(int(i)).hf;
-    if (c > 0) T_ = kStandardT + (H - formation) / c;
+    settle(H);  // temperature from the conserved enthalpy with the new composition
     return released;
+}
+
+double Mixture::run(int reaction, double extent, double joules) {
+    if (reaction < 0 || reaction >= chem_->reactionCount()) return 0;
+    const Reaction& r = chem_->reaction(reaction);
+    const double H = enthalpy() + (joules == joules ? joules : 0);
+    double xi = extent > 0 ? extent : 0;
+    for (const auto& p : r.reactants) xi = std::min(xi, moles_[size_t(p.first)] / p.second);
+    if (xi > 0) {
+        for (const auto& p : r.reactants) { double& n = moles_[size_t(p.first)]; n -= xi * p.second; if (n < 0) n = 0; }
+        for (const auto& p : r.products) moles_[size_t(p.first)] += xi * p.second;
+    } else xi = 0;
+    settle(H);
+    return xi;
+}
+namespace {
+int reactionByText(const Chemistry& c, const char* text) {
+    for (int i = 0; i < c.reactionCount(); ++i) if (c.reaction(i).text == text) return i;
+    return -1;
+}
+}  // namespace
+double Mixture::electrolyse(double coulombs, double volts) {
+    if (!(coulombs > 0) || !(volts >= 0)) return 0;
+    const int r = reactionByText(*chem_, "2 water -> 2 H2 + O2");
+    return 2 * run(r, coulombs / (4 * kFaraday), volts * coulombs);
+}
+double Mixture::photosynthesise(double light, double efficiency) {
+    if (!(light > 0) || !(efficiency >= 0) || efficiency > 1) return 0;
+    const int r = reactionByText(*chem_, "6 CO2 + 6 water -> C6H12O6 + 6 O2");
+    if (r < 0) return 0;
+    return 6 * run(r, light * efficiency / chem_->reaction(r).deltaH, light);
+}
+
+double Mixture::waterLitres() const {
+    const int w = chem_->findSubstance("water");
+    return w < 0 ? 0 : moles_[size_t(w)] * chem_->substance(w).molarMass / 997.0;  // 997 g/l at 25 C
+}
+double Mixture::pH() const {
+    const int h = chem_->findSubstance("H+");
+    const double V = waterLitres();
+    if (h < 0 || !(V > 0) || !(moles_[size_t(h)] > 0)) return 7;
+    return -det::logd(moles_[size_t(h)] / V) / 2.302585092994045684;
+}
+double Mixture::chargeMoles() const {
+    double q = 0;
+    for (size_t i = 0; i < moles_.size(); ++i) q += moles_[i] * chem_->substance(int(i)).charge;
+    return q;
+}
+
+// One move at a time: ln Q grows with the extent, so its root is found by halving. Moves are the
+// equilibria and also sums and differences of two and three of them that cancel a shared dissolved
+// substance (acetic acid + OH- <-> acetate + water): going through a trace of H+ one equilibrium at
+// a time would take for ever. Sweeps are repeated until nothing moves.
+int Mixture::equilibrate() {
+    const double V = waterLitres();
+    if (!(V > 0) || chem_->equilibriumCount() == 0) return 0;
+    const double H = enthalpy();
+    double total = 0;
+    for (double n : moles_) total += n;
+
+    struct Move { std::vector<std::pair<int, int>> net; double lnK; };  // products positive
+    std::vector<Move> moves;
+    for (int e = 0; e < chem_->equilibriumCount(); ++e) {
+        const Equilibrium& q = chem_->equilibrium(e);
+        Move m{{}, q.log10K * 2.302585092994045684 - q.deltaH / kGasConstant * (1.0 / T_ - 1.0 / kStandardT)};
+        for (const auto& p : q.reactants) m.net.emplace_back(p.first, -p.second);
+        for (const auto& p : q.products) m.net.emplace_back(p.first, p.second);
+        moves.push_back(std::move(m));
+    }
+    const size_t basic = moves.size();
+    size_t begin = 0;
+    for (int depth = 0; depth < 2; ++depth) {
+        const size_t end = moves.size();
+        for (size_t i = begin; i < end; ++i)
+            for (size_t j = depth == 0 ? i + 1 : 0; j < basic; ++j) {
+                int factor = 0;
+                for (const auto& p : moves[i].net)
+                    for (const auto& r : moves[j].net)
+                        if (p.first == r.first && chem_->substance(p.first).phase == Phase::Aqueous && std::abs(p.second) == std::abs(r.second)) factor = p.second == r.second ? -1 : 1;
+                if (factor == 0) continue;
+                Move m = moves[i];
+                m.lnK += factor * moves[j].lnK;
+                for (const auto& r : moves[j].net) {
+                    bool found = false;
+                    for (auto& p : m.net) if (p.first == r.first) { p.second += factor * r.second; found = true; }
+                    if (!found) m.net.emplace_back(r.first, factor * r.second);
+                }
+                m.net.erase(std::remove_if(m.net.begin(), m.net.end(), [](const std::pair<int, int>& p) { return p.second == 0; }), m.net.end());
+                bool known = m.net.empty();
+                std::sort(m.net.begin(), m.net.end());
+                for (size_t k = basic; k < moves.size() && !known; ++k) {
+                    known = moves[k].net == m.net;
+                    if (!known && moves[k].net.size() == m.net.size()) {
+                        known = true;
+                        for (size_t t = 0; t < m.net.size() && known; ++t) known = moves[k].net[t].first == m.net[t].first && moves[k].net[t].second == -m.net[t].second;
+                    }
+                }
+                if (!known && moves.size() < 200) moves.push_back(std::move(m));
+            }
+        begin = end;
+    }
+
+    int sweeps = 0;
+    while (sweeps < 200) {
+        ++sweeps;
+        double moved = 0;  // the largest relative change of a dissolved amount
+        for (const Move& q : moves) {
+            double lo = -1e300, hi = 1e300;
+            for (const auto& p : q.net) {
+                const double x = moles_[size_t(p.first)] / std::abs(p.second);
+                if (p.second < 0) hi = std::min(hi, x); else lo = std::max(lo, -x);
+            }
+            if (!(hi > lo) || hi > 1e299 || lo < -1e299) continue;
+            auto above = [&](double xi) {
+                double s = 0;
+                for (const auto& p : q.net) {
+                    const Phase ph = chem_->substance(p.first).phase;
+                    if (ph == Phase::Solid || ph == Phase::Liquid) continue;
+                    const double n = moles_[size_t(p.first)] + xi * p.second;
+                    const double a = ph == Phase::Gas ? n * kGasConstant * T_ / volume_ / 101325.0 : n / V;
+                    s += p.second * (a > 1e-300 ? det::logd(a) : -690.0);
+                }
+                return s - q.lnK;
+            };
+            double a = lo, b = hi;
+            const double now = above(0);
+            if (now < 0) a = 0; else b = 0;
+            // next to zero first: most moves are tiny once the balance is near
+            for (double r = 1e-12 * total; r < total; r *= 100) {
+                if (now < 0 && r < b) { if (above(r) < 0) a = r; else { b = r; break; } }
+                if (now >= 0 && -r > a) { if (above(-r) > 0) b = -r; else { a = -r; break; } }
+            }
+            for (int k = 0; k < 200; ++k) {
+                const double m = 0.5 * (a + b);
+                if (m <= a || m >= b) break;
+                if (above(m) < 0) a = m; else b = m;
+            }
+            const double xi = 0.5 * (a + b);
+            for (const auto& p : q.net) {
+                double& n = moles_[size_t(p.first)];
+                if (chem_->substance(p.first).phase == Phase::Aqueous && n > 1e-20 * total) moved = std::max(moved, std::fabs(xi * p.second) / n);
+                n += xi * p.second;
+                if (n < 0) n = 0;
+            }
+        }
+        if (moved <= 1e-9) break;
+    }
+    settle(H);
+    return sweeps;
 }
 
 uint64_t Mixture::stateHash() const {
