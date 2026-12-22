@@ -199,6 +199,7 @@ struct Object {
     Colored<TetBlock> tets;
     float mu = 0, lambda = 0;     // Pa
     float young = 0, density = 1; // Pa, kg/m^3: for the number of sub-steps
+    float innerDamping = 0;       // 1/s
     float yield = 1e30f, creep = 0, maxPlastic = 0;
     std::vector<float> plastic;   // strain remembered, per tet lane
 
@@ -335,6 +336,7 @@ void solveInside(Object& o, const Step& s, float h, const Runner& run, std::vect
 // Lets the soft forces on pinned particles show as displacement, then hands over to the chains.
 void settlePins(Object& o);
 void settleDown(Object& o, const Runner& run);
+void dampInside(Object& o, float dt);
 void finishVelocities(Object& o, const Step& s, float h, const Runner& run);
 void updateNormals(Object& o, const Runner& run);
 void flow(Object& o, float dt);                        // plastic

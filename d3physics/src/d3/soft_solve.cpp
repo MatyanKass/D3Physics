@@ -832,6 +832,34 @@ static void turnBack(Object& o, Vec3 c, const Motion& had) {
     for (int i = 0; i < o.n; ++i) if (o.w[size_t(i)] > 0) setAt(o, i, at(o, i) + move + cross(turn, at(o, i) - c));
 }
 
+// Every velocity goes a part of the way to that of the rigid body with the same momentum and spin.
+void dampInside(Object& o, float dt) {
+    const float part = o.innerDamping * dt / (1 + o.innerDamping * dt);
+    Vec3 c, v, L;
+    float mass = 0;
+    for (int i = 0; i < o.n; ++i) if (o.w[size_t(i)] > 0) { const float m = 1.0f / o.w[size_t(i)]; mass += m; c += at(o, i) * m; v += speed(o, i) * m; }
+    if (!(mass > 0)) return;
+    c = c * (1.0f / mass);
+    v = v * (1.0f / mass);
+    Sym3 I{};
+    for (int i = 0; i < o.n; ++i) {
+        if (!(o.w[size_t(i)] > 0)) continue;
+        const Vec3 r = at(o, i) - c;
+        const float m = 1.0f / o.w[size_t(i)];
+        L += cross(r, speed(o, i) - v) * m;
+        I.xx += m * (r.y * r.y + r.z * r.z); I.yy += m * (r.x * r.x + r.z * r.z); I.zz += m * (r.x * r.x + r.y * r.y);
+        I.xy -= m * r.x * r.y; I.xz -= m * r.x * r.z; I.yz -= m * r.y * r.z;
+    }
+    const Vec3 spin = mul(inverse(I), L);
+    if (!finite(spin)) return;
+    for (int i = 0; i < o.n; ++i) {
+        const size_t k = size_t(i);
+        if (!(o.w[k] > 0)) continue;
+        const Vec3 had = speed(o, i), now = had + (v + cross(spin, at(o, i) - c) - had) * part;
+        o.vx[k] = now.x; o.vy[k] = now.y; o.vz[k] = now.z;
+    }
+}
+
 void solveInside(Object& o, const Step& st, float h, const Runner& run, std::vector<Scratch>& scratch, bool odd) {
     if (!o.hold.empty()) {  // strands swing back to their shape
         const F4 h2 = splat(h * h), one = splat(1), none = zero();

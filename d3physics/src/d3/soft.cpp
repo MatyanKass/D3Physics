@@ -556,6 +556,7 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
         for (const Pin& p : o.pins) o.ws[size_t(p.particle)] = 0;
         updateNormals(o, run);
         flow(o, dt);
+        if (o.innerDamping > 0) dampInside(o, dt);
         if (o.edgeStrength < 1e29f) breakEdges(o, dt, s.params->maxTearsPerStep);
         if (o.kind == SoftKind::Cloth) o.strain = strainOf(o, proxies, h, o.strain);
         // how far from where it was when the watch started
@@ -828,7 +829,7 @@ int SoftWorld::addStrands(const StrandsDef& d, const DVec3& position, Quat rotat
 }
 
 namespace {
-bool good(const SoftBodyDef& d) { return good(static_cast<const SoftDef&>(d)) && good(d.density) && good(d.young) && d.poisson >= 0 && d.poisson < 0.5f && d.yield > 0; }
+bool good(const SoftBodyDef& d) { return good(static_cast<const SoftDef&>(d)) && good(d.density) && good(d.young) && d.innerDamping >= 0 && d.innerDamping < 1e30f && d.poisson >= 0 && d.poisson < 0.5f && d.yield > 0; }
 }  // namespace
 
 int SoftWorld::addSoftBox(const SoftBodyDef& d, const DVec3& position, Quat rotation, Vec3 half, int nx, int ny, int nz) {

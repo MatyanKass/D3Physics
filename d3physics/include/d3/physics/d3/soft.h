@@ -107,6 +107,7 @@ struct SoftBodyDef : SoftDef {
     float density = 1000.0f;       // kg/m^3
     float young = 5e4f;            // Pa (jelly 1e4, rubber 1e6; stiffer needs more sub-steps)
     float poisson = 0.4f;          // 0 .. 0.49
+    float innerDamping = 2.0f;     // 1/s: how fast shaking inside dies out; does not touch fall, spin and momentum
     float yield = 1e30f;           // strain at which it starts to stay bent: clay 0.02, sheet metal 0.05
     float creep = 20.0f;           // 1/s: how fast it gives way beyond that
     float maxPlastic = 0.5f;       // most strain it can remember

@@ -574,6 +574,7 @@ void buildTets(Object& o, const SoftBodyDef& d, const std::vector<Vec3>& v, cons
     o.mu = d.young / (2 * (1 + nu));
     o.lambda = d.young * nu / ((1 + nu) * (1 - 2 * nu));
     o.young = d.young;
+    o.innerDamping = d.innerDamping;
     o.density = d.density;
     o.yield = d.yield;
     o.creep = d.creep;
