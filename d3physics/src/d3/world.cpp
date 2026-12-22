@@ -188,7 +188,7 @@ void World::Data::finishBodies(float dt) {
             out.push_back(i);
         }
     };
-    std::vector<int> sweptIn(size_t(chunks), 0);
+    sweptIn.assign(size_t(chunks), 0);
     runner().chunks(n, kGrain, [&](int chunk, int first, int last, int) {
         std::vector<int32_t>& out = listChunks[size_t(chunk)];
         std::vector<int32_t>& later = fastChunks[size_t(chunk)];

@@ -319,9 +319,9 @@ void World::Data::prepareJoints(float h) {
     }
     for (size_t c = 1; c < jointColor.size(); ++c) jointColor[c] += jointColor[c - 1];
     // by colour, keeping the order inside one
-    std::vector<int32_t> next(jointColor.begin(), jointColor.end() - 1);
+    list2.assign(jointColor.begin(), jointColor.end() - 1);  // where the next one of each colour goes
     jointSorted.resize(jointWork.size());
-    for (size_t i = 0; i < jointWork.size(); ++i) jointSorted[size_t(next[size_t(list[i])]++)] = jointWork[i];
+    for (size_t i = 0; i < jointWork.size(); ++i) jointSorted[size_t(list2[size_t(list[i])]++)] = jointWork[i];
     jointWork.swap(jointSorted);
     stats.joints = int(jointWork.size());
     eachJoint([&](JointWork& j) { place(j, state.data()); });

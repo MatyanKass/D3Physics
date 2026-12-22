@@ -257,6 +257,7 @@ struct World::Data {
     std::vector<int32_t> parent, list, list2, fastBodies;
     std::vector<uint8_t> marks;
     std::vector<std::vector<int32_t>> listChunks, fastChunks;
+    std::vector<int32_t> sweptIn;                     // per chunk
     struct ContactChunk { std::vector<int32_t> gone, wake, live; int full = 0; };
     std::vector<ContactChunk> contactChunks;
     std::vector<JointWork> jointWork, jointSorted;    // by colour
