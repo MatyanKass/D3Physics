@@ -7,7 +7,9 @@
 #include <thread>
 #include <vector>
 
+#include <atomic>
 #include "check.h"
+#include "d3/core/parallel.h"
 #include "scenario.h"
 
 using namespace d3;
@@ -53,9 +55,22 @@ int main() {
         CHECK(t.stateHash() == a[299], "a run after reset() differs from a fresh run");
     }
 
-    const uint64_t golden[] = {0xda4289d8fcc6ce3bULL, 0x65b724620ad88d49ULL};
+    const uint64_t golden[] = {0x79b722cb43b15388ULL, 0x100b7c5f9386b1f3ULL};
     std::printf("hash after 300 steps:  0x%016" PRIx64 "\nhash after %d steps: 0x%016" PRIx64 "\n", a[299], steps, a[size_t(steps) - 1]);
     CHECK(a[299] == golden[0], "D3: step 300 hash 0x%016" PRIx64 " differs from golden 0x%016" PRIx64, a[299], golden[0]);
     CHECK(a[size_t(steps) - 1] == golden[1], "D3: final hash 0x%016" PRIx64 " differs from golden 0x%016" PRIx64, a[size_t(steps) - 1], golden[1]);
+    // The worker pool runs every chunk exactly once, also when short batches of changing size follow
+    // each other so closely that a worker wakes after its batch is over (run this one with TSan).
+    {
+        std::vector<std::atomic<int>> hits(40);
+        int wrong = 0;
+        for (int batch = 0; batch < 20000; ++batch) {
+            const int n = 2 + batch * 7 % 31;
+            for (std::atomic<int>& h : hits) h.store(0, std::memory_order_relaxed);
+            parallelFor(n, 4, [&](int i) { hits[size_t(i)].fetch_add(1, std::memory_order_relaxed); });
+            for (int i = 0; i < int(hits.size()); ++i) wrong += hits[size_t(i)].load(std::memory_order_relaxed) != (i < n ? 1 : 0);
+        }
+        CHECK(wrong == 0, "%d chunks did not run exactly once", wrong);
+    }
     return finish("determinism");
 }

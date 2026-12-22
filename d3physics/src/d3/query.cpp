@@ -283,7 +283,7 @@ struct Ground {
         s.c.type = ShapeType::Plane;
         s.planeNormal = {0, 1, 0};
         s.centred = true;
-        b.x = {0, double(p.groundHeight), 0};
+        b.x = {0, std::fabs(p.groundHeight) <= kLargest ? double(p.groundHeight) : 0.0, 0};  // nonsense is put right by the next step only
     }
 };
 constexpr int kGround = -2;  // its number among the shapes, below all others
@@ -292,7 +292,14 @@ template <class F> void eachPlane(const World::Data& d, F&& visit) {
     for (int32_t i : d.planes) if (i != d.groundShape) visit(i);
 }
 Convex convexOf(const QueryShape& q) { return {q.type, q.half, q.radius, q.hull.get()}; }
-bool usable(const QueryShape& q) { return q.type < ShapeType::Hull || (q.type == ShapeType::Hull && q.hull); }
+bool usable(const QueryShape& q) {
+    auto size = [](float v) { return v >= 0 && v <= kLargest; };
+    if (q.type == ShapeType::Hull) return q.hull && !q.hull->verts.empty() && soundOffset(q.hull->bounds.lo) && soundOffset(q.hull->bounds.hi);
+    if (q.type == ShapeType::Box) return size(q.half.x) && size(q.half.y) && size(q.half.z);
+    return size(q.radius) && (q.type == ShapeType::Sphere || (q.type == ShapeType::Capsule && size(q.half.y)));
+}
+// A ray longer than this would lose its start in the rounding.
+bool usable(const DVec3& from, Vec3 way) { return sound(from) && sound(DVec3(way)); }
 
 RayHit hitOf(const World::Data& d, int shape, const RayCastOut& r, Vec3 point) {
     RayHit h;
@@ -308,6 +315,7 @@ RayHit hitOf(const World::Data& d, int shape, const RayCastOut& r, Vec3 point) {
 }  // namespace
 
 RayHit World::raycast(const DVec3& origin, Vec3 dir, const QueryFilter& filter) const {
+    if (!usable(origin, dir)) return {};
     const Data& d = *d_;
     const Ground ground(params);
     int best = -1;
@@ -332,6 +340,7 @@ RayHit World::raycast(const DVec3& origin, Vec3 dir, const QueryFilter& filter) 
 }
 
 std::vector<RayHit> World::raycastAll(const DVec3& origin, Vec3 dir, const QueryFilter& filter) const {
+    if (!usable(origin, dir)) return {};
     const Data& d = *d_;
     const Ground ground(params);
     std::vector<std::pair<int, RayHit>> found;
@@ -352,10 +361,10 @@ std::vector<RayHit> World::raycastAll(const DVec3& origin, Vec3 dir, const Query
 }
 
 RayHit World::sweep(const QueryShape& shape, const DVec3& position, Quat rotation, Vec3 move, const QueryFilter& filter) const {
-    if (!usable(shape)) return {};
+    if (!usable(shape) || !usable(position, move)) return {};
     const Data& d = *d_;
     const Convex c = convexOf(shape);
-    const Moving m{&c, position, normalize(rotation), move, 1};
+    const Moving m{&c, position, sane(rotation), move, 1};
     const Aabb box = boxOf(c, position, m.q);
     const Ground ground(params);
     int best = -1;
@@ -381,10 +390,10 @@ RayHit World::sweep(const QueryShape& shape, const DVec3& position, Quat rotatio
 
 std::vector<int> World::overlap(const QueryShape& shape, const DVec3& position, Quat rotation, const QueryFilter& filter) const {
     std::vector<int> out;
-    if (!usable(shape)) return out;
+    if (!usable(shape) || !sound(position)) return out;
     const Data& d = *d_;
     const Convex c = convexOf(shape);
-    const Quat q = normalize(rotation);
+    const Quat q = sane(rotation);
     const Ground ground(params);
     auto visit = [&](int32_t i) {
         const Shape& s = i == kGround ? ground.s : d.shapes[size_t(i)];
@@ -414,6 +423,7 @@ std::vector<int> World::overlapBox(const Aabb& box, const QueryFilter& filter) c
 }
 
 Closest World::closestPoint(const DVec3& point, float maxDistance, const QueryFilter& filter) const {
+    if (!sound(point) || !(maxDistance >= 0)) return {};
     const Data& d = *d_;
     const Ground ground(params);
     Closest best;

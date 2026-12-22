@@ -109,7 +109,7 @@ int main() {
         StateHash h;
         for (uint8_t b : wav) h.u8(b);
         std::printf("recorded %zu samples, WAV hash 0x%016" PRIx64 "\n", buf.size(), h.value());
-        const uint64_t golden = 0x0623f970e56d66b3ULL;
+        const uint64_t golden = 0x09adc7c6b4a354a1ULL;
         CHECK(h.value() == golden, "WAV hash 0x%016" PRIx64 " differs from golden 0x%016" PRIx64, h.value(), golden);
     }
     return finish("sound");
