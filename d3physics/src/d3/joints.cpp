@@ -382,7 +382,6 @@ void World::Data::finishJoints(float dt) {
     for (int32_t i : list) {
         const Joint& jt = joints[size_t(i)];
         breaks.push_back({makeId(i, jt.gen), jt.force, jt.torque});
-        unlinkJoint(i);
     }
 }
 

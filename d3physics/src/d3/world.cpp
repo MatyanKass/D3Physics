@@ -314,6 +314,7 @@ void World::Data::step(float dt) {
     const auto t3 = Clock::now();
 
     finishBodies(dt);
+    for (const JointBreakEvent& e : breaks) unlinkJoint(slotOf(e.joint));  // only now: it may wake a body that has no state in this step
     contactEvents();
     updateSleep(dt);
     tidy();
