@@ -35,6 +35,7 @@ struct Fuzz {
     std::vector<std::shared_ptr<const VoxelGrid>> grid;
     long calls = 0;
     int step = 0;
+    bool stepped = false;  // step() refuses a dt of nothing; then the counts are those of the step before
 
     explicit Fuzz(uint32_t s) : r(s * 7919u + 1), seed(s), madness(s % 3 == 0 ? 0 : (s % 3 == 1 ? 2 : 25)), size(s % 4 == 3 ? 40.0f : 5.0f), jobs(2 + int(s % 3)) { w[1].setJobs(&jobs); }
 
@@ -345,7 +346,7 @@ struct Fuzz {
                   "seed %u, step %d: contact of %d and %d: %d points, normal %g, impulse %g, friction %g", seed, step, c.bodyA, c.bodyB, c.count, length(c.normal), c.normalImpulse, c.frictionImpulse);
         }
         for (size_t i = 0; i < all.size(); ++i) pairs += i == 0 || all[i].shapeA != all[i - 1].shapeA || all[i].shapeB != all[i - 1].shapeB;
-        CHECK(int(pairs) <= u.contactCount(), "seed %u, step %d: contactCount %d, %zu contacts listed", seed, step, u.contactCount(), all.size());
+        CHECK(!stepped || int(pairs) <= u.contactCount(), "seed %u, step %d: contactCount %d, %zu contacts listed", seed, step, u.contactCount(), all.size());
         int joints = 0;
         std::vector<int> known = joint;
         std::sort(known.begin(), known.end());
@@ -377,6 +378,7 @@ struct Fuzz {
             float dt = 1 / 60.0f;
             if (madness > 10 && chance(4)) dt = num(0, 0.1f);
             tell([&](World& u) { u.step(dt); });
+            stepped = dt > 1e-6f;
             if (step % 4 == 0 || steps < 50) invariants();
         }
         if (g_fails == before) invariants();
