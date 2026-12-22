@@ -74,6 +74,10 @@ struct ChainSet {
     AVec<EdgeLanes> edges, asMade; // asMade: put aside while the coarse copy is solved
     AVec<float> pull;             // 4 per edge group: sum of the tension over the step, if anyone asks
     AVec<float> longer;           // m, 4 per edge group: how much longer than at rest after the last sub-step
+    // Lines with bodies: the pull each edge had when the motion of the bodies was found. One that was slack
+    // then and is taut after they moved meets bodies that no longer give way in the calculation; it gets
+    // their give on top, or it would tear at them with its whole stiffness.
+    AVec<float> seen;
     AVec<float> allowed;          // m, coarse copy: elastic stretch of the threads below, smoothed over time
     // Taut lines resist being moved sideways: tension / length, N*h^2/m per particle. A line that
     // crosses them counts it as a drag; what the drag swallows is noted and given back.
@@ -137,6 +141,11 @@ struct Proxy {
     Vec3 open{1, 1, 1};           // 0: this world axis is locked
     uint8_t lockTurn = 0;
     Vec3 invI;
+    // A body much lighter than the particle pinned to it can not lead it: the two calculations would throw
+    // it to and fro, farther every time. It counts as heavier here, and the World gets this share of the
+    // impulses, so that it moves alike.
+    float real = 1;
+    Vec3 realTurn{1, 1, 1};
     Sym3 invIw;
     Vec3 J, L;                    // N*s, N*m*s about the centre, of the whole step
     Vec3 dJ, dL;                  // not applied yet
@@ -170,6 +179,9 @@ struct Bound {                // a loaded particle or one pinned to a body, with
     float wt = 0;             // inverse mass along the surface, with the drag; 0: sticks
     float ws = 0, wn = 0;     // with a share of the body: along the surface, along n
     Vec3 start;               // where it would go by itself
+    Vec3 away;                // see weld
+    float stick = 0;
+    float yields = 0;         // inverse mass of the body here, in its softest direction
     Vec3 u;                   // motion with the body in the lines that are being solved
     Vec3 P, J;                // for the body: N*s*h, not handed over yet; N*s, sum
 };

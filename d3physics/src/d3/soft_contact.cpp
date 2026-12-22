@@ -612,8 +612,9 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
         if (t > 1e-12f) P -= slip * (minf(1.0f, c.mu * (lam + pushed) * (sum + wb) / t) / (sum + wb));
         for (int j = 0; j < 3; ++j) setAt(o, c.p[j], p[j] - P * (c.w[j] * w[j]));
         push(b, P * (1.0f / h), cross(lever, P) * (1.0f / h), h);
-        if (b.dynamic && o.pressed.empty()) o.pressed.resize(1);
-        if (b.dynamic) for (int j = 0; j < 3; ++j) if (!o.held[size_t(c.p[j])] && c.w[j] > 0.02f && (j == 0 || c.p[j] != c.p[j - 1])) o.pressed[0].push_back({c.p[j], c.proxy, -n, 0, c.mu, -1, -1, -1, {}, -1});
+        if (!b.dynamic || !carries) continue;
+        if (o.pressed.empty()) o.pressed.resize(1);
+        for (int j = 0; j < 3; ++j) if (!o.held[size_t(c.p[j])] && c.w[j] > 0.02f && (j == 0 || c.p[j] != c.p[j - 1])) o.pressed[0].push_back({c.p[j], c.proxy, -n, 0, c.mu, -1, -1, -1, {}, -1});
     }
     // Who carries what in the next sub-step: those that touch, and those that still press.
     o.keep.clear();

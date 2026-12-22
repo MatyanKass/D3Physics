@@ -28,6 +28,8 @@ namespace {
 template <int R> struct Bay {
     V3x4 x, e, n;               // position; direction of the edge after; normal of the surface it slides on
     F4 w, wt, m;                // inverse masses: own, along the surface with the drag; own mass
+    F4 yields;                  // Bound::yields
+    F4 late;                    // more give of an edge that pulls only now, see ChainSet::seen
     F4 other;                   // sideways stiffness of the lines that cross here
     F4 len;
     F4 cut;                     // > 0: pushes with `low`
@@ -54,6 +56,7 @@ void solveLines(Object& o, ChainSet& s, const ChainGroup& g, bool crossed, float
     const F4 O = zero(), one = splat(1), tiny = splat(1e-12f), least = splat(1e-20f), four = splat(4);
     const F4 k0 = splat(ih2 * (1 - damp)), k1 = splat(ih2 * s.slackening), keep = splat(damp);
 
+    bool leads = R > 0;         // the first of the bodies on these lines keeps the notes
     for (int k = 0; k <= m; ++k) {
         Bay<R>& P = bay[k];
         alignas(16) float a[4][4], n[3][4] = {}, u[R + 1][3][4] = {};
@@ -68,6 +71,7 @@ void solveLines(Object& o, ChainSet& s, const ChainGroup& g, bool crossed, float
             n[0][l] = b.n.x; n[1][l] = b.n.y; n[2][l] = b.n.z;
             u[0][0][l] = b.u.x; u[0][1][l] = b.u.y; u[0][2][l] = b.u.z;
             if constexpr (R > 0) {
+                leads = leads && !(b.yields > 0 && b.proxy < body);
                 if (b.proxy != body) continue;
                 for (int c = 0; c < 3; ++c) u[1 + c][c][l] = 1;
                 u[4][1][l] = -b.r.z; u[4][2][l] = b.r.y;   // x axis cross r
@@ -79,15 +83,17 @@ void solveLines(Object& o, ChainSet& s, const ChainGroup& g, bool crossed, float
         P.w = load(a[3]);
         P.n = {load(n[0]), load(n[1]), load(n[2])};
         P.m = maskz(P.w > O, one / max(P.w, least));
-        alignas(16) float t[4], other[4] = {};
+        alignas(16) float t[4], other[4] = {}, yields[4] = {};
         for (int l = 0; l < 4; ++l) {
             int i = particleOf(s, g, k, l);
             if (i < 0) i = none;
             if (crossed && i != none && o.boundOf[size_t(i)] < 0 && !o.held[size_t(i)]) other[l] = crossing(o, s, i);
+            if (o.boundOf[size_t(i)] >= 0) yields[l] = o.bound[size_t(o.boundOf[size_t(i)])].yields;
             t[l] = o.held[size_t(i)] ? 0.0f : (o.boundOf[size_t(i)] >= 0 ? o.bound[size_t(o.boundOf[size_t(i)])].wt : o.w[size_t(i)]);
         }
         P.wt = load(t);
         P.other = load(other);
+        P.yields = load(yields);
         for (int j = 0; j <= R; ++j) P.u[j] = {load(u[j][0]), load(u[j][1]), load(u[j][2])};
     }
     const float bend = s.bend * ih2;
@@ -112,6 +118,8 @@ void solveLines(Object& o, ChainSet& s, const ChainGroup& g, bool crossed, float
         const V3x4 d = bay[k + 1].x - P.x;
         P.len = sqrt(dot(d, d));
         P.e = d * maskz(loadu(edge[k].rest) >= O, one / max(P.len, tiny));
+        P.late = O;
+        if constexpr (R == 0) P.late = maskz(loadu(&s.seen[size_t(g.edges + k) * 4]) <= O, P.yields + bay[k + 1].yields);
     }
     for (int pass = 0; pass < 6; ++pass) {
     for (int k = 0; k < m; ++k) {
@@ -124,16 +132,17 @@ void solveLines(Object& o, ChainSet& s, const ChainGroup& g, bool crossed, float
         const auto goes = [&](const Bay<R>& p, int j) { return p.u[j] - across(p.n, p.u[j]) * (p.wt * p.m); };
         const F4 sum = along(A, A.e, A.e) + along(B, A.e, A.e), off = k > 0 ? along(A, bay[k - 1].e, A.e) : O;
         A.q = k > 0 ? off * bay[k - 1].inv : O;
-        A.inv = maskz((A.cut <= O) & on & (sum + soft > O), one / max(sum + soft * k0 - off * A.q, tiny));
+        A.inv = maskz((A.cut <= O) & on & (sum + soft > O), one / max(sum + soft * k0 + A.late - off * A.q, tiny));
         const F4 c = maskz(on, len - rest - keep * load(longer + 4 * k));
-        A.off = off; A.dia = sum + soft * k0;
+        A.off = off; A.dia = sum + soft * k0 + A.late;
         for (int j = 0; j <= R; ++j) {
             const F4 more = dot(A.e, goes(B, j) - goes(A, j));
             A.r[j] = (j == 0 ? c + more : more) + (k > 0 ? A.q * bay[k - 1].r[j] : O);
         }
         A.c = c + dot(A.e, goes(B, 0) - goes(A, 0));
         if (pass > 0 && k > 0) A.r[0] = A.r[0] + off * maskz(bay[k - 1].cut > O, bay[k - 1].low);
-        A.low = min(c, O) / max(sum + max(soft * k1, four * sum), tiny);
+        const F4 all = sum + A.yields + B.yields;  // or a pressed edge would kick the bodies apart
+        A.low = min(c, O) / max(all + max(soft * k1, four * all), tiny);
     }
     F4 lam = O, wrong = O, some = O;
     for (int k = m - 1; k >= 0; --k) {
@@ -155,12 +164,23 @@ void solveLines(Object& o, ChainSet& s, const ChainGroup& g, bool crossed, float
     }
     if (!any(wrong > splat(0.2f))) break;
     }
+    // How the pulls change with the body: of the edges that do pull, and no others. (The factors above
+    // may still count on edges that were let go last. Mixed, the matrix would not be positive.)
+    if (leads) for (int k = 0; k < m; ++k) store(&s.seen[size_t(g.edges + k) * 4], max(bay[k].lam[0], O));
+    if constexpr (R > 0) for (int k = 0; k < m; ++k) {
+        Bay<R> &A = bay[k], &B = bay[k + 1];
+        A.q = k > 0 ? A.off * bay[k - 1].inv : O;
+        A.inv = maskz(A.lam[0] > O, one / max(A.dia - A.off * A.q, tiny));
+        for (int j = 1; j <= R; ++j) {
+            const auto goes = [&](const Bay<R>& p) { return p.u[j] - across(p.n, p.u[j]) * (p.wt * p.m); };
+            A.r[j] = dot(A.e, goes(B) - goes(A)) + (k > 0 ? A.q * bay[k - 1].r[j] : O);
+        }
+    }
     for (int k = m - 1; k >= 0; --k) {
         Bay<R>& A = bay[k];
         const bool more = k + 1 < m;
         const F4 lam = A.lam[0];
-        const M4 taut = lam > O;
-        for (int j = 1; j <= R; ++j) A.lam[j] = maskz(taut, A.r[j] * A.inv + (more ? bay[k + 1].q * bay[k + 1].lam[j] : O));
+        for (int j = 1; j <= R; ++j) A.lam[j] = maskz(lam > O, A.r[j] * A.inv + (more ? bay[k + 1].q * bay[k + 1].lam[j] : O));
         A.stiff = max(lam, O) / max(loadu(edge[k].rest), tiny);
     }
 
@@ -403,6 +423,7 @@ void solveBound(Object& o, ChainSet& s, bool crossed, const Step& st, float h, c
     std::sort(o.lines.begin(), o.lines.end(), [](const Pair& a, const Pair& b) { return a.a != b.a ? a.a < b.a : a.b < b.b; });
     o.lines.erase(std::unique(o.lines.begin(), o.lines.end(), [](const Pair& a, const Pair& b) { return a.a == b.a && a.b == b.b; }), o.lines.end());
     if (o.lines.empty()) return;
+    s.seen.resize(s.longer.size());
     o.lineGroups.clear();
     for (const Pair& p : o.lines) o.lineGroups.push_back(p.b);
     std::sort(o.lineGroups.begin(), o.lineGroups.end());
@@ -534,6 +555,47 @@ void giveBack(Object& o, const ChainSet& s, const Step& st, float h) {
 
 // ---------------------------------------------------------------- before and after
 
+// What is bound to a body moves with it, or drags along it. Bound::away: how far the particle has gone from
+// where the body holds it; stick: 1 held along the surface, too, 0 free there. The motion q of the body that
+// takes up all their momentum: (K + sum G^T C G) q = sum G^T C away, G: motion at the particle, C: mass that is
+// held. One after the other the body would get the push of a particle as if it were alone, and one lighter
+// than the particle would answer with more than it got.
+static void weld(Object& o, const std::vector<Proxy>& proxies) {
+    const auto held = [&](const Bound& b, Vec3 v) {  // C v
+        const Vec3 up = b.n * dot(v, b.n);
+        return (b.pin >= 0 ? v : up + (v - up) * b.stick) * (1.0f / o.w[size_t(b.particle)]);
+    };
+    for (size_t k = 0; k < o.bound.size(); ++k) {
+        const int proxy = o.bound[k].proxy;
+        const Proxy& body = proxies[size_t(proxy)];
+        bool first = true;
+        for (size_t j = 0; j < k && first; ++j) first = o.bound[j].proxy != proxy;
+        if (!first) continue;
+        double A[36] = {}, q[6] = {};
+        if (body.dynamic) {
+            addMass(A, body);
+            for (const Bound& b : o.bound) {
+                if (b.proxy != proxy) continue;
+                for (int c = 0; c < 6; ++c) {
+                    const Vec3 e{c % 3 == 0 ? 1.0f : 0.0f, c % 3 == 1 ? 1.0f : 0.0f, c % 3 == 2 ? 1.0f : 0.0f}, f = held(b, c < 3 ? e : cross(e, b.r)), t = cross(b.r, f);
+                    const float v[6] = {f.x, f.y, f.z, t.x, t.y, t.z};
+                    for (int i = 0; i < 6; ++i) A[i * 6 + c] += double(v[i]);
+                }
+                const Vec3 f = held(b, b.away), t = cross(b.r, f);
+                const float v[6] = {f.x, f.y, f.z, t.x, t.y, t.z};
+                for (int i = 0; i < 6; ++i) q[i] += double(v[i]);
+            }
+            if (!solve6(A, q)) std::fill(q, q + 6, 0.0);
+        }
+        const Vec3 move{float(q[0]), float(q[1]), float(q[2])}, turn{float(q[3]), float(q[4]), float(q[5])};
+        for (Bound& b : o.bound) {
+            if (b.proxy != proxy) continue;
+            b.P = held(b, b.away - move - cross(turn, b.r));
+            setAt(o, b.particle, at(o, b.particle) - b.P * o.w[size_t(b.particle)]);
+        }
+    }
+}
+
 void takeLoads(Object& o, const Step& s, float h) {
     std::vector<Proxy>& proxies = *s.proxies;
     o.bound.clear();
@@ -549,24 +611,24 @@ void takeLoads(Object& o, const Step& s, float h) {
         const float w = o.w[i];
         const Vec3 v = speed(o, particle), old = before(o, particle);
         b.r = at(o, particle) - between(o.origin, body.x);
-        Vec3 go;
-        if (pin >= 0) go = o.chains.empty() ? v * h : o.pins[size_t(pin)].now - old;  // without lines: see weldPins
-        else {
+        setAt(o, particle, old + v * h);
+        if (pin >= 0) {
+            b.r = o.pins[size_t(pin)].now - between(o.origin, body.x);
+            b.away = at(o, particle) - o.pins[size_t(pin)].now;
+        } else {
             const Vec3 u = body.v + cross(body.w, b.r);
             // a newcomer that arrives sliding must not stop the line it is part of
             const Vec3 slip = v - u - n * dot(v - u, n);
             const float grip = !(mu > 0) ? 0.0f : (o.grip[i] >= 0 ? o.grip[i] : (lengthSq(slip) > 0.05f * 0.05f ? 1.0f / w : 1e30f));
             b.wt = w / (1 + w * grip);
             if (b.wt < 1e-4f * w) b.wt = 0;
-            go = (u + slip * (b.wt / w)) * h;    // the pair moves on with its common momentum
+            b.stick = 1 - b.wt / w;
+            b.away = (v - u) * h;                // the pair moves on with its common momentum
         }
-        setAt(o, particle, old + go);
-        b.r = at(o, particle) - between(o.origin, body.x);
-        b.start = at(o, particle);
-        b.P = (v * h - go) * (1.0f / w);
         // for everything that is not a line: a share of the body
         const float many = 1.0f / shareOf(body, part), least = 1e-4f * w;
-        const float inv = maxf(body.invI.x, maxf(body.invI.y, body.invI.z)), side = body.dynamic ? (body.invMass + lengthSq(b.r) * inv) * many : 0.0f;
+        const float inv = maxf(body.invI.x, maxf(body.invI.y, body.invI.z)), alone = body.dynamic ? body.invMass + lengthSq(b.r) * inv : 0.0f, side = alone * many;
+        b.yields = alone;
         const float f = pin >= 0 ? side : feel(body, b.r, n) * many;
         b.wn = maxf(w * f / (w + f), least);
         b.ws = maxf(maxf(b.wt, w * side / (w + side)), b.wn);
@@ -585,45 +647,18 @@ void takeLoads(Object& o, const Step& s, float h) {
         b.round = l.round;
         if (l.offset < 0) continue;
         // it presses, so whatever gap has opened closes
-        const Vec3 x = at(o, l.particle), X = between(o.origin, body.x);
+        const Vec3 x = at(o, l.particle) - n * dot(b.away, n), X = between(o.origin, body.x);
         const float gap = (l.round >= 0 ? length(fromAxis(o.near[size_t(l.round)], body, X, x)) : dot(n, x - X)) - l.offset;
-        if (!(gap > 0)) continue;
-        setAt(o, l.particle, x - n * gap);
-        b.start -= n * gap;
-        b.r -= n * gap;
-        b.P += n * (gap / o.w[size_t(l.particle)]);
+        b.away += n * (maxf(gap, 0));
     }
     for (size_t k = 0; k < o.pins.size(); ++k) if (o.pins[k].proxy >= 0) add(o.pins[k].particle, o.pins[k].proxy, {}, length(o.pins[k].sum), 0, int(k));
-    if (!o.bound.empty()) handOver(o, s, h, false);
+    if (o.bound.empty()) return;
+    weld(o, proxies);
+    for (Bound& b : o.bound) b.start = at(o, b.particle);
+    handOver(o, s, h, false);
 }
 
 // What the shares of the body got from everything but the lines.
-// Pinned particles move with their body as one rigid thing: Bound::u is the motion of the body that
-// takes up all their momentum, (K + sum m G^T G) (u, turn) = sum m G^T gap. Lines see to this themselves.
-static void weldPins(Object& o, const std::vector<Proxy>& proxies) {
-    for (size_t k = 0; k < o.bound.size(); ++k) {
-        const int proxy = o.bound[k].proxy;
-        const Proxy& b = proxies[size_t(proxy)];
-        bool first = o.bound[k].pin >= 0 && b.dynamic;
-        for (size_t j = 0; j < k && first; ++j) first = o.bound[j].pin < 0 || o.bound[j].proxy != proxy;
-        if (!first) continue;
-        double A[36] = {}, q[6] = {};
-        addMass(A, b);
-        for (const Bound& p : o.bound) {
-            if (p.pin < 0 || p.proxy != proxy) continue;
-            const Vec3 r = mul(b.R, p.local), away = at(o, p.particle) - between(o.origin, b.x) - r, turn = cross(r, away);
-            const double m = 1.0 / double(o.w[size_t(p.particle)]), x = double(r.x), y = double(r.y), z = double(r.z);
-            const double G[3][6] = {{1, 0, 0, 0, z, -y}, {0, 1, 0, -z, 0, x}, {0, 0, 1, y, -x, 0}};  // u + turn x r
-            for (const auto& g : G) for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) A[i * 6 + j] += m * g[i] * g[j];
-            const Vec3 part[2] = {away, turn};
-            for (int i = 0; i < 6; ++i) { const Vec3& v = part[i / 3]; q[i] += m * double(i % 3 == 0 ? v.x : (i % 3 == 1 ? v.y : v.z)); }
-        }
-        if (!solve6(A, q)) continue;
-        const Vec3 u{float(q[0]), float(q[1]), float(q[2])}, turn{float(q[3]), float(q[4]), float(q[5])};
-        for (Bound& p : o.bound) if (p.pin >= 0 && p.proxy == proxy) p.u = u + cross(turn, mul(b.R, p.local));
-    }
-}
-
 void settleLoads(Object& o, const Step& s, float h) {
     if (o.bound.empty()) return;
     std::vector<Proxy>& proxies = *s.proxies;
@@ -636,17 +671,15 @@ void settleLoads(Object& o, const Step& s, float h) {
         o.lx[i] = o.ly[i] = o.lz[i] = 0;
     }
     // everyone moved as if it had its share for itself; now back to where the body really is
-    for (Bound& b : o.bound) b.local = b.pin >= 0 && o.chains.empty() ? o.pins[size_t(b.pin)].local : tmul(proxies[size_t(b.proxy)].R, b.r);
+    for (Bound& b : o.bound) b.local = b.pin >= 0 ? o.pins[size_t(b.pin)].local : tmul(proxies[size_t(b.proxy)].R, b.r);
     handOver(o, s, h);
-    for (Bound& b : o.bound) b.u = {};
-    if (o.chains.empty()) weldPins(o, proxies);
     for (Bound& b : o.bound) {
         const Proxy& body = proxies[size_t(b.proxy)];
-        const Vec3 x = at(o, b.particle), gap = between(o.origin, body.x) + mul(body.R, b.local) + b.u - x;
-        const Vec3 move = b.pin >= 0 ? gap : b.n * dot(gap, b.n);
-        setAt(o, b.particle, x + move);
-        b.P = move * (-1.0f / o.w[size_t(b.particle)]);
+        b.r = mul(body.R, b.local);
+        b.away = at(o, b.particle) - between(o.origin, body.x) - b.r;
+        b.stick = 0;
     }
+    weld(o, proxies);
     handOver(o, s, h);
 }
 
@@ -669,8 +702,10 @@ void passLoads(Object& o, const Step& s, float h) {
         const float t = length(b.J + b.n * into), limit = b.mu * into;
         // the drag grows or shrinks until friction is at its limit, or the particle stands still
         const float had = b.wt > 0 ? maxf(1.0f / b.wt - 1.0f / w, 0.05f / w) : 1e4f / w;
+        // (a rope on a post grips slowly: its particles would take turns to stick and hold more than friction can)
+        const float more = o.kind == SoftKind::Rope ? 1.7f : 2.5f;
         // (coming loose: at most to where the excess would move the particle alone, but not too fast)
-        o.grip[i] = !(b.mu > 0) ? 0.0f : (t > limit ? minf(had * (limit / t), maxf(0.5f * had, limit / maxf((t - limit) * w, 1e-20f))) : (2.5f * t < limit ? 2.5f * had : had * (limit / maxf(t, 1e-20f))));
+        o.grip[i] = !(b.mu > 0) ? 0.0f : (t > limit ? minf(had * (limit / t), maxf(0.5f * had, limit / maxf((t - limit) * w, 1e-20f))) : (more * t < limit ? more * had : had * (limit / maxf(t, 1e-20f))));
         if (o.grip[i] > 1e4f / w) o.grip[i] = 1e30f;
         o.into[i] = into;
         o.press[i] = b.mu > 0 ? maxf(0, limit - t) / b.mu * h * w : 0.0f;
