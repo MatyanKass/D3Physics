@@ -26,6 +26,7 @@ constexpr float kUnits = 1048576.0f;         // per metre
 constexpr float kMetre = 1.0f / 1048576.0f;  // of one unit
 constexpr int32_t kWall = 1900 * 1048576;
 constexpr int kLevels = 8;
+constexpr size_t kSplashes = 16;              // cavities at a time
 constexpr float kDry = 1e-4f;                // m: faces with less water above them are closed
 constexpr float kDeepest = 120.0f;           // cells
 
@@ -69,12 +70,13 @@ struct WaterSurface::Data {
     struct Source { DVec3 centre; float radius, rate; double owed; };
     std::vector<Source> sources;
     std::vector<SprayDrop> drops;
-    std::vector<SplashEvent> splashes;
+    std::vector<SplashEvent> splashes;  // at most kSplashes
     // Where the displaced water goes: an ellipse around the body, weight norm (1 - d' M d)^2.
     struct Hump { double x = 0, z = 0; float xx = 0, xz = 0, zz = 0, reachX = 0, reachZ = 0, norm = 0, head = 0; };  // head * weight: metres of water
     struct Floater {
         Hump hump;
-        int32_t body = -1;
+        int32_t body = -1;        // slot
+        int32_t id = -1;          // of the World: the slot may hold another body by now
         bool found = false;       // in this step
         bool solved = false;
         Vec3 v1, w1;              // velocities after the step if nothing but water, gravity and applied forces acts
@@ -117,6 +119,7 @@ struct WaterSurface::Data {
     double unitVolume() const { return double(dx) * double(dx) / 1048576.0; }
     float surfaceUnits(size_t c) const { return float(b[c] + h[c]) * kMetre; }  // m above origin.y
     void init(const WaterDesc& d);
+    void makeRoom();
     void wakeTile(int i, int j);      // of this cell
     void wakeAll();
 

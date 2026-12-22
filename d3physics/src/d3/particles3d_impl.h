@@ -122,6 +122,9 @@ struct ParticleMatter::Data {
     std::vector<int32_t> fastBodies;
     struct Held { int32_t body; Vec3 force, torque; bool now; };
     std::vector<Held> held;        // bodies touched in the last step
+    struct Support { int32_t body; DVec3 x; Quat q; };
+    std::vector<Support> supports;  // bodies near the matter, where they were when it came to rest
+    std::vector<uint32_t> wakeKeys;
     float h = 0, bodyReach = 0;
     float sinceStep = 0;           // s, from the start of the step to this sub-step
     // lost: what the pairs of a particle must carry for the missing ones behind walls
@@ -137,6 +140,9 @@ struct ParticleMatter::Data {
     void resize(int count);
     int put(Vec3 at, Vec3 v, int matter);
     void erase(std::vector<uint8_t>& dead);
+    void wakeAround(const std::vector<uint8_t>& dead);
+    void checkSupports(const World::Data& world);
+    void noteSupports(const World::Data& world);
     void makeBonds(int from, int to);
     void flow(float dt);           // sources
 
