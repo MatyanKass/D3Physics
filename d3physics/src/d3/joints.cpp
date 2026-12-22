@@ -456,6 +456,8 @@ void tame(JointDef& d) {
     d.motorForce = maxf(d.motorForce, 0);
     d.maxForce = maxf(d.maxForce, 0);
     d.maxTorque = maxf(d.maxTorque, 0);
+    d.breakForce = maxf(d.breakForce, 0);
+    d.breakTorque = maxf(d.breakTorque, 0);
 }
 }  // namespace
 
