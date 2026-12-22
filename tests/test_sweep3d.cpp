@@ -95,7 +95,7 @@ int main() {
         }
     }
     std::printf("chains as crews: energy grows by %.3f at most, held in the air for %d steps at most\n", double(gain), longest);
-    CHECK(gain < 0.15f && longest <= 3, "a crew hangs in the air for %d steps and gains %g of its energy", longest, gain);
+    CHECK(gain < 0.1f && longest <= 3, "a crew hangs in the air for %d steps and gains %g of its energy", longest, gain);
 
     // Two balls on a rod-like weld, one flies at a wall, the other past it. Stopped alone, the first
     // one tears the joint open for a step; as a crew both stop at the same moment. What still opens then

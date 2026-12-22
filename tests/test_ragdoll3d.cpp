@@ -169,10 +169,10 @@ int main() {
         std::printf("100 throws: joints open by %.3f m at worst, %.4f m at rest, over 3 cm in %.1f steps per throw; limits passed by %.2f rad (wrists %.2f), %.3f at rest; the last sleeps after %.1f s; energy gain %.4f\n",
                     double(worst), double(rest), open / 100.0, double(past), double(wrist), double(pastRest), latest / 60.0, double(gain));
         // The blows are hard (up to 16 m/s and 14 rad/s) and the joints a little soft: they open for some steps.
-        CHECK(worst < 0.25f && rest < 0.01f && open < 600, "joints open by %g m, %g m at rest, %d steps over 3 cm", worst, rest, open);
+        CHECK(worst < 0.15f && rest < 0.01f && open < 300, "joints open by %g m, %g m at rest, %d steps over 3 cm", worst, rest, open);
         CHECK(past < 0.4f && wrist < 0.6f, "a joint is bent %g rad beyond its limit, a wrist %g", past, wrist);
         // soft joints and contacts give back some of what they took, but nothing grows
-        CHECK(gain < 0.15f, "it gains %g of its energy", gain);
+        CHECK(gain < 0.1f, "it gains %g of its energy", gain);
         CHECK(lost == 0, "%d parts are below the ground or far away", lost);
         CHECK(awake == 0, "%d of 100 do not fall asleep in 20 s", awake);
         CHECK(pastRest < 0.05f, "joints rest %g rad beyond their limits", pastRest);
