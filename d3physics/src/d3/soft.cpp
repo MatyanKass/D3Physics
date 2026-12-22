@@ -15,10 +15,6 @@ using namespace soft;
 
 namespace {
 
-bool passes(const Filter& a, const Filter& b) {
-    if (a.group == b.group && a.group != 0) return a.group > 0;
-    return (a.category & b.mask) && (b.category & a.mask);
-}
 // How far inside a convex shape the point is (shape frame), negative outside.
 float depthIn(const Shape& s, Vec3 p) {
     const Convex& c = s.c;
@@ -96,6 +92,7 @@ void wakeUp(Object& o) {
     o.restless = false;
     o.settle = kPatience;
     o.touching.clear();
+    o.leaning.clear();
 }
 
 }  // namespace
@@ -167,7 +164,7 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
     };
     for (size_t k = 0; k < objects.size(); ++k) {
         Object& o = objects[k];
-        o.active = false;
+        o.active = o.ready = false;
         if (!o.alive) continue;
         for (size_t i = o.pins.size(); i-- > 0;) if (o.pins[i].body >= 0 && !w.valid(o.pins[i].body)) { release(o, i); wakeUp(o); }
         if (o.follow >= 0 && !w.valid(o.follow)) {  // the head is gone, the hair stays where it is
@@ -178,6 +175,7 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
         if (!o.awake) {
             bool up = !p.enableSleep || blown(o) || visited(o, 0.01f);
             for (int32_t b : o.touching) up = up || !w.valid(b) || w.bodies[size_t(slotOf(b))].awake >= 0;
+            for (int32_t b : o.leaning) up = up || !valid(b) || get(b)->awake;
             if (!up) continue;
             wakeUp(o);
         } else if (o.settle > 0 && (blown(o) || visited(o, 1e-6f))) wakeUp(o);
@@ -185,7 +183,7 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
         if (!(q > 0)) continue;
         o.simple = q < 0.5f;
         const uint64_t rate = q >= 0.5f ? 1 : (q >= 0.25f ? 2 : (q >= 0.1f ? 4 : 8));
-        bool carried = o.follow >= 0;
+        bool carried = o.follow >= 0 || o.together;
         for (const Pin& i : o.pins) carried = carried || i.body >= 0;
         if (rate > 1 && !carried) {
             o.debt += dt;
@@ -256,9 +254,34 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
             o.followProxy = proxyFor(world, slotOf(o.follow), dt);
         }
         if (o.pinsStale) notePins(o);
-        const Vec3 way = Vec3{1, 1, 1} * ((topSpeed(o) + length(world.params.gravity) * o.dt) * o.dt + 1.25f * o.def.thickness + 0.004f);
-        o.box = {boxAt(o).lo - way, boxAt(o).hi + way};
+        o.way = (topSpeed(o) + length(world.params.gravity) * o.dt) * o.dt + 1.25f * o.def.thickness + 0.004f;
+        o.box = grown(boxAt(o), o.way);
     }
+}
+
+// Which soft objects are near each other: their boxes, sorted along x.
+void SoftWorld::Data::findCompany(float dt) {
+    stretches.clear();
+    for (int32_t k : active) objects[size_t(k)].company.clear();
+    for (size_t k = 0; k < objects.size(); ++k) {
+        Object& o = objects[k];
+        o.together = false;
+        if (o.alive && o.def.collide && o.kind != SoftKind::Strands && finite(o.box.lo) && finite(o.box.hi)) stretches.push_back({o.origin.x + double(o.box.lo.x), o.origin.x + double(o.box.hi.x), int32_t(k)});
+    }
+    if (active.empty() || stretches.size() < 2) return;
+    std::sort(stretches.begin(), stretches.end(), [](const Stretch& a, const Stretch& b) { return a.from != b.from ? a.from < b.from : a.object < b.object; });
+    for (size_t i = 0; i < stretches.size(); ++i) for (size_t j = i + 1; j < stretches.size() && stretches[j].from <= stretches[i].to; ++j) {
+        const int32_t first = std::min(stretches[i].object, stretches[j].object), second = std::max(stretches[i].object, stretches[j].object);
+        Object &a = objects[size_t(first)], &b = objects[size_t(second)];
+        if (!a.active && !b.active) continue;
+        const Vec3 way = between(a.origin, b.origin);
+        if (!overlap(a.box, {b.box.lo + way, b.box.hi + way}) || !canMeet(a, b)) continue;
+        a.together = b.together = true;
+        if (a.active) a.dt = dt;
+        if (b.active) b.dt = dt;
+        if (a.active) a.company.push_back(second); else b.company.push_back(first);
+    }
+    for (int32_t k : active) std::sort(objects[size_t(k)].company.begin(), objects[size_t(k)].company.end());
 }
 
 void SoftWorld::Data::broadphase(World& world, const SoftParams&, float dt) {
@@ -318,12 +341,15 @@ void SoftWorld::Data::broadphase(World& world, const SoftParams&, float dt) {
         }
         if (drives) o.dt = dt;  // together with bodies that move: at their pace
     }
-    // Groups: objects that share a body which can move.
+    // Groups: objects that share a body which can move, or are near each other.
     const size_t n = active.size(), m = proxies.size();
     parent.resize(n + m);
     for (size_t i = 0; i < n + m; ++i) parent[i] = int32_t(i);
     auto find = [&](int32_t i) { while (parent[size_t(i)] != i) { parent[size_t(i)] = parent[size_t(parent[size_t(i)])]; i = parent[size_t(i)]; } return i; };
     auto join = [&](int32_t a, int32_t b) { a = find(a); b = find(b); if (a < b) parent[size_t(b)] = a; else parent[size_t(a)] = b; };
+    activeOf.assign(objects.size(), -1);
+    for (size_t i = 0; i < n; ++i) activeOf[size_t(active[i])] = int32_t(i);
+    for (size_t i = 0; i < n; ++i) for (int32_t k : objects[size_t(active[i])].company) if (activeOf[size_t(k)] >= 0) join(int32_t(i), activeOf[size_t(k)]);
     auto moves = [&](int32_t p) { return w.bodies[size_t(proxies[size_t(p)].body)].type != BodyType::Static; };
     for (size_t i = 0; i < n; ++i) {
         const Object& o = objects[size_t(active[i])];
@@ -523,6 +549,12 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
         for (Object& c : o.coarse) for (ChainSet& q : c.chains) std::fill(q.pull.begin(), q.pull.end(), 0.0f);
         solveTwist(o, s);
     }
+    bool meet = false;
+    for (int k = first; k < last; ++k) {
+        Object& o = objects[size_t(groupOf[size_t(k)])];
+        if (o.company.empty()) o.meetings.clear(); else findMeetings(o, groupOf[size_t(k)], s);
+        meet = meet || !o.meetings.empty();
+    }
     for (int sub = 0; sub < n; ++sub) {
         for (int k = proxyStart[size_t(g)]; k < proxyStart[size_t(g) + 1]; ++k) {
             Proxy& b = proxies[size_t(groupProxies[size_t(k)])];
@@ -548,7 +580,11 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
             endPins(o, h);
             if (!o.selfPairs.empty()) solveSelf(o, h);
             if (o.settle > 0) settleDown(o, run);  // before the contacts: they always get their way
-            solveContacts(o, s, h, sub, run);
+            if (!meet) solveContacts(o, s, h, sub, run);
+        }
+        if (meet) {
+            for (int k = first; k < last; ++k) solveMeetings(objects[size_t(groupOf[size_t(k)])], s, h, sub);
+            for (int k = first; k < last; ++k) solveContacts(objects[size_t(groupOf[size_t(k)])], s, h, sub, run);
         }
         for (int k = first; k < last; ++k) finishVelocities(objects[size_t(groupOf[size_t(k)])], s, h, run);
     }
@@ -610,6 +646,7 @@ void SoftWorld::Data::afterwards(World& world, const SoftParams& p, float dt) {
             tears.push_back({idOf(o), o.pins[i].particle, -1, f});
             release(o, i);
         }
+        o.ready = false;
         // Three cases at the end of a watch: nothing moved, it sleeps; little moved, it is calmed
         // down; it is under way, nothing happens.
         const float reach = p.sleepDistance * p.sleepDistance;
@@ -626,7 +663,29 @@ void SoftWorld::Data::afterwards(World& world, const SoftParams& p, float dt) {
             o.restless = false;
             continue;
         }
-        if (o.restless || o.still < p.timeToSleep) continue;
+        o.ready = !o.restless && o.still >= p.timeToSleep;
+    }
+    // Soft things that press each other wake up and fall asleep together.
+    bonds.clear();
+    for (int32_t k : active) for (const Meeting& m : objects[size_t(k)].meetings) {
+        if (!m.pressed) continue;
+        const int32_t other = m.points == k ? m.solid : m.points;
+        if (!(objects[size_t(other)].def.quality * p.quality > 0)) continue;  // frozen: part of the scenery
+        if (!objects[size_t(other)].awake) { wakeUp(objects[size_t(other)]); objects[size_t(k)].ready = false; }
+        if (bonds.empty() || bonds.back().a != k || bonds.back().b != other) bonds.push_back({k, other});
+    }
+    for (bool again = !bonds.empty(); again;) {
+        again = false;
+        for (const Pair& b : bonds) {
+            Object &x = objects[size_t(b.a)], &y = objects[size_t(b.b)];
+            const bool both = x.ready && y.ready;
+            again = again || (!both && (x.ready || y.ready));
+            if (!both) x.ready = y.ready = false;
+        }
+    }
+    for (int32_t k : active) {
+        Object& o = objects[size_t(k)];
+        if (!o.ready) continue;
         // it sleeps together with what lies on it or hangs from it
         o.touching.clear();
         for (const Loaded& l : o.loaded) o.touching.push_back(w.bodyId(proxies[size_t(l.proxy)].body));
@@ -643,7 +702,9 @@ void SoftWorld::Data::afterwards(World& world, const SoftParams& p, float dt) {
         }
         if (calm) for (int32_t b : o.touching) { world.sleep(b); calm = calm && w.bodies[size_t(slotOf(b))].awake < 0; }
         if (!calm) { o.touching.clear(); continue; }
+        for (const Pair& b : bonds) if (b.a == k || b.b == k) o.leaning.push_back(idOf(objects[size_t(b.a == k ? b.b : b.a)]));
         o.awake = false;
+        o.way = 0;
         for (AVec<float>* a : {&o.vx, &o.vy, &o.vz}) std::fill(a->begin(), a->end(), 0.0f);
         o.box = boxAt(o);
     }
@@ -659,6 +720,7 @@ void SoftWorld::Data::advance(World& world, const SoftParams& p, float dt) {
     world.data().syncGround();
     proxies.clear();
     prepare(world, p, dt);
+    findCompany(dt);
     broadphase(world, p, dt);
     const auto t1 = Clock::now();
 
@@ -667,7 +729,7 @@ void SoftWorld::Data::advance(World& world, const SoftParams& p, float dt) {
     for (int32_t k : active) for (const ChainSet& c : objects[size_t(k)].chains) for (const ChainGroup& g : c.groups) longest = std::max(longest, size_t(g.points));
     if (int(nodes.size()) < workers) nodes.resize(size_t(workers));
     for (LineScratch& v : nodes) if (v.node.size() < longest) { v.node.resize(longest); v.bay.resize(baySize(int(longest))); }
-    const Step s{&proxies, &world.data(), &p, world.params.gravity};
+    const Step s{&proxies, &objects, &world.data(), &p, world.params.gravity};
     const int groups = int(groupStart.size()) - 1;
     // Small groups run side by side, a big one gets all threads for itself.
     constexpr int kBig = 1500;
@@ -1047,7 +1109,7 @@ size_t SoftWorld::memoryBytes() const {
         for (const ChainSet& c : o.chains) { add(c.groups); add(c.index); add(c.edges); add(c.pull); add(c.longer); add(c.slack); }
         add(o.pairs.blocks); add(o.bends.blocks); add(o.tets.blocks); add(o.plastic);
         add(o.tris); add(o.shown); add(o.triDead); add(o.triStart); add(o.triList); add(o.restAt); add(o.pins); add(o.tethers); add(o.held);
-        add(o.near); add(o.blocks); add(o.runs); add(o.loaded); add(o.keep); add(o.before); add(o.bound); add(o.boundOf); add(o.carries); add(o.lines); add(o.lineGroups); add(o.sums); add(o.movers); add(o.betweens); add(o.points3); add(o.clusters); add(o.selfPairs); add(o.sorted); for (const auto& f : o.selfFound) add(f); add(o.cellStart); add(o.cellItem); add(o.cellKey);
+        add(o.near); add(o.blocks); add(o.runs); add(o.loaded); add(o.keep); add(o.before); add(o.bound); add(o.boundOf); add(o.carries); add(o.lines); add(o.lineGroups); add(o.sums); add(o.movers); add(o.betweens); add(o.points3); add(o.clusters); add(o.selfPairs); add(o.company); add(o.meetings); add(o.best); add(o.nearest); add(o.inside); add(o.order); add(o.known); add(o.sorted); for (const auto& f : o.selfFound) add(f); add(o.cellStart); add(o.cellItem); add(o.cellKey);
         for (const auto& f : o.found) for (const auto& v : f) add(v);
         for (const auto& v : o.pressed) add(v);
         for (const auto& v : o.triScratch) add(v);

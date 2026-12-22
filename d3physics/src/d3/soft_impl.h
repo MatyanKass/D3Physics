@@ -180,6 +180,17 @@ struct BodySum { double K[36], F[6]; std::vector<Between> others; };
 struct Mover { int32_t proxy; double A[36], M[36], f[6], q[6], r[6], z[6], p[6], Ap[6]; };  // one body in the common system
 struct Pair { int32_t a, b; };
 struct Push { Vec3 J, L; int32_t count = 0; };
+// Two soft things: a vertex (or a place on a piece of a rope, u from i[0] to i[1]) of one against a
+// place w on a triangle (or a piece, w[2] = 0) of the other.
+struct Meeting {
+    int32_t points, solid;        // where the two are in SoftWorld::Data::objects
+    int32_t i[2], j[3];
+    float u, w[3];
+    Vec3 n;                       // from the surface to the point when it was found
+    float reach, slack, mu;       // m: distance to keep; how much of it was missing already
+    int8_t side = 0;              // +-1: along the normal of the triangle; 0: along the line between the two
+    bool pressed = false;         // at least once in this step
+};
 
 // ---------------------------------------------------------------- an object
 
@@ -261,6 +272,9 @@ struct Object {
     float settle = -0.45f;        // if positive: the part of every move that is taken back, see settleDown
     AVec<float> sx, sy, sz;       // positions when the watch started
     std::vector<int32_t> touching;  // World ids of the bodies it fell asleep with
+    std::vector<int32_t> leaning;   // ids of the soft objects it fell asleep with
+    float way = 0;                  // m: how far `box` reaches beyond the particles
+    bool together = false;          // near another soft object: at full rate
 
     // of this step
     bool active = false, simple = false;  // simple: low quality
@@ -296,6 +310,14 @@ struct Object {
     std::vector<Aabb> clusters;
     std::vector<Pair> selfPairs;
     std::vector<std::vector<Pair>> selfFound;     // per chunk
+    // Other soft objects. The one that takes part and comes first in the list keeps the pair.
+    std::vector<int32_t> company;                 // the others: numbers in SoftWorld::Data::objects
+    std::vector<Meeting> meetings, best;
+    std::vector<float> nearest;
+    std::vector<uint8_t> inside;
+    std::vector<int32_t> order, known;
+    size_t heldOver = 0;                          // so many of the meetings are from the last step
+    bool ready = false;                           // could fall asleep
     AVec<float> sorted;                           // x y z and the place in the rest shape, cell after cell
     std::vector<int32_t> cellStart, cellItem;
     std::vector<uint32_t> cellKey;
@@ -320,6 +342,7 @@ struct Node {
 
 struct Step {                     // what the solvers of one group need
     std::vector<Proxy>* proxies = nullptr;
+    std::vector<Object>* objects = nullptr;
     const World::Data* world = nullptr;
     const SoftParams* params = nullptr;
     Vec3 gravity;
@@ -379,8 +402,18 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
 void findSelf(Object& o, const Runner& run);
 void solveSelf(Object& o, float h);
 
+// ---------------------------------------------------------------- soft_meet.cpp
+
+bool canMeet(const Object& a, const Object& b);
+void findMeetings(Object& o, int self, const Step& s);  // self: its number in Step::objects
+void solveMeetings(Object& o, const Step& s, float h, int sub);
+
 // ---------------------------------------------------------------- small helpers
 
+inline bool passes(const Filter& a, const Filter& b) {
+    if (a.group == b.group && a.group != 0) return a.group > 0;
+    return (a.category & b.mask) && (b.category & a.mask);
+}
 inline Vec3 at(const Object& o, int i) { return {o.x[size_t(i)], o.y[size_t(i)], o.z[size_t(i)]}; }
 inline Vec3 before(const Object& o, int i) { return {o.px[size_t(i)], o.py[size_t(i)], o.pz[size_t(i)]}; }
 inline Vec3 speed(const Object& o, int i) { return {o.vx[size_t(i)], o.vy[size_t(i)], o.vz[size_t(i)]}; }
@@ -463,6 +496,10 @@ struct SoftWorld::Data {
     std::vector<int32_t> proxyOf, hits, active, parent, groupStart, groupOf, groupProxies, proxyStart;
     std::vector<soft::LineScratch> nodes;  // per worker
     std::vector<soft::BodyMemory> memoryNext;
+    struct Stretch { double from, to; int32_t object; };
+    std::vector<Stretch> stretches;        // of the objects along x
+    std::vector<soft::Pair> bonds;         // awake objects that press each other
+    std::vector<int32_t> activeOf;         // by object: its place in `active`, or -1
 
     bool valid(int id) const { const int s = slotOf(id); return id >= 0 && size_t(s) < objects.size() && objects[size_t(s)].alive && makeId(s, objects[size_t(s)].gen) == id; }
     soft::Object* get(int id) { return valid(id) ? &objects[size_t(slotOf(id))] : nullptr; }
@@ -471,6 +508,7 @@ struct SoftWorld::Data {
     int place(soft::Object&& o, const DVec3& position, Quat rotation);
     void advance(World& world, const SoftParams& p, float dt);
     void prepare(World& world, const SoftParams& p, float dt);
+    void findCompany(float dt);
     void broadphase(World& world, const SoftParams& p, float dt);
     int proxyFor(World& world, int slot, float dt);
     void solveGroup(const soft::Step& s, int group, const soft::Runner& run);
