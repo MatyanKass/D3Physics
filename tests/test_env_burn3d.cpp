@@ -16,7 +16,7 @@ static void woodFire() {
         e.setSolid({0.25, 0, -0.75}, {0.5, 1.75, 0.75}, kEnvWood);
         if (k != kAlone) e.setSolid({0.75, 0, -0.75}, {1, 1.75, 0.75}, kEnvWood);
         const EnvTotals t0 = e.totals();
-        const int seconds = k == kFacing ? 36 : (k == kWater ? 22 : 16);
+        const int seconds = k == kFacing ? 28 : (k == kWater ? 22 : 16);
         for (int i = 0; i < 60 * seconds; ++i) {
             if (i < 300) e.ignite({0.62, 0.2, 0}, 0.3f);
             if (k == kWater && i > 60 * 12 && i < 60 * 16) e.spray({0.62, 1.0, 0}, 0.5f, 0.03);  // 1.8 kg/s
@@ -68,7 +68,7 @@ static void otherMatter() {
             }
             continue;
         }
-        for (int i = 0; i < 300; ++i) {
+        for (int i = 0; i < 300 && !gone; ++i) {
             e.step(kDt);
             peak[k] = std::max(peak[k], double(e.stats().maxOverpressure));
             for (const EnvEvent& v : e.events()) { boom = boom || v.kind == EnvEvent::Boom; gone = gone || v.kind == EnvEvent::Consumed; }

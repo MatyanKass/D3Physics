@@ -44,6 +44,9 @@ struct WaterSurface::Data {
     std::vector<int32_t> b, h;    // with a border of 4 cells left and right, 1 above and below
     std::vector<float> u, w;
     std::vector<float> rest, rest1;  // slow mean of the surface: what is subtracted before the pyramid
+    std::vector<float> ground, headShare;  // m; share of the pressure head the filter works on. Follow from b and rest:
+    // Whoever writes b, rest or rest1 must set stale (only depthPass keeps up by itself); refresh() runs before the next use.
+    bool stale = true;
     std::vector<float> disp;      // m of water displaced by bodies
     std::vector<float> load;      // disp + pressure head
     std::vector<float> limit;     // 1, less where a cell would give more than it has
@@ -127,6 +130,7 @@ struct WaterSurface::Data {
 
     // the flow (water3d.cpp)
     void findRuns();
+    void refresh();
     void coarseWeights(int slice, int slices);
     void balance(int rounds);
     std::vector<float> part;          // r of the dispersion filter, see balance()
@@ -136,7 +140,7 @@ struct WaterSurface::Data {
     void coarsePass();
     void velocityPass(const Run& r, float* s, const WaterParams& p, float dt, bool dispersion, float deepest);
     void limitPass(const Run& r, float* s, float dt, float deepest);
-    void depthPass(const Run& r, float* s, float dt, float deepest);
+    template <bool kLimits> void depthPass(const Run& r, float* s, float dt, float deepest);
     void seaEdges(const Ocean& ocean, float dt);
     void sleepTiles(const WaterParams& p, float dt);
     void sourcesStep(float dt);

@@ -300,7 +300,11 @@ void solveLines(Object& o, ChainSet& s, const ChainGroup& g, bool crossed, float
                 if (b >= 0 || pin >= 0) {
                     if (!known) { known = true; forceOf(0); }
                     const Vec3 f{t[0][l], t[1][l], t[2][l]};
-                    if (b >= 0) o.bound[size_t(b)].P += f; else o.pins[size_t(pin)].push += f;
+                    if (b >= 0) {
+                        Bound& p = o.bound[size_t(b)];
+                        p.P += f;
+                        if (p.fixed) p.start += Vec3{to[0][l], to[1][l], to[2][l]} - at(o, i);  // its inertia is in f already
+                    } else o.pins[size_t(pin)].push += f;
                 }
                 if (pin < 0 || b >= 0) setAt(o, i, {to[0][l], to[1][l], to[2][l]});
             }
@@ -411,14 +415,14 @@ void moveTogether(Mover* m, size_t n, const std::vector<Between>& betweens) {
 
 size_t baySize(int points) { return (size_t(points) + 1) * (sizeof(Bay<6>) / sizeof(float)); }
 
-// The lines of a set that hold bound particles.
+// The lines of a set that hold particles bound to a body that can move.
 void solveBound(Object& o, ChainSet& s, bool crossed, const Step& st, float h, const Runner& run, std::vector<LineScratch>& scratch) {
     std::vector<Proxy>& proxies = *st.proxies;
     // who pulls at which lines
     o.lines.clear();
     for (const Bound& b : o.bound) {
         const int g = s.groupOf[size_t(b.particle)];
-        if (g >= 0) o.lines.push_back({b.proxy, g});
+        if (g >= 0 && s.heavy[size_t(g)] == 2) o.lines.push_back({b.proxy, g});
     }
     std::sort(o.lines.begin(), o.lines.end(), [](const Pair& a, const Pair& b) { return a.a != b.a ? a.a < b.a : a.b < b.b; });
     o.lines.erase(std::unique(o.lines.begin(), o.lines.end(), [](const Pair& a, const Pair& b) { return a.a == b.a && a.b == b.b; }), o.lines.end());
@@ -484,7 +488,7 @@ void solveBound(Object& o, ChainSet& s, bool crossed, const Step& st, float h, c
             for (Bound& p : o.bound) if (p.proxy == m.proxy) p.u = move + cross(turn, p.r);
         }
     }
-    for (Bound& b : o.bound) b.P = {};
+    for (Bound& b : o.bound) if (!b.fixed) b.P = {};
     run.chunks(int(o.lineGroups.size()), 1, [&](int c, int, int, int worker) {
         solveLines<0>(o, s, s.groups[size_t(o.lineGroups[size_t(c)])], crossed, h, -1, reinterpret_cast<Bay<0>*>(scratch[size_t(worker)].bay.data()), nullptr);
     });
@@ -502,6 +506,7 @@ void handOver(Object& o, const Step& st, float h, bool turn) {
     std::vector<Proxy>& proxies = *st.proxies;
     const float ih = 1.0f / h;
     for (Bound& b : o.bound) {
+        if (b.fixed) continue;
         Proxy& body = proxies[size_t(b.proxy)];
         const Vec3 J = b.P * ih;
         b.J += J;
@@ -511,11 +516,12 @@ void handOver(Object& o, const Step& st, float h, bool turn) {
     }
     for (const Bound& b : o.bound) {
         Proxy& body = proxies[size_t(b.proxy)];
-        if (!body.moves() || (body.dJ.x == 0 && body.dJ.y == 0 && body.dJ.z == 0)) continue;
+        if (b.fixed || !body.moves() || (body.dJ.x == 0 && body.dJ.y == 0 && body.dJ.z == 0)) continue;
         push(body, body.dJ, body.dL, h);
         body.dJ = body.dL = {};
     }
     for (Bound& b : o.bound) {
+        if (b.fixed) continue;
         const Proxy& body = proxies[size_t(b.proxy)];
         b.P = b.u = {};
         b.r = at(o, b.particle) - between(o.origin, body.x);
@@ -536,8 +542,10 @@ void giveBack(Object& o, const ChainSet& s, const Step& st, float h) {
         return;
     }
     std::vector<Proxy>& proxies = *st.proxies;
-    float mass = 0;
-    for (int i = 0; i < o.n; ++i) if (o.w[size_t(i)] > 0) mass += 1.0f / o.w[size_t(i)];
+    // o.mass is that of all particles; held ones do not move, and those that stick to a fixed body
+    float mass = o.mass;
+    for (const Pin& p : o.pins) if (o.boundOf[size_t(p.particle)] < 0 && o.w[size_t(p.particle)] > 0) mass -= 1.0f / o.w[size_t(p.particle)];
+    for (const Bound& b : o.bound) if (b.fixed && !(b.wt > 0)) mass -= 1.0f / o.w[size_t(b.particle)];
     const auto bodies = [&](auto&& f) {   // each once
         for (size_t k = 0; k < o.bound.size(); ++k) {
             Proxy& b = proxies[size_t(o.bound[k].proxy)];
@@ -547,25 +555,42 @@ void giveBack(Object& o, const ChainSet& s, const Step& st, float h) {
         }
     };
     bodies([&](Proxy& b) { mass += 1.0f / b.invMass; });
-    if (!(mass > 0)) return;
+    if (!(mass > 1e-6f * o.mass)) return;
     const Vec3 d = sum * (1.0f / mass);
-    for (int i = 0; i < o.n; ++i) if (o.w[size_t(i)] > 0) setAt(o, i, at(o, i) + d);
+    float *X = o.x.data(), *Y = o.y.data(), *Z = o.z.data();
+    const float* W = o.ws.data();
+    const V3x4 all = splat3(d.x, d.y, d.z);
+    for (int i = 0; i < o.n; i += 4) {
+        const M4 on = load(W + i) > zero();
+        store(X + i, load(X + i) + maskz(on, all.x)); store(Y + i, load(Y + i) + maskz(on, all.y)); store(Z + i, load(Z + i) + maskz(on, all.z));
+    }
+    for (Bound& b : o.bound) if (b.fixed && b.wt > 0) {  // it gives way as far as it can slide
+        const Vec3 go = (d - b.n * dot(d, b.n)) * (b.wt / o.w[size_t(b.particle)]);
+        setAt(o, b.particle, at(o, b.particle) - d + go);
+        b.start += go;
+    }
     bodies([&](Proxy& b) { push(b, d * (1.0f / (b.invMass * h)), {}, h); });
 }
 
 // ---------------------------------------------------------------- before and after
+
+// A body that does not give way (static, driven, asleep) needs no common solve. Its particles are
+// ordinary points of their lines that can only slide, W = wt (1 - n n^T), or not move at all. What the
+// lines put on them is summed up in Object::fx .. and is settled once, in passLoads.
 
 // What is bound to a body moves with it, or drags along it. Bound::away: how far the particle has gone from
 // where the body holds it; stick: 1 held along the surface, too, 0 free there. The motion q of the body that
 // takes up all their momentum: (K + sum G^T C G) q = sum G^T C away, G: motion at the particle, C: mass that is
 // held. One after the other the body would get the push of a particle as if it were alone, and one lighter
 // than the particle would answer with more than it got.
+// (Fixed ones need no q; they are done one by one.)
 static void weld(Object& o, const std::vector<Proxy>& proxies) {
     const auto held = [&](const Bound& b, Vec3 v) {  // C v
         const Vec3 up = b.n * dot(v, b.n);
         return (b.pin >= 0 ? v : up + (v - up) * b.stick) * (1.0f / o.w[size_t(b.particle)]);
     };
     for (size_t k = 0; k < o.bound.size(); ++k) {
+        if (o.bound[k].fixed) continue;
         const int proxy = o.bound[k].proxy;
         const Proxy& body = proxies[size_t(proxy)];
         bool first = true;
@@ -607,6 +632,7 @@ void takeLoads(Object& o, const Step& s, float h) {
         b.n = n;
         b.mu = mu;
         const Proxy& body = proxies[size_t(proxy)];
+        b.fixed = !body.dynamic && !o.chains.empty();
         const size_t i = size_t(particle);
         const float w = o.w[i];
         const Vec3 v = speed(o, particle), old = before(o, particle);
@@ -626,18 +652,23 @@ void takeLoads(Object& o, const Step& s, float h) {
             b.away = (v - u) * h;                // the pair moves on with its common momentum
         }
         // for everything that is not a line: a share of the body
-        const float many = 1.0f / shareOf(body, part), least = 1e-4f * w;
-        const float inv = maxf(body.invI.x, maxf(body.invI.y, body.invI.z)), alone = body.dynamic ? body.invMass + lengthSq(b.r) * inv : 0.0f, side = alone * many;
-        b.yields = alone;
-        const float f = pin >= 0 ? side : feel(body, b.r, n) * many;
-        b.wn = maxf(w * f / (w + f), least);
-        b.ws = maxf(maxf(b.wt, w * side / (w + side)), b.wn);
+        const float least = 1e-4f * w;
+        b.wn = least;
+        b.ws = maxf(b.wt, least);
+        if (body.dynamic) {
+            const float many = 1.0f / shareOf(body, part), inv = maxf(body.invI.x, maxf(body.invI.y, body.invI.z)), side = (body.invMass + lengthSq(b.r) * inv) * many;
+            b.yields = body.invMass + lengthSq(b.r) * inv;
+            const float f = pin >= 0 ? side : feel(body, b.r, n) * many;
+            b.wn = maxf(w * f / (w + f), least);
+            b.ws = maxf(maxf(b.wt, w * side / (w + side)), b.wn);
+        }
         const float c = std::sqrt(maxf(0, b.ws - b.wn));
         o.ws[i] = b.ws;
         o.lx[i] = n.x * c; o.ly[i] = n.y * c; o.lz[i] = n.z * c;
         o.boundOf[i] = int32_t(o.bound.size());
+        o.carries[i] = 1;
         o.bound.push_back(b);
-        for (ChainSet& set : o.chains) if (set.groupOf[i] >= 0) set.heavy[size_t(set.groupOf[i])] = 1;
+        for (ChainSet& set : o.chains) if (set.groupOf[i] >= 0) { uint8_t& heavy = set.heavy[size_t(set.groupOf[i])]; heavy = std::max(heavy, uint8_t(b.fixed ? 1 : 2)); }
     };
     for (const Loaded& l : o.loaded) {
         const Proxy& body = proxies[size_t(l.proxy)];
@@ -654,7 +685,16 @@ void takeLoads(Object& o, const Step& s, float h) {
     for (size_t k = 0; k < o.pins.size(); ++k) if (o.pins[k].proxy >= 0) add(o.pins[k].particle, o.pins[k].proxy, {}, length(o.pins[k].sum), 0, int(k));
     if (o.bound.empty()) return;
     weld(o, proxies);
-    for (Bound& b : o.bound) b.start = at(o, b.particle);
+    for (Bound& b : o.bound) {
+        if (b.fixed) {  // held by something that stays where it is
+            const float w = o.w[size_t(b.particle)];
+            const Vec3 up = b.n * dot(b.away, b.n), move = b.pin >= 0 ? b.away : up + (b.away - up) * b.stick;
+            b.P = move * (1.0f / w);
+            setAt(o, b.particle, at(o, b.particle) - move);
+            b.r = at(o, b.particle) - between(o.origin, proxies[size_t(b.proxy)].x);
+        }
+        b.start = at(o, b.particle);
+    }
     handOver(o, s, h, false);
 }
 
@@ -665,15 +705,27 @@ void settleLoads(Object& o, const Step& s, float h) {
     for (Bound& b : o.bound) {
         const size_t i = size_t(b.particle);
         const Vec3 D = at(o, b.particle) - b.start;
+        if (b.fixed) {
+            const float iw = 1.0f / o.w[i], is = 1.0f / b.ws, along = dot(D, b.n);
+            b.P += D * (is - iw) + (b.pin >= 0 ? D * iw : b.n * (along * (1.0f / b.wn - is + iw)));
+            b.start = b.pin >= 0 ? b.start : at(o, b.particle) - b.n * along;
+            setAt(o, b.particle, b.start);
+            o.ws[i] = b.wt;
+            o.lx[i] = o.ly[i] = o.lz[i] = 0;
+            o.ux[i] = b.n.x; o.uy[i] = b.n.y; o.uz[i] = b.n.z;
+            o.fx[i] = o.fy[i] = o.fz[i] = 0;
+            continue;
+        }
         b.P = D * (1.0f / b.ws - 1.0f / o.w[i]) + b.n * (dot(D, b.n) * (1.0f / b.wn - 1.0f / b.ws));
         b.start += D;
         o.ws[i] = o.w[i];
         o.lx[i] = o.ly[i] = o.lz[i] = 0;
     }
     // everyone moved as if it had its share for itself; now back to where the body really is
-    for (Bound& b : o.bound) b.local = b.pin >= 0 ? o.pins[size_t(b.pin)].local : tmul(proxies[size_t(b.proxy)].R, b.r);
+    for (Bound& b : o.bound) if (!b.fixed) b.local = b.pin >= 0 ? o.pins[size_t(b.pin)].local : tmul(proxies[size_t(b.proxy)].R, b.r);
     handOver(o, s, h);
     for (Bound& b : o.bound) {
+        if (b.fixed) continue;
         const Proxy& body = proxies[size_t(b.proxy)];
         b.r = mul(body.R, b.local);
         b.away = at(o, b.particle) - between(o.origin, body.x) - b.r;
@@ -684,11 +736,18 @@ void settleLoads(Object& o, const Step& s, float h) {
 }
 
 void passLoads(Object& o, const Step& s, float h) {
-    for (const Bound& b : o.bound) {
+    for (Bound& b : o.bound) {
         const size_t i = size_t(b.particle);
         o.boundOf[i] = -1;
+        o.carries[i] = 0;
         for (ChainSet& set : o.chains) if (set.groupOf[i] >= 0) set.heavy[size_t(set.groupOf[i])] = 0;
         Proxy& body = (*s.proxies)[size_t(b.proxy)];
+        if (b.fixed) {
+            b.J = (b.P + Vec3{o.fx[i], o.fy[i], o.fz[i]} - (at(o, b.particle) - b.start) * (1.0f / o.w[i])) * (1.0f / h);
+            if (body.moves()) push(body, b.J, cross(at(o, b.particle) - between(o.origin, body.x), b.J), h);
+            o.ws[i] = o.w[i];
+            o.ux[i] = o.uy[i] = o.uz[i] = 0;
+        }
         if (b.pin >= 0) {
             Pin& p = o.pins[size_t(b.pin)];
             p.sum = b.J;
@@ -702,10 +761,11 @@ void passLoads(Object& o, const Step& s, float h) {
         const float t = length(b.J + b.n * into), limit = b.mu * into;
         // the drag grows or shrinks until friction is at its limit, or the particle stands still
         const float had = b.wt > 0 ? maxf(1.0f / b.wt - 1.0f / w, 0.05f / w) : 1e4f / w;
-        // (a rope on a post grips slowly: its particles would take turns to stick and hold more than friction can)
-        const float more = o.kind == SoftKind::Rope ? 1.7f : 2.5f;
         // (coming loose: at most to where the excess would move the particle alone, but not too fast)
-        o.grip[i] = !(b.mu > 0) ? 0.0f : (t > limit ? minf(had * (limit / t), maxf(0.5f * had, limit / maxf((t - limit) * w, 1e-20f))) : (more * t < limit ? more * had : had * (limit / maxf(t, 1e-20f))));
+        o.grip[i] = !(b.mu > 0) ? 0.0f : (t > limit ? minf(had * (limit / t), maxf(0.5f * had, limit / maxf((t - limit) * w, 1e-20f))) : (2.5f * t < limit ? 2.5f * had : had * (limit / maxf(t, 1e-20f))));
+        // A rope over a post trembles under its load. The drag follows the mean speed of three sub-steps, or
+        // every time the speed passes through zero the rope would hold more than friction can.
+        if (o.kind == SoftKind::Rope && b.mu > 0) o.grip[i] = had / minf(1 + (t / maxf(limit, 1e-20f) - 1) * (1.0f / 3), 100.0f);
         if (o.grip[i] > 1e4f / w) o.grip[i] = 1e30f;
         o.into[i] = into;
         o.press[i] = b.mu > 0 ? maxf(0, limit - t) / b.mu * h * w : 0.0f;

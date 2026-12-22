@@ -74,6 +74,7 @@ struct ChainSet {
     AVec<EdgeLanes> edges, asMade; // asMade: put aside while the coarse copy is solved
     AVec<float> pull;             // 4 per edge group: sum of the tension over the step, if anyone asks
     AVec<float> longer;           // m, 4 per edge group: how much longer than at rest after the last sub-step
+    AVec<float> slack;            // 4 per edge group, 1: hardly pushed at the end of the last sub-step
     // Lines with bodies: the pull each edge had when the motion of the bodies was found. One that was slack
     // then and is taut after they moved meets bodies that no longer give way in the calculation; it gets
     // their give on top, or it would tear at them with its whole stiffness.
@@ -91,7 +92,7 @@ struct ChainSet {
     bool shaped = false;          // bends towards the rest shape (strands)
     int grain = 4;                // groups per chunk
     std::vector<int32_t> groupOf; // by particle; -1: in none
-    std::vector<uint8_t> heavy;   // by group: has loaded particles in this sub-step
+    std::vector<uint8_t> heavy;   // by group, in this sub-step: 1 it has loaded particles, 2 on bodies that can move
 };
 struct alignas(16) PairBlock { int32_t a[4], b[4]; float rest[4], k[4]; };  // a[lane] < 0: nothing
 struct alignas(16) BendBlock { int32_t p[4][4]; float c[4][4]; float k[4]; float rest[4]; };  // |sum c_i x_i| = rest
@@ -185,12 +186,27 @@ struct Bound {                // a loaded particle or one pinned to a body, with
     float yields = 0;         // inverse mass of the body here, in its softest direction
     Vec3 u;                   // motion with the body in the lines that are being solved
     Vec3 P, J;                // for the body: N*s*h, not handed over yet; N*s, sum
+    bool fixed = false;       // the body does not give way: the lines need not know it, see takeLoads
 };
 struct Between { int32_t on, by; double K[36]; };  // force on one body from unit motions of another
 struct BodySum { double K[36], F[6]; std::vector<Between> others; };
 struct Mover { int32_t proxy; double A[36], M[36], f[6], q[6], r[6], z[6], p[6], Ap[6]; };  // one body in the common system
 struct Pair { int32_t a, b; };
 struct Push { Vec3 J, L; int32_t count = 0; };
+// Two soft things: a vertex (or a place on a piece of a rope, u from i[0] to i[1]) of one against a
+// place w on a triangle (or a piece, w[2] = 0) of the other.
+struct Meeting {
+    int32_t points, solid;        // where the two are in SoftWorld::Data::objects
+    int32_t i[2], j[3];
+    float u, w[3];
+    float close;                  // m: how much nearer they would come during the step
+    Vec3 n;                       // from the surface to the point when it was found
+    float reach, slack, mu;       // m: distance to keep; how much of it was missing already
+    int8_t side = 0;              // +-1: along the normal of the triangle; 0: along the line between the two
+    bool near = false;            // in the last sub-step
+    bool line = false;            // two pieces, not a point and a triangle
+    int32_t next = -1;            // another one of the same point, in the search
+};
 
 // ---------------------------------------------------------------- an object
 
@@ -254,7 +270,7 @@ struct Object {
     std::vector<Object> coarse;                   // none or one
     std::vector<int32_t> lineX, lineY;            // which columns and rows it consists of
     std::vector<int32_t> cellX, cellY;            // coarse cell of every column and row, and how far into it
-    AVec<float> partX, partY;
+    AVec<float> partX, partY, lanes;              // lanes: the motion along the coarse rows, for every column
 
     std::vector<Pin> pins;
     std::vector<Tether> tethers;
@@ -273,6 +289,9 @@ struct Object {
     AVec<float> sx, sy, sz;       // positions when the watch started
     std::vector<int32_t> touching;  // World ids of the bodies it fell asleep with
     std::vector<Still> lying;       // static ones near it then
+    std::vector<int32_t> leaning;   // ids of the soft objects it fell asleep with
+    float way = 0;                  // m: how far `box` reaches beyond the particles
+    bool together = false;          // near another soft object: at full rate
 
     // of this step
     bool active = false, simple = false;  // simple: low quality
@@ -289,6 +308,7 @@ struct Object {
     std::vector<int32_t> held;                    // number of its pin + 1; 0: free. Contacts leave pinned ones alone
     std::vector<Loaded> keep, before;
     std::vector<Bound> bound;
+    std::vector<uint8_t> carries;                 // by particle: it is bound
     std::vector<int32_t> boundOf, lineGroups;     // by particle, -1: free; groups with bound particles
     std::vector<Pair> lines;                      // (proxy, group)
     std::vector<BodySum> sums;
@@ -299,11 +319,28 @@ struct Object {
     AVec<float> press;                            // m: friction not used up yet, as motion of the particle under the load
     AVec<float> into;                             // N*s: pressed by it, in this sub-step
     AVec<float> grip;                             // kg borrowed along the surface; < 0: not known yet
+    AVec<float> ux, uy, uz;                       // normal of the fixed surface it slides on while the lines are solved, else 0
+    AVec<float> fx, fy, fz;                       // N*s*h: what the lines put on it, if its line has such particles
     AVec<float> lx, ly, lz;                       // s of W = ws - s s^T, zero without a load
     std::vector<Push> pushes;                     // per chunk
     std::vector<PointContact> points3;
     std::vector<Aabb> clusters;
     std::vector<Pair> selfPairs;
+    std::vector<std::vector<Pair>> selfFound;     // per chunk
+    // Other soft objects. The one that takes part and comes first in the list keeps the pair.
+    std::vector<int32_t> company;                 // the others: numbers in SoftWorld::Data::objects
+    std::vector<int32_t> felt;                    // those it pressed in this step
+    std::vector<Meeting> meetings, best;
+    float hit = 0;                                // how far the fastest of them come, / thickness
+    float jolt = 0;                               // the farthest a particle was pushed in a sub-step, / thickness
+    float crowd = 1;                              // so many times finer steps because of that
+    std::vector<float> nearest;
+    std::vector<uint8_t> inside;
+    std::vector<int32_t> order, known, latest;
+    std::vector<Vec3> outward;
+    size_t heldOver = 0;                          // so many of the meetings are from the last step
+    bool ready = false;                           // could fall asleep
+    AVec<float> sorted;                           // x y z and the place in the rest shape, cell after cell
     std::vector<int32_t> cellStart, cellItem;
     std::vector<uint32_t> cellKey;
     int32_t contactCount = 0;
@@ -311,11 +348,23 @@ struct Object {
     float moved = 0, spread = 0;  // m^2 from the watch position: the farthest particle and the mean
 };
 
-struct Node { F4 x, y, z, w, nx, ny, nz, m, inv, r, low, cut, c, off, dia, gx, gy, gz; };  // a chain while it is solved
+// Four points of a line while it is solved, and the edge after them. Kept small: 64 of them have to
+// fit into the first level cache together with what the edges are made of.
+struct Node {
+    V3x4 x;                       // position
+    V3x4 e;                       // direction of the edge; while bending is solved: where the rest shape has the point
+    V3x4 d;                       // first the row of the system, then the motion across the line
+    V3x4 n, push;                 // only if one of the four rides on a surface: its normal (0: free); N*s*h, what the line puts on it
+    F4 w, drag, stiff;            // 1/kg; N*h^2/m: of the lines that cross; tension / length of the edge
+    F4 low, q, lam;
+    M4 on, cut;
+    uint32_t rides;               // 0: all four are free
+};
 
 
 struct Step {                     // what the solvers of one group need
     std::vector<Proxy>* proxies = nullptr;
+    std::vector<Object>* objects = nullptr;
     const World::Data* world = nullptr;
     const SoftParams* params = nullptr;
     Vec3 gravity;
@@ -353,6 +402,7 @@ void solveInside(Object& o, const Step& s, float h, const Runner& run, std::vect
 // Lets the soft forces on pinned particles show as displacement, then hands over to the chains.
 void settlePins(Object& o);
 void settleDown(Object& o, const Runner& run);
+void slowDown(Object& o, const Runner& run);    // the same for things that press others: they keep their weight
 void dampInside(Object& o, float dt);
 void finishVelocities(Object& o, const Step& s, float h, const Runner& run);
 void updateNormals(Object& o, const Runner& run);
@@ -372,11 +422,22 @@ size_t baySize(int points);                             // of LineScratch::bay
 
 void findContacts(Object& o, const Step& s, const Runner& run);
 void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run);
-void findSelf(Object& o);
+void findSelf(Object& o, const Runner& run);
 void solveSelf(Object& o, float h);
+
+// ---------------------------------------------------------------- soft_meet.cpp
+
+bool canMeet(const Object& a, const Object& b);
+bool reaches(const Object& a, const Object& b);  // a has particles where b may get to
+void findMeetings(Object& o, int self, const Step& s, float dt);  // self: its number in Step::objects; dt: how far ahead
+void solveMeetings(Object& o, const Step& s, float h, int sub, int since);  // since: sub-steps after the search
 
 // ---------------------------------------------------------------- small helpers
 
+inline bool passes(const Filter& a, const Filter& b) {
+    if (a.group == b.group && a.group != 0) return a.group > 0;
+    return (a.category & b.mask) && (b.category & a.mask);
+}
 inline Vec3 at(const Object& o, int i) { return {o.x[size_t(i)], o.y[size_t(i)], o.z[size_t(i)]}; }
 inline Vec3 before(const Object& o, int i) { return {o.px[size_t(i)], o.py[size_t(i)], o.pz[size_t(i)]}; }
 inline Vec3 speed(const Object& o, int i) { return {o.vx[size_t(i)], o.vy[size_t(i)], o.vz[size_t(i)]}; }
@@ -461,6 +522,10 @@ struct SoftWorld::Data {
     std::vector<int32_t> proxyOf, hits, active, parent, groupStart, groupOf, groupProxies, proxyStart;
     std::vector<soft::LineScratch> nodes;  // per worker
     std::vector<soft::BodyMemory> memoryNext;
+    struct Stretch { double from, to; int32_t object; };
+    std::vector<Stretch> stretches;        // of the objects along x
+    std::vector<soft::Pair> bonds;         // awake objects that press each other
+    std::vector<int32_t> activeOf;         // by object: its place in `active`, or -1
 
     bool valid(int id) const { const int s = slotOf(id); return id >= 0 && size_t(s) < objects.size() && objects[size_t(s)].alive && makeId(s, objects[size_t(s)].gen) == id; }
     soft::Object* get(int id) { return valid(id) ? &objects[size_t(slotOf(id))] : nullptr; }
@@ -469,6 +534,7 @@ struct SoftWorld::Data {
     int place(soft::Object&& o, const DVec3& position, Quat rotation);
     void advance(World& world, const SoftParams& p, float dt);
     void prepare(World& world, const SoftParams& p, float dt);
+    void findCompany(float dt);
     void broadphase(World& world, const SoftParams& p, float dt);
     int proxyFor(World& world, int slot, float dt);
     void solveGroup(const soft::Step& s, int group, const soft::Runner& run);

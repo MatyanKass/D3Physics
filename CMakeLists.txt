@@ -108,6 +108,9 @@ endif()
 if(D3PHYSICS_TOP)
   add_executable(d3p_gallery examples/gallery.cpp)
   target_link_libraries(d3p_gallery PRIVATE d3physics)
+  add_executable(d3p_start3d examples/start3d.cpp)
+  target_link_libraries(d3p_start3d PRIVATE d3physics)
+  d3_warnings(d3p_start3d)
 endif()
 
 # ---- Benchmarks -------------------------------------------------------------------

@@ -25,7 +25,7 @@ struct Finder {
     Object& o;
     const Step& s;
     float dt, thick, margin;
-    Cand best[kChunk][kPlanes];
+    Cand (*best)[kPlanes];  // of particle base ..
     int base = 0;
 
     void add(int i, int near, float d, Vec3 n, float plane) {
@@ -69,7 +69,7 @@ struct Finder {
 
     template <class Distance>  // SIMD: (local or world position) -> distance and world normal
     void convex(int near, const NearShape& g, int b, int e, Distance&& f) {
-        const F4 T = splat(dt), reach = splat(thick + margin), small2 = splat(g.small * g.small);
+        const F4 T = splat(dt), reach = splat(thick + margin), small2 = splat(g.small * g.small), turns = splat(g.round || s.world->shapes[size_t(g.shape)].c.type == ShapeType::Plane ? 0.7f : 0.0f);
         const V3x4 P = splat3(g.p.x, g.p.y, g.p.z), M = splat3(g.move.x, g.move.y, g.move.z), W = splat3(g.spin.x, g.spin.y, g.spin.z);
         for (int i = b; i < e; i += 4) {
             const size_t k = size_t(i);
@@ -77,7 +77,10 @@ struct Finder {
             const V3x4 mv = (V3x4{load(&o.vx[k]), load(&o.vy[k]), load(&o.vz[k])} - M - cross(W, r)) * T;
             V3x4 n;
             const F4 d = f(r, n);
-            const M4 close = d < reach + max(zero(), zero() - dot(n, mv)), fast = dot(mv, mv) > small2;
+            // The threads can turn a motion within the step (the corner of a cloth whips round). Balls,
+            // capsules and planes are looked for that far; the face of a box ends somewhere.
+            const F4 far = dot(mv, mv);
+            const M4 close = d < reach + max(turns * sqrt(far), zero() - dot(n, mv)), fast = far > small2;
             int bitsClose = bits(close);
             if (i + 4 > e) bitsClose &= (1 << (e - i)) - 1;
             if (!bitsClose) continue;
@@ -391,8 +394,9 @@ void findContacts(Object& o, const Step& s, const Runner& run) {
     for (auto& f : o.found) if (int(f.size()) < chunks) f.resize(size_t(chunks));
     if (int(o.triScratch.size()) < chunks) o.triScratch.resize(size_t(chunks));
     run.chunks(n, kChunk, [&](int c, int b, int e, int) {
-        Finder f{o, s, dt, o.def.thickness, margin, {}, b};
-        for (int i = 0; i < kChunk; ++i) for (Cand& q : f.best[i]) q.near = -1;
+        alignas(Cand) unsigned char room[sizeof(Cand) * kChunk * kPlanes];  // not cleared, it is 80 kB
+        Finder f{o, s, dt, o.def.thickness, margin, reinterpret_cast<Cand(*)[kPlanes]>(room), b};
+        for (int i = 0; i < e - b; ++i) for (int l = 0; l < kPlanes; ++l) f.best[i][l].near = -1;
         for (auto& f : o.found) f[size_t(c)].clear();
         F4 lx = splat(1e30f), ly = lx, lz = lx, hx = splat(-1e30f), hy = hx, hz = hx;
         const F4 T = splat(dt);
@@ -567,7 +571,11 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
                     L = L - cross(lever, give);
                 }
                 int load = !carries ? 0 : (b.dynamic ? bits(hit) : bits(d > splat(heavy)));
-                if (carries && !b.dynamic && anyTaut) for (int l = 0; l < 4; ++l) if (((bits(hit) >> l) & 1) && taut(q.p[l], 0.25f)) load |= 1 << l;
+                if (carries && !b.dynamic && anyTaut) {
+                    F4 pull = zero4;
+                    for (const ChainSet& t : o.chains) if (t.anyTaut) pull += pick(t.across.data(), q.p);
+                    load |= bits(hit & (pull * w > splat(1)));
+                }
                 if (load) for (int l = 0; l < 4; ++l) if (((load >> l) & 1) && q.p[l] != none && o.into[size_t(q.p[l])] >= 0) o.pressed[size_t(k)].push_back({q.p[l], c.proxy, {lane(n.x, l), lane(n.y, l), lane(n.z, l)}, 0, q.mu[l], -1, c.round, round ? o.near[size_t(c.round)].shape : -1, {q.nx[l], q.ny[l], q.nz[l]}, q.offset[l]});
             }
             auto sum = [](V3x4 v) { alignas(16) float t[3][4]; store(t[0], v.x); store(t[1], v.y); store(t[2], v.z); return Vec3{t[0][0] + t[0][1] + t[0][2] + t[0][3], t[1][0] + t[1][1] + t[1][2] + t[1][3], t[2][0] + t[2][1] + t[2][2] + t[2][3]}; };
@@ -620,7 +628,7 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
     o.keep.clear();
     for (const Loaded& l : o.loaded) {
         const size_t i = size_t(l.particle);
-        const bool stays = o.into[i] > 0 && ((*s.proxies)[size_t(l.proxy)].dynamic || o.into[i] * o.w[i] * h > 0.5f * heavy || taut(l.particle, 0.1f));
+        const bool stays = o.into[i] > 0 && ((*s.proxies)[size_t(l.proxy)].dynamic || o.into[i] * o.w[i] * h > 0.5f * heavy || taut(l.particle, 0.4f));
         if (stays) o.keep.push_back(l);
     }
     o.before.swap(o.loaded);
@@ -648,53 +656,100 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
 // ---------------------------------------------------------------- itself
 
 // Particles closer than selfDistance push each other apart; neighbours in the cloth do not count.
-void findSelf(Object& o) {
+// They are sorted into a grid over the box of the object, cell after cell along x, so that the cells
+// around one are 9 runs of memory; half of them give every pair once.
+void findSelf(Object& o, const Runner& run) {
     o.selfPairs.clear();
     if (!o.selfCollision || o.kind != SoftKind::Cloth) return;
-    const float d = o.selfDistance > 0 ? minf(o.selfDistance, o.cell) : o.cell;
-    // how far two of them can approach during the step
-    Vec3 mean;
-    for (int i = 0; i < o.n; ++i) mean += speed(o, i);
-    mean = mean * (1.0f / float(o.n));
+    const float d = o.selfDistance > 0 ? minf(o.selfDistance, o.cell) : o.cell, apart = 2.1f * o.cell;
+    const auto lowest = [](F4 v) { return minf(minf(lane(v, 0), lane(v, 1)), minf(lane(v, 2), lane(v, 3))); };
+    const auto highest = [](F4 v) { return maxf(maxf(lane(v, 0), lane(v, 1)), maxf(lane(v, 2), lane(v, 3))); };
+    // how far two of them can approach during the step; the arrays are padded with zeros
+    const size_t n = size_t(o.n), whole = n & ~size_t(3);
+    Vec3 mean, lo = at(o, 0), hi = lo;
+    for (size_t i = 0; i < n; ++i) mean += speed(o, int(i));
+    mean = mean * (1.0f / float(n));
     float fast = 0;
-    for (int i = 0; i < o.n; ++i) fast = maxf(fast, lengthSq(speed(o, i) - mean));
-    const float reach = d + minf(2 * std::sqrt(fast) * o.dt, d), k = 1.0f / reach, apart = 2.1f * o.cell;
-    uint32_t size = 16;
-    while (size < uint32_t(o.n)) size *= 2;
-    const uint32_t mask = size - 1;
-    auto hash = [&](int x, int y, int z) { return (uint32_t(x) * 73856093u ^ uint32_t(y) * 19349663u ^ uint32_t(z) * 83492791u) & mask; };
-    auto cellOf = [&](float v) { return detail::cellFloor(v * k); };
-    o.cellStart.assign(size_t(size) + 1, 0);
-    o.cellKey.resize(size_t(o.n));
-    o.cellItem.resize(size_t(o.n));
-    for (int i = 0; i < o.n; ++i) {
-        const uint32_t c = hash(cellOf(o.x[size_t(i)]), cellOf(o.y[size_t(i)]), cellOf(o.z[size_t(i)]));
-        o.cellKey[size_t(i)] = c;
-        ++o.cellStart[c + 1];
+    const V3x4 M = splat3(mean.x, mean.y, mean.z);
+    F4 top = zero(), lx = splat(lo.x), ly = splat(lo.y), lz = splat(lo.z), hx = lx, hy = ly, hz = lz;
+    for (size_t i = 0; i < whole; i += 4) {
+        const V3x4 v = V3x4{load(&o.vx[i]), load(&o.vy[i]), load(&o.vz[i])} - M, x{load(&o.x[i]), load(&o.y[i]), load(&o.z[i])};
+        top = max(top, dot(v, v));
+        lx = min(lx, x.x); ly = min(ly, x.y); lz = min(lz, x.z);
+        hx = max(hx, x.x); hy = max(hy, x.y); hz = max(hz, x.z);
     }
-    for (uint32_t c = 0; c < size; ++c) o.cellStart[c + 1] += o.cellStart[c];
-    for (int i = o.n - 1; i >= 0; --i) o.cellItem[size_t(--o.cellStart[o.cellKey[size_t(i)] + 1])] = i;
-    // now cellStart[c + 1] is the first one of cell c
-    for (int i = 0; i < o.n; ++i) {
-        const Vec3 p = at(o, i);
-        const int x = cellOf(p.x), y = cellOf(p.y), z = cellOf(p.z);
-        uint32_t seen[27];
-        int m = 0;
-        for (int a = -1; a <= 1; ++a) for (int b = -1; b <= 1; ++b) for (int c = -1; c <= 1; ++c) {
-            const uint32_t h = hash(x + a, y + b, z + c);
-            bool twice = false;
-            for (int q = 0; q < m; ++q) twice = twice || seen[q] == h;
-            if (twice) continue;
-            seen[m++] = h;
-            const int first = o.cellStart[h + 1], last = h + 2 <= size ? o.cellStart[h + 2] : o.n;
-            for (int q = first; q < last; ++q) {
-                const int j = o.cellItem[size_t(q)];
-                if (j <= i || lengthSq(at(o, j) - p) > reach * reach) continue;
-                if (lengthSq(o.restAt[size_t(j)] - o.restAt[size_t(i)]) < apart * apart) continue;
-                o.selfPairs.push_back({i, j});
-            }
+    lo = {lowest(lx), lowest(ly), lowest(lz)}; hi = {highest(hx), highest(hy), highest(hz)};
+    fast = highest(top);
+    for (size_t i = whole; i < n; ++i) { fast = maxf(fast, lengthSq(speed(o, int(i)) - mean)); const Vec3 x = at(o, int(i)); lo = {minf(lo.x, x.x), minf(lo.y, x.y), minf(lo.z, x.z)}; hi = {maxf(hi.x, x.x), maxf(hi.y, x.y), maxf(hi.z, x.z)}; }
+    if (!finite(lo) || !finite(hi) || !finite(Vec3{fast, 0, 0})) return;
+    const float reach = d + minf(2 * std::sqrt(fast) * o.dt, d);
+    float size = reach * 1.0001f;
+    int cx, cy, cz;
+    for (;; size *= 1.3f) {  // not more cells than a few per particle
+        const Vec3 many = (hi - lo) * (1.0f / size);
+        if (many.x < 2e6f && many.y < 2e6f && many.z < 2e6f) {
+            cx = int(many.x) + 1; cy = int(many.y) + 1; cz = int(many.z) + 1;
+            if (double(cx) * cy * cz <= 4.0 * double(n) + 64) break;
         }
     }
+    const float k = 1.0f / size;
+    const int cells = cx * cy * cz, stride = (o.n + 7) & ~3;
+    o.cellStart.assign(size_t(cells) + 2, 0);
+    o.cellKey.resize(n);
+    o.cellItem.resize(n);
+    o.sorted.resize(size_t(stride) * 6);
+    for (size_t i = 0; i < n; ++i) {
+        const Vec3 p = (at(o, int(i)) - lo) * k;
+        const int c = std::min(int(p.x), cx - 1) + cx * (std::min(int(p.y), cy - 1) + cy * std::min(int(p.z), cz - 1));
+        o.cellKey[i] = uint32_t(c);
+        ++o.cellStart[size_t(c) + 2];
+    }
+    for (size_t c = 0; c < size_t(cells); ++c) o.cellStart[c + 2] += o.cellStart[c + 1];
+    float *X = o.sorted.data(), *Y = X + stride, *Z = Y + stride, *RX = Z + stride, *RY = RX + stride, *RZ = RY + stride;
+    for (size_t i = 0; i < n; ++i) {
+        const size_t to = size_t(o.cellStart[size_t(o.cellKey[i]) + 1]++);
+        const Vec3 r = o.restAt[i];
+        o.cellItem[to] = int32_t(i);
+        X[to] = o.x[i]; Y[to] = o.y[i]; Z[to] = o.z[i]; RX[to] = r.x; RY[to] = r.y; RZ[to] = r.z;
+    }
+    // now cellStart[c] is the first one of cell c
+    const int32_t* start = o.cellStart.data();
+    const int grain = (cz + 7) / 8, chunks = (cz + grain - 1) / grain;
+    if (int(o.selfFound.size()) < chunks) o.selfFound.resize(size_t(chunks));
+    run.chunks(cz, grain, [&](int chunk, int zb, int ze, int) {
+        std::vector<Pair>& out = o.selfFound[size_t(chunk)];
+        out.clear();
+        const F4 near2 = splat(reach * reach), apart2 = splat(apart * apart);
+        for (int z = zb; z < ze; ++z) for (int y = 0; y < cy; ++y) {
+            const int row = cx * (y + cy * z);
+            if (start[row] == start[row + cx]) continue;
+            // the rows after this one in the order of the grid: at the left, middle and right in the next layer
+            int rows[4], m = 0;
+            if (y + 1 < cy) rows[m++] = row + cx;
+            if (z + 1 < cz) for (int b = -1; b <= 1; ++b) if (y + b >= 0 && y + b < cy) rows[m++] = row + cx * (cy + b);
+            for (int x = 0; x < cx; ++x) {
+                const int first = start[row + x], last = start[row + x + 1];
+                if (first == last) continue;
+                const int left = std::max(x - 1, 0), right = std::min(x + 2, cx);
+                int from[5], to[5];
+                to[0] = start[row + right];
+                for (int r = 0; r < m; ++r) { from[r + 1] = start[rows[r] + left]; to[r + 1] = start[rows[r] + right]; }
+                for (int a = first; a < last; ++a) {
+                    from[0] = a + 1;
+                    const V3x4 p = splat3(X[a], Y[a], Z[a]), q = splat3(RX[a], RY[a], RZ[a]);
+                    for (int r = 0; r <= m; ++r) for (int b = from[r]; b < to[r]; b += 4) {
+                        const V3x4 e = V3x4{loadu(X + b), loadu(Y + b), loadu(Z + b)} - p, f = V3x4{loadu(RX + b), loadu(RY + b), loadu(RZ + b)} - q;
+                        int hit = bits((dot(e, e) <= near2) & (dot(f, f) >= apart2));
+                        if (!hit) continue;
+                        if (b + 4 > to[r]) hit &= (1 << (to[r] - b)) - 1;
+                        const int i = o.cellItem[size_t(a)];
+                        for (int l = 0; l < 4; ++l) if ((hit >> l) & 1) { const int j = o.cellItem[size_t(b + l)]; out.push_back(i < j ? Pair{i, j} : Pair{j, i}); }
+                    }
+                }
+            }
+        }
+    });
+    for (int c = 0; c < chunks; ++c) o.selfPairs.insert(o.selfPairs.end(), o.selfFound[size_t(c)].begin(), o.selfFound[size_t(c)].end());
 }
 
 void solveSelf(Object& o, float) {

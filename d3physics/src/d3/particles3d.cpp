@@ -23,7 +23,6 @@ bool finite(const DVec3& p) { return std::isfinite(p.x) && std::isfinite(p.y) &&
 float unit(float q) { return q > 0 ? (q < 1 ? q : 1) : 0; }  // NaN: 0
 
 // 11 bits x, 10 bits y, 11 bits z; a border of one cell stays free so that neighbours never wrap around
-constexpr int kHalfX = 1024, kHalfY = 512;
 bool cellOf(float x, float y, float z, float k, uint32_t& key) {
     const float fx = x * k + float(kHalfX), fy = y * k + float(kHalfY), fz = z * k + float(kHalfX);
     if (!(fx >= 1 && fx < 2 * kHalfX - 1 && fy >= 1 && fy < 2 * kHalfY - 1 && fz >= 1 && fz < 2 * kHalfX - 1)) return false;
@@ -76,10 +75,10 @@ void ParticleMatter::Data::resize(int count) {
     const size_t c = size_t(count) + 8;
     auto grow = [&](Floats& v, float far) { if (v.size() < c) v.resize(c + c / 4, far); for (int k = 0; k < 4; ++k) v[size_t(count + k)] = far; };
     for (Floats* v : {&x, &y, &z}) grow(*v, 1e8f);
-    for (Floats* v : {&vx, &vy, &vz, &lam, &bears, &stirred, &dense, &w}) grow(*v, 0);
-    if (solids) { grow(calm, 0); for (Floats& v : s) grow(v, 0); }
-    for (Floats* v : {&ox, &oy, &oz, &px, &py, &pz, &diag, &err, &lost, &last}) grow(*v, 0);
-    if (solids) { grow(firm, 0); for (Floats& v : L) grow(v, 0); for (Floats& v : T) grow(v, 0); }
+    for (Floats* v : {&vx, &vy, &vz, &lam, &bears, &stirred, &dense, &lost, &w}) grow(*v, 0);
+    if (solids) { grow(calm, 0); for (Floats& v : shear) grow(v, 0); }
+    for (Floats* v : {&ox, &oy, &oz, &px, &py, &pz, &diag, &err, &last, &qx, &qy, &qz, &evenX, &evenY, &evenZ, &up}) grow(*v, 0);
+    if (solids) { for (Floats* v : {&firm, &shearGain, &dx, &dy, &dz, &made, &rawX, &rawY, &rawZ, &gone}) grow(*v, 0); for (Floats& v : L) grow(v, 0); for (Floats& v : T) grow(v, 0); if (heavy.size() < c) heavy.resize(c + c / 4); }
     if (mat.size() < c) {
         const size_t to = c + c / 4;
         mat.resize(to); still.resize(to); id.resize(to, -1); born.resize(to); first.resize(to); blocks.resize(to);
@@ -98,8 +97,8 @@ int ParticleMatter::Data::put(Vec3 at, Vec3 v, int matter) {
     resize(n + 1);
     const size_t i = size_t(n - 1);
     x[i] = at.x; y[i] = at.y; z[i] = at.z; vx[i] = v.x; vy[i] = v.y; vz[i] = v.z;
-    lam[i] = 0; bears[i] = carry; stirred[i] = 0; dense[i] = 1;
-    if (solids) { calm[i] = 0; for (Floats& f : s) f[i] = 0; }
+    lam[i] = 0; bears[i] = carry; stirred[i] = 0; dense[i] = 1; lost[i] = 0;
+    if (solids) { calm[i] = 0; firm[i] = 0; for (Floats& f : shear) f[i] = 0; }
     mat[i] = uint8_t(matter); still[i] = 0; id[i] = slot; born[i] = births++; asleep[i] = 0;
     where[size_t(slot)] = int32_t(i);
     ++stats.added;
@@ -170,8 +169,8 @@ void ParticleMatter::Data::erase(std::vector<uint8_t>& dead) {
             continue;
         }
         if (t != i) {
-            x[t] = x[i]; y[t] = y[i]; z[t] = z[i]; vx[t] = vx[i]; vy[t] = vy[i]; vz[t] = vz[i]; lam[t] = lam[i]; bears[t] = bears[i]; stirred[t] = stirred[i]; dense[t] = dense[i];
-            if (solids) { calm[t] = calm[i]; for (Floats& f : s) f[t] = f[i]; }
+            x[t] = x[i]; y[t] = y[i]; z[t] = z[i]; vx[t] = vx[i]; vy[t] = vy[i]; vz[t] = vz[i]; lam[t] = lam[i]; bears[t] = bears[i]; stirred[t] = stirred[i]; dense[t] = dense[i]; lost[t] = lost[i];
+            if (solids) { calm[t] = calm[i]; firm[t] = firm[i]; for (Floats& f : shear) f[t] = f[i]; }
             mat[t] = mat[i]; still[t] = still[i]; id[t] = id[i]; born[t] = born[i]; asleep[t] = asleep[i];
             where[size_t(id[t])] = to;
         }
@@ -227,8 +226,9 @@ void ParticleMatter::Data::sort() {
         stats.lost += before - n;
         for (int i = 0; i < n; ++i) cellOf(x[size_t(i)], y[size_t(i)], z[size_t(i)], k, keys[size_t(i)]);
     }
+    // by cell, and inside a cell along x: blocks of four become compact, and a row of cells is one sorted run
     bool sorted = true;
-    for (int i = 1; i < n && sorted; ++i) sorted = keys[size_t(i - 1)] <= keys[size_t(i)];
+    for (int i = 1; i < n && sorted; ++i) { const size_t b = size_t(i), a = b - 1; sorted = keys[a] < keys[b] || (keys[a] == keys[b] && x[a] <= x[b]); }
     if (!sorted) {
         // three counting sorts, 11 bits each; equal keys keep their order
         for (int i = 0; i < n; ++i) order[size_t(i)] = i;
@@ -239,8 +239,15 @@ void ParticleMatter::Data::sort() {
             for (int i = 0; i < n; ++i) { const uint32_t to = count[(keys[size_t(i)] >> shift) & 2047]++; keys2[to] = keys[size_t(i)]; order2[to] = order[size_t(i)]; }
             keys.swap(keys2); order.swap(order2);
         }
-        for (Floats* v : {&x, &y, &z, &vx, &vy, &vz, &lam, &bears, &stirred, &dense}) permute(*v, tmpF, order, n);
-        if (solids) { permute(calm, tmpF, order, n); for (Floats& v : s) permute(v, tmpF, order, n); }
+        for (int i = 1; i < n; ++i) {
+            const int32_t o = order[size_t(i)];
+            const float at = x[size_t(o)];
+            int j = i;
+            for (; j > 0 && keys[size_t(j - 1)] == keys[size_t(i)] && x[size_t(order[size_t(j - 1)])] > at; --j) order[size_t(j)] = order[size_t(j - 1)];
+            order[size_t(j)] = o;
+        }
+        for (Floats* v : {&x, &y, &z, &vx, &vy, &vz, &lam, &bears, &stirred, &dense, &this->lost}) permute(*v, tmpF, order, n);
+        if (solids) { permute(calm, tmpF, order, n); permute(firm, tmpF, order, n); for (Floats& v : shear) permute(v, tmpF, order, n); }
         permute(id, tmpI, order, n);
         // the small ones share a scratch
         tmpI.resize(size_t(n));
@@ -253,6 +260,8 @@ void ParticleMatter::Data::sort() {
     cells.clear();
     for (int i = 0; i < n; ++i) if (i == 0 || keys[size_t(i)] != keys[size_t(i - 1)]) cells.push_back({keys[size_t(i)], i});
     cells.push_back({0xFFFFFFFFu, n});
+    rows.clear();
+    for (const Cell& c : cells) if (rows.empty() || rows.back().key != c.key >> 11) rows.push_back({c.key >> 11, c.start});
 }
 
 // A cell sleeps when it and all its neighbours have been slow for a while.
@@ -460,29 +469,55 @@ void ParticleMatter::step(float dt, World* world) {
     const float quality = unit(params.quality);
     ParticleStats& st = d.stats;
     if (!d.solids) for (const Matter& m : d.matters) if (m.solid() && !d.solids) { d.solids = true; d.resize(d.n); }  // changed through a property
+    d.stepDt = dt;
     d.flow(dt);
     st.msSort = st.msLists = st.msWalls = st.msSolve = 0;
     st.contacts = 0;
+    World::Data* wd = world ? &world->data() : nullptr;
+    if (wd && params.sleeping) d.checkSupports(*wd);  // before the early way out: all may sleep on a floor that is gone
+    if (params.sleeping && d.n > 0 && st.awake == 0 && d.steps > 0 && d.cells.size() > 1 && d.cells.back().start == d.n &&
+        std::all_of(d.still.begin(), d.still.begin() + d.n, [](uint16_t s) { return s >= kStill; })) {
+        // Everything sleeps: just look for bodies that disturb it. What they touch moves from the next step on.
+        d.sinceStep = 0;
+        d.findWalls(wd, dt);
+
+        ++d.steps;
+        st.particles = d.n; st.substeps = 0; st.iterations = 0; st.maxSpeed = 0;
+        st.msWalls = st.msTotal = msSince(t0);
+        return;
+    }
     float top = 0;
     for (int i = 0; i < d.n; ++i) top = maxf(top, d.vx[size_t(i)] * d.vx[size_t(i)] + d.vy[size_t(i)] * d.vy[size_t(i)] + d.vz[size_t(i)] * d.vz[size_t(i)]);
     top = std::sqrt(top);
-    const int most = params.maxSubsteps > 0 ? std::min(params.maxSubsteps, 16) : 1 + int(3 * quality + 0.5f);
+    // Pressure makes springs of the pairs, with a frequency of about sqrt(p / density) / spacing. Longer steps than
+    // these springs can bear do not get better with more iterations: the matter shakes and is crushed. Measured limit 0.6
+    // for depths of 0.8 and 1.6 m, spacings of 5 and 10 cm. Means of 16 that lie together, a single peak is noise.
+    float squeeze = 0;
+    if (d.lastDt > 0) for (int b = 0; b + 15 < d.n; b += 16) {
+        const size_t p = size_t(b);
+        float sum = 0;
+        for (size_t l = p; l < p + 16; ++l) sum += maxf(0, d.lam[l]) * d.bears[l] / d.matters[d.mat[l]].density;
+        squeeze = maxf(squeeze, sum);
+    }
+    if (d.lastDt > 0) squeeze *= 0.0625f * kRef / (d.lastDt * d.lastDt);  // m^2/s^2
+    const float layers = squeeze / maxf(1e-6f, length(params.gravity) * d.desc.spacing);  // of the deepest column
+    const int bySqueeze = int(minf(16, dt * std::sqrt(squeeze) / (0.53f * d.desc.spacing))) + 1;
+    const int cap = params.maxSubsteps > 0 ? std::min(params.maxSubsteps, 16) : 8, most = std::min(cap, 1 + int(3 * quality + 0.5f));
     const float travel = (params.travel > 0.1f ? params.travel : 0.1f) * d.desc.spacing;
     const float want = (top + 0.5f * length(params.gravity) * dt) * dt / travel;
-    const int least = quality > 0.4f ? std::min(2, most) : 1;  // small steps calm better than many iterations
-    const int sub = want < float(most) ? std::max(least, int(want) + 1) : most;
-    const int iterations = params.iterations > 0 ? std::min(params.iterations, 64) : 2 + int(2 * quality + 0.5f);
+    const int least = d.solids && quality > 0.4f ? std::min(2, most) : 1;  // friction holds better in small steps
+    const int sub = std::min(cap, std::max(bySqueeze, want < float(most) ? std::max(least, int(want) + 1) : most));
+    const int iterations = params.iterations > 0 ? std::min(params.iterations, 64) : d.solids ? 2 + (quality >= 0.2f) + (quality >= 0.75f) : 1 + (quality >= 0.2f || layers > 12);
     const float h = dt / float(sub);
+    d.bled = minf(d.bleed, (d.solids ? 4.0f : maxf(1, d.bleedRate * float(iterations))) * h);
     for (auto& held : d.held) { held.now = false; }
     if (d.lastDt > 0 && d.lastDt != h) {  // stresses are kept in units of h^2
         const float f = (h / d.lastDt) * (h / d.lastDt);
         for (int i = 0; i < d.n; ++i) d.lam[size_t(i)] *= f;
-        if (d.solids) { for (int i = 0; i < d.n; ++i) d.calm[size_t(i)] *= f; for (Floats& v : d.s) for (int i = 0; i < d.n; ++i) v[size_t(i)] *= f; }
+        if (d.solids) { for (int i = 0; i < d.n; ++i) d.calm[size_t(i)] *= f; for (Floats& v : d.shear) for (int i = 0; i < d.n; ++i) v[size_t(i)] *= f; }
         if (d.jelly) for (Bond& b : d.bonds) b.pull *= f;
     }
     d.lastDt = h;
-    World::Data* wd = world ? &world->data() : nullptr;
-    if (wd && params.sleeping) d.checkSupports(*wd);
     for (int k = 0; k < sub && d.n > 0; ++k) {
         auto t = Clock::now();
         // the cells of the last sub-step tell who sleeps; then everything moves to its predicted place
@@ -508,8 +543,9 @@ void ParticleMatter::step(float dt, World* world) {
         }
         st.msSort += msSince(t); t = Clock::now();
         d.findWalls(wd, h);
+        if (wd && params.pushBodies) d.seep(*wd, h);
         st.msWalls += msSince(t); t = Clock::now();
-        d.buildLists();
+        d.buildLists(g, h, k + 1 == sub);
         st.msLists += msSince(t); t = Clock::now();
         d.solve(h, iterations);
         d.finish(h, world);
@@ -582,13 +618,15 @@ size_t ParticleMatter::memoryBytes() const {
     const Data& d = *d_;
     size_t b = sizeof(Data);
     auto add = [&](const auto& v) { b += v.capacity() * sizeof(v[0]); };
-    for (const Floats* v : {&d.x, &d.y, &d.z, &d.vx, &d.vy, &d.vz, &d.lam, &d.bears, &d.stirred, &d.dense, &d.ox, &d.oy, &d.oz, &d.px, &d.py, &d.pz, &d.w, &d.diag, &d.err, &d.lost, &d.last, &d.calm, &d.firm, &d.shearGain, &d.tmpF}) add(*v);
-    for (const Floats& v : d.s) add(v);
+    for (const Floats* v : {&d.x, &d.y, &d.z, &d.vx, &d.vy, &d.vz, &d.lam, &d.bears, &d.stirred, &d.dense, &d.ox, &d.oy, &d.oz, &d.px, &d.py, &d.pz, &d.w, &d.diag, &d.err, &d.lost, &d.last, &d.calm, &d.firm, &d.shearGain, &d.qx, &d.qy, &d.qz, &d.evenX, &d.evenY, &d.evenZ, &d.up, &d.record, &d.dx, &d.dy, &d.dz, &d.made, &d.rawX, &d.rawY, &d.rawZ, &d.gone, &d.tmpF}) add(*v);
+    for (const Floats& v : d.shear) add(v);
     for (const Floats& v : d.L) add(v);
     for (const Floats& v : d.T) add(v);
     add(d.mat); add(d.still); add(d.id); add(d.born); add(d.where); add(d.freeSlots); add(d.gen); add(d.bonds); add(d.first); add(d.blocks); add(d.touchFirst);
-    add(d.touchCount); add(d.asleep); add(d.keys); add(d.keys2); add(d.order); add(d.order2); add(d.cells); add(d.cellFlags); add(d.partnerOf); add(d.tmpI);
-    for (const Chunk& c : d.chunks) { b += sizeof c; add(c.near); add(c.c); add(c.touches); add(c.sums); add(c.candidates); add(c.shapes); }
+    add(d.touchCount); add(d.asleep); add(d.keys); add(d.keys2); add(d.order); add(d.order2); add(d.cells); add(d.rows); add(d.cellFlags); add(d.partnerOf); add(d.tmpI);
+    for (const Chunk& c : d.chunks) { b += sizeof c; add(c.touches); add(c.sums); add(c.shapes); add(c.placed); }
+    for (const Slab& q : d.slabs) { b += sizeof q; add(q.near); add(q.c); add(q.out); add(q.sums); add(q.scan); add(q.candidates); }
+    add(d.touches); add(d.heavy); add(d.held); add(d.heldOf); add(d.seeps); add(d.below);
     return b;
 }
 uint64_t ParticleMatter::stateHash() const {
@@ -599,7 +637,7 @@ uint64_t ParticleMatter::stateHash() const {
         const size_t i = size_t(k);
         h.i32(d.id[i]); h.i32(d.mat[i]);
         for (float f : {d.x[i], d.y[i], d.z[i], d.vx[i], d.vy[i], d.vz[i], d.lam[i]}) h.f32(f);
-        if (d.solids) for (const Floats& v : d.s) h.f32(v[i]);
+        if (d.solids) for (const Floats& v : d.shear) h.f32(v[i]);
     }
     return h.value();
 }

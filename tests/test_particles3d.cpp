@@ -96,6 +96,58 @@ static void floating() {
     CHECK(y[2] < 0.14, "the stone hangs at %.2f", y[2]);
 }
 
+// Bodies that lie flat on the floor when the water comes: light ones rise and float at the depth of Archimedes, a heavy
+// one stays, and one with water on one side only does not fly.
+static void lifted() {
+    World w; tank(w, 0.8f, 0.5f, 2);
+    ParticleDesc d; d.spacing = 0.05f;
+    ParticleMatter p(d);
+    p.params.sleeping = false;
+    BodyDef b;
+    b.density = 400; b.position = {-0.45, 0.15, 0}; const int cube = w.addBox(b, {0.15f, 0.15f, 0.15f});
+    b.density = 600; b.position = {0.1, 0.1, 0}; const int plate = w.addBox(b, {0.2f, 0.1f, 0.3f});
+    b.density = 2500; b.position = {0.55, 0.1, 0}; const int stone = w.addBox(b, {0.1f, 0.1f, 0.1f});
+    for (int i = 0; i < 60; ++i) w.step(kDt);
+    CHECK(std::fabs(w.position(cube).y - 0.15) < 0.01, "the cube lies at %.3f", w.position(cube).y);
+    // rain of 0.4 m, layer by layer, slowly
+    const int water = p.addMatter(Matter::water());
+    int n = 0;
+    double high = 0;
+    for (int layer = 0; layer < 9; ++layer) { n += p.addBox({-0.8, 0.9, -0.5}, {0.8, 0.95, 0.5}, water, {0, -1, 0}); run(p, w, 30); high = std::max(high, double(w.position(stone).y)); }
+    run(p, w, 240);
+    double y[3] = {};
+    for (int k = 0; k < 60; ++k) { run(p, w, 1); y[0] += w.position(cube).y / 60; y[1] += w.position(plate).y / 60; y[2] += w.position(stone).y / 60; }
+    const double under = 0.027 * 0.4 + 0.048 * 0.6 + 0.008, level = (n * double(p.particleVolume()) + under) / 1.6;
+    CHECK(std::fabs(y[0] - 0.15 - (level - 0.12)) < 0.03, "cube: underside at %.3f, Archimedes %.3f", y[0] - 0.15, level - 0.12);
+    CHECK(std::fabs(y[1] - 0.1 - (level - 0.12)) < 0.03, "plate: underside at %.3f, Archimedes %.3f", y[1] - 0.1, level - 0.12);
+    CHECK(y[2] < 0.11 && high < 0.115, "the stone at %.3f, once at %.3f", y[2], high);
+}
+
+// The push on a round body under water is rho g V: held in the middle of the water, and lying on the floor, where
+// particles reach only a part of its underside. On the floor that is a small difference of large forces, so the
+// limit is a tenth of pressure * footprint there.
+static void sunken() {
+    struct Case { bool capsule, floor; float spacing; };
+    for (const Case c : {Case{false, false, 0.05f}, Case{true, false, 0.07f}, Case{false, true, 0.05f}, Case{false, true, 0.07f}, Case{true, true, 0.05f}}) {
+        World w; tank(w, 0.5f, 0.5f, 2);
+        ParticleDesc d; d.spacing = c.spacing;
+        ParticleMatter p(d);
+        p.params.sleeping = false;
+        const double r = c.capsule ? 0.1 : 0.15, volume = c.capsule ? 3.14159 * r * r * (0.3 + 4 * r / 3) : 4.18879 * r * r * r, footprint = c.capsule ? 0.0914 : 0.0707;
+        BodyDef b; b.density = 2500; b.position = {0, c.floor ? r : 0.3, 0};
+        if (!c.floor) b.lockLinear = b.lockAngular = 7;
+        if (c.capsule) b.rotation = axisAngle({1, 0, 0}, 1.5707963f);
+        const int body = c.capsule ? w.addCapsule(b, 0.15f, 0.1f) : w.addSphere(b, 0.15f);
+        p.addBox({-0.5, 0, -0.5}, {0.5, 0.6, 0.5}, p.addMatter(Matter::water()));
+        run(p, w, 150);
+        double up = 0;
+        for (int k = 0; k < 90; ++k) { run(p, w, 1); Vec3 f, t; p.bodyPush(body, f, t); up += double(f.y) / 90; }
+        const double buoyancy = volume * 9810, most = c.floor ? 0.1 * 0.6 * 9810 * footprint : 0.15 * buoyancy;
+        CHECK(std::fabs(up - buoyancy) < most, "%s %s, spacing %.2f: pushed with %.0f N, Archimedes %.0f +- %.0f N", c.capsule ? "capsule" : "ball", c.floor ? "on the floor" : "under water", double(c.spacing), up, buoyancy, most);
+        CHECK(std::fabs(w.position(body).y - b.position.y) < 0.01, "it is at %.3f", w.position(body).y);
+    }
+}
+
 // Nothing passes: fast streams against thin plates, a hull, a mesh, a height field, voxels and a flying box.
 static void tight() {
     World w;
@@ -264,7 +316,7 @@ static uint64_t scene(int threads, int steps) {
 static void determinism() {
     const uint64_t one = scene(1, 60);
     std::printf("particles hash 0x%016llx\n", (unsigned long long)one);
-    CHECK(one == 0xc450e581653df6feULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
+    CHECK(one == 0xc66bc6e0e4f265feULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
     CHECK(one == scene(2, 60) && one == scene(4, 60), "threads change the result");
     // a snapshot goes on like the original
     World w; tank(w, 0.4f, 0.4f, 1);
@@ -307,8 +359,34 @@ static void misuse() {
     CHECK(p.count() == 0, "cleared");
 }
 
+// Deep water at 60 Hz: the pressure alone asks for short steps, at every quality. Shallow water gets along with one.
+static void deep() {
+    for (float quality : {0.0f, 0.3f, 1.0f}) for (float high : {0.2f, 0.8f, 1.4f}) {
+        World w; tank(w, 0.25f, 0.25f, 3);
+        ParticleDesc d; d.spacing = 0.05f;
+        ParticleMatter p(d);
+        p.params.sleeping = false;
+        p.params.quality = quality;
+        p.addBox({-0.25, 0, -0.25}, {0.25, high, 0.25}, p.addMatter(Matter::water()));
+        run(p, w, 120);
+        double crowd = 0, middle = 0, press = 0, need = 0;
+        for (int k = 0; k < 30; ++k) {
+            run(p, w, 1);
+            for (int i = 0; i < p.count(); ++i) {
+                const double y = p.position(i).y;
+                crowd += double(p.crowd(i)) / p.count() / 30; middle += y / p.count() / 30;
+                if (y < 0.1) { press += double(p.pressure(i)); need += 9810 * (double(high) - y); }
+            }
+        }
+        CHECK(crowd > 0.88 && crowd < 1.06, "quality %.1f, %.1f m deep: density %.3f", quality, high, crowd);
+        CHECK(middle > 0.45 * double(high) && middle < 0.53 * double(high), "quality %.1f, %.1f m deep: centre of mass at %.3f m", quality, high, middle);
+        CHECK(press / need > 0.8 && press / need < 1.15, "quality %.1f, %.1f m deep: %.2f of the weight at the bottom", quality, high, press / need);
+        if (high < 0.3f) CHECK(p.stats().substeps == 1, "%d sub-steps for shallow water", p.stats().substeps);
+    }
+}
+
 int main(int argc, char** argv) {
-    struct { const char* name; void (*f)(); } all[] = {{"pressure", pressure}, {"floating", floating}, {"tight", tight},
+    struct { const char* name; void (*f)(); } all[] = {{"pressure", pressure}, {"deep", deep}, {"floating", floating}, {"lifted", lifted}, {"sunken", sunken}, {"tight", tight},
                                                          {"momentum", momentum}, {"dam", dam}, {"vessels", vessels}, {"mixed", mixed}, {"balance", balance}, {"determinism", determinism}, {"misuse", misuse}};
     for (auto& t : all) if (argc < 2 || !std::strcmp(argv[1], t.name)) t.f();
     return finish("particles3d");
