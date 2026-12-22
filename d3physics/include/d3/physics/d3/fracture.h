@@ -82,6 +82,7 @@ struct FractureParams {
     float minPiece = 0.02f;        // m, cube root of the volume; what is smaller becomes dust
     float debrisLifetime = 0;      // s, then the piece fades away; 0: stays
     float fadeTime = 1;            // s, the last part of the lifetime, see fade()
+    float maxSpin = 60.0f;         // rad/s, of debris: a splinter that turns further than about 1 rad per step gains energy from nowhere
     float waste = 0.5f;            // J lost as heat and noise for every joule that goes into cracks; the rest stays motion
     float fatigue = 0.3f;          // how fast hits that are too weak add up; 0: never
     float strength = 1;            // multiplies everything a material can bear: difficulty

@@ -90,6 +90,9 @@ struct Object {
     int32_t bondMaterial = -1;
     float gap = 0.02f;
     float age = 0;
+    DVec3 restAt;                      // where a piece of debris was at the last look, see settle()
+    Quat restTurn;
+    float restTime = 0;                // s since then
     // stress
     enum Phase : uint8_t { Quiet, Rebuild, Solve } phase = Quiet;
     std::vector<StressSolver> solver;  // none or one
@@ -131,6 +134,7 @@ struct Fracture::Data {
     FractureStats stats;
     uint64_t steps = 0, cutsEver = 0;
     int32_t share = 1;                 // blows of this step still to come: they divide the piece budget
+    int32_t settled = 0;               // pieces of debris that lie still but are awake
     std::vector<Blow> later;           // of this step: no pieces left for them
     int32_t sources = 0;
     int32_t debris = 0;
@@ -180,7 +184,10 @@ struct Fracture::Data {
     void flood(Object& o, int piece, const Blow& b, double budget, CrackEvent& e, double& paid);
     void giveBack(const Blow& b, double energy);
     void charge(const Blow& b, double energy);
+    void settle(Object& o, float dt);
+    void sleepHeaps();
     void lookAhead(float dt);
+    void shove(const std::vector<int>& movers, const std::vector<int>& made, float dt);
     struct Meeting { double k = 0, closing = 0; Vec3 dir; DVec3 at; };  // 1/kg, m/s
     Meeting meet(const Blow& b) const;
     void commit(int object, Commit& c, std::vector<int>* made = nullptr);

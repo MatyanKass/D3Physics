@@ -542,6 +542,7 @@ void Fracture::registerProperties(PropertyRegistry& reg, const std::string& pref
     number("minPiece", &params.minPiece, "m", 0, 10, "Smaller pieces become dust (cube root of the volume)");
     number("debrisLifetime", &params.debrisLifetime, "s", 0, 1e6, "Pieces disappear after this time; 0: never");
     number("fadeTime", &params.fadeTime, "s", 0, 60, "The last part of the lifetime, for fading out");
+    number("maxSpin", &params.maxSpin, "rad/s", -1, 1e6, "Debris does not turn faster; -1: no limit");
     number("waste", &params.waste, "1", 0, 100, "Energy lost as heat and noise per energy that goes into cracks");
     number("fatigue", &params.fatigue, "1", 0, 1, "How fast hits that are too weak add up");
     number("strength", &params.strength, "1", 0.001, 1000, "Multiplies the strength of all materials");

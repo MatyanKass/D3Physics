@@ -268,6 +268,7 @@ void Fracture::Data::lookAhead(float dt) {
     std::stable_sort(found.begin(), found.end(), [](const Coming& a, const Coming& b) { return a.fraction != b.fraction ? a.fraction < b.fraction : (a.blow.body != b.blow.body ? a.blow.body < b.blow.body : a.blow.shape < b.blow.shape); });
     share = int32_t(found.size());
     std::vector<int32_t> done;
+    std::vector<int> movers, made;
     for (size_t i = 0; i < found.size(); ++i) {  // structure by structure, so that each is rebuilt once
         const int object = int(find(found[i].blow.body) ? find(found[i].blow.body) - objects.data() : -1);
         if (object < 0 || std::find(done.begin(), done.end(), object) != done.end()) continue;
@@ -282,13 +283,77 @@ void Fracture::Data::lookAhead(float dt) {
                 b.speed = float(m.closing);
                 b.energy = float(0.5 * m.closing * m.closing / m.k);
                 strike(objects[size_t(object)], b, c);
+                if (std::find(movers.begin(), movers.end(), b.other) == movers.end()) movers.push_back(b.other);
             }
             share = std::max(1, share - 1);
         }
-        if (c.changed) commit(object, c);
+        if (!c.changed) continue;
+        std::vector<int> some;
+        commit(object, c, &some);
+        made.insert(made.end(), some.begin(), some.end());
     }
     queue.insert(queue.end(), later.begin(), later.end());
     later.clear();
+    shove(movers, made, dt);
+}
+
+// The new pieces stand in the way of the thing that broke them, and they have no contacts yet: in
+// one step it would drive deep into them and wedge them sideways into the rest of the wall. So they
+// take its speed now, by impulses without bounce: momentum stays, energy can only get less.
+void Fracture::Data::shove(const std::vector<int>& movers, const std::vector<int>& made, float dt) {
+    World::Data& w = world->data();
+    struct Push { int32_t a, b; Vec3 n, ra, rb; float k; };  // n: from a to b
+    std::vector<Push> list;
+    for (int m : movers) {
+        const Body* x = w.get(m);
+        if (!x || x->type != BodyType::Dynamic) continue;
+        for (int o : made) {
+            const Body* y = w.get(o);
+            if (!y || o == m) continue;
+            const Vec3 move = (x->v - y->v) * dt;
+            float best = 1;
+            Push p{slotOf(m), slotOf(o), {}, {}, {}, 0};
+            for (int32_t i = x->shape; i >= 0; i = w.shapes[size_t(i)].next) {
+                const Shape& s = w.shapes[size_t(i)];
+                if (s.sensor || s.c.type > ShapeType::Hull) continue;
+                const Moving mov{&s.c, moved(x->x, mul(x->R, s.local.p)), x->q * s.local.q, move, 1};
+                const Aabb way = boxOf(s.c, mov.at, mov.q);
+                const Aabb all = unite(way, {way.lo + move, way.hi + move});
+                for (int32_t j = y->shape; j >= 0; j = w.shapes[size_t(j)].next) {
+                    const Aabb box = shapeBox(w.shapes[size_t(j)], *y);
+                    if (!overlap(all, box) || !w.shouldCollide(i, j)) continue;
+                    RayCastOut r;
+                    if (!castShape(mov, w.shapes[size_t(j)], *y, best, r) || lengthSq(r.normal) < 0.5f || (p.k > 0 && r.fraction >= best)) continue;
+                    best = r.fraction;
+                    p.n = -r.normal;
+                    // the middle of what they have in common
+                    const Vec3 lo = vmax(way.lo + move * r.fraction, box.lo), hi = vmin(way.hi + move * r.fraction, box.hi);
+                    const DVec3 at((lo + hi) * 0.5f);
+                    p.ra = between(x->x, at);
+                    p.rb = between(y->x, at);
+                    p.k = 1;
+                }
+            }
+            if (!(p.k > 0)) continue;
+            const Vec3 ka = cross(mul(turnedDiagonal(x->R, x->invI), cross(p.ra, p.n)), p.ra), kb = cross(mul(turnedDiagonal(y->R, y->invI), cross(p.rb, p.n)), p.rb);
+            p.k = x->invMass + y->invMass + dot(p.n, ka + kb);
+            if (p.k > 0) list.push_back(p);
+        }
+    }
+    std::vector<float> sum(list.size(), 0);
+    for (int round = 0; round < 8; ++round)
+        for (size_t i = 0; i < list.size(); ++i) {
+            const Push& p = list[i];
+            Body& a = w.bodies[size_t(p.a)];
+            Body& b = w.bodies[size_t(p.b)];
+            const float closing = dot(a.v + cross(a.w, p.ra) - b.v - cross(b.w, p.rb), p.n);
+            const float now = maxf(0.0f, sum[i] + closing / p.k), q = now - sum[i];
+            sum[i] = now;
+            a.v -= p.n * (q * a.invMass);
+            b.v += p.n * (q * b.invMass);
+            a.w -= mul(turnedDiagonal(a.R, a.invI), cross(p.ra, p.n)) * q;
+            b.w += mul(turnedDiagonal(b.R, b.invI), cross(p.rb, p.n)) * q;
+        }
 }
 
 void Fracture::Data::strike(Object& o, const Blow& b, Commit& c) {
@@ -856,6 +921,56 @@ void Fracture::Data::commit(int object, Commit& c, std::vector<int>* out) {
 
 // ---------------------------------------------------------------- debris
 
+// Splinters are smaller than what the contact solver was tuned for (its slack is 5 mm): lying on a
+// corner they may rock by a hair for ever, and one of them keeps its whole heap awake. So debris that
+// has not gone anywhere for half a second counts as still.
+void Fracture::Data::settle(Object& o, float dt) {
+    World::Data& w = world->data();
+    Body& b = w.bodies[size_t(slotOf(o.body))];
+    if (b.awake < 0 || b.type != BodyType::Dynamic) { o.restTime = 0; return; }
+    if (params->maxSpin >= 0 && lengthSq(b.w) > params->maxSpin * params->maxSpin) b.w = normalize(b.w) * params->maxSpin;
+    if (o.restTime <= 0) { o.restAt = b.x; o.restTurn = b.q; }
+    o.restTime += dt;
+    const float far = world->params.linearSlop;
+    const Quat d = conj(o.restTurn) * b.q;
+    const float turn = 2 * std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);  // rad, for small ones
+    if (lengthSq(between(o.restAt, b.x)) > far * far || turn * b.outer > 2 * far || turn > 0.2f) { o.restTime = 0; return; }
+    if (o.restTime < maxf(world->params.timeToSleep, 2 * dt)) return;
+    bool touches = false;
+    for (int32_t e = b.contacts; e >= 0 && !touches;) { const Contact& c = w.contacts[size_t(e >> 1)]; touches = (c.flags & kTouching) && !(c.flags & kSensor); e = (e & 1) ? c.nextB : c.nextA; }
+    if (!touches) return;  // the top of a flight
+    b.v = b.w = {};
+    b.sleepTime = maxf(b.sleepTime, world->params.timeToSleep);
+    ++settled;
+}
+
+// A heap in which everything is still, by the measure above or by that of the world, goes to sleep.
+void Fracture::Data::sleepHeaps() {
+    World::Data& w = world->data();
+    const int n = int(w.awakeBodies.size());
+    if (settled == 0 || steps % 8 != 0 || !world->params.enableSleep || n == 0) return;
+    std::vector<int32_t> up(static_cast<size_t>(n));
+    std::vector<uint8_t> busy(static_cast<size_t>(n), 0);
+    auto top = [&](int32_t i) { while (up[size_t(i)] != i) { up[size_t(i)] = up[size_t(up[size_t(i)])]; i = up[size_t(i)]; } return i; };
+    for (int i = 0; i < n; ++i) {
+        const Body& b = w.bodies[size_t(w.awakeBodies[size_t(i)])];
+        up[size_t(i)] = i;
+        busy[size_t(i)] = b.type != BodyType::Dynamic || b.sleepTime < world->params.timeToSleep || !b.allowSleep || b.joints >= 0;
+    }
+    for (int32_t ci : w.awakeContacts) {
+        const Contact& c = w.contacts[size_t(ci)];
+        if (!(c.flags & kTouching) || (c.flags & kSensor)) continue;
+        const int32_t a = w.bodies[size_t(c.bodyA)].awake, b = w.bodies[size_t(c.bodyB)].awake;
+        if (a < 0 || b < 0) continue;
+        const int32_t x = top(a), y = top(b);
+        up[size_t(std::max(x, y))] = std::min(x, y);
+    }
+    for (int32_t i = 0; i < n; ++i) if (busy[size_t(i)]) busy[size_t(top(i))] = 1;
+    std::vector<int> heaps;
+    for (int32_t i = 0; i < n; ++i) if (top(i) == i && !busy[size_t(i)]) heaps.push_back(w.bodyId(w.awakeBodies[size_t(i)]));
+    for (int b : heaps) world->sleep(b);
+}
+
 void Fracture::Data::tidyDebris(float dt) {
     const World::Data& w = world->data();
     auto take = [&](int i, bool faded) {
@@ -866,17 +981,20 @@ void Fracture::Data::tidyDebris(float dt) {
     };
     struct Old { int32_t awake; float key; int32_t object; };
     std::vector<Old> list;
+    settled = 0;
     const bool over = params->maxDebris >= 0 && debris > params->maxDebris;
     for (size_t i = 0; i < objects.size(); ++i) {
         Object& o = objects[i];
         if (!o.alive || !o.debris) continue;
         o.age += dt;
         if (params->debrisLifetime > 0 && o.age > params->debrisLifetime) { take(int(i), true); continue; }
+        settle(o, dt);
         if (!over) continue;
         const Body* b = w.get(o.body);
         if (!b) continue;
         list.push_back({b->awake >= 0 ? 1 : 0, b->awake >= 0 ? b->mass : -o.age, int32_t(i)});
     }
+    sleepHeaps();
     if (!over || debris <= params->maxDebris) return;
     std::sort(list.begin(), list.end(), [](const Old& a, const Old& b) { return a.awake != b.awake ? a.awake < b.awake : (a.key != b.key ? a.key < b.key : a.object < b.object); });
     for (const Old& k : list) { if (debris <= params->maxDebris) break; take(k.object, false); }
