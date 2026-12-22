@@ -85,6 +85,7 @@ const Face* Grid::faceAt(int x, int y, int z, int axis) const {
 }
 
 void Grid::moveTo(const int64_t c[3]) {
+    ++version;
     if (placed && c[0] == corner[0] && c[1] == corner[1] && c[2] == corner[2]) return;
     const int64_t old[3] = {corner[0], corner[1], corner[2]};
     for (int a = 0; a < 3; ++a) corner[a] = c[a];
@@ -120,6 +121,7 @@ int Grid::refresh(const std::vector<Solid>& solids, const Boxes& boxes, int bz) 
     for (int by = 0; by < bn; ++by) for (int bx = 0; bx < bn; ++bx)
         if (dirty[size_t(brickSlot(bx, by, bz))]) { lo[0] = std::min(lo[0], bx); lo[1] = std::min(lo[1], by); hi[0] = std::max(hi[0], bx); hi[1] = std::max(hi[1], by); }
     if (hi[0] < 0) return 0;
+    ++version;
     for (int by = lo[1]; by <= hi[1]; ++by) for (int bx = lo[0]; bx <= hi[0]; ++bx) {
         const size_t slot = size_t(brickSlot(bx, by, bz));
         dirty[slot] = 0;
@@ -148,6 +150,7 @@ int Grid::refresh(const std::vector<Solid>& solids, const Boxes& boxes, int bz) 
 }
 
 void Grid::beginMoving() {
+    ++version;
     for (int32_t p : movingPages) freePages.push_back(p);
     movingPages.clear();
     page = fixedPage;

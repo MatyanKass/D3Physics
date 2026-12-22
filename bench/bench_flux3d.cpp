@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <ctime>
 #include <vector>
 
 #include "d3/core/jobs.h"
@@ -47,8 +48,10 @@ static std::vector<int> town(World& w, Flux& f) {
     return cars;
 }
 
-int main() {
+// The mean over all steps is what counts for the target; on a busy machine look at the processor time.
+int main(int argc, char**) {
     for (int cells : {64, 128}) for (int threads : {1, 4}) {
+        if (argc > 1 && (cells != 64 || threads != 1)) continue;  // quick
         World w; Flux f; Jobs jobs(threads);
         f.setJobs(&jobs);
         f.params.cells = cells; f.params.cellSize = cells == 64 ? 0.5f : 0.25f;
@@ -61,12 +64,15 @@ int main() {
         double full = 1e9;
         for (int i = 0; i < 3; ++i) { t = Clock::now(); f.settle(w, eye, 1); full = std::min(full, ms(t)); }
         std::vector<double> step;
-        double tables = 0;
+        double tables = 0, cpu = 0, work = 0;
         for (int i = 0; i < 600; ++i) {
             for (size_t c = 0; c < cars.size(); ++c) { const DVec3 p = w.worldPosition(cars[c]); w.setTransform(cars[c], {p.x, p.y, p.z + 0.25}, Quat{}); }
             eye.z += 0.25;  // 54 km/h
             t = Clock::now();
+            const std::clock_t c0 = std::clock();
             f.update(w, eye);
+            cpu += double(std::clock() - c0) * 1000 / CLOCKS_PER_SEC;
+            work += f.stats().work;
             step.push_back(ms(t));
             tables += double(f.stats().msTables);
         }
@@ -74,8 +80,8 @@ int main() {
         std::sort(s.begin(), s.end());
         double sum = 0;
         for (double x : s) sum += x;
-        std::printf("%3d^3, 3 levels, %d thread(s): first %7.1f ms, all levels once %6.1f ms | driving: mean %.2f median %.2f p99 %.2f max %.2f ms (tables %.2f), %d cycles in 600 steps | %d surfels %d probes %.1f MB\n", cells, threads,
-                    load, full, sum / 600, s[300], s[594], s[599], tables / 600, f.stats().cycles, f.stats().surfels, f.stats().probes, double(f.memoryBytes()) / 1048576);
+        std::printf("%3d^3, 3 levels, %d thread(s): first %7.1f ms, all levels once %6.1f ms | driving: mean %.2f median %.2f p99 %.2f max %.2f ms (tables %.2f), processor time %.2f, work %.0f, %d cycles in 600 steps | %d surfels %d probes %.1f MB\n", cells, threads,
+                    load, full, sum / 600, s[300], s[594], s[599], tables / 600, cpu / 600, work / 600, f.stats().cycles, f.stats().surfels, f.stats().probes, double(f.memoryBytes()) / 1048576);
     }
     return 0;
 }

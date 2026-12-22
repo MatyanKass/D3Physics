@@ -204,14 +204,22 @@ int64_t Flux::Data::soundWork(int64_t budget) {
                 if (solids[k].alive && !(s.body >= 0 && solids[k].body == s.body)) { e.draw(solids[k], opaque, false, all); ++drawn; }
             });
             used += 10 + drawn / 2;
-            if (++s.cursor == 6) s.stage = Hear::Lists;
+            if (++s.cursor == 6) { s.stage = Hear::Lists; s.cursor = 0; }
             break;
         }
         case Hear::Lists:
             if (l.stage == Stage::Refresh || l.grid.anyDirty) return used;
-            t.buildLists(rows, true);
+            if (s.cursor > 0 && s.gridVersion != l.grid.version) s.cursor = 0;  // light has moved on in the same voxels
+            if (s.cursor == 0) { t.beginLists(true); s.gridVersion = l.grid.version; }
+            if (s.cursor < l.grid.bn) {
+                const size_t before = t.walls.size();
+                t.listPlane(rows, s.cursor++);
+                used += 2 + int64_t(t.n) * t.n / 200 + int64_t(t.walls.size() - before) / 12;
+                break;
+            }
+            t.endLists();
             s.landed.resize(t.surfels.size());
-            used += int64_t(t.n) * t.n * t.n / 400 + int64_t(t.walls.size()) / 20;
+            used += int64_t(t.n) * t.n * t.n / 800 + int64_t(t.walls.size()) / 40;
             s.stage = Hear::Shade; s.cursor = 0;
             break;
         case Hear::Shade: {

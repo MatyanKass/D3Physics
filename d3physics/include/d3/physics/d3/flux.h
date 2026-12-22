@@ -118,9 +118,10 @@ struct FluxParams {
     int soundLevel = 0;            // the level whose voxels carry reverberation: coarser for wide halls
     int soundDirections = 2;       // like `directions`
     // live
-    int budget = 1000;             // work per update() for the sweeps, about 1 us per unit on a 2 GHz core
+    int budget = 700;              // work per update() for the sweeps, about 1 us per unit on a 2 GHz core
     int soundBudget = 250;         // the same for reverberation, used only if a listener is set
-    int lampsPerUpdate = 4;        // lamps whose shadows are drawn again per update
+    int lampsPerUpdate = 2;        // lamps whose shadows are drawn again per update, in turn. Until its turn a lamp that moved
+                                   // keeps shadows seen from where it was: right on the ground, a little late
     float airAbsorption = 1;       // factor on the absorption of sound by air at 20 degC, 70 % humidity
     float ambientTemperature = 293.15f;  // K
     int movingAverage = 6;         // cycles averaged while something moves (a new one counts 2 / (n + 2)): more = calmer, slower

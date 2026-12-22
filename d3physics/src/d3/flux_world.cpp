@@ -50,6 +50,11 @@ static void describe(const World::Data& d, const Shape& s, const Body& b, Solid&
 static bool same(const DVec3& a, const DVec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
 static bool same(Quat a, Quat b) { return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w; }
 
+static bool reaches(const Lamp& l, const Solid& s) {
+    const double r = double(l.def.range);
+    return s.lo.x < l.at.x + r && s.hi.x > l.at.x - r && s.lo.y < l.at.y + r && s.hi.y > l.at.y - r && s.lo.z < l.at.z + r && s.hi.z > l.at.z - r;
+}
+
 void Flux::Data::sync(const World& w, bool everything) {
     const World::Data& d = w.data();
     const size_t count = d.shapes.size() + 1;  // 0 is the ground plane of the World, i the shape i - 1
@@ -78,6 +83,7 @@ void Flux::Data::sync(const World& w, bool everything) {
             ++smallChange; ++bigChange; ++smallShape; ++bigShape;
         }
     }
+    const auto lampsSee = [&](const Solid& s) { for (Lamp& l : lamps) if (l.alive && !l.movingStale && reaches(l, s)) l.movingStale = true; };
     auto look = [&](int slot) {
         if (slot == 0) return;
         Solid& o = solids[size_t(slot)];
@@ -85,7 +91,7 @@ void Flux::Data::sync(const World& w, bool everything) {
         const bool there = s && s->body >= 0 && !s->sensor;
         if (!there) {
             if (!o.alive) return;
-            if (o.fixed) solidChanged(o); else listStale = true;
+            if (o.fixed) solidChanged(o); else { listStale = true; lampsSee(o); }
             ++smallChange; ++smallShape;
             o = Solid{};
             boxes.clear(size_t(slot));
@@ -103,12 +109,14 @@ void Flux::Data::sync(const World& w, bool everything) {
             if (nowStatic || ++stillFor[size_t(slot)] >= kPark) {  // park it
                 o.fixed = true;
                 listStale = true;
+                lampsSee(o);
                 solidChanged(o);
             }
             return;
         }
         if (!born && o.fixed) solidChanged(o);       // where it was
         if (born && o.alive && !o.fixed) listStale = true;
+        if (o.alive && !o.fixed) lampsSee(o);
         describe(d, *s, b, o);
         boxes.put(size_t(slot), o.lo, o.hi);
         o.alive = true; o.gen = s->gen; o.shape = slot; o.surf = surf; o.ownSurf = own;
@@ -121,7 +129,7 @@ void Flux::Data::sync(const World& w, bool everything) {
         ++smallChange; ++smallShape;
         if (nowStatic) { ++bigChange; ++bigShape; }
         for (auto& l : levels) l->sunMovingStale = true;
-        for (Lamp& l : lamps) if (l.alive) l.movingStale = true;
+        lampsSee(o);
     };
 
     if (everything) for (size_t i = 0; i < solids.size(); ++i) look(int(i));
@@ -139,7 +147,6 @@ void Flux::Data::sync(const World& w, bool everything) {
         moving.clear();
         for (size_t i = 0; i < solids.size(); ++i) if (solids[i].alive && !solids[i].fixed) moving.push_back(int32_t(i));
         for (auto& l : levels) l->sunMovingStale = true;
-        for (Lamp& l : lamps) if (l.alive) l.movingStale = true;
     }
     stats.moving = int(moving.size());
     stats.solids = 0;
@@ -152,7 +159,8 @@ void Flux::Data::solidChanged(const Solid& s) {
         if (l->sunPlaced) {
             const int all[4] = {0, 0, l->sun.n, l->sun.n};
             int q[4];
-            if (l->sun.window(s, all, q)) {
+            float nearest;
+            if (l->sun.window(s, all, q, nearest)) {
                 if (l->sunRects.size() < 4 * 32) l->sunRects.insert(l->sunRects.end(), q, q + 4);
                 else { l->sunRects.assign(all, all + 4); }
             }
@@ -160,8 +168,7 @@ void Flux::Data::solidChanged(const Solid& s) {
     }
     for (Lamp& l : lamps) {
         if (!l.alive) continue;
-        const double r = double(l.def.range);
-        if (s.lo.x < l.at.x + r && s.hi.x > l.at.x - r && s.lo.y < l.at.y + r && s.hi.y > l.at.y - r && s.lo.z < l.at.z + r && s.hi.z > l.at.z - r) l.stale = true;
+        if (reaches(l, s)) l.stale = true;
     }
 }
 

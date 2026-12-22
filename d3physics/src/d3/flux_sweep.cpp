@@ -79,7 +79,7 @@ Direction direction(uint64_t cycle, int k, int perCycle, int octant, int main) {
 
 // ---------------------------------------------------------------- lists
 
-void Transport::buildLists(const std::vector<SurfRow>& rows, bool sound) {
+void Transport::beginLists(bool sound) {
     Field& f = next;
     f.n = n; f.groups = groups; f.h = grid->h;
     for (int a = 0; a < 3; ++a) f.corner[a] = grid->corner[a];
@@ -89,11 +89,16 @@ void Transport::buildLists(const std::vector<SurfRow>& rows, bool sound) {
     surfels.clear(); walls.clear(); panes.clear(); pass.clear(); through.clear();
     sounding = sound;
     if (sound) lastIn.assign(size_t(3 * n) * size_t(n), -1);
+}
+
+void Transport::listPlane(const std::vector<SurfRow>& rows, int bz) {
+    Field& f = next;
+    const bool sound = sounding;
     const Grid& g = *grid;
     const int step[3] = {1, n, n * n};
 
     auto wanted = [&](int32_t cell) { f.probe[size_t(cell)] = 0; };
-    for (int bz = 0; bz < g.bn; ++bz) for (int by = 0; by < g.bn; ++by) for (int bx = 0; bx < g.bn; ++bx) {
+    for (int by = 0; by < g.bn; ++by) for (int bx = 0; bx < g.bn; ++bx) {
         int32_t code;
         const Page* p = g.pageAt(bx, by, bz, code);
         const int base = f.cellOf(bx * 8, by * 8, bz * 8);
@@ -194,6 +199,13 @@ void Transport::buildLists(const std::vector<SurfRow>& rows, bool sound) {
             }
         }
     }
+}
+
+void Transport::endLists() {
+    Field& f = next;
+    const size_t cells = size_t(n) * size_t(n) * size_t(n);
+    const int step[3] = {1, n, n * n};
+    auto wanted = [&](int32_t cell) { f.probe[size_t(cell)] = 0; };
     // Questions are asked half a cell off a surface. If the surface is closer to the centre than
     // that, the answer lies between this cell and the next one.
     const int in = n - 1;
@@ -298,6 +310,7 @@ void Transport::aim(Sweeper& s, int k) {
 void Transport::beginRound() {
     static const int kPlan[2][kSweepers] = {{0, 7, 4, 3}, {2, 5, 6, 1}};  // octants; pairs of opposites share a sum
     const int A[3] = {(axis + 1) % 3, (axis + 2) % 3, axis};
+    inflow->prepare();
     for (int i = 0; i < kSweepers; ++i) {
         Sweeper& s = sweeper[i];
         s.octant = kPlan[round][i]; s.main = axis; s.lane = i >> 1;
@@ -335,6 +348,7 @@ int64_t Transport::axisCost() const {
 
 bool Transport::advance(int layers, Jobs* jobs) {
     const int from = layer, to = std::min(n, layer + layers);
+    inflow->prepare();
     auto one = [&](int, int b, int e, int) {
         for (int i = b; i < e; ++i) if (groups == 1) run<1>(sweeper[i], from, to); else run<2>(sweeper[i], from, to);
     };

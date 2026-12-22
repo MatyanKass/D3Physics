@@ -50,20 +50,28 @@ void SkyInflow::at(const Sweeper& s, int k, int, int, int, F4* out) const {
     const F4 r = radiance(s.d[k]);
     for (int i = 0; i < fineCells; ++i) out[i] = r;
 }
+void CoarseInflow::prepare() const {
+    const Transport::Record& rec = coarse->record;
+    const int64_t* c = fine->grid->corner;
+    if (!rec.valid || (from[0] == c[0] && from[1] == c[1] && from[2] == c[2] && from[3] == rec.corner[0] && from[4] == rec.corner[1] && from[5] == rec.corner[2])) return;
+    for (int a = 0; a < 3; ++a) {
+        from[a] = c[a]; from[a + 3] = rec.corner[a];
+        for (int i = 0; i < fine->n; ++i) {
+            const int64_t x = c[a] + i, q = (x >= 0 ? x / ratio : -((-x + ratio - 1) / ratio)) - rec.corner[a];
+            map[a][i] = uint8_t(q < 0 ? 0 : (q > rec.nc - 1 ? rec.nc - 1 : q));
+        }
+    }
+}
 void CoarseInflow::at(const Sweeper& s, int k, int face, int layer, int g, F4* out) const {
     const Transport::Record& rec = coarse->record;
     if (!rec.valid) { sky->at(s, k, face, layer, g, out); return; }
     const int U = (s.main + 1) % 3, V = (s.main + 2) % 3, W = s.main, nc = rec.nc, G = coarse->groups;
     const size_t sq = size_t(nc) * size_t(nc) * size_t(G);
     const F4* r = &rec.rays[size_t(Transport::slotOf(s.octant, s.main, k, coarse->perCycle)) * 3 * sq] + size_t(face) * sq + g;
-    auto place = [&](int axis, int cell) {
-        const int64_t c = fine->grid->corner[axis] + cell;
-        const int64_t q = (c >= 0 ? c / ratio : -((-c + ratio - 1) / ratio)) - rec.corner[axis];
-        return int(q < 0 ? 0 : (q > nc - 1 ? nc - 1 : q));
-    };
     // face 0: along v at layer w; 1: along u at layer w; 2: along u in row v
-    const int row = face == 2 ? place(V, layer) : place(W, layer), axis = face == 0 ? V : U;
-    for (int i = 0; i < fine->n; ++i) out[i] = r[size_t(row * nc + place(axis, i)) * size_t(G)];
+    const F4* line = r + size_t((face == 2 ? map[V][layer] : map[W][layer]) * nc) * size_t(G);
+    const uint8_t* m = map[face == 0 ? V : U];
+    for (int i = 0; i < fine->n; ++i) out[i] = line[size_t(m[i]) * size_t(G)];
 }
 
 // ---------------------------------------------------------------- structure
@@ -158,6 +166,13 @@ void Flux::Data::updateRows() {
 
 // ---------------------------------------------------------------- direct light
 
+// Near shapes first: what lies behind them is skipped four cells at a time.
+void Flux::Data::inOrder(const Table& t, int32_t slot) {
+    const Solid& s = solids[size_t(slot)];
+    const Vec3 c = between(t.origin, s.at) + mul(s.R, s.mid);
+    order.push_back({s.type == ShapeType::Plane ? 1e30f : dot(c, t.f) - std::fabs(dot(s.R.cx, t.f)) * s.ext.x - std::fabs(dot(s.R.cy, t.f)) * s.ext.y - std::fabs(dot(s.R.cz, t.f)) * s.ext.z, slot});
+}
+
 void Flux::Data::drawLamp(Lamp& l) {
     const LampDef& d = l.def;
     const float range = maxf(d.range, 0.1f);
@@ -190,7 +205,10 @@ void Flux::Data::drawLamp(Lamp& l) {
             const float c = range * get(t.f, a), e = range * t.half * (std::fabs(get(t.r, a)) + std::fabs(get(t.u, a)));
             lo[a] = at0[a] + double(minf(0, c - e)); hi[a] = at0[a] + double(maxf(0, c + e));
         }
-        if (l.stale) boxes.visit({lo[0], lo[1], lo[2]}, {hi[0], hi[1], hi[2]}, [&](size_t k) { const Solid& s = solids[k]; if (s.alive && s.fixed && !own(s)) t.draw(s, rows, false, all); });
+        order.clear();
+        if (l.stale) boxes.visit({lo[0], lo[1], lo[2]}, {hi[0], hi[1], hi[2]}, [&](size_t k) { const Solid& s = solids[k]; if (s.alive && s.fixed && !own(s)) inOrder(t, int32_t(k)); });
+        std::sort(order.begin(), order.end());
+        for (const auto& o : order) t.draw(solids[size_t(o.second)], rows, false, all);
         for (int32_t m : moving) {
             const Solid& s = solids[size_t(m)];
             if (!s.alive || own(s) || s.lo.x > hi[0] || s.hi.x < lo[0] || s.lo.y > hi[1] || s.hi.y < lo[1] || s.lo.z > hi[2] || s.hi.z < lo[2]) continue;
@@ -202,8 +220,8 @@ void Flux::Data::drawLamp(Lamp& l) {
 }
 
 void Flux::Data::drawTables(bool all) {
-    if (sunOn) for (auto& lp : levels) {
-        Level& l = *lp;
+    if (sunOn) for (int index = 0; index < int(levels.size()); ++index) {
+        Level& l = *levels[size_t(index)];
         Table& t = l.sun;
         const float width = float(built.cells) * l.grid.h * 1.2f;
         const DVec3 far = moved(viewer, sunRight * (-0.5f * width) + sunUp * (-0.5f * width));
@@ -240,10 +258,14 @@ void Flux::Data::drawTables(bool all) {
             const int q[4] = {l.sunRects[i], l.sunRects[i + 1], l.sunRects[i + 2], l.sunRects[i + 3]};
             if (q[0] >= q[2] || q[1] >= q[3]) continue;
             t.clearFixed(q);
-            boxes.visitBeam(t.origin, t.r, t.u, float(q[0]) * t.cell, float(q[2]) * t.cell, float(q[1]) * t.cell, float(q[3]) * t.cell, [&](size_t k) { if (solids[k].alive && solids[k].fixed) t.draw(solids[k], rows, false, q); });
+            order.clear();
+            boxes.visitBeam(t.origin, t.r, t.u, float(q[0]) * t.cell, float(q[2]) * t.cell, float(q[1]) * t.cell, float(q[3]) * t.cell, [&](size_t k) { if (solids[k].alive && solids[k].fixed) inOrder(t, int32_t(k)); });
+            std::sort(order.begin(), order.end());
+            for (const auto& o : order) t.draw(solids[size_t(o.second)], rows, false, q);
         }
         l.sunRects.clear();
-        if (l.sunMovingStale) {
+        // far levels show moving shapes a little late: every second, every fourth update
+        if (l.sunMovingStale && (all || updates % (1 << std::min(index, 3)) == 0)) {
             const int q[4] = {0, 0, t.n, t.n};
             t.clearMoving();
             for (int32_t m : moving) t.draw(solids[size_t(m)], rows, true, q);
@@ -544,14 +566,24 @@ int64_t Flux::Data::work(int index, int64_t budget) {
         }
         case Stage::Refresh:
             if (l.cursor < l.grid.bn) { used += 1 + l.grid.refresh(solids, boxes, l.cursor++) * 2; break; }
-            l.stage = Stage::Lists;
+            l.stage = Stage::Lists; l.cursor = 0;
             break;
         case Stage::Lists:
-            l.grid.beginMoving();
-            for (int32_t m : moving) l.grid.stampMoving(solids[size_t(m)]);
-            t.buildLists(rows, false);
+            if (l.cursor == 0) {
+                l.grid.beginMoving();
+                for (int32_t m : moving) l.grid.stampMoving(solids[size_t(m)]);
+                t.beginLists(false);
+                used += int64_t(moving.size()) / 4;
+            }
+            if (l.cursor < l.grid.bn) {
+                const size_t before = t.walls.size();
+                t.listPlane(rows, l.cursor++);
+                used += 2 + int64_t(l.grid.n) * l.grid.n / 200 + int64_t(t.walls.size() - before) / 16;
+                break;
+            }
+            t.endLists();
             l.landed.resize(t.surfels.size());
-            used += int64_t(l.grid.n) * l.grid.n * l.grid.n / 400 + int64_t(t.walls.size()) / 20;
+            used += int64_t(l.grid.n) * l.grid.n * l.grid.n / 800 + int64_t(t.walls.size()) / 40;
             l.stage = Stage::Shade; l.cursor = 0;
             break;
         case Stage::Shade: {
@@ -1074,7 +1106,7 @@ size_t Flux::memoryBytes() const {
     for (const Lamp& l : d_->lamps) { b += sizeof(Lamp); for (const Table& t : l.face) b += t.bytes(); }
     b += d_->sound.tr.bytes() + d_->sound.way.capacity() * 3 + d_->sound.landed.capacity() * 4;
     for (const auto& r : d_->sound.ring) b += r.capacity() * 4;
-    for (int a = 0; a < 3; ++a) b += (d_->boxes.lo[a].capacity() + d_->boxes.hi[a].capacity()) * 4;
+    b += d_->boxes.bytes();
     for (const Table& t : d_->sound.ear) b += t.bytes();
     return b + d_->solids.capacity() * (sizeof(Solid) + sizeof(DVec3) + sizeof(Quat) + 4) + d_->rows.capacity() * sizeof(SurfRow);
 }

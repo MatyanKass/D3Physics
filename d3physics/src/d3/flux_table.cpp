@@ -71,7 +71,8 @@ void Table::clearMoving() {
     anyMoving = anyMovingGlass = false;
 }
 
-bool Table::window(const Solid& s, const int rect[4], int out[4]) const {
+bool Table::window(const Solid& s, const int rect[4], int out[4], float& nearest) const {
+    nearest = -1e30f;
     const Vec3 c = between(origin, s.at);
     // ---- the part of the window that the box of the shape covers
     float lo[2] = {-1e9f, -1e9f}, hi[2] = {1e9f, 1e9f};
@@ -83,10 +84,16 @@ bool Table::window(const Solid& s, const int rect[4], int out[4]) const {
             const float er = std::fabs(dot(a, r)) + std::fabs(dot(b, r)) + std::fabs(dot(d, r)), eu = std::fabs(dot(a, u)) + std::fabs(dot(b, u)) + std::fabs(dot(d, u));
             lo[0] = (mr - er) * inv; hi[0] = (mr + er) * inv;
             lo[1] = (mu - eu) * inv; hi[1] = (mu + eu) * inv;
-            if (dot(m, f) - std::fabs(dot(a, f)) - std::fabs(dot(b, f)) - std::fabs(dot(d, f)) > reach) return false;
+            nearest = dot(m, f) - std::fabs(dot(a, f)) - std::fabs(dot(b, f)) - std::fabs(dot(d, f));
+            if (nearest > reach) return false;
         } else {
             const float mf = dot(m, f), ef = std::fabs(dot(a, f)) + std::fabs(dot(b, f)) + std::fabs(dot(d, f));
             if (mf + ef <= 0 || mf - ef > reach) return false;
+            nearest = mf - ef;
+            for (int k = 0; k < 4; ++k) {  // beside the pyramid?
+                const Vec3 side = f * half + (k & 2 ? u : r) * (k & 1 ? 1.0f : -1.0f);
+                if (dot(m, side) + std::fabs(dot(a, side)) + std::fabs(dot(b, side)) + std::fabs(dot(d, side)) < 0) return false;
+            }
             if (mf - ef > 1e-3f) {
                 lo[0] = lo[1] = 1e9f; hi[0] = hi[1] = -1e9f;
                 for (int k = 0; k < 8; ++k) {
@@ -107,7 +114,8 @@ bool Table::window(const Solid& s, const int rect[4], int out[4]) const {
 
 void Table::draw(const Solid& s, const std::vector<SurfRow>& rows, bool intoMoving, const int rect[4]) {
     int q[4];
-    if (!window(s, rect, q)) return;
+    float nearest;
+    if (!window(s, rect, q, nearest)) return;
     const int xa = q[0], ya = q[1], xb = q[2], yb = q[3];
     const Vec3 c = between(origin, s.at);
     const float inv = 1.0f / cell, N = float(n);
@@ -198,6 +206,42 @@ void Table::draw(const Solid& s, const std::vector<SurfRow>& rows, bool intoMovi
         float a, b;
         if (chord(s, origin, f, a, b) && a < 0 && b > 0) return;
     }
+    // ---- an opaque box, by far the most common: slabs without the detour through chord4
+    if (s.type == ShapeType::Box && !clear) {
+        const F4 before = splat(nearest), deep = splat(kDeepest), h = splat(0.5f), z0 = zero();
+        const F4 hx = splat(s.half.x), hy = splat(s.half.y), hz = splat(s.half.z), tiny = splat(1e-9f);
+        const auto inverse = [&](F4 d) { return splat(1.0f) / select(abs(d) < tiny, select(d < z0, -tiny, tiny), d); };
+        const F4 steps = set(0.5f, 1.5f, 2.5f, 3.5f);
+        for (int j = ya; j < yb; ++j) {
+            const float y = (float(j) + 0.5f) * cell + shift;
+            float* line = &D[size_t(j) * size_t(n)];
+            const Vec3 b = (persp ? lf : lo0) + lu * y;
+            const F4 bx = splat(b.x), by = splat(b.y), bz = splat(b.z);
+            F4 ix, iy, iz, ex, ey, ez;
+            if (!persp) { ix = inverse(splat(lf.x)); iy = inverse(splat(lf.y)); iz = inverse(splat(lf.z)); ex = abs(ix) * hx; ey = abs(iy) * hy; ez = abs(iz) * hz; }
+            for (int i = xa; i < xb; i += 4) {
+                alignas(16) float part[4] = {-1e30f, -1e30f, -1e30f, -1e30f};  // cells beyond the window stay as they are
+                const bool whole = i + 4 <= xb;
+                if (!whole) for (int l = 0; l < xb - i; ++l) part[l] = line[i + l];
+                const F4 old = whole ? loadu(line + i) : load(part);
+                if (!bits(before < old)) continue;  // hidden already
+                const F4 x = (splat(float(i)) + steps) * splat(cell) + splat(shift);
+                F4 cx, cy, cz;
+                if (persp) {
+                    ix = inverse(bx + splat(lr.x) * x); iy = inverse(by + splat(lr.y) * x); iz = inverse(bz + splat(lr.z) * x);
+                    ex = abs(ix) * hx; ey = abs(iy) * hy; ez = abs(iz) * hz;
+                    cx = splat(-lo0.x) * ix; cy = splat(-lo0.y) * iy; cz = splat(-lo0.z) * iz;
+                } else { cx = -(bx + splat(lr.x) * x) * ix; cy = -(by + splat(lr.y) * x) * iy; cz = -(bz + splat(lr.z) * x) * iz; }
+                const F4 t0 = max(max(cx - ex, cy - ey), cz - ez), t1 = min(min(cx + ex, cy + ey), cz + ez);
+                M4 hit = t0 < t1;
+                if (persp) hit = hit & (t0 > z0);
+                const F4 middle = t0 + min((t1 - t0) * h, deep), now = select(hit & (middle < old), middle, old);
+                if (whole) storeu(line + i, now);
+                else { store(part, now); for (int l = 0; l < xb - i; ++l) line[i + l] = part[l]; }
+            }
+        }
+        return;
+    }
     for (int j = ya; j < yb; ++j) {
         const float y = (float(j) + 0.5f) * cell + shift;
         const size_t line = size_t(j) * size_t(n);
@@ -231,6 +275,7 @@ void Table::draw(const Solid& s, const std::vector<SurfRow>& rows, bool intoMovi
                 if (!((m >> l) & 1)) continue;
                 const size_t k = line + size_t(i + l);
                 if (!clear) { if (c4[l] < D[k]) D[k] = c4[l]; continue; }
+                if (D[k] <= a[l]) continue;  // nobody looks at it through the wall before it
                 const float tx = (float(i + l) + 0.5f) * cell + shift;
                 const Vec3 dir = persp ? f + r * tx + u * y : f;
                 const float len = length(dir);

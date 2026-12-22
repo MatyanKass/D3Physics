@@ -55,46 +55,62 @@ struct Solid {
     bool sheet() const { return type == ShapeType::Mesh || type == ShapeType::HeightField || type == ShapeType::Voxels; }
 };
 
-// The world boxes of all solids side by side: four are tested at once.
+// The world boxes of all solids side by side: four are tested at once, first those of whole groups of 16.
 struct Boxes {
-    std::vector<float> lo[3], hi[3];   // rounded outwards; a dead slot is an empty box
+    static constexpr size_t kGroup = 16;
+    struct Six { std::vector<float> lo[3], hi[3]; } one, group;  // rounded outwards; a dead slot is an empty box
+    size_t count = 0;
     static float pad(double v) { return float(std::fabs(v) * 2.4e-7) + 1e-3f; }
     void resize(size_t n) {
-        n = (n + 3) & ~size_t(3);
-        if (n < lo[0].size()) return;
-        for (int a = 0; a < 3; ++a) { lo[a].resize(n, 3e30f); hi[a].resize(n, -3e30f); }
+        n = (n + 63) & ~size_t(63);  // whole groups, and a multiple of four of them
+        if (n <= count) return;
+        count = n;
+        for (int a = 0; a < 3; ++a) { one.lo[a].resize(n, 3e30f); one.hi[a].resize(n, -3e30f); group.lo[a].resize(n / kGroup, 3e30f); group.hi[a].resize(n / kGroup, -3e30f); }
     }
-    void reset() { for (int a = 0; a < 3; ++a) { lo[a].clear(); hi[a].clear(); } }
-    void clear(size_t i) { for (int a = 0; a < 3; ++a) { lo[a][i] = 3e30f; hi[a][i] = -3e30f; } }
+    void reset() { count = 0; for (Six* s : {&one, &group}) for (int a = 0; a < 3; ++a) { s->lo[a].clear(); s->hi[a].clear(); } }
+    void clear(size_t i) { for (int a = 0; a < 3; ++a) { one.lo[a][i] = 3e30f; one.hi[a][i] = -3e30f; } fit(i / kGroup); }
     void put(size_t i, const DVec3& l, const DVec3& h) {
         const double L[3] = {l.x, l.y, l.z}, H[3] = {h.x, h.y, h.z};
-        for (int a = 0; a < 3; ++a) { lo[a][i] = float(L[a]) - pad(L[a]); hi[a][i] = float(H[a]) + pad(H[a]); }
+        for (int a = 0; a < 3; ++a) { one.lo[a][i] = float(L[a]) - pad(L[a]); one.hi[a][i] = float(H[a]) + pad(H[a]); }
+        fit(i / kGroup);
     }
-    // fn(slot), ascending, for every solid whose box may touch the given one.
+    void fit(size_t g) {
+        for (int a = 0; a < 3; ++a) {
+            float l = 3e30f, h = -3e30f;
+            for (size_t i = g * kGroup; i < (g + 1) * kGroup; ++i) { l = minf(l, one.lo[a][i]); h = maxf(h, one.hi[a][i]); }
+            group.lo[a][g] = l; group.hi[a][g] = h;
+        }
+    }
+    // test(boxes, first of four) -> bits of those that may matter; fn(slot), ascending.
+    template <class T, class F> void walk(T&& test, F&& fn) const {
+        for (size_t g = 0; g < count / kGroup; g += 4) for (int m = test(group, g), k = 0; m; m >>= 1, ++k) if (m & 1)
+            for (size_t i = (g + size_t(k)) * kGroup, e = i + kGroup; i < e; i += 4)
+                for (int b = test(one, i), j = 0; b; b >>= 1, ++j) if (b & 1) fn(i + size_t(j));
+    }
+    // Every solid whose box may touch the given one.
     template <class F> void visit(const DVec3& l, const DVec3& h, F&& fn) const {
         const F4 lx = simd::splat(float(l.x) - pad(l.x)), ly = simd::splat(float(l.y) - pad(l.y)), lz = simd::splat(float(l.z) - pad(l.z));
         const F4 hx = simd::splat(float(h.x) + pad(h.x)), hy = simd::splat(float(h.y) + pad(h.y)), hz = simd::splat(float(h.z) + pad(h.z));
-        for (size_t i = 0; i < lo[0].size(); i += 4) {
-            const M4 m = (simd::loadu(&lo[0][i]) <= hx) & (simd::loadu(&hi[0][i]) >= lx) & (simd::loadu(&lo[1][i]) <= hy) & (simd::loadu(&hi[1][i]) >= ly) & (simd::loadu(&lo[2][i]) <= hz) & (simd::loadu(&hi[2][i]) >= lz);
-            for (int b = simd::bits(m), k = 0; b; b >>= 1, ++k) if (b & 1) fn(i + size_t(k));
-        }
+        walk([&](const Six& s, size_t i) {
+            return simd::bits((simd::loadu(&s.lo[0][i]) <= hx) & (simd::loadu(&s.hi[0][i]) >= lx) & (simd::loadu(&s.lo[1][i]) <= hy) & (simd::loadu(&s.hi[1][i]) >= ly) & (simd::loadu(&s.lo[2][i]) <= hz) & (simd::loadu(&s.hi[2][i]) >= lz));
+        }, fn);
     }
     // The same for an endless beam along r x u: x0..x1 along r and y0..y1 along u, in metres from `o`.
     template <class F> void visitBeam(const DVec3& o, Vec3 r, Vec3 u, float x0, float x1, float y0, float y1, F&& fn) const {
         const F4 half = simd::splat(0.5f), ox = simd::splat(float(o.x)), oy = simd::splat(float(o.y)), oz = simd::splat(float(o.z));
         const float extra = pad(std::fabs(o.x) + std::fabs(o.y) + std::fabs(o.z)) * 2;
-        auto outside = [&](Vec3 n, float a, float b, F4 cx, F4 cy, F4 cz, F4 ex, F4 ey, F4 ez) {
-            const F4 c = cx * simd::splat(n.x) + cy * simd::splat(n.y) + cz * simd::splat(n.z);
-            const F4 e = ex * simd::splat(std::fabs(n.x)) + ey * simd::splat(std::fabs(n.y)) + ez * simd::splat(std::fabs(n.z));
-            return (c - e > simd::splat(b + extra)) | (c + e < simd::splat(a - extra));
-        };
-        for (size_t i = 0; i < lo[0].size(); i += 4) {
-            const F4 lx = simd::loadu(&lo[0][i]), hx = simd::loadu(&hi[0][i]), ly = simd::loadu(&lo[1][i]), hy = simd::loadu(&hi[1][i]), lz = simd::loadu(&lo[2][i]), hz = simd::loadu(&hi[2][i]);
+        walk([&](const Six& s, size_t i) {
+            const F4 lx = simd::loadu(&s.lo[0][i]), hx = simd::loadu(&s.hi[0][i]), ly = simd::loadu(&s.lo[1][i]), hy = simd::loadu(&s.hi[1][i]), lz = simd::loadu(&s.lo[2][i]), hz = simd::loadu(&s.hi[2][i]);
             const F4 cx = (lx + hx) * half - ox, cy = (ly + hy) * half - oy, cz = (lz + hz) * half - oz, ex = (hx - lx) * half, ey = (hy - ly) * half, ez = (hz - lz) * half;
-            const M4 out = outside(r, x0, x1, cx, cy, cz, ex, ey, ez) | outside(u, y0, y1, cx, cy, cz, ex, ey, ez) | (hx < lx);
-            for (int b = ~simd::bits(out) & 15, k = 0; b; b >>= 1, ++k) if (b & 1) fn(i + size_t(k));
-        }
+            auto outside = [&](Vec3 n, float a, float b) {
+                const F4 c = cx * simd::splat(n.x) + cy * simd::splat(n.y) + cz * simd::splat(n.z);
+                const F4 e = ex * simd::splat(std::fabs(n.x)) + ey * simd::splat(std::fabs(n.y)) + ez * simd::splat(std::fabs(n.z));
+                return (c - e > simd::splat(b + extra)) | (c + e < simd::splat(a - extra));
+            };
+            return ~simd::bits(outside(r, x0, x1) | outside(u, y0, y1) | (hx < lx)) & 15;
+        }, fn);
     }
+    size_t bytes() const { return count * 24 + count / kGroup * 24; }
 };
 
 // Four parallel or fanned-out lines against one convex solid. o and d are in the shape frame.
@@ -135,6 +151,7 @@ struct Grid {
     std::vector<int32_t> freePages, movingPages;
     std::vector<uint8_t> dirty;    // per brick: must be stamped again
     bool anyDirty = false;
+    uint32_t version = 0;          // changes with the contents
 
     void init(int cells, float cell);
     DVec3 cornerPoint() const;     // world place of the corner of cell 0
@@ -212,7 +229,7 @@ struct Table {
     void clearMoving();
     void draw(const Solid& s, const std::vector<SurfRow>& rows, bool intoMoving, const int rect[4]);
     void scroll(int dx, int dy);             // ortho: the window moves by whole cells; the new part is not drawn yet
-    bool window(const Solid& s, const int rect[4], int out[4]) const;  // the cells its box may cover
+    bool window(const Solid& s, const int rect[4], int out[4], float& nearest) const;  // the cells its box may cover, its least depth
     // Share of light that arrives at the point `rel` (from origin) of a surface with this normal
     // (zero: a point in the air). `inside` is false outside of the window.
     // `edge`: some of the four cells around see the light and some do not.
@@ -307,7 +324,7 @@ struct Transport {
     std::vector<float> border[6];      // low and high side of each axis: 1 where the cell there is air
 
     // light coming in from outside: constant per direction, or from the records of a coarser level
-    struct Inflow { virtual ~Inflow() = default; virtual void at(const Sweeper& s, int k, int face, int layer, int g, F4* out) const = 0; };
+    struct Inflow { virtual ~Inflow() = default; virtual void prepare() const {} virtual void at(const Sweeper& s, int k, int face, int layer, int g, F4* out) const = 0; };
     const Inflow* inflow = nullptr;
     // record for a finer level
     struct Record {
@@ -320,7 +337,10 @@ struct Transport {
     Transport();
     ~Transport();
     void init(Grid* g, int groups, int perCycle);
-    void buildLists(const std::vector<SurfRow>& rows, bool sound);  // surfels, walls, probes, open bits
+    // Surfels, walls, probes, open bits: begin, every plane of bricks in turn, end. The grid must not change meanwhile.
+    void beginLists(bool sound);
+    void listPlane(const std::vector<SurfRow>& rows, int bz);
+    void endLists();
     void beginSweeps();
     void beginAxis();                    // events of the main axis `axis`
     void beginRound();
@@ -355,6 +375,9 @@ struct CoarseInflow : Transport::Inflow {
     const Transport *coarse = nullptr, *fine = nullptr;
     const SkyInflow* sky = nullptr;
     int ratio = 4;
+    mutable uint8_t map[3][128];       // cell of ours -> cell of the record, for these corners:
+    mutable int64_t from[6] = {INT64_MIN, 0, 0, 0, 0, 0};
+    void prepare() const override;     // before the sweeps go on: `at` is called from several threads
     void at(const Sweeper& s, int k, int face, int layer, int g, F4* out) const override;
 };
 
@@ -409,7 +432,7 @@ struct SoundState {
     int cursor = 0, age = 0, level = 0;
     int64_t credit = 0;
     bool asleep = false;
-    uint32_t seenBig = 0, seenSmall = 0;
+    uint32_t seenBig = 0, seenSmall = 0, gridVersion = 0;
     Table ear[6];                  // what the listener can see
     std::vector<float> landed;     // per surfel: 1/m^2, straight from a source of 1 W at the listener
     float rt60[kBands] = {}, volume = 0, meanFreePath = 0, open = 0;
@@ -452,6 +475,7 @@ struct Flux::Data {
     std::vector<int32_t> stillFor;     // updates without motion
     std::vector<int32_t> moving;       // slots, ascending
     int scan = 0;
+    std::vector<std::pair<float, int32_t>> order;  // shapes to draw, near ones first
 
     std::vector<std::unique_ptr<flux::Level>> levels;
     flux::SoundState sound;
@@ -475,6 +499,7 @@ struct Flux::Data {
     void updateRows();
     void drawTables(bool all);
     void drawLamp(flux::Lamp& l);
+    void inOrder(const flux::Table& t, int32_t slot);  // adds to `order`
     simd::F4 directAt(const DVec3& p, Vec3 n) const;
     bool indirectAt(const DVec3& p, simd::F4 six[6], int from = 0) const;
     // Share of a + d * t, 0..1, before the line enters a shape. Shapes around `a` do not count.
