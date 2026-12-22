@@ -149,6 +149,20 @@ static void surfaces() {
         const float want = 9 / (2 * 5.0f / 7 * 0.05f * kG);
         CHECK(std::fabs(w.position(b).x - want) < 0.03f * want && length(w.linearVelocity(b)) < 1e-3f, "ball on grass: %g m, expected %g; still %g m/s", w.position(b).x, want, length(w.linearVelocity(b)));
         CHECK(!w.isAwake(b), "the ball on grass does not fall asleep");
+        // the same when it is the grass that has the resistance, whatever it is made of
+        const uint32_t two[6] = {0, 1, 2, 0, 2, 3};
+        const Vec3 corner[4] = {{-20, 0, -20}, {-20, 0, 20}, {20, 0, 20}, {20, 0, -20}};
+        for (int kind = 0; kind < 3; ++kind) {
+            World g;
+            BodyDef f; f.type = BodyType::Static; f.rollingResistance = 0.05f;
+            if (kind == 0) g.addPlane(f, {0, 1, 0});
+            if (kind == 1) { f.position.y = -0.05; g.addBox(f, {20, 0.05f, 20}); }
+            if (kind == 2) g.addMesh(f, buildMesh(corner, 4, two, 2));
+            d.rollingResistance = 0;
+            const int o = g.addSphere(d, 0.2f);
+            run(g, 900);
+            CHECK(std::fabs(g.position(o).x - want) < 0.03f * want, "ball on grass of kind %d: %g m, expected %g", kind, g.position(o).x, want);
+        }
     }
 }
 
@@ -814,6 +828,41 @@ static void numbers() {
     CHECK(std::isfinite(w.position(b).y) && w.position(b).y > 0 && w.position(b).y < 1, "strange step lengths: y %g", w.position(b).y);
 }
 
+// Found by test_fuzz3d: numbers that are finite and still too large.
+static void extremes() {
+    {   // a platform told to spin like mad, and a bullet beside it
+        World w; w.params.groundPlane = true;
+        BodyDef d = at(0, 2, 0); d.type = BodyType::Kinematic;
+        const int k = w.addBox(d, {1, 0.1f, 1});
+        w.setAngularVelocity(k, {1e30f, 0, 1e25f});
+        w.setLinearVelocity(k, {1e30f, 0, 0});
+        BodyDef e = at(3, 2, 0); e.bullet = true; e.linearVelocity = {-300, 0, 0};
+        const int b = w.addSphere(e, 0.1f);
+        run(w, 20);
+        const Quat q = w.rotation(k);
+        CHECK(std::fabs(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w - 1) < 1e-3f && std::isfinite(w.worldPosition(k).x) && std::isfinite(w.worldPosition(b).x), "a mad platform: turned %g %g %g %g", q.x, q.y, q.z, q.w);
+    }
+    {   // looking infinitely far in a tree that has one box only
+        World w;
+        const int b = w.addSphere(at(1, 2, 3), 0.5f);
+        const float inf = INFINITY;
+        const Closest c = w.closestPoint({0, 0, 0}, inf);
+        CHECK(c.found && c.body == b && std::fabs(c.distance - (std::sqrt(14.0f) - 0.5f)) < 1e-4f, "closest point without a limit: %d, %g m", c.body, c.distance);
+        CHECK(w.overlapBox({{-inf, -inf, -inf}, {inf, inf, inf}}).size() == 1, "a box of infinite size misses the ball");
+        w.explode({0, 0, 0}, 1e30f, 1);
+        CHECK(length(w.linearVelocity(b)) > 0, "an explosion of infinite reach misses the ball");
+    }
+    {   // a moving height field that is a sensor, across a plane; and what counts as a contact
+        World w;
+        w.addPlane(at(0, 0, 0), {0, 1, 0});
+        BodyDef d = at(0, 0, 0); d.type = BodyType::Kinematic; d.sensor = true; d.linearVelocity = {0.1f, 0, 0};
+        w.addHeightField(d, makeHeightField(3, 3, 1, std::vector<float>(9, 0.1f)));
+        w.addBox(at(0, 0.15, 0), {0.2f, 0.2f, 0.2f});
+        run(w, 5);
+        CHECK(w.contactCount() == 1 && w.contacts().size() == 1, "a box on a plane inside a sensor: contactCount %d, %zu contacts", w.contactCount(), w.contacts().size());
+    }
+}
+
 int main() {
     slabs();
     dominoes();
@@ -839,5 +888,6 @@ int main() {
     farAway();
     conservation();
     numbers();
+    extremes();
     return finish("world3d_more");
 }

@@ -197,7 +197,7 @@ static void distances() {
         const float flat = k % 5 == 0 ? 0.0f : 1.0f;
         for (int i = 0; i < na; ++i) { Vec3 p = anyPoint(r, 0.5f); p.y *= flat; a.push_back(p); }
         for (int i = 0; i < nb; ++i) b.push_back(anyPoint(r, 0.5f));
-        Transform t; t.q = anyTurn(r); t.p = anyPoint(r, 1.2f);
+        Transform t; t.q = anyTurn(r); t.p = anyPoint(r, 0.9f);
         for (Vec3 p : b) bw.push_back(apply(t, p));
         const DistanceOut d = convexDistance({a.data(), na, 0}, {b.data(), nb, 0}, t);
         const float want = axisDistance(a, bw, r);
@@ -215,7 +215,7 @@ static void distances() {
         const DistanceOut back = convexDistance({b.data(), nb, 0}, {a.data(), na, 0}, Transform{-invRotate(t.q, t.p), conj(t.q)});
         if (std::fabs(back.distance - d.distance) > 1e-4f) ++wrong;
     }
-    CHECK(wrong == 0 && apart > 200 && inside > 30, "GJK: %d wrong of %d apart and %d overlapping, off by at most %g", wrong, apart, inside, worst);
+    CHECK(wrong == 0 && apart > 200 && inside > 50, "GJK: %d wrong of %d apart and %d overlapping, off by at most %g", wrong, apart, inside, worst);
     CHECK(off < 1e-3f, "GJK: points, normal and distance disagree by %g", off);
 }
 
