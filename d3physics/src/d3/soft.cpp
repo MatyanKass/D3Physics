@@ -182,7 +182,7 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
             o.dt = o.debt;
         } else o.dt = dt;
         o.debt = 0;
-        o.steps = std::clamp(int(std::ceil(float(std::max(1, p.substeps)) * q)), 1, 64);
+        o.steps = std::clamp(int(std::ceil(float(std::max(1, p.substeps)) * q)) * std::clamp(int(std::ceil(o.strain)), 1, std::max(1, p.loadSubsteps)), 1, 64);
         o.active = true;
         o.moved = 0;
         o.tears.clear();
@@ -439,6 +439,29 @@ void solveTwist(Object& o, const Step& s) {
 
 // ---------------------------------------------------------------- the sub-steps of one group
 
+// Rows and columns of a sheet are solved one after the other; how well they agree depends on how much
+// heavier the load is than the sheet. Measured: right at 4 sub-steps up to 6 times, then with the root of
+// it. Only bodies the sheet really carries count, not the crate it lies on.
+static float strainOf(const Object& o, const std::vector<Proxy>& proxies, float h, float before) {
+    float own = 0, force = 0, load = 0;
+    int32_t last = -1;
+    const auto add = [&](int32_t proxy, float N) {
+        const Proxy& b = proxies[size_t(proxy)];
+        if (!b.dynamic || !(b.invMass > 0)) return;
+        force += N;
+        if (proxy != last) load = maxf(load, 1.0f / b.invMass);
+        last = proxy;
+    };
+    for (const Loaded& l : o.loaded) add(l.proxy, l.part / h);
+    for (const Pin& p : o.pins) if (p.proxy >= 0) add(p.proxy, length(p.force));
+    float want = 1;
+    if (load > 0) {
+        for (int i = 0; i < o.n; ++i) if (o.w[size_t(i)] > 0) own += 1.0f / o.w[size_t(i)];
+        if (force > 30.0f * own) want = std::sqrt(load / maxf(6.0f * own, 1e-6f));
+    }
+    return maxf(minf(want, 64.0f), maxf(1.0f, before - 0.02f));
+}
+
 void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
     const int first = groupStart[size_t(g)], last = groupStart[size_t(g) + 1];
     int n = 1;
@@ -510,6 +533,7 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
         updateNormals(o, run);
         flow(o, dt);
         if (o.edgeStrength < 1e29f) breakEdges(o, dt, s.params->maxTearsPerStep);
+        if (o.kind == SoftKind::Cloth) o.strain = strainOf(o, proxies, h, o.strain);
         // how far from where it was when the watch started
         F4 far = simd::zero();
         for (size_t i = 0; i < size_t(o.n); i += 4) {
@@ -995,12 +1019,24 @@ uint64_t SoftWorld::stateHash() const {
         h.i32(o.n);
         for (double v : {o.origin.x, o.origin.y, o.origin.z}) { uint64_t b; std::memcpy(&b, &v, 8); h.u64(b); }
         for (size_t i = 0; i < size_t(o.n); ++i) for (float v : {o.x[i], o.y[i], o.z[i], o.vx[i], o.vy[i], o.vz[i]}) h.f32(v);
-        for (const ChainSet& c : o.chains) for (float v : c.longer) h.f32(v);
+        const auto threads = [&](const Object& t) {
+            for (const ChainSet& c : t.chains) {
+                for (float v : c.longer) h.f32(v);
+                h.u8(c.anyTaut);
+                if (c.anyTaut) for (float v : c.across) h.f32(v);
+            }
+        };
+        threads(o);
+        for (const Object& c : o.coarse) threads(c);
+        for (const Loaded& l : o.loaded) { h.i32(l.particle); h.i32(l.body); h.i32(l.shape); h.f32(l.part); }
+        for (float v : o.grip) h.f32(v);
+        h.f32(o.strain);
         h.u64(o.shown.size());
         for (float v : o.plastic) h.f32(v);
         h.f32(o.still); h.f32(o.debt); h.f32(o.twist);
         for (const Pin& p : o.pins) { h.i32(p.particle); h.i32(p.body); h.f32(p.force.x); h.f32(p.force.y); h.f32(p.force.z); }
     }
+    for (const BodyMemory& m : d_->memory) { h.i32(m.body); for (Vec3 v : {m.v, m.dv}) { h.f32(v.x); h.f32(v.y); h.f32(v.z); } }
     return h.value();
 }
 
@@ -1015,6 +1051,7 @@ void SoftWorld::registerProperties(PropertyRegistry& reg, const std::string& pre
         reg.add(std::move(p));
     };
     whole("substeps", &params.substeps, 1, 64, "Sub-steps per step at quality 1: more = stiffer soft bodies and livelier motion, proportionally slower");
+    whole("load_substeps", &params.loadSubsteps, 1, 16, "Up to so many times more sub-steps while a cloth carries bodies much heavier than itself; 1 = never, then it stretches");
     number("quality", &params.quality, "1", 0, 1, "Quality of everything soft: 1 all sub-steps, below 0.5 also fewer steps, 0 frozen", O::Tuned);
     number("wind/x", &params.wind.x, "m/s", -200, 200, "Wind along X", O::Exact);
     number("wind/y", &params.wind.y, "m/s", -200, 200, "Wind along Y", O::Exact);

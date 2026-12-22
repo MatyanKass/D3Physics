@@ -74,6 +74,12 @@ struct ChainSet {
     AVec<EdgeLanes> edges;
     AVec<float> pull;             // 4 per edge group: sum of the tension over the step, if anyone asks
     AVec<float> longer;           // m, 4 per edge group: how much longer than at rest after the last sub-step
+    // Taut lines resist being moved sideways: tension / length, N*h^2/m per particle. A line that
+    // crosses them counts it as a drag; what the drag swallows is noted and given back.
+    AVec<float> across;
+    std::vector<uint8_t> taut;    // by group: `across` is not zero there
+    std::vector<Vec3> lost;       // by group, N*s*h
+    bool anyTaut = false;
     float slackening = 1;         // compliance under pressure / under tension
     float relax = 0;              // s: viscosity / stiffness
     float bend = 0;               // compliance of |a - 2b + c|, m/N; 0: no bending
@@ -241,6 +247,7 @@ struct Object {
     // of this step
     bool active = false, simple = false;  // simple: low quality
     int32_t steps = 0;            // sub-steps
+    float strain = 1;             // so many times more sub-steps are needed under the load of the last step
     float dt = 0;
     Aabb box;
     std::vector<NearShape> near;
@@ -321,7 +328,8 @@ void flow(Object& o, float dt);                        // plastic
 
 void takeLoads(Object& o, const Step& s, float h);      // binds; before the constraints
 void settleLoads(Object& o, const Step& s, float h);    // before the lines
-void solveBound(Object& o, ChainSet& c, const Step& s, float h, const Runner& run, std::vector<Scratch>& scratch);
+void solveBound(Object& o, ChainSet& c, bool crossed, const Step& s, float h, const Runner& run, std::vector<Scratch>& scratch);
+void giveBack(Object& o, const ChainSet& c, const Step& s, float h);  // the lost momentum
 void handOver(Object& o, const Step& s, float h);
 void passLoads(Object& o, const Step& s, float h);      // after them
 size_t baySize(int points);                             // of Scratch::bay
@@ -380,6 +388,12 @@ inline int particleOf(const ChainSet& c, const ChainGroup& g, int k, int lane) {
 inline Vec3 weigh(const Object& o, int i, Vec3 v) {
     const Vec3 s{o.lx[size_t(i)], o.ly[size_t(i)], o.lz[size_t(i)]};
     return v * o.ws[size_t(i)] - s * dot(s, v);
+}
+// Sideways stiffness of the lines of other sets at particle i.
+inline float crossing(const Object& o, const ChainSet& s, int i) {
+    float k = 0;
+    for (const ChainSet& c : o.chains) if (&c != &s && c.anyTaut) k += c.across[size_t(i)];
+    return k;
 }
 inline F4 pick(const float* p, const int32_t* i) { return simd::set(p[i[0]], p[i[1]], p[i[2]], p[i[3]]); }
 

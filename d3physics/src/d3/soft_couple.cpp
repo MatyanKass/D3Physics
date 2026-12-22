@@ -28,6 +28,7 @@ namespace {
 template <int R> struct Bay {
     V3x4 x, e, n;               // position; direction of the edge after; normal of the surface it slides on
     F4 w, wt, m;                // inverse masses: own, along the surface with the drag; own mass
+    F4 other;                   // sideways stiffness of the lines that cross here
     F4 q, inv, low, stiff;      // elimination of the edge after; its tension / length
     F4 S[6], T[9];
     F4 r[R + 1], lam[R + 1];
@@ -42,7 +43,7 @@ D3_INLINE V3x4 across(V3x4 e, V3x4 v) { return v - e * dot(e, v); }
 
 // body: the bound particles of this proxy get the unit motions. Everybody's known motion is bound.u.
 template <int R>
-void solveLines(Object& o, ChainSet& s, const ChainGroup& g, float h, int body, Bay<R>* bay, double* K, double* F0) {
+void solveLines(Object& o, ChainSet& s, const ChainGroup& g, bool crossed, float h, int body, Bay<R>* bay, double* K, double* F0) {
     const int m = g.points - 1, none = int(o.x.size()) - 1;
     const EdgeLanes* edge = &s.edges[size_t(g.edges)];
     float *longer = &s.longer[size_t(g.edges) * 4], *pull = s.pull.empty() ? nullptr : &s.pull[size_t(g.edges) * 4];
@@ -75,13 +76,15 @@ void solveLines(Object& o, ChainSet& s, const ChainGroup& g, float h, int body, 
         P.w = load(a[3]);
         P.n = {load(n[0]), load(n[1]), load(n[2])};
         P.m = maskz(P.w > O, one / max(P.w, least));
-        alignas(16) float t[4];
+        alignas(16) float t[4], other[4] = {};
         for (int l = 0; l < 4; ++l) {
             int i = particleOf(s, g, k, l);
             if (i < 0) i = none;
+            if (crossed && i != none && o.boundOf[size_t(i)] < 0 && !o.held[size_t(i)]) other[l] = crossing(o, s, i);
             t[l] = o.held[size_t(i)] ? 0.0f : (o.boundOf[size_t(i)] >= 0 ? o.bound[size_t(o.boundOf[size_t(i)])].wt : o.w[size_t(i)]);
         }
         P.wt = load(t);
+        P.other = load(other);
         for (int j = 0; j <= R; ++j) P.u[j] = {load(u[j][0]), load(u[j][1]), load(u[j][2])};
     }
     const float bend = s.bend * ih2;
@@ -163,7 +166,8 @@ void solveLines(Object& o, ChainSet& s, const ChainGroup& g, float h, int body, 
         if (k > 0) { const F4* S = bay[k - 1].S; t0 = times(S, c0); t1 = times(S, c1); t2 = times(S, c2); }
         // everything times wt, so that the numbers are about 1; a fixed point has wt = 0 and does not move
         const F4 z = P.wt;
-        const F4 a[6] = {one + z * (C[0] + E[0] - dot(c0, t0)), one + z * (C[1] + E[1] - dot(c1, t1)), one + z * (C[2] + E[2] - dot(c2, t2)),
+        const F4 free = one + z * P.other;
+        const F4 a[6] = {free + z * (C[0] + E[0] - dot(c0, t0)), free + z * (C[1] + E[1] - dot(c1, t1)), free + z * (C[2] + E[2] - dot(c2, t2)),
                          z * (C[3] + E[3] - dot(c0, t1)), z * (C[4] + E[4] - dot(c0, t2)), z * (C[5] + E[5] - dot(c1, t2))};
         const F4 i0 = a[1] * a[2] - a[5] * a[5], i3 = a[4] * a[5] - a[3] * a[2], i4 = a[3] * a[5] - a[4] * a[1];
         const F4 det = z / max(a[0] * i0 + a[3] * i3 + a[4] * i4, least);
@@ -194,6 +198,21 @@ void solveLines(Object& o, ChainSet& s, const ChainGroup& g, float h, int body, 
             }
             P.D[j] = d;
         }
+    }
+
+    if constexpr (R == 0) {
+        const size_t me = size_t(&g - s.groups.data());
+        V3x4 sum = zero3();
+        s.taut[me] = 1;
+        for (int k = 0; k <= m; ++k) {
+            sum = sum + bay[k].D[0] * bay[k].other;
+            alignas(16) float t[4];
+            store(t, (k > 0 ? bay[k - 1].stiff : O) + (k < m ? bay[k].stiff : O));
+            for (int l = 0; l < 4; ++l) { const int p = particleOf(s, g, k, l); if (p >= 0) s.across[size_t(p)] = t[l]; }
+        }
+        alignas(16) float t[3][4];
+        store(t[0], sum.x); store(t[1], sum.y); store(t[2], sum.z);
+        s.lost[me] = {t[0][0] + t[0][1] + t[0][2] + t[0][3], t[1][0] + t[1][1] + t[1][2] + t[1][3], t[2][0] + t[2][1] + t[2][2] + t[2][3]};
     }
 
     // ---- what the bound ones hand to the body: the pull of the threads less their own change of motion
@@ -266,7 +285,7 @@ bool solve6(double* A, double* f) {
 size_t baySize(int points) { return (size_t(points) + 1) * (sizeof(Bay<6>) / sizeof(float)); }
 
 // The lines of a set that hold bound particles.
-void solveBound(Object& o, ChainSet& s, const Step& st, float h, const Runner& run, std::vector<Scratch>& scratch) {
+void solveBound(Object& o, ChainSet& s, bool crossed, const Step& st, float h, const Runner& run, std::vector<Scratch>& scratch) {
     std::vector<Proxy>& proxies = *st.proxies;
     // who pulls at which lines
     o.lines.clear();
@@ -297,7 +316,7 @@ void solveBound(Object& o, ChainSet& s, const Step& st, float h, const Runner& r
                 run.chunks(count, 1, [&](int c, int, int, int worker) {
                     BodySum& sum = o.sums[size_t(c)];
                     sum = {};
-                    solveLines<6>(o, s, s.groups[size_t(o.lines[first + size_t(c)].b)], h, body, reinterpret_cast<Bay<6>*>(scratch[size_t(worker)].bay.data()), sum.K, sum.F);
+                    solveLines<6>(o, s, s.groups[size_t(o.lines[first + size_t(c)].b)], crossed, h, body, reinterpret_cast<Bay<6>*>(scratch[size_t(worker)].bay.data()), sum.K, sum.F);
                 });
                 double A[36] = {}, q[6] = {};
                 for (int c = 0; c < count; ++c) {
@@ -319,7 +338,7 @@ void solveBound(Object& o, ChainSet& s, const Step& st, float h, const Runner& r
         }
     for (Bound& b : o.bound) b.P = {};
     run.chunks(int(o.lineGroups.size()), 1, [&](int c, int, int, int worker) {
-        solveLines<0>(o, s, s.groups[size_t(o.lineGroups[size_t(c)])], h, -1, reinterpret_cast<Bay<0>*>(scratch[size_t(worker)].bay.data()), nullptr, nullptr);
+        solveLines<0>(o, s, s.groups[size_t(o.lineGroups[size_t(c)])], crossed, h, -1, reinterpret_cast<Bay<0>*>(scratch[size_t(worker)].bay.data()), nullptr, nullptr);
     });
     handOver(o, st, h);
 }
@@ -352,6 +371,36 @@ void handOver(Object& o, const Step& st, float h) {
         b.r = at(o, b.particle) - between(o.origin, body.x);
         if (b.round >= 0) b.n = roundNormal(o, body, b.round, at(o, b.particle), b.n);
     }
+}
+
+// The drag of crossing lines holds particles back as if the space did. The sum goes to what holds the
+// thing: the pins of the world; without them everything that moves along is shifted alike.
+void giveBack(Object& o, const ChainSet& s, const Step& st, float h) {
+    Vec3 sum;
+    for (const Vec3& v : s.lost) sum += v;
+    if (sum.x == 0 && sum.y == 0 && sum.z == 0) return;
+    float pull = 0;
+    for (const Pin& p : o.pins) if (p.proxy < 0) pull += length(p.push);
+    if (pull > 0) {
+        for (Pin& p : o.pins) if (p.proxy < 0) p.push += sum * (length(p.push) / pull);
+        return;
+    }
+    std::vector<Proxy>& proxies = *st.proxies;
+    float mass = 0;
+    for (int i = 0; i < o.n; ++i) if (o.w[size_t(i)] > 0) mass += 1.0f / o.w[size_t(i)];
+    const auto bodies = [&](auto&& f) {   // each once
+        for (size_t k = 0; k < o.bound.size(); ++k) {
+            Proxy& b = proxies[size_t(o.bound[k].proxy)];
+            bool first = b.dynamic && b.invMass > 0;
+            for (size_t j = 0; j < k && first; ++j) first = o.bound[j].proxy != o.bound[k].proxy;
+            if (first) f(b);
+        }
+    };
+    bodies([&](Proxy& b) { mass += 1.0f / b.invMass; });
+    if (!(mass > 0)) return;
+    const Vec3 d = sum * (1.0f / mass);
+    for (int i = 0; i < o.n; ++i) if (o.w[size_t(i)] > 0) setAt(o, i, at(o, i) + d);
+    bodies([&](Proxy& b) { push(b, d * (1.0f / (b.invMass * h)), {}, h); });
 }
 
 // ---------------------------------------------------------------- before and after

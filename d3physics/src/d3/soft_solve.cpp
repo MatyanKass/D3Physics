@@ -119,8 +119,10 @@ void bendChain(Node* node, int points, const EdgeLanes* edge, F4 give, bool shap
 // All lengths of the line at once: (J W J^T + compliance) lambda = C is tridiagonal.
 // lambda is force * h^2 (positive: tension).
 // held(k, push): notes what pulls at the pinned particles and returns the inverse masses to move with: 0 for them.
+// crossed: Node::gx is the sideways stiffness of the lines that cross this one; lost: what it swallowed.
+// Returns whether the line is taut: then Node::gy is its own.
 template <class Held>
-void stretchChain(Node* node, int points, const EdgeLanes* edge, float ih2, float slackening, float damp, float* longer, float* pull, bool holds, Held&& held) {
+bool stretchChain(Node* node, int points, const EdgeLanes* edge, float ih2, float slackening, float damp, float* longer, float* pull, bool holds, bool crossed, Vec3& lost, Held&& held) {
     const F4 none = zero(), tiny = splat(1e-12f), one = splat(1), four = splat(4), k0 = splat(ih2), k1 = splat(ih2 * slackening);
     // Kelvin-Voigt: force = k (e + relax de/dt). Written out, the stiffness grows by 1 / (1 - damp) and
     // the last elongation, times damp, is not resisted; damp = relax / (relax + h).
@@ -173,12 +175,17 @@ void stretchChain(Node* node, int points, const EdgeLanes* edge, float ih2, floa
         after = before;
         lam = mine; qx = hx; qy = hy; qz = hz;
     }
-    if (!any(tight > splat(0.25f))) {
+    const bool taut = any(tight > splat(0.25f));
+    if (crossed && !taut) {
+        crossed = false;
+        for (int k = 0; k <= m; ++k) crossed = crossed || any(node[k].w * node[k].gx > splat(0.25f));
+    }
+    if (!taut && !crossed) {
         for (int k = 0; k <= m; ++k) {
             Node& P = node[k];
             P.x += P.w * P.nx; P.y += P.w * P.ny; P.z += P.w * P.nz;
         }
-        return;
+        return false;
     }
     // A light line under high tension: the pushes turn as the line moves, and taken as they are they
     // would throw it sideways past its place, farther every time. So the part of the push across the
@@ -191,7 +198,7 @@ void stretchChain(Node* node, int points, const EdgeLanes* edge, float ih2, floa
     for (int k = 0; k <= m; ++k) {
         Node& P = node[k];
         const F4 back = P.w * after, next = P.w * P.r;
-        const F4 inv = one / (one + back + next - back * c);
+        const F4 inv = one / (one + back + next - back * c + (crossed ? P.w * P.gx : none));
         const F4 a = (P.nx * P.low + P.ny * P.m + P.nz * P.inv) / max(P.low * P.low + P.m * P.m + P.inv * P.inv, tiny);
         const F4 ax = P.low * a, ay = P.m * a, az = P.inv * a;       // along the line: as it is
         P.x += P.w * ax; P.y += P.w * ay; P.z += P.w * az;
@@ -214,9 +221,18 @@ void stretchChain(Node* node, int points, const EdgeLanes* edge, float ih2, floa
         if (k < m) more = more + V3x4{node[k + 1].nx, node[k + 1].ny, node[k + 1].nz} * node[k].r;
         held(k, more, none);
     }
+    if (crossed) {
+        V3x4 sum = splat3(0, 0, 0);
+        for (int k = 0; k <= m; ++k) { const F4 on = maskz(node[k].w > none, node[k].gx); sum = sum + V3x4{node[k].nx, node[k].ny, node[k].nz} * on; }
+        alignas(16) float t[3][4];
+        store(t[0], sum.x); store(t[1], sum.y); store(t[2], sum.z);
+        lost = {t[0][0] + t[0][1] + t[0][2] + t[0][3], t[1][0] + t[1][1] + t[1][2] + t[1][3], t[2][0] + t[2][1] + t[2][2] + t[2][3]};
+    }
+    if (taut) for (int k = 0; k <= m; ++k) node[k].gy = (k > 0 ? node[k - 1].r : none) + node[k].r;
+    return taut;
 }
 
-void solveChains(Object& o, ChainSet& s, float h, const Runner& run, std::vector<Scratch>& scratch) {
+void solveChains(Object& o, ChainSet& s, bool crossed, float h, const Runner& run, std::vector<Scratch>& scratch) {
     const float ih2 = 1.0f / (h * h);
     const F4 give = splat(s.bend * ih2);
     run.chunks(int(s.groups.size()), s.grain, [&](int, int b, int e, int worker) {
@@ -245,8 +261,21 @@ void solveChains(Object& o, ChainSet& s, float h, const Runner& run, std::vector
             float *longer = &s.longer[size_t(g.edges) * 4], *pull = s.pull.empty() ? nullptr : &s.pull[size_t(g.edges) * 4];
             const float damp = s.relax / (s.relax + h);
             if (s.bend > 0) bendChain(node, g.points, edge, give, s.shaped);
-            stretchChain(node, g.points, edge, ih2, s.slackening, damp, longer, pull, g.holds, held);
+            if (crossed) for (int k = 0; k < g.points; ++k) {
+                alignas(16) float t[4];
+                for (int l = 0; l < 4; ++l) { const int p = particleOf(s, g, k, l); t[l] = p < 0 ? 0.0f : crossing(o, s, p); }
+                node[k].gx = load(t);
+            }
+            Vec3& lost = s.lost[size_t(i)] = {};
+            const bool taut = stretchChain(node, g.points, edge, ih2, s.slackening, damp, longer, pull, g.holds, crossed, lost, held);
             scatter(o, s, g, node);
+            if (!taut && !s.taut[size_t(i)]) continue;
+            s.taut[size_t(i)] = taut;
+            for (int k = 0; k < g.points; ++k) {
+                alignas(16) float t[4] = {};
+                if (taut) store(t, node[k].gy);
+                for (int l = 0; l < 4; ++l) { const int p = particleOf(s, g, k, l); if (p >= 0) s.across[size_t(p)] = t[l]; }
+            }
         }
     });
 }
@@ -560,7 +589,7 @@ void solveCoarse(Object& o, float h, const Runner& run, std::vector<Scratch>& sc
     for (Pin& p : c.pins) p.push = {};
     for (ChainSet& s : c.chains) for (ChainGroup& g : s.groups) g.holds = !c.pins.empty();
     const Runner here{nullptr, run.jobs ? 0 : run.worker};
-    for (int pass = 0; pass < 2; ++pass) for (int s = 0; s < 2; ++s) solveChains(c, c.chains[size_t(odd ? 1 - s : s)], h, here, scratch);
+    for (int pass = 0; pass < 2; ++pass) for (int s = 0; s < 2; ++s) solveChains(c, c.chains[size_t(odd ? 1 - s : s)], false, h, here, scratch);
     if (!o.bound.empty()) { rest(); std::fill(c.boundOf.begin(), c.boundOf.end(), -1); }
     // spread the motion
     float most = 0;
@@ -630,8 +659,12 @@ void solveInside(Object& o, const Step& st, float h, const Runner& run, std::vec
     const int m = int(o.chains.size());
     for (int c = 0; c < m; ++c) {
         ChainSet& set = o.chains[size_t(odd ? m - 1 - c : c)];
-        solveChains(o, set, h, run, scratch);
-        if (heavy) solveBound(o, set, st, h, run, scratch);
+        bool crossed = false;
+        for (const ChainSet& t : o.chains) crossed = crossed || (&t != &set && t.anyTaut);
+        solveChains(o, set, crossed, h, run, scratch);
+        if (heavy) solveBound(o, set, crossed, st, h, run, scratch);
+        if (crossed) giveBack(o, set, st, h);
+        set.anyTaut = std::find(set.taut.begin(), set.taut.end(), uint8_t(1)) != set.taut.end();
     }
 }
 

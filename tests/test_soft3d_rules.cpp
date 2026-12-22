@@ -1,0 +1,170 @@
+// The rules of the house: same bits on any number of threads, snapshots, no memory taken in a settled
+// step, sleep, quality, wrong input.
+#include <atomic>
+#include <cinttypes>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <limits>
+#include <new>
+
+#include "check.h"
+#include "d3/core/detmath.h"
+#include "d3/core/jobs.h"
+#include "d3/physics/d3/soft.h"
+
+static std::atomic<long> g_news{0};
+void* operator new(size_t n) { ++g_news; if (void* p = std::malloc(n ? n : 1)) return p; std::abort(); }
+void* operator new(size_t n, std::align_val_t a) { ++g_news; const size_t k = size_t(a); if (void* p = std::aligned_alloc(k, (n + k - 1) / k * k)) return p; std::abort(); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, size_t) noexcept { std::free(p); }
+void operator delete(void* p, std::align_val_t) noexcept { std::free(p); }
+void operator delete(void* p, size_t, std::align_val_t) noexcept { std::free(p); }
+
+using namespace d3;
+using namespace d3::phys::dim3;
+
+static constexpr float kDt = 1.0f / 60.0f;
+static const Quat kFlat = axisAngle({1, 0, 0}, -1.5707963f);
+
+// One of everything.
+struct Scene {
+    World w;
+    SoftWorld s;
+    int cloth = -1, rope = -1, hair = -1, jelly = -1, flag = -1, box = -1;
+    explicit Scene(DVec3 at = {}) {
+        w.params.groundPlane = true;
+        s.params.wind = {2, 0, 1};
+        BodyDef bd; bd.type = BodyType::Static; bd.position = {at.x, 0.5, at.z}; w.addSphere(bd, 0.5f);
+        ClothDef c; c.selfCollision = true;
+        cloth = s.addCloth(c, {at.x, 1.4, at.z}, kFlat, 49, 49, 1.5f, 1.5f);
+        ClothDef f; f.tearForce = 400;
+        flag = s.addCloth(f, {at.x + 3, 3, at.z}, {}, 25, 17, 1.5f, 1);
+        for (int i = 0; i < 25; ++i) s.pin(flag, i);
+        bd.type = BodyType::Dynamic; bd.position = {at.x + 3, 1, at.z + 3}; box = w.addBox(bd, {0.2f, 0.2f, 0.2f});
+        rope = s.addRope({}, {at.x + 3, 4, at.z + 3}, {at.x + 3, 1.2, at.z + 3}, 100, 3.0f);
+        s.pin(rope, 0); s.pin(rope, s.ropeEnd(rope), box);
+        std::vector<Vec3> roots, along;
+        for (int i = 0; i < 100; ++i) { roots.push_back({float(i % 10) * 0.02f, 0, float(i / 10) * 0.02f}); along.push_back({0, 0.3f, 0}); }
+        hair = s.addStrands({}, {at.x - 3, 0.01, at.z}, {}, roots.data(), along.data(), 100);
+        SoftBodyDef j; j.young = 3e4f; jelly = s.addSoftBox(j, {at.x - 3, 1, at.z + 2}, axisAngle({1, 0, 0}, 0.3f), {0.2f, 0.2f, 0.2f}, 4, 4, 4);
+        bd.position = {at.x - 3, 2, at.z + 2}; bd.density = 300; w.addBox(bd, {0.15f, 0.15f, 0.15f});
+    }
+    void run(int steps) { for (int i = 0; i < steps; ++i) s.step(w, kDt); }
+};
+
+int main() {
+    // 1. Threads, snapshots, golden hash.
+    {
+        uint64_t one = 0, world = 0;
+        for (int threads : {1, 2, 4}) {
+            Jobs jobs(threads); Scene a; a.s.setJobs(&jobs); a.w.setJobs(&jobs); a.run(240);
+            const uint64_t h = a.s.stateHash(), g = a.w.stateHash();
+            if (threads == 1) { one = h; world = g; std::printf("soft scene hash: 0x%016" PRIx64 "\n", h); }
+            CHECK(h == one && g == world, "%d threads: other bits", threads);
+        }
+        Scene a; a.run(120);
+        World w = a.w; SoftWorld s = a.s;
+        a.run(120);
+        for (int i = 0; i < 120; ++i) s.step(w, kDt);
+        CHECK(a.s.stateHash() == one, "without jobs: other bits");
+        CHECK(s.stateHash() == one && w.stateHash() == world, "a snapshot goes on differently");
+        const uint64_t golden = 0x0ULL;
+        CHECK(one == golden, "hash differs from golden");
+    }
+    // 2. Far from the origin (100 km) everything stays as fine as near it.
+    {
+        Scene a, b(DVec3{100000, 0, 100000}); a.run(60); b.run(60);
+        float off = 0;
+        for (int o : {a.flag, a.rope, a.hair}) for (int i = 0; i < a.s.view(o).vertices; ++i) {
+            const DVec3 p = a.s.vertex(o, i), q = b.s.vertex(o, i);
+            off = std::fmax(off, length(Vec3{float(q.x - 100000 - p.x), float(q.y - p.y), float(q.z - 100000 - p.z)}));
+        }
+        std::printf("100 km away: off by %.5f m after a second\n", double(off));
+        CHECK(off < 0.02f, "off by %g m", double(off));
+    }
+    // 3. A settled step takes no memory; a scene at rest sleeps and costs nothing; a push wakes it.
+    {
+        Scene a; a.run(200);
+        long most = 0; int with = 0;
+        for (int i = 0; i < 200; ++i) { const long n = g_news; a.s.step(a.w, kDt); const long d = g_news - n; most = std::max(most, d); with += d > 0; }
+        std::printf("memory taken in %d of 200 steps, at most %ld times\n", with, most);
+        CHECK(with <= 4, "%d of 200 steps take memory", with);
+
+        World w; w.params.groundPlane = true; SoftWorld s;
+        BodyDef bd; bd.type = BodyType::Static; bd.position = {0, 0.5, 0}; w.addSphere(bd, 0.5f);
+        const int c = s.addCloth({}, {0, 1.2, 0}, kFlat, 33, 33, 1.5f, 1.5f), g = s.addCloth({}, {5, 0.3, 0}, kFlat, 33, 33, 1, 1), r = s.addRope({}, {8, 0.5, 0}, {9, 0.5, 0}, 50);
+        int slept = -1;
+        for (int i = 0; i < 1200 && slept < 0; ++i) { s.step(w, kDt); if (!s.isAwake(c) && !s.isAwake(g) && !s.isAwake(r)) slept = i; }
+        std::printf("cloths and rope on the ground sleep after %.1f s (over a ball %d, flat %d, rope %d)\n", slept / 60.0, !s.isAwake(c), !s.isAwake(g), !s.isAwake(r));
+        CHECK(slept > 0, "something never falls asleep");
+        const uint64_t h = s.stateHash(); for (int i = 0; i < 60; ++i) s.step(w, kDt);
+        CHECK(slept < 0 || s.stateHash() == h, "sleeping things move");
+        CHECK(slept < 0 || s.stats().msTotal < 0.05f, "sleeping things cost %g ms", double(s.stats().msTotal));
+        bd.type = BodyType::Dynamic; bd.position = {5, 1, 0}; w.addSphere(bd, 0.1f);
+        bool woke = false; for (int i = 0; i < 60; ++i) { s.step(w, kDt); woke = woke || s.isAwake(g); }
+        CHECK(woke, "a falling ball does not wake the cloth");
+    }
+    // 4. Quality: less work, frozen at 0.
+    {
+        double ms[2];
+        for (int k = 0; k < 2; ++k) {
+            World w; SoftWorld s; s.params.enableSleep = false; const int c = s.addCloth({}, {0, 3, 0}, {}, 65, 65, 2, 2); s.pin(c, 0); s.pin(c, 64);
+            s.setQuality(c, k ? 0.2f : 1.0f); double sum = 0;
+            for (int i = 0; i < 240; ++i) { s.step(w, kDt); if (i >= 120) sum += double(s.stats().msTotal); }
+            ms[k] = sum / 120;
+            CHECK(s.centerOfMass(c).y > 1.5 && s.centerOfMass(c).y < 3, "quality %d: it is at %g", k, s.centerOfMass(c).y);
+            s.setQuality(c, 0); const uint64_t h = s.stateHash(); s.step(w, kDt); CHECK(s.stateHash() == h, "quality 0 does not freeze");
+        }
+        std::printf("quality 1: %.3f ms, 0.2: %.3f ms\n", ms[0], ms[1]);
+        CHECK(ms[1] < 0.5 * ms[0], "low quality is not cheaper");
+    }
+    // 5. Wrong input is refused or harmless.
+    {
+        World w; w.params.groundPlane = true; SoftWorld s;
+        const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+        ClothDef c; RopeDef r; SoftBodyDef b; StrandsDef t;
+        CHECK(s.addCloth(c, {0, 0, 0}, {}, 0, 5, 1, 1) < 0 && s.addCloth(c, {0, 0, 0}, {}, 1, 5, 1, 1) < 0, "a cloth of nothing");
+        CHECK(s.addCloth(c, {double(nan), 0, 0}, {}, 5, 5, 1, 1) < 0 && s.addCloth(c, {0, 0, 0}, {}, 5, 5, 0, 1) < 0 && s.addCloth(c, {0, 0, 0}, {}, 5, 5, inf, 1) < 0, "bad sizes");
+        c.density = 0; CHECK(s.addCloth(c, {0, 0, 0}, {}, 5, 5, 1, 1) < 0, "no mass"); c.density = nan; CHECK(s.addCloth(c, {0, 0, 0}, {}, 5, 5, 1, 1) < 0, "NaN mass"); c = {};
+        CHECK(s.addClothMesh(c, {0, 0, 0}, {}, nullptr, 0, nullptr, 0) < 0, "no mesh");
+        const Vec3 v[3] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}; const uint32_t bad[3] = {0, 1, 7}, same[3] = {0, 0, 1};
+        CHECK(s.addClothMesh(c, {0, 0, 0}, {}, v, 3, bad, 1) < 0 && s.addClothMesh(c, {0, 0, 0}, {}, v, 3, same, 1) < 0, "bad triangles");
+        CHECK(s.addRope(r, nullptr, 5) < 0 && s.addRope(r, {0, 0, 0}, {0, 0, 0}, 5) < 0 && s.addRope(r, {0, 0, 0}, {1, 0, 0}, 0) < 0, "bad ropes");
+        CHECK(s.addSoftBox(b, {0, 0, 0}, {}, {0, 1, 1}, 2, 2, 2) < 0 && s.addSoftBox(b, {0, 0, 0}, {}, {1, 1, 1}, 0, 2, 2) < 0 && s.addSoftMesh(b, {0, 0, 0}, {}, v, 3, same, 1, 0.1f) < 0, "bad bodies");
+        CHECK(s.addSoftHull(b, {0, 0, 0}, {}, *makeBoxHull({1, 1, 1}), 0) < 0 && s.addSoftHull(b, {0, 0, 0}, {}, *makeBoxHull({1, 1, 1}), nan) < 0, "cells of nothing");
+        CHECK(s.addStrands(t, {0, 0, 0}, {}, nullptr, nullptr, 3) < 0 && s.addStrands(t, {0, 0, 0}, {}, v, v, 0) < 0, "no strands");
+        CHECK(s.objectCount() == 0, "%d objects from nothing", s.objectCount());
+        for (int o : {-1, 0, 12345, 1 << 30}) {
+            s.pin(o, 0); s.unpin(o, 0); s.movePin(o, 0, {0, 0, 0}); s.setPinStrength(o, 0, 1); s.destroy(o); s.wake(o); s.setQuality(o, 1); s.setPressure(o, 1); s.setTearForce(o, 1);
+            s.setVelocity(o, {}); s.applyImpulse(o, 0, {}); s.teleport(o, {}); (void)s.vertex(o, 0); (void)s.velocity(o, 0); (void)s.pinForce(o, 0); (void)s.view(o); (void)s.mass(o); (void)s.centerOfMass(o);
+            (void)s.momentum(o); (void)s.volume(o); (void)s.tension(o, 0); (void)s.ropeLength(o); (void)s.kind(o); (void)s.userData(o); (void)s.pinned(o, 0); (void)s.strandVertex(o, 0, 0);
+            float xyz[3]; s.copyPositions(o, xyz); const SoftSkin k = s.bindSkin(o, v, 3); s.skinPositions(o, k, xyz); const StrandFollowers f = s.makeFollowers(o, v, 1); s.followerPositions(o, f, xyz);
+            CHECK(!s.alive(o) && !s.isAwake(o), "a dead number lives");
+        }
+        const int a = s.addCloth(c, {0, 1, 0}, kFlat, 9, 9, 1, 1), n = s.addRope(r, {0, 2, 0}, {1, 2, 0}, 5);
+        for (int i : {-1, 81, 1 << 30}) { s.pin(a, i); s.unpin(a, i); s.applyImpulse(a, i, {1, 1, 1}); (void)s.vertex(a, i); (void)s.velocity(a, i); (void)s.tension(n, i); (void)s.strandVertex(n, i, i); CHECK(!s.pinned(a, i), "pinned nothing"); }
+        s.pin(a, 0, 777); s.applyImpulse(a, 3, {nan, 0, 0}); s.setVelocity(a, {0, inf, 0}); s.teleport(a, {nan, 0, 0}); s.movePin(a, 0, {double(nan), 0, 0}); s.explode({0, 0, 0}, nan, 1); s.explode({0, 0, 0}, 0, 1); s.setQuality(a, nan);
+        s.setQuality(a, 1); s.step(w, 0); s.step(w, -1); s.step(w, nan);
+        BodyDef bd; bd.position = {0, 3, 0}; const int body = w.addBox(bd, {0.1f, 0.1f, 0.1f});
+        s.pin(n, 0, body); for (int i = 0; i < 30; ++i) s.step(w, kDt);
+        w.destroyBody(body); for (int i = 0; i < 30; ++i) s.step(w, kDt);
+        CHECK(!s.pinned(n, 0), "pinned to a body that is gone");
+        for (int i = 0; i < 81; ++i) CHECK(std::isfinite(s.vertex(a, i).y), "NaN got in");
+        s.explode({0, 0, 0}, 5, 5); for (int i = 0; i < 60; ++i) s.step(w, kDt);
+        CHECK(std::isfinite(s.centerOfMass(a).y), "the explosion made NaN");
+        s.destroy(a); CHECK(!s.alive(a) && s.alive(n) && s.objectCount() == 1, "destroy");
+        const int again = s.addCloth(c, {0, 1, 0}, kFlat, 9, 9, 1, 1); CHECK(again != a && !s.alive(a), "an old number came back to life");
+        s.step(w, kDt); CHECK(s.memoryBytes() > 1000, "memoryBytes");
+    }
+    // 6. World pins move, teleports carry everything along.
+    {
+        World w; SoftWorld s; const int r = s.addRope({}, {0, 5, 0}, {0, 4, 0}, 20); s.pin(r, 0);
+        for (int i = 0; i < 300; ++i) { s.movePin(r, 0, {double(i + 1) * 0.01, 5, 0}); s.step(w, kDt); }
+        CHECK(std::fabs(s.vertex(r, 0).x - 3) < 1e-3, "the pin is at %g", s.vertex(r, 0).x);
+        const DVec3 end = s.vertex(r, 20); s.teleport(r, {0, 100, 0});
+        CHECK(std::fabs(s.vertex(r, 20).y - end.y - 100) < 1e-3, "teleport"); s.step(w, kDt);
+        CHECK(std::fabs(s.vertex(r, 0).y - 105) < 1e-3 && std::fabs(s.vertex(r, 20).y - end.y - 100) < 0.05, "the pin stayed behind: %g", s.vertex(r, 0).y);
+    }
+    return finish("soft3d_rules");
+}

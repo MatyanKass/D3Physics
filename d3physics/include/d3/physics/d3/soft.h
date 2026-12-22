@@ -43,6 +43,7 @@ enum class SoftKind : uint8_t { Cloth, Rope, Strands, Body };
 
 struct SoftParams {
     int substeps = 4;              // per step at quality 1
+    int loadSubsteps = 4;          // up to so many times more while a cloth carries bodies much heavier than itself; 1: never
     float quality = 1.0f;          // 0..1 for everything; each object has its own on top (they multiply)
     Vec3 wind;                     // m/s
     float airDensity = 1.2f;       // kg/m^3; 0: no air at all

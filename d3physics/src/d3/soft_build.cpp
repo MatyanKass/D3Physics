@@ -632,6 +632,9 @@ void mapGroups(Object& o) {
     for (ChainSet& c : o.chains) {
         c.groupOf.assign(size_t(o.n), -1);
         c.heavy.assign(c.groups.size(), 0);
+        c.taut.assign(c.groups.size(), 0);
+        c.lost.assign(c.groups.size(), Vec3{});
+        c.across.assign(o.x.size(), 0.0f);
         for (size_t i = 0; i < c.groups.size(); ++i)
             for (int k = 0; k < c.groups[i].points; ++k)
                 for (int l = 0; l < 4; ++l) {
