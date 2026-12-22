@@ -7,8 +7,12 @@
 //     Position-Based Solver for Stiff Rods", https://doi.org/10.1111/cgf.13326
 //   isometric bending, |sum c_i x_i|^2 with constant c_i - Bergou et al. 2006, "A Quadratic Bending
 //     Model for Inextensible Surfaces", https://doi.org/10.2312/SGP/SGP06/227-230
-//   stable neo-Hookean tetrahedra as two constraints - Macklin, Mueller 2021,
-//     https://doi.org/10.1145/3487983.3488289; both are solved here together, so rest is rest
+//   fixed corotational tetrahedra, mu |F - R|^2 + lambda / 2 (det F - 1)^2 - Stomakhin et al. 2012,
+//     "Energetically Consistent Invertible Elasticity", https://doi.org/10.2312/SCA/SCA12/025-032,
+//     as two constraints that are solved together, like Macklin, Mueller 2021 do for another
+//     material, https://doi.org/10.1145/3487983.3488289
+//   the rotation R by a few steps from the last one - Mueller et al. 2016, "A Robust Method to
+//     Extract the Rotational Part of Deformations", https://doi.org/10.1145/2994258.2994269
 #include <algorithm>
 #include <cmath>
 

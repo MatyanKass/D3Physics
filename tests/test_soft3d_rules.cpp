@@ -27,6 +27,8 @@ static void* take(size_t n, size_t align) {
 static void give(void* p) { if (p) std::free(static_cast<void**>(p)[-1]); }
 void* operator new(size_t n) { return take(n, 16); }
 void* operator new(size_t n, std::align_val_t a) { return take(n, size_t(a)); }
+void* operator new(size_t n, const std::nothrow_t&) noexcept { return take(n, 16); }  // std::stable_sort
+void* operator new(size_t n, std::align_val_t a, const std::nothrow_t&) noexcept { return take(n, size_t(a)); }
 void operator delete(void* p) noexcept { give(p); }
 void operator delete(void* p, size_t) noexcept { give(p); }
 void operator delete(void* p, std::align_val_t) noexcept { give(p); }
@@ -64,6 +66,47 @@ struct Scene {
     void run(int steps) { for (int i = 0; i < steps; ++i) s.step(w, kDt); }
 };
 
+// What the first scene lacks: a pulley, a balloon under a plate, a wire, clay, a net that tears.
+static uint64_t otherScene(int threads) {
+    Jobs jobs(threads);
+    World w; w.params.groundPlane = true; w.setJobs(&jobs);
+    SoftWorld s; s.setJobs(&jobs);
+    BodyDef bd; bd.type = BodyType::Static; bd.position = {0, 3, 0}; bd.rotation = axisAngle({1, 0, 0}, 1.5707963f); w.addCapsule(bd, 0.3f, 0.2f);
+    std::vector<DVec3> line;
+    for (int i = 0; i < 20; ++i) line.push_back({-0.21, 2 + i * 0.05, 0});
+    for (int i = 0; i <= 12; ++i) { const float a = 3.14159265f * float(i) / 12; line.push_back({double(-0.21f * det::cos(a)), double(3 + 0.21f * det::sin(a)), 0}); }
+    for (int i = 19; i >= 0; --i) line.push_back({0.21, 2 + i * 0.05, 0});
+    const int rope = s.addRope({}, line.data(), int(line.size()));
+    bd = {}; bd.position = {-0.21, 1.9, 0}; s.pin(rope, 0, w.addBox(bd, {0.05f, 0.1f, 0.05f}));
+    bd.position.x = 0.21; bd.density = 3000; s.pin(rope, s.ropeEnd(rope), w.addBox(bd, {0.05f, 0.1f, 0.05f}));
+
+    std::vector<Vec3> v{{0, 0.3f, 0}, {0, -0.3f, 0}}; std::vector<uint32_t> t;
+    for (int j = 1; j < 8; ++j) for (int i = 0; i < 16; ++i) {
+        const float a = 3.14159265f * float(j) / 8, b = 6.2831853f * float(i) / 16;
+        v.push_back({0.3f * det::sin(a) * det::cos(b), 0.3f * det::cos(a), 0.3f * det::sin(a) * det::sin(b)});
+    }
+    const auto at = [](int j, int i) { return uint32_t(2 + (j - 1) * 16 + i % 16); };
+    for (int i = 0; i < 16; ++i) {
+        t.insert(t.end(), {0, at(1, i + 1), at(1, i), 1, at(7, i), at(7, i + 1)});
+        for (int j = 1; j < 7; ++j) t.insert(t.end(), {at(j, i), at(j, i + 1), at(j + 1, i + 1), at(j, i), at(j + 1, i + 1), at(j + 1, i)});
+    }
+    ClothDef skin; skin.pressure = 1000;
+    s.addClothMesh(skin, {3, 0.4, 0}, {}, v.data(), int(v.size()), t.data(), int(t.size() / 3));
+    bd = {}; bd.position = {3, 0.9, 0}; bd.density = 100; w.addBox(bd, {0.3f, 0.02f, 0.3f});
+
+    RopeDef wire; wire.thickness = 0.005f; wire.bend = 0.05f; wire.twist = 0.02f;
+    const int stick = s.addRope(wire, {-3, 1, 0}, {-2, 1, 0}, 30, 1.0f);
+    s.pin(stick, 0); s.pin(stick, 1);
+    SoftBodyDef clay; clay.yield = 0.02f; s.addSoftBox(clay, {-3, 1.5, 3}, axisAngle({0, 0, 1}, 0.4f), {0.2f, 0.2f, 0.2f}, 3, 3, 3);
+    ClothDef net; net.tearForce = 60; const int n = s.addCloth(net, {3, 2, 3}, kFlat, 21, 21, 1, 1);
+    for (int i = 0; i < 21; ++i) { s.pin(n, i); s.pin(n, 420 + i); }
+    bd.position = {3, 3, 3}; bd.density = 3000; w.addBox(bd, {0.15f, 0.15f, 0.15f});
+    int tears = 0;
+    for (int i = 0; i < 150; ++i) { s.step(w, kDt); tears += int(s.tears().size()); }
+    CHECK(tears > 0, "the net was to tear");
+    return s.stateHash() ^ w.stateHash() * 3;
+}
+
 int main() {
     // 1. Threads, snapshots, golden hash.
     {
@@ -82,6 +125,12 @@ int main() {
         CHECK(s.stateHash() == one && w.stateHash() == world, "a snapshot goes on differently");
         const uint64_t golden = 0x0ULL;
         CHECK(one == golden, "hash differs from golden");
+    }
+    {
+        const uint64_t one = otherScene(1), golden = 0x0ULL;
+        std::printf("other scene hash: 0x%016" PRIx64 "\n", one);
+        CHECK(one == otherScene(2) && one == otherScene(4), "other scene: other bits with threads");
+        CHECK(one == golden, "other scene: hash differs from golden");
     }
     // 2. Far from the origin (100 km) everything stays as fine as near it.
     {
