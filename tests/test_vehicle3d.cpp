@@ -611,7 +611,7 @@ int main() {
         std::printf("vehicle3d hash: 0x%016" PRIx64 "\n", a);
         CHECK(a == b && a == c, "threads change the result");
         CHECK(m1 == a, "the snapshot went another way");
-        CHECK(a == 0x489e9e5240212f06ULL, "hash differs from golden");
+        CHECK(a == 0xf92dff582c617cb3ULL, "hash differs from golden");
     }
     // 21. A settled step asks for no memory: ten cars in a circle.
     {

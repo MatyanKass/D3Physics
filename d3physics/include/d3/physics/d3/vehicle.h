@@ -282,6 +282,9 @@ private:
         float share = 0;          // kg that this wheel may stop alone without overshooting
         float soft = 1;           // < 1 on light bodies: weaker tyre, so that they are not shaken
         float grip = 1, slide = 1, rolling = 0;
+        float give = 0;           // kg, how much of a movable ground the load has to move here
+        float away = 0;           // m/s, how fast that ground goes away along the load
+        float most = 0;           // N, the load it can take in this step
         bool near = false;        // ground within reach of this step
         bool moves = false;       // stands on a body that can move
     };
@@ -296,6 +299,7 @@ private:
     float spin_[kMaxWheels] = {};
     float angle_[kMaxWheels] = {};
     Vec3 push_[kMaxWheels];                                  // N on the ground, mean of the step
+    struct Footing { int32_t body = -1; float away = 0, give = 0, load = 0; } footing_[kMaxWheels];  // the movable ground of the last step; load in N*s
     float engine_ = 0;            // rad/s
     float steer_ = 0;             // rad, left positive
     float shift_ = 0;             // s left without drive
