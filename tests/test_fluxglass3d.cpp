@@ -48,6 +48,26 @@ struct Texture {
     }
 };
 
+// fluxSun() of the shader, line by line.
+static float shaderSun(const Flux::Shadow& t, const DVec3& p, Vec3 n) {
+    const Vec3 q = between(t.corner, p);
+    const float z = dot(q, t.forward), facing = dot(n, t.forward);
+    if (facing >= 0) return 0;
+    const float x = dot(q, t.right) / t.cell - 0.5f, y = dot(q, t.up) / t.cell - 0.5f, most = float(t.size) - 1.001f;
+    if (x < 0 || y < 0 || x > most || y > most) return 1;
+    const int ix = int(x), iy = int(y);
+    const float fx = x - float(ix), fy = y - float(iy), sx = -dot(n, t.right) * t.cell / facing, sy = -dot(n, t.up) * t.cell / facing;
+    const float limit = 4 * t.cell, bias = 1e-3f + 2e-4f * std::fabs(z);
+    float sum = 0;
+    for (int k = 0; k < 4; ++k) {
+        const int cx = k & 1, cy = k >> 1;
+        const float here = z + clampf((float(cx) - fx) * sx + (float(cy) - fy) * sy, -limit, limit) - bias;
+        const size_t i = size_t(iy + cy) * size_t(t.size) + size_t(ix + cx);
+        if (here < minf(t.depth[i], t.movingDepth[i])) sum += (cx ? fx : 1 - fx) * (cy ? fy : 1 - fy);
+    }
+    return sum;
+}
+
 static int block(World& w, Vec3 at, Vec3 half, int material, Quat turn = {}) {
     BodyDef b; b.type = BodyType::Static; b.position = at; b.rotation = turn; b.material = uint8_t(material);
     return w.addBox(b, half);
@@ -168,6 +188,32 @@ int main() {
             safe = std::fmax(safe, u.indirect(p, n, 1, false)); sharp = std::fmax(sharp, u.indirect(p, n, 0.5f, false));
         }
         CHECK(safe == 0 && u.indirect({0, 1.81, 0}, {0, 1, 0}, 1, false) > 85, "sealed box read from the texture: %g inside (%g at half a cell), %g on its roof", safe, sharp, u.indirect({0, 1.81, 0}, {0, 1, 0}, 1, false));
+    }
+    // 7. The sun's table read as the shader reads it, against the true shapes: fixed and moving, all turned.
+    {
+        World w; Flux f;
+        f.params.cells = 32; f.params.levels = 2; f.params.cellSize = 0.25f;
+        block(w, {0, -0.5f, 0}, {20, 0.5f, 20}, 1);
+        block(w, {1, 0.8f, -1}, {0.5f, 0.8f, 0.7f}, 1, axisAngle(normalize(Vec3{0.2f, 1, 0.1f}), 0.5f));
+        BodyDef b; b.type = BodyType::Kinematic; b.position = {-1.2, 1, 0.5}; b.rotation = axisAngle(normalize(Vec3{1, 1, 0}), 0.7f);
+        w.addBox(b, {0.4f, 0.4f, 0.4f});
+        const Vec3 sun = normalize(Vec3{0.5f, -1, 0.35f});
+        f.setSun({sun, {800, 800, 800, 0}});
+        f.settle(w, {0, 1, 0}, 2);
+        const Flux::Shadow t = f.sunShadow(0);
+        CHECK(t.depth && t.movingDepth && t.size > 0, "a table of the sun");
+        int wrong = 0, lit = 0, dark = 0;
+        for (int i = 0; t.depth && i < 6000; ++i) {
+            const float a = rnd(), c = rnd(), e = rnd(), g = rnd();
+            const RayHit h = w.raycast({double(a * 5 - 2.5f), 3, double(c * 5 - 2.5f)}, normalize(Vec3{e - 0.5f, -1, g - 0.5f}) * 10.0f);
+            if (!h.hit || dot(h.normal, sun) > -0.05f) continue;
+            const DVec3 from = moved(h.point, h.normal * 1e-3f);
+            const bool seen = f.transmission(from, moved(from, sun * -20.0f)).g > 0.5f;
+            (seen ? lit : dark)++;
+            wrong += (shaderSun(t, h.point, h.normal) > 0.5f) != seen;
+        }
+        CHECK(lit > 1000 && dark > 300 && wrong < (lit + dark) / 50, "sun by the shader: %d of %d points wrong (%d lit, %d dark), table cells of %g m", wrong, lit + dark, lit, dark, t.cell);
+        std::printf("sun by the shader: %d of %d points wrong, table cells of %g m\n", wrong, lit + dark, double(t.cell));
     }
     return finish("flux glass 3D");
 }
