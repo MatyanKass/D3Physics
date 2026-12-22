@@ -111,7 +111,7 @@ int main(int argc, char** argv) {
         p.maxBricks = 700;
         Environment e(p);
         room(e, 64);
-        run("burning room 64^3, a tick", e, jobs.get(), 60, 30, 64);
+        run("burning room 64^3, per step()", e, jobs.get(), 60, 30, 64);
     }
     {
         Environment e;
