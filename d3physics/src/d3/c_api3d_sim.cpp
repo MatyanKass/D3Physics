@@ -21,7 +21,7 @@ struct d3p3_sim {
     std::vector<std::optional<Character>> people;
     int matter[6] = {-1, -1, -1, -1, -1, -1};
     PropertyRegistry reg;
-    int parts = -1;                       // the parts reg knows
+    int parts = -1;                       // the parts and the number of matters reg knows
 
     explicit d3p3_sim(std::unique_ptr<Simulation> from) : s(std::move(from)), world(std::make_unique<d3p3_world>(s->world, d3p3_world::Borrow{})) {
         s->beforeStep = [this](Simulation& sim, float dt) {
@@ -33,6 +33,7 @@ struct d3p3_sim {
         if (!name) return nullptr;
         int now = 0;
         for (int i = 0; i < kParts; ++i) now |= s->has(Part(i)) ? 1 << i : 0;
+        for (int m : matter) now += m >= 0 ? 1 << kParts : 0;   // each kind of matter brings names of its own
         if (now != parts) { reg = PropertyRegistry(); s->registerProperties(reg, ""); parts = now; }
         return reg.find(name);
     }

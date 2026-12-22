@@ -474,8 +474,6 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
     const float heavy = 10 * length(s.gravity) * h * h;
     bool anyTaut = false;
     for (const ChainSet& t : o.chains) anyTaut = anyTaut || t.anyTaut;
-    // A rope hangs on this alone; a sheet has many threads and may be off by a little more.
-    const float firm = o.chains.size() == 1 ? 0.25f : 1.0f;
     const auto taut = [&](int i, float least) {
         float k = 0;
         if (anyTaut) for (const ChainSet& t : o.chains) if (t.anyTaut) k += t.across[size_t(i)];
@@ -576,7 +574,7 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
                 if (carries && !b.dynamic && anyTaut) {
                     F4 pull = zero4;
                     for (const ChainSet& t : o.chains) if (t.anyTaut) pull += pick(t.across.data(), q.p);
-                    load |= bits(hit & (pull * w > splat(firm)));
+                    load |= bits(hit & (pull * w > splat(1)));
                 }
                 if (load) for (int l = 0; l < 4; ++l) if (((load >> l) & 1) && q.p[l] != none && o.into[size_t(q.p[l])] >= 0) o.pressed[size_t(k)].push_back({q.p[l], c.proxy, {lane(n.x, l), lane(n.y, l), lane(n.z, l)}, 0, q.mu[l], -1, c.round, round ? o.near[size_t(c.round)].shape : -1, {q.nx[l], q.ny[l], q.nz[l]}, q.offset[l]});
             }
@@ -622,14 +620,15 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
         if (t > 1e-12f) P -= slip * (minf(1.0f, c.mu * (lam + pushed) * (sum + wb) / t) / (sum + wb));
         for (int j = 0; j < 3; ++j) setAt(o, c.p[j], p[j] - P * (c.w[j] * w[j]));
         push(b, P * (1.0f / h), cross(lever, P) * (1.0f / h), h);
-        if (b.dynamic && o.pressed.empty()) o.pressed.resize(1);
-        if (b.dynamic) for (int j = 0; j < 3; ++j) if (!o.held[size_t(c.p[j])] && c.w[j] > 0.02f && (j == 0 || c.p[j] != c.p[j - 1])) o.pressed[0].push_back({c.p[j], c.proxy, -n, 0, c.mu, -1, -1, -1, {}, -1});
+        if (!b.dynamic || !carries) continue;
+        if (o.pressed.empty()) o.pressed.resize(1);
+        for (int j = 0; j < 3; ++j) if (!o.held[size_t(c.p[j])] && c.w[j] > 0.02f && (j == 0 || c.p[j] != c.p[j - 1])) o.pressed[0].push_back({c.p[j], c.proxy, -n, 0, c.mu, -1, -1, -1, {}, -1});
     }
     // Who carries what in the next sub-step: those that touch, and those that still press.
     o.keep.clear();
     for (const Loaded& l : o.loaded) {
         const size_t i = size_t(l.particle);
-        const bool stays = o.into[i] > 0 && ((*s.proxies)[size_t(l.proxy)].dynamic || o.into[i] * o.w[i] * h > 0.5f * heavy || taut(l.particle, 0.4f * firm));
+        const bool stays = o.into[i] > 0 && ((*s.proxies)[size_t(l.proxy)].dynamic || o.into[i] * o.w[i] * h > 0.5f * heavy || taut(l.particle, 0.4f));
         if (stays) o.keep.push_back(l);
     }
     o.before.swap(o.loaded);

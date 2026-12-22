@@ -39,7 +39,7 @@ struct Simulation::Parts {
 
 Simulation::Simulation(const SimulationDef& def) : def_(def), jobs_(std::make_unique<Jobs>(def.threads)), p_(std::make_unique<Parts>()) {
     if (!(def_.dt > 0) || !std::isfinite(def_.dt)) def_.dt = 1.0f / 60;
-    def_.maxStepsPerUpdate = std::max(1, def_.maxStepsPerUpdate);
+    def_.maxStepsPerUpdate = std::clamp(def_.maxStepsPerUpdate, 1, 100000);
     world.setJobs(jobs_.get());
     governor.params.budgetMs = def_.dt * 480;   // about half of the frame
     if (!def_.adaptive) governor.params.fixed = 0;
@@ -153,14 +153,19 @@ void Simulation::shineFires() {
 }
 
 void Simulation::explode(const DVec3& center, double joules) {
-    if (!(joules > 0) || !std::isfinite(joules)) return;
+    if (!(joules > 0) || !std::isfinite(joules) || !std::isfinite(center.x) || !std::isfinite(center.y) || !std::isfinite(center.z)) return;
+    joules = std::min(joules, 1e15);   // 200 kt of TNT; more is not a number anyone means
     const float size = float(std::cbrt(joules / 4.6e6));   // everything about a blast scales with the cube root
     const float radius = 8 * size, impulse = 250 * size;   // m; N s/m^2 close by
     if (p_->air) p_->air->explode(center, joules);
     else world.explode(center, radius, impulse);
     if (p_->fracture) p_->fracture->blast(center, radius * 0.6f, 7e4f * size, 0);   // a fifth of the energy that passes at 1 m
     if (p_->soft) p_->soft->explode(center, radius, impulse);
-    if (p_->water) p_->water->pressure(center.x, center.z, radius * 0.5f, std::min(3e4f * size, 1e5f));
+    if (p_->water) {   // less from above or from the depth, and nothing where the blast does not reach
+        const WaterSample w = p_->water->sample(center.x, center.z);
+        const float near = 1 - float(std::fabs(center.y - (w.wet ? w.surface : p_->water->desc().origin.y))) / radius;
+        if (near > 0) p_->water->pressure(center.x, center.z, radius * 0.5f, std::min(3e4f * size, 1e5f) * near);
+    }
 }
 
 void Simulation::applyQuality() {
@@ -223,7 +228,7 @@ void Simulation::step(float dt) {
 
 int Simulation::update(float seconds) {
     if (!(seconds > 0) || !std::isfinite(seconds)) return 0;
-    debt_ += seconds / def_.dt;
+    debt_ = std::min(debt_ + seconds / def_.dt, float(def_.maxStepsPerUpdate) + 1);   // before it leaves the range of int
     // a display that is a hair off the step rate would otherwise double or drop a step now and then
     const float whole = std::round(debt_);
     if (whole >= 1 && std::fabs(debt_ - whole) < 0.02f) debt_ = whole;

@@ -639,15 +639,15 @@ void Environment::step(float dt, World* world) {
 
 // ---------------------------------------------------------------- things put in
 
-void Environment::addHeat(const DVec3& p, float radius, double joules) {
-    Data& d = *d_;
-    d.params = &params;
+void Environment::addHeat(const DVec3& p, float radius, double joules) { d_->params = &params; d_->addHeat(p, radius, joules, 1e300); }
+void Environment::Data::addHeat(const DVec3& p, float radius, double joules, double most) {
+    Data& d = *this;
     if (!std::isfinite(joules) || joules == 0) return;
     d.tune();
     std::vector<std::pair<int, int>> list;
     d.cellsIn(p, radius, true, [&](int b, int c) { if (d.airAt(b) || !d.openCell(d.at(b), c)) list.emplace_back(b, c); });
     if (list.empty()) return;
-    const double each = joules / d.cellVolume() / double(list.size());
+    const double each = std::min(joules / d.cellVolume() / double(list.size()), most);
     for (auto [i, c] : list) {
         Brick& b = d.at(i);
         double got = each;

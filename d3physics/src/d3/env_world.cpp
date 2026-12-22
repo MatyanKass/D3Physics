@@ -411,8 +411,10 @@ void Environment::explode(const DVec3& p, double joules) {
     b.mass = float(joules / 4.6e6);
     d.blasts.push_back(b);
     // a fire ball about 2000 K hotter than the air
-    const float volume = float(joules / (double(d.ambientRho) * 718.0 * 2000.0));
-    addHeat(p, det::cbrt(volume * 0.75f / kPi), joules);
+    const double hot = double(d.ambientRho) * 718.0 * 2000.0;
+    const float volume = float(joules / hot);
+    // (most: what does not fit into the bricks there are is lost; else they would get the whole of a big one)
+    d.addHeat(p, det::cbrt(volume * 0.75f / kPi), joules, 2.5 * hot);
 }
 
 void Environment::Data::moveBlasts(World* world, float dt) {

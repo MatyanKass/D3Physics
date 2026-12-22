@@ -458,6 +458,7 @@ struct Environment::Data {
     void airToBodies(World& world, float dt);
     void bodiesToAir(World& world, float dt);
     void moveBlasts(World* world, float dt);
+    void addHeat(const DVec3& p, float radius, double joules, double most);  // most: J/m^3 per cell
     Vec3 freeWind(const DVec3& p) const;
     float shelter(const DVec3& p, const World& world, int ignore) const;
     AirSample sample(const DVec3& p) const;
