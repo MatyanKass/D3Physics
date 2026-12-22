@@ -56,6 +56,9 @@ endif()
 
 if(NOT TARGET d3physics)
   find_package(Threads REQUIRED)
+  # every file of the 3D part belongs to the library: a new module needs no edit here
+  file(GLOB D3P_3D_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/d3physics/src/d3/*.cpp)
+  list(SORT D3P_3D_SOURCES)
   add_library(d3physics STATIC
     d3core/src/parallel.cpp
     d3core/src/jobs.cpp
@@ -64,17 +67,7 @@ if(NOT TARGET d3physics)
     d3physics/src/d2/light.cpp
     d3physics/src/d2/particles.cpp
     d3physics/src/d2/wind.cpp
-    d3physics/src/d3/hull.cpp
-    d3physics/src/d3/mesh.cpp
-    d3physics/src/d3/gjk.cpp
-    d3physics/src/d3/tree.cpp
-    d3physics/src/d3/collide.cpp
-    d3physics/src/d3/contacts.cpp
-    d3physics/src/d3/solver.cpp
-    d3physics/src/d3/joints.cpp
-    d3physics/src/d3/body.cpp
-    d3physics/src/d3/query.cpp
-    d3physics/src/d3/world.cpp
+    ${D3P_3D_SOURCES}
     d3physics/src/sound.cpp
     d3physics/src/chem.cpp
     d3physics/src/elec.cpp
@@ -95,7 +88,10 @@ endif()
 # ---- Tests ------------------------------------------------------------------------
 if(D3PHYSICS_BUILD_TESTS)
   enable_testing()
-  foreach(T detmath registry water determinism world2d world2d_more particles wind collide3d world3d light sound chem elec controller cells cell_bodies cell_io view c_api integration)
+  # tests/test_*3d*.cpp are found by themselves
+  file(GLOB D3P_3D_TESTS CONFIGURE_DEPENDS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_*3d*.cpp)
+  list(TRANSFORM D3P_3D_TESTS REPLACE "^test_(.*)\\.cpp$" "\\1")
+  foreach(T ${D3P_3D_TESTS} detmath registry water determinism world2d world2d_more particles wind light sound chem elec controller cells cell_bodies cell_io view c_api integration)
     add_executable(d3p_test_${T} tests/test_${T}.cpp)
     target_link_libraries(d3p_test_${T} PRIVATE d3physics)
     d3_warnings(d3p_test_${T})
@@ -121,8 +117,12 @@ if(D3PHYSICS_BUILD_BENCH)
   target_link_libraries(d3p_bench_water PRIVATE d3physics)
   add_executable(d3p_bench_world2d bench/bench_world2d.cpp)
   target_link_libraries(d3p_bench_world2d PRIVATE d3physics)
-  add_executable(d3p_bench_world3d bench/bench_world3d.cpp)
-  target_link_libraries(d3p_bench_world3d PRIVATE d3physics)
+  file(GLOB D3P_3D_BENCH CONFIGURE_DEPENDS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/bench ${CMAKE_CURRENT_SOURCE_DIR}/bench/bench_*3d*.cpp)
+  foreach(F ${D3P_3D_BENCH})
+    string(REGEX REPLACE "^bench_(.*)\\.cpp$" "\\1" B ${F})
+    add_executable(d3p_bench_${B} bench/bench_${B}.cpp)
+    target_link_libraries(d3p_bench_${B} PRIVATE d3physics)
+  endforeach()
   add_executable(d3p_bench_cells bench/bench_cells.cpp)
   target_link_libraries(d3p_bench_cells PRIVATE d3physics)
   add_executable(d3p_bench_chem bench/bench_chem.cpp)

@@ -82,6 +82,8 @@ JointPush total(const JointWork& j) {
 inline Vec3 vectorOf(Quat q) { return Vec3{q.x, q.y, q.z} * (q.w < 0 ? -2.0f : 2.0f); }  // small rotations
 inline float twistOf(Quat q) { const float s = q.w < 0 ? -1.0f : 1.0f; return 2.0f * det::atan2(s * q.x, s * q.w); }
 
+// The free motion is that of A seen from B: A is mounted on B. (A wheel joint is stored the other
+// way round, see newJoint: there `a` is the car, whose frame carries the suspension axis.)
 // Where the bodies are now: levers, axes, errors, masses.
 void place(JointWork& j, const BodyState* s) {
     const JointDef& def = *j.def;
@@ -111,9 +113,9 @@ void place(JointWork& j, const BodyState* s) {
                 j.cone = turnRow(sn > 1e-6f ? c * (1.0f / sn) : fa.cy);
                 j.coneMass = massOfRow(j, j.cone);
                 // how fast the twist changes when the bodies turn; exact for any swing below 180 degrees
-                j.twist = turnRow((fa.cx + xb) * (1.0f / maxf(1.0f + cs, 0.05f)));
+                j.twist = turnRow((fa.cx + xb) * (-1.0f / maxf(1.0f + cs, 0.05f)));
                 j.twistMass = massOfRow(j, j.twist);
-                j.twistAngle = twistOf(rel);
+                j.twistAngle = -twistOf(rel);
             }
             break;
         case JointType::Hinge: {
@@ -121,8 +123,8 @@ void place(JointWork& j, const BodyState* s) {
             const Vec3 e = cross(fa.cx, rotate(qb, {1, 0, 0}));
             lock(turnRow(fa.cy), dot(e, fa.cy));
             lock(turnRow(fa.cz), dot(e, fa.cz));
-            j.axis = turnRow(fa.cx);
-            j.value = twistOf(rel);
+            j.axis = turnRow(-fa.cx);
+            j.value = -twistOf(rel);
             break;
         }
         case JointType::Weld:
@@ -140,8 +142,8 @@ void place(JointWork& j, const BodyState* s) {
             lock(slideRow(j, fa.cy), dot(d, fa.cy));
             lock(slideRow(j, fa.cz), dot(d, fa.cz));
             rotation();
-            j.axis = slideRow(j, fa.cx);
-            j.value = dot(d, fa.cx);
+            j.axis = slideRow(j, -fa.cx);
+            j.value = -dot(d, fa.cx);
             break;
         case JointType::Wheel: {
             lock(slideRow(j, fa.cy), dot(d, fa.cy));
@@ -388,6 +390,8 @@ void World::Data::finishJoints(float dt) {
 
 int World::Data::newJoint(const JointDef& def) {
     if (!valid(def.bodyA) || (def.bodyB != -1 && !valid(def.bodyB)) || def.bodyA == def.bodyB) return -1;
+    const bool wheel = def.type == JointType::Wheel;
+    if (wheel && def.bodyB < 0) return -1;  // a wheel needs a car
     int slot;
     if (!freeJoints.empty()) { slot = freeJoints.back(); freeJoints.pop_back(); }
     else { slot = int(joints.size()); joints.push_back({}); }
@@ -397,8 +401,8 @@ int World::Data::newJoint(const JointDef& def) {
     j.gen = gen;
     j.alive = true;
     j.def = def;
-    j.a = slotOf(def.bodyA);
-    j.b = def.bodyB < 0 ? -1 : slotOf(def.bodyB);
+    j.a = slotOf(wheel ? def.bodyB : def.bodyA);
+    j.b = def.bodyB < 0 ? -1 : slotOf(wheel ? def.bodyA : def.bodyB);
     Body& A = bodies[size_t(j.a)];
     const DVec3 pb = def.type == JointType::Distance ? def.anchorB : def.anchorA;
     // the joint frame: x is the axis, for a wheel z is what it spins about
@@ -500,20 +504,21 @@ void World::destroyJoint(int joint) { const int s = jointSlot(*d_, joint); if (s
 bool World::jointAlive(int joint) const { return jointSlot(*d_, joint) >= 0; }
 int World::jointCount() const { return d_->jointCount; }
 
+namespace {
+Vec3 anchorOf(const World::Data& d, const Joint& j, bool second) {
+    const int32_t body = second ? j.b : j.a;
+    if (body < 0) return toVec3(j.worldPoint);
+    const Body& b = d.bodies[size_t(body)];
+    return toVec3(moved(b.x, mul(b.R, second ? j.localB : j.localA)));
+}
+}  // namespace
 Vec3 World::jointAnchorA(int joint) const {
     const int s = jointSlot(*d_, joint);
-    if (s < 0) return {};
-    const Joint& j = d_->joints[size_t(s)];
-    const Body& A = d_->bodies[size_t(j.a)];
-    return toVec3(moved(A.x, mul(A.R, j.localA)));
+    return s < 0 ? Vec3{} : anchorOf(*d_, d_->joints[size_t(s)], d_->joints[size_t(s)].def.type == JointType::Wheel);
 }
 Vec3 World::jointAnchorB(int joint) const {
     const int s = jointSlot(*d_, joint);
-    if (s < 0) return {};
-    const Joint& j = d_->joints[size_t(s)];
-    if (j.b < 0) return toVec3(j.worldPoint);
-    const Body& B = d_->bodies[size_t(j.b)];
-    return toVec3(moved(B.x, mul(B.R, j.localB)));
+    return s < 0 ? Vec3{} : anchorOf(*d_, d_->joints[size_t(s)], d_->joints[size_t(s)].def.type != JointType::Wheel);
 }
 float World::jointPosition(int joint) const {
     const int s = jointSlot(*d_, joint);
@@ -524,8 +529,9 @@ float World::jointPosition(int joint) const {
     const DVec3 pa = moved(A.x, mul(A.R, j.localA));
     const Vec3 d = between(pa, j.b < 0 ? j.worldPoint : moved(d_->bodies[size_t(j.b)].x, mul(d_->bodies[size_t(j.b)].R, j.localB)));
     switch (j.def.type) {
-        case JointType::Hinge: return twistOf(conj(qa) * qb);
-        case JointType::Slider: case JointType::Wheel: return dot(d, rotate(qa, {1, 0, 0}));
+        case JointType::Hinge: return -twistOf(conj(qa) * qb);
+        case JointType::Slider: return -dot(d, rotate(qa, {1, 0, 0}));
+        case JointType::Wheel: return dot(d, rotate(qa, {1, 0, 0}));
         case JointType::Ball: { const Vec3 x = rotate(qa, {1, 0, 0}), y = rotate(qb, {1, 0, 0}); return det::atan2(length(cross(x, y)), dot(x, y)); }
         default: return length(d);
     }

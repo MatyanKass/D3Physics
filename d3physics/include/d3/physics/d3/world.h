@@ -140,6 +140,9 @@ struct QueryShape {
 
 // ---------------------------------------------------------------- joints
 
+// A is mounted on B (or on the world): angle, way, motor speed, limits, spring target and twist are
+// those of A seen from B, counted from the pose at creation. A door is A, its frame is B; a wheel is
+// A, the car is B.
 enum class JointType : uint8_t {
     Ball,      // a shared point; optional cone and twist limits, a spring towards the start pose
     Hinge,     // + a shared axis: doors, wheels; limit, motor, spring on the angle
