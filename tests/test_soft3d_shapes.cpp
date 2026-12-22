@@ -85,14 +85,17 @@ int main() {
         std::printf("small %s: lowest %.3f, now %.3f, v %.4f\n", kind == 0 ? "ball" : kind == 1 ? "box on a corner" : "capsule upright", double(low), double(w.position(b).y), double(length(w.linearVelocity(b))));
         CHECK(low > 1.7f, "it went through the cloth");
     }
-    // 3. Rope over a post: it holds while T2 / T1 < exp(mu * pi). Slipping, the weights bounce on the rope
-    // and each run is a little different: the mean acceleration of 48 with ratios from 3.2 to 3.6, after
-    // the jerk with which the slack goes out of the rope.
-    float slips = 0;
+    // 3. Rope over a post: it holds while T2 / T1 < exp(mu * pi) = 2.57, for 7 ratios up to 2.2 and also if the World
+    // takes 1 or 8 sub-steps. Slipping, each run is a little different: 48 with ratios from 3.2 to 3.6, the mean and
+    // every single one.
+    // slips: from 1/3 s to 1 s, after the jerk with which the slack goes out of the rope; whole: from the start.
+    float slips = 0, whole = 0;
+    int near = 0;
     constexpr int kRuns = 48;
-    for (int run = -1; run < kRuns; ++run) {
-        const float ratio = run < 0 ? 2.0f : 3.2f + 0.4f * float(run) / float(kRuns - 1);
+    for (int run = -7; run < kRuns; ++run) {
+        const float ratio = run < 0 ? 2.4f + 0.2f * float(run) : 3.2f + 0.4f * float(run) / float(kRuns - 1);
         World w; SoftWorld s; RopeDef d; d.thickness = 0.01f; d.friction = 0.3f; d.density = 300;
+        if (run < 0) w.params.substeps = run % 3 == 0 ? 4 : (run % 3 == -1 ? 1 : 8);
         BodyDef post; post.type = BodyType::Static; post.friction = 0.3f; post.rotation = axisAngle({1, 0, 0}, 1.5707963f); w.addCapsule(post, 0.5f, 0.2f);
         std::vector<DVec3> p; const float R = 0.2105f;
         for (int i = 0; i < 30; ++i) p.push_back({-R, -1.0f + float(i) / 30, 0});
@@ -105,14 +108,20 @@ int main() {
         float early = 0;
         for (int i = 0; i < 60; ++i) { s.step(w, kDt); if (i == 19) early = -w.linearVelocity(b).y; }
         // (later the light body would arrive at the post)
-        const float v = -w.linearVelocity(b).y, y0 = w.position(b).y; for (int i = 0; i < 30; ++i) s.step(w, kDt);
+        const float v = -w.linearVelocity(b).y, y0 = w.position(b).y; for (int i = 0; i < (run < 0 ? 120 : 30); ++i) s.step(w, kDt);
         // slipping: (M2 - M1 e) g = (M2 + M1 e) a with e = exp(mu pi), ropes without mass
         const float e = std::exp(0.3f * 3.14159265f), want = ratio > e ? (ratio - e) / (ratio + e) * 9.81f : 0;
-        if (run < 0) std::printf("post, ratio %.1f (holds to %.2f): moved %.4f in 0.5 s, speed after 1 s %.3f (%.3f)\n", double(ratio), double(e), double(y0 - w.position(b).y), double(v), double(want));
+        if (run < 0) std::printf("post, ratio %.1f (holds to %.2f): moved %.4f in 2 s, speed after 1 s %.3f (%.3f)\n", double(ratio), double(e), double(y0 - w.position(b).y), double(v), double(want));
         if (ratio < e) CHECK(std::fabs(y0 - w.position(b).y) < 0.005f, "the rope slips although friction holds it");
-        else slips += (v - early) * 1.5f / want / float(kRuns);
+        else {
+            const float now = (v - early) * 1.5f / want, all = v / want;
+            slips += now / float(kRuns); whole += all / float(kRuns);
+            near += std::fabs(now - 1) < 0.3f && std::fabs(all - 1) < 0.3f;
+        }
     }
-    std::printf("post, slipping: %.3f of the acceleration of the formula\n", double(slips));
+    std::printf("post, slipping: %.3f of the acceleration of the formula, %.3f of the speed; %d of %d runs within 30 %%\n", double(slips), double(whole), near, kRuns);
+    CHECK(near * 10 >= kRuns * 9, "only %d of %d runs are within 30 %% of the formula", near, kRuns);
+    CHECK(std::fabs(whole - 1) < 0.15f, "slipping: %g of the speed of the formula", double(whole));
     CHECK(std::fabs(slips - 1) < 0.15f, "slipping: %g of the acceleration of the formula", double(slips));
     // 4. A cloth on a slope slides with a = g (sin - mu cos), or stays.
     for (float mu : {0.2f, 0.8f}) {
