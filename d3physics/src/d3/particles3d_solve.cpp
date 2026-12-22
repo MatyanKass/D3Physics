@@ -248,13 +248,14 @@ void ParticleMatter::Data::correct(float omega, float beta, float dt) {
             const float* co = ch.c.data() + size_t(first[p]) * 4;
             const int k = blocks[p];
             F4 sum = zero();
-            F4 g[9];
+            float v[9] = {};  // gradient of the displacement, only for what carries shear
             if (!rule.carries) {
                 for (int t = 0; t < k; ++t) {
                     const size_t j = size_t(near[t]);
                     sum += loadu(co + t * 4) * ((xi - loadu(&x[j])) * (ax - loadu(&px[j])) + (yi - loadu(&y[j])) * (ay - loadu(&py[j])) + (zi - loadu(&z[j])) * (az - loadu(&pz[j])));
                 }
             } else {
+                F4 g[9];
                 for (F4& q : g) q = zero();
                 const F4 vxi = splat(vx[p]), vyi = splat(vy[p]), vzi = splat(vz[p]), step = splat(dt);
                 for (int t = 0; t < k; ++t) {
@@ -268,6 +269,7 @@ void ParticleMatter::Data::correct(float omega, float beta, float dt) {
                     g[3] += uy * ex; g[4] += uy * ey; g[5] += uy * ez;
                     g[6] += uz * ex; g[7] += uz * ey; g[8] += uz * ez;
                 }
+                for (int q = 0; q < 9; ++q) v[q] = hsum(g[q]);
             }
             float now = err[p] - hsum(sum);
             const Vec3 at{px[p], py[p], pz[p]};
@@ -283,8 +285,6 @@ void ParticleMatter::Data::correct(float omega, float beta, float dt) {
             lam[p] = maxf(-rule.tension, value + beta * (value - last[p]));  // Nesterov: goes on in the same direction
             last[p] = value;
             if (!rule.carries) continue;
-            float v[9];
-            for (int q = 0; q < 9; ++q) v[q] = hsum(g[q]);
             const float l0 = L[0][p], l1 = L[1][p], l2 = L[2][p], l3 = L[3][p], l4 = L[4][p], l5 = L[5][p];
             const float gxx = v[0] * l0 + v[1] * l3 + v[2] * l4, gxy = v[0] * l3 + v[1] * l1 + v[2] * l5, gxz = v[0] * l4 + v[1] * l5 + v[2] * l2;
             const float gyx = v[3] * l0 + v[4] * l3 + v[5] * l4, gyy = v[3] * l3 + v[4] * l1 + v[5] * l5, gyz = v[3] * l4 + v[4] * l5 + v[5] * l2;
