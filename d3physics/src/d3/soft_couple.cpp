@@ -349,7 +349,8 @@ static Vec3 roundNormal(const Object& o, const Proxy& body, int round, Vec3 x, V
 }
 
 // The bodies get b.P / h and move; the levers follow.
-void handOver(Object& o, const Step& st, float h) {
+// turn: the normals follow; not while shares of the mass are out that were cut along the old ones.
+void handOver(Object& o, const Step& st, float h, bool turn) {
     std::vector<Proxy>& proxies = *st.proxies;
     const float ih = 1.0f / h;
     for (Bound& b : o.bound) {
@@ -369,7 +370,7 @@ void handOver(Object& o, const Step& st, float h) {
         const Proxy& body = proxies[size_t(b.proxy)];
         b.P = b.u = {};
         b.r = at(o, b.particle) - between(o.origin, body.x);
-        if (b.round >= 0) b.n = roundNormal(o, body, b.round, at(o, b.particle), b.n);
+        if (turn && b.round >= 0) b.n = roundNormal(o, body, b.round, at(o, b.particle), b.n);
     }
 }
 
@@ -463,7 +464,7 @@ void takeLoads(Object& o, const Step& s, float h) {
         b.P += n * (gap / o.w[size_t(l.particle)]);
     }
     for (size_t k = 0; k < o.pins.size(); ++k) if (o.pins[k].proxy >= 0) add(o.pins[k].particle, o.pins[k].proxy, {}, length(o.pins[k].sum), 0, int(k));
-    if (!o.bound.empty()) handOver(o, s, h);
+    if (!o.bound.empty()) handOver(o, s, h, false);
 }
 
 // What the shares of the body got from everything but the lines.

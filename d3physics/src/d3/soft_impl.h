@@ -330,7 +330,7 @@ void takeLoads(Object& o, const Step& s, float h);      // binds; before the con
 void settleLoads(Object& o, const Step& s, float h);    // before the lines
 void solveBound(Object& o, ChainSet& c, bool crossed, const Step& s, float h, const Runner& run, std::vector<Scratch>& scratch);
 void giveBack(Object& o, const ChainSet& c, const Step& s, float h);  // the lost momentum
-void handOver(Object& o, const Step& s, float h);
+void handOver(Object& o, const Step& s, float h, bool turn = true);
 void passLoads(Object& o, const Step& s, float h);      // after them
 size_t baySize(int points);                             // of Scratch::bay
 
