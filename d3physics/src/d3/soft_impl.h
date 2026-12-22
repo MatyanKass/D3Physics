@@ -170,7 +170,9 @@ struct Bound {                // a loaded particle or one pinned to a body, with
     Vec3 u;                   // motion with the body in the lines that are being solved
     Vec3 P, J;                // for the body: N*s*h, not handed over yet; N*s, sum
 };
-struct BodySum { double K[36], F[6]; };
+struct Between { int32_t on, by; double K[36]; };  // force on one body from unit motions of another
+struct BodySum { double K[36], F[6]; std::vector<Between> others; };
+struct Mover { int32_t proxy; double A[36], M[36], f[6], q[6], r[6], z[6], p[6], Ap[6]; };  // one body in the common system
 struct Pair { int32_t a, b; };
 struct Push { Vec3 J, L; int32_t count = 0; };
 
@@ -272,6 +274,8 @@ struct Object {
     std::vector<int32_t> boundOf, lineGroups;     // by particle, -1: free; groups with bound particles
     std::vector<Pair> lines;                      // (proxy, group)
     std::vector<BodySum> sums;
+    std::vector<Mover> movers;
+    std::vector<Between> betweens;
     std::vector<Loaded> loaded;                   // particles that weigh as much as their share of a body
     std::vector<std::vector<Loaded>> pressed;     // per chunk, for the next sub-step
     AVec<float> press;                            // m: friction not used up yet, as motion of the particle under the load

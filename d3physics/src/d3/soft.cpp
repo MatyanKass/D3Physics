@@ -195,7 +195,17 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
         o.debt = 0;
         // Sound must not run much farther than half a cell per sub-step, or stiff material gives way.
         if (o.kind == SoftKind::Body) o.strain = o.dt / (float(std::max(1, p.substeps)) * q * 0.4f * o.cell) * std::sqrt(o.young / o.density);
-        o.steps = std::clamp(int(std::ceil(float(std::max(1, p.substeps)) * q)) * std::clamp(int(std::ceil(o.strain)), 1, std::max(1, p.loadSubsteps)), 1, 64);
+        // A line between two bodies that both move makes them one machine (a pulley, a tow rope), and
+        // the errors of its bends come back amplified by the masses: twice as fine.
+        int first = -1;
+        bool links = false;
+        if (o.kind == SoftKind::Cloth || o.kind == SoftKind::Rope) for (const Pin& i : o.pins) {
+            if (i.body < 0 || !w.valid(i.body) || w.bodies[size_t(slotOf(i.body))].type != BodyType::Dynamic) continue;
+            links = links || (first >= 0 && first != i.body);
+            first = i.body;
+        }
+        const float finer = std::max(o.strain, links ? 2.0f : 0.0f);
+        o.steps = std::clamp(int(std::ceil(float(std::max(1, p.substeps)) * q)) * std::clamp(int(std::ceil(finer)), 1, std::max(1, p.loadSubsteps)), 1, 64);
         o.active = true;
         o.moved = o.spread = 0;
         o.tears.clear();
@@ -1034,7 +1044,7 @@ size_t SoftWorld::memoryBytes() const {
         for (const ChainSet& c : o.chains) { add(c.groups); add(c.index); add(c.edges); add(c.pull); add(c.longer); }
         add(o.pairs.blocks); add(o.bends.blocks); add(o.tets.blocks); add(o.plastic);
         add(o.tris); add(o.shown); add(o.triDead); add(o.triStart); add(o.triList); add(o.restAt); add(o.pins); add(o.tethers); add(o.held);
-        add(o.near); add(o.blocks); add(o.runs); add(o.loaded); add(o.keep); add(o.before); add(o.bound); add(o.boundOf); add(o.lines); add(o.lineGroups); add(o.sums); add(o.points3); add(o.clusters); add(o.selfPairs); add(o.cellStart); add(o.cellItem); add(o.cellKey);
+        add(o.near); add(o.blocks); add(o.runs); add(o.loaded); add(o.keep); add(o.before); add(o.bound); add(o.boundOf); add(o.lines); add(o.lineGroups); add(o.sums); add(o.movers); add(o.betweens); add(o.points3); add(o.clusters); add(o.selfPairs); add(o.cellStart); add(o.cellItem); add(o.cellKey);
         for (const auto& f : o.found) for (const auto& v : f) add(v);
         for (const auto& v : o.pressed) add(v);
         for (const auto& v : o.triScratch) add(v);
