@@ -29,6 +29,7 @@ template <int R> struct Bay {
     V3x4 x, e, n;               // position; direction of the edge after; normal of the surface it slides on
     F4 w, wt, m;                // inverse masses: own, along the surface with the drag; own mass
     F4 other;                   // sideways stiffness of the lines that cross here
+    F4 cut;                     // > 0: pushes with `low`
     F4 q, inv, low, stiff;      // elimination of the edge after; its tension / length
     F4 S[6], T[9];
     F4 r[R + 1], lam[R + 1];
@@ -101,7 +102,9 @@ void solveLines(Object& o, ChainSet& s, const ChainGroup& g, bool crossed, float
         }
     }
 
-    // ---- lengths
+    // ---- lengths; again if edges that hardly push were counted on, see stretchChain
+    for (int k = 0; k < m; ++k) bay[k].cut = O;
+    for (int pass = 0; pass < 4; ++pass) {
     for (int k = 0; k < m; ++k) {
         Bay<R> &A = bay[k], &B = bay[k + 1];
         const F4 rest = loadu(edge[k].rest), soft = loadu(edge[k].k);
@@ -114,20 +117,32 @@ void solveLines(Object& o, ChainSet& s, const ChainGroup& g, bool crossed, float
         const auto goes = [&](const Bay<R>& p, int j) { return p.u[j] - across(p.n, p.u[j]) * (p.wt * p.m); };
         const F4 sum = along(A, A.e, A.e) + along(B, A.e, A.e), off = k > 0 ? along(A, bay[k - 1].e, A.e) : O;
         A.q = k > 0 ? off * bay[k - 1].inv : O;
-        A.inv = maskz(on & (sum + soft > O), one / max(sum + soft * k0 - off * A.q, tiny));
+        A.inv = maskz((A.cut <= O) & on & (sum + soft > O), one / max(sum + soft * k0 - off * A.q, tiny));
         const F4 c = maskz(on, len - rest - keep * load(longer + 4 * k));
         for (int j = 0; j <= R; ++j) {
             const F4 more = dot(A.e, goes(B, j) - goes(A, j));
             A.r[j] = (j == 0 ? c + more : more) + (k > 0 ? A.q * bay[k - 1].r[j] : O);
         }
+        if (pass > 0 && k > 0) A.r[0] = A.r[0] + off * maskz(bay[k - 1].cut > O, bay[k - 1].low);
         A.low = min(c, O) / max(sum + max(soft * k1, four * sum), tiny);
+    }
+    F4 lam = O, wrong = O;
+    for (int k = m - 1; k >= 0; --k) {
+        Bay<R>& A = bay[k];
+        const F4 raw = A.r[0] * A.inv + (k + 1 < m ? bay[k + 1].q * lam : O);
+        const M4 cut = (A.cut > O) | (raw < A.low);
+        wrong = max(wrong, maskz(A.cut <= O, (A.low - raw) * (A.w + bay[k + 1].w) / max(abs(loadu(edge[k].rest)), tiny)));
+        lam = select(cut, A.low, raw);
+        A.cut = maskz(cut, one);
+        A.lam[0] = lam;
+    }
+    if (!any(wrong > splat(0.05f))) break;
     }
     for (int k = m - 1; k >= 0; --k) {
         Bay<R>& A = bay[k];
         const bool more = k + 1 < m;
-        const F4 lam = max(A.r[0] * A.inv + (more ? bay[k + 1].q * bay[k + 1].lam[0] : O), A.low);
+        const F4 lam = A.lam[0];
         const M4 taut = lam > O;
-        A.lam[0] = lam;
         for (int j = 1; j <= R; ++j) A.lam[j] = maskz(taut, A.r[j] * A.inv + (more ? bay[k + 1].q * bay[k + 1].lam[j] : O));
         A.stiff = max(lam, O) / max(loadu(edge[k].rest), tiny);
         if constexpr (R == 0) {

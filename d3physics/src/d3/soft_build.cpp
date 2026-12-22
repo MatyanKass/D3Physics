@@ -340,8 +340,8 @@ void buildCoarse(Object& o, const ClothDef& d) {
             }
             s.groups.push_back(g);
         }
-        s.relax = d.stretchDamping;
         s.longer.assign(s.edges.size() * 4, 0.0f);
+        s.allowed = s.longer;
         if (tears) s.pull.assign(s.edges.size() * 4, 0.0f);
         c.chains.push_back(std::move(s));
     };

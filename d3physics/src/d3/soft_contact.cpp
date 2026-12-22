@@ -25,18 +25,21 @@ struct Finder {
     Object& o;
     const Step& s;
     float dt, thick, margin;
-    Cand best[kChunk][2];
+    Cand best[kChunk][kPlanes];
     int base = 0;
 
     void add(int i, int near, float d, Vec3 n, float plane) {
         Cand* b = best[i - base];
         const Cand c{d, n, plane, near};
-        if (b[0].near >= 0 && dot(b[0].n, n) > 0.9f) {
-            if (std::fabs(d) < std::fabs(b[0].d)) b[0] = c;
+        for (int l = 0; l < kPlanes && b[l].near >= 0; ++l) if (dot(b[l].n, n) > 0.9f) {  // the same surface once
+            if (std::fabs(d) < std::fabs(b[l].d)) b[l] = c;
             return;
         }
-        if (b[0].near < 0 || d < b[0].d) { b[1] = b[0]; b[0] = c; }
-        else if (b[1].near < 0 || d < b[1].d) b[1] = c;
+        int l = 0;
+        while (l < kPlanes && b[l].near >= 0 && b[l].d <= d) ++l;
+        if (l == kPlanes) return;
+        for (int k = kPlanes - 1; k > l; --k) b[k] = b[k - 1];
+        b[l] = c;
     }
 
     // Returns true if the ray decided: a hit is noted, a miss means "nothing in the way".
@@ -49,6 +52,18 @@ struct Finder {
         const Vec3 p = x + move * hit.fraction;
         add(i, near, 0, hit.normal, dot(hit.normal, p) + thick);
         return true;
+    }
+    // A fast one against something hollow: if the ray hits, look at what else is near the place where it
+    // lands (x: relative to the origin; local; what is left of the way there).
+    void landed(int i, int near, const NearShape& g, Vec3 move, Vec3& x, Vec3& local, Vec3& way) {
+        const Shape& shape = s.world->shapes[size_t(g.shape)];
+        RayCastOut hit;
+        if (!rayShape(shape, s.world->bodies[size_t(shape.body)], moved(o.origin, x), move, 1.0f, hit)) return;
+        x += move * hit.fraction;
+        add(i, near, 0, hit.normal, dot(hit.normal, x) + thick);
+        x += hit.normal * (0.5f * thick);
+        local = tmul(g.R, x - g.p);
+        way = {};
     }
     Vec3 motion(int i, const NearShape& g) const { return (speed(o, i) - g.move - cross(g.spin, at(o, i) - g.p)) * dt; }
 
@@ -71,7 +86,7 @@ struct Finder {
             store(q[0], d); store(q[1], n.x); store(q[2], n.y); store(q[3], n.z);
             for (int l = 0; l < 4; ++l) {
                 if (!((bitsClose >> l) & 1) || !(o.w[k + size_t(l)] > 0)) continue;
-                if (((bitsFast >> l) & 1) && swept(i + l, near, g, motion(i + l, g), q[0][l])) continue;
+                if (!g.round && ((bitsFast >> l) & 1) && swept(i + l, near, g, motion(i + l, g), q[0][l])) continue;
                 const Vec3 nn{q[1][l], q[2][l], q[3][l]};
                 add(i + l, near, q[0][l], nn, dot(nn, at(o, i + l)) - q[0][l] + thick);
             }
@@ -158,10 +173,11 @@ void Finder::triangles(int near, const NearShape& g, int b, int e, std::vector<T
     const float back = maxf(2 * thick, 0.02f), edge = thick;
     for (int i0 = b; i0 < e; i0 += 16) {
         const int i1 = std::min(i0 + 16, e);
-        Vec3 y[16], mv[16];
+        Vec3 x[16], y[16], mv[16];
         Aabb box;
         for (int i = i0; i < i1; ++i) {
-            y[i - i0] = tmul(g.R, at(o, i) - g.p);
+            x[i - i0] = at(o, i);
+            y[i - i0] = tmul(g.R, x[i - i0] - g.p);
             mv[i - i0] = tmul(g.R, motion(i, g));
             const Vec3 a = y[i - i0], c = a + mv[i - i0];
             box = unite(box, {vmin(a, c), vmax(a, c)});
@@ -172,9 +188,7 @@ void Finder::triangles(int near, const NearShape& g, int b, int e, std::vector<T
         uint32_t done = 0;
         for (int i = i0; i < i1; ++i)
             if (!(o.w[size_t(i)] > 0)) done |= 1u << (i - i0);
-            else if (lengthSq(mv[i - i0]) > g.small * g.small && swept(i, near, g, mul(g.R, mv[i - i0]), 1e30f)) {
-                done |= 1u << (i - i0);
-            }
+            else if (lengthSq(mv[i - i0]) > g.small * g.small) landed(i, near, g, mul(g.R, mv[i - i0]), x[i - i0], y[i - i0], mv[i - i0]);
         for (const Triangle& t : tris) {
             const Vec3 n = normalize(cross(t.v[1] - t.v[0], t.v[2] - t.v[0]));
             if (lengthSq(n) == 0) continue;
@@ -190,8 +204,8 @@ void Finder::triangles(int near, const NearShape& g, int b, int e, std::vector<T
                 // the far side of a thin wall must not win over the near one
                 const Cand* c = best[i - base];
                 if (d < 0 && c[0].near == near && c[0].d >= 0) continue;
-                if (d >= 0 && c[0].near == near && c[0].d < 0) best[i - base][0].near = best[i - base][1].near = -1;
-                add(i, near, d, world, dot(world, at(o, i)) - d + thick);
+                if (d >= 0 && c[0].near == near && c[0].d < 0) for (Cand& q : best[i - base]) q.near = -1;
+                add(i, near, d, world, dot(world, x[i - i0]) - d + thick);
             }
         }
     }
@@ -223,32 +237,57 @@ void Finder::field(int near, const NearShape& g, const HeightField& h, int b, in
 }
 
 void Finder::voxels(int near, const NearShape& g, const VoxelGrid& v, int b, int e) {
-    static const int kDir[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
     const float k = 1.0f / v.cell;
     for (int i = b; i < e; ++i) {
         if (!(o.w[size_t(i)] > 0)) continue;
-        const Vec3 p = tmul(g.R, at(o, i) - g.p), mw = motion(i, g), mv = tmul(g.R, mw);
-        if (lengthSq(mw) > g.small * g.small && swept(i, near, g, mw, 1e30f)) continue;
-        const Vec3 q = p * k;
+        const Vec3 mw = motion(i, g);
+        Vec3 x = at(o, i), mv = tmul(g.R, mw);
+        Vec3 q = tmul(g.R, x - g.p);
+        if (lengthSq(mw) > g.small * g.small) landed(i, near, g, mw, x, q, mv);
+        q = q * k;
         const int c[3] = {detail::cellFloor(q.x), detail::cellFloor(q.y), detail::cellFloor(q.z)};
-        const bool inside = v.at(c[0], c[1], c[2]) != 0;
-        float least = 1e30f;
-        Vec3 out{0, 1, 0};
-        for (const int* f : kDir) {
-            const int a = f[0] ? 0 : (f[1] ? 1 : 2), sign = f[a];
-            const float gap = (sign > 0 ? float(c[a] + 1) - get(q, a) : get(q, a) - float(c[a])) * v.cell;  // to that face of the cell
-            const bool solid = v.at(c[0] + f[0], c[1] + f[1], c[2] + f[2]) != 0;
-            const Vec3 dir{float(f[0]), float(f[1]), float(f[2])};
-            if (inside) { if (!solid && gap < least) { least = gap; out = dir; } continue; }
-            if (!solid || gap >= thick + margin + maxf(0, dot(dir, mv))) continue;
-            const Vec3 n = mul(g.R, -dir);
-            add(i, near, gap, n, dot(n, at(o, i)) - gap + thick);
+        // distance to both sides of the cell along every axis, and which are near enough to matter
+        float gap[3][2];
+        bool reach[3][2];
+        for (int a = 0; a < 3; ++a) for (int up = 0; up < 2; ++up) {
+            gap[a][up] = (up ? float(c[a] + 1) - get(q, a) : get(q, a) - float(c[a])) * v.cell;
+            reach[a][up] = gap[a][up] < thick + margin + maxf(0, up ? get(mv, a) : -get(mv, a));
         }
-        if (inside) {
+        const auto axis = [&](int a, int up, float s) { return mul(g.R, Vec3{a == 0 ? s * float(2 * up - 1) : 0.0f, a == 1 ? s * float(2 * up - 1) : 0.0f, a == 2 ? s * float(2 * up - 1) : 0.0f}); };
+        if (v.at(c[0], c[1], c[2])) {  // inside: out through the nearest open face
+            float least = 1e30f;
+            Vec3 out = axis(1, 1, 1);
+            for (int a = 0; a < 3; ++a) for (int up = 0; up < 2; ++up) {
+                int f[3] = {c[0], c[1], c[2]};
+                f[a] += 2 * up - 1;
+                if (gap[a][up] < least && !v.at(f[0], f[1], f[2])) { least = gap[a][up]; out = axis(a, up, 1); }
+            }
             if (least > 1e29f) least = v.cell;
-            const Vec3 n = mul(g.R, out);
-            add(i, near, -least, n, dot(n, at(o, i)) + least + thick);
+            add(i, near, -least, out, dot(out, x) + least + thick);
+            continue;
         }
+        // Neighbours over a face, then over an edge, then over a corner. Beyond an edge the face with the
+        // larger gap counts, as with a box; a neighbour behind another solid one does not matter.
+        bool open[3][3][3];
+        for (int count = 1; count <= 3; ++count)
+            for (int dz = -1; dz <= 1; ++dz) for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx) {
+                const int f[3] = {dx, dy, dz};
+                if ((dx != 0) + (dy != 0) + (dz != 0) != count) continue;
+                bool& here = open[dx + 1][dy + 1][dz + 1];
+                here = false;
+                bool ok = true;
+                float d = -1;
+                int most = 0;
+                for (int a = 0; a < 3; ++a) if (f[a]) {
+                    ok = ok && reach[a][f[a] > 0];
+                    if (count > 1) { int p[3] = {dx, dy, dz}; p[a] = 0; ok = ok && open[p[0] + 1][p[1] + 1][p[2] + 1]; }
+                    if (gap[a][f[a] > 0] > d) { d = gap[a][f[a] > 0]; most = a; }
+                }
+                if (!ok) continue;
+                if (!v.at(c[0] + dx, c[1] + dy, c[2] + dz)) { here = true; continue; }
+                const Vec3 n = axis(most, f[most] > 0, -1);
+                add(i, near, d, n, dot(n, x) - d + thick);
+            }
     }
 }
 
@@ -353,9 +392,8 @@ void findContacts(Object& o, const Step& s, const Runner& run) {
     if (int(o.triScratch.size()) < chunks) o.triScratch.resize(size_t(chunks));
     run.chunks(n, kChunk, [&](int c, int b, int e, int) {
         Finder f{o, s, dt, o.def.thickness, margin, {}, b};
-        for (int i = 0; i < kChunk; ++i) f.best[i][0].near = f.best[i][1].near = -1;
-        o.found[0][size_t(c)].clear();
-        o.found[1][size_t(c)].clear();
+        for (int i = 0; i < kChunk; ++i) for (Cand& q : f.best[i]) q.near = -1;
+        for (auto& f : o.found) f[size_t(c)].clear();
         F4 lx = splat(1e30f), ly = lx, lz = lx, hx = splat(-1e30f), hy = hx, hz = hx;
         const F4 T = splat(dt);
         for (int i = b; i < e; i += 4) {
@@ -371,7 +409,7 @@ void findContacts(Object& o, const Step& s, const Runner& run) {
         for (size_t k = 0; k < o.near.size(); ++k) if (overlap(box, o.near[k].box)) f.look(int(k), o.near[k], b, e, o.triScratch[size_t(c)]);
         for (int i = b; i < e; ++i) {
             if (o.held[size_t(i)]) continue;
-            for (int l = 0; l < 2; ++l) {
+            for (int l = 0; l < kPlanes; ++l) {
                 const Cand& q = f.best[i - b][l];
                 if (q.near < 0) break;
                 const NearShape& g = o.near[size_t(q.near)];
@@ -392,10 +430,10 @@ void findContacts(Object& o, const Step& s, const Runner& run) {
             const int32_t round = g.round ? int32_t(i) : -1;
             const auto it = round >= 0 ? o.keys.end() : std::find_if(o.keys.begin(), o.keys.end(), [&](const ContactRun& r) { return r.proxy == g.proxy && r.round < 0; });
             o.keyOf[i] = int32_t(it - o.keys.begin());
-            if (it == o.keys.end()) for (int l = 0; l < 2; ++l) o.keys.push_back({g.proxy, round, 0, 0});  // first: contacts for now
+            if (it == o.keys.end()) for (int l = 0; l < kPlanes; ++l) o.keys.push_back({g.proxy, round, 0, 0});  // first: contacts for now
         }
-    auto keyOf = [&](const Touch& c, int l) -> ContactRun& { return o.keys[size_t(o.keyOf[size_t(c.near)] + (1 - l))]; };
-    for (int l = 0; l < 2; ++l) for (int c = 0; c < chunks; ++c) for (const Touch& k : o.found[l][size_t(c)]) { ++keyOf(k, l).first; ++o.contactCount; }
+    auto keyOf = [&](const Touch& c, int l) -> ContactRun& { return o.keys[size_t(o.keyOf[size_t(c.near)] + (kPlanes - 1 - l))]; };
+    for (int l = 0; l < kPlanes; ++l) for (int c = 0; c < chunks; ++c) for (const Touch& k : o.found[l][size_t(c)]) { ++keyOf(k, l).first; ++o.contactCount; }
     int blocks = 0;
     for (ContactRun& k : o.keys) {
         const int count = k.first;
@@ -409,7 +447,7 @@ void findContacts(Object& o, const Step& s, const Runner& run) {
         ContactBlock& b = o.blocks[size_t(r.first + r.count - 1)];
         for (int l = 0; l < 4; ++l) { b.p[l] = none; b.nx[l] = b.ny[l] = b.nz[l] = b.slack[l] = b.mu[l] = 0; b.offset[l] = -1e30f; }
     }
-    for (int l = 0; l < 2; ++l) for (int c = 0; c < chunks; ++c) for (const Touch& k : o.found[l][size_t(c)]) {
+    for (int l = 0; l < kPlanes; ++l) for (int c = 0; c < chunks; ++c) for (const Touch& k : o.found[l][size_t(c)]) {
         const int at = keyOf(k, l).first++;
         ContactBlock& b = o.blocks[size_t(at >> 2)];
         const int j = at & 3;

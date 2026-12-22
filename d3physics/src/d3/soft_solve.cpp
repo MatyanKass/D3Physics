@@ -127,8 +127,13 @@ bool stretchChain(Node* node, int points, const EdgeLanes* edge, float ih2, floa
     // Kelvin-Voigt: force = k (e + relax de/dt). Written out, the stiffness grows by 1 / (1 - damp) and
     // the last elongation, times damp, is not resisted; damp = relax / (relax + h).
     const F4 keep = splat(damp), kt = k0 * splat(1 - damp);
-    F4 px = none, py = none, pz = none, pinv = none, pr = none;
     const int m = points - 1;
+    for (int k = 0; k < m; ++k) node[k].cut = none;
+    // A cut edge pushes with its limit, whatever the others do. The first pass does not know which
+    // edges those are; where that matters (a crumpled line: the neighbours would get a pull that
+    // holds against a push which does not exist) the line is solved again with them known.
+    for (int pass = 0; pass < 4; ++pass) {
+    F4 px = none, py = none, pz = none, pinv = none, pr = none, known = none;
     for (int k = 0; k < m; ++k) {
         Node &A = node[k], &B = node[k + 1];
         const F4 rest = loadu(edge[k].rest), soft = loadu(edge[k].k);
@@ -145,11 +150,24 @@ bool stretchChain(Node* node, int points, const EdgeLanes* edge, float ih2, floa
         // more. The sign of the force decides, so it is limited on the way back, not here: a taut
         // line full of tiny errors must pull as one.
         A.low = min(c, none) / max(sum + max(soft * k1, four * sum), tiny);
-        const F4 r = c + q * pr;
-        A.nx = nx; A.ny = ny; A.nz = nz; A.m = q; A.inv = inv; A.r = r;
-        px = nx; py = ny; pz = nz; pinv = inv; pr = r;
+        const F4 r = c + q * pr + off * known;
+        known = maskz(A.cut > none, A.low);
+        A.nx = nx; A.ny = ny; A.nz = nz; A.m = q; A.inv = select(A.cut > none, none, inv); A.r = r;
+        px = nx; py = ny; pz = nz; pinv = A.inv; pr = r;
     }
-    F4 lam = none, qx = none, qy = none, qz = none, q = none;        // of the edge after the point
+    F4 lam = none, wrong = none;
+    for (int k = m - 1; k >= 0; --k) {
+        Node& E = node[k];
+        const F4 raw = E.r * E.inv + (k + 1 < m ? node[k + 1].m * lam : none);
+        const M4 cut = (E.cut > none) | (raw < E.low);
+        wrong = max(wrong, maskz(E.cut <= none, (E.low - raw) * (E.w + node[k + 1].w) / max(abs(loadu(edge[k].rest)), tiny)));
+        lam = select(cut, E.low, raw);
+        E.cut = maskz(cut, one);
+        E.r = lam;
+    }
+    if (!any(wrong > splat(0.05f))) break;
+    }
+    F4 qx = none, qy = none, qz = none;                              // of the edge after the point
     F4 tight = none, after = none;                                   // stiffness across the line: tension / length
     F4 tx = none, ty = none, tz = none;                              // direction of the edge after the point
     for (int k = m; k >= 0; --k) {
@@ -157,13 +175,12 @@ bool stretchChain(Node* node, int points, const EdgeLanes* edge, float ih2, floa
         F4 hx = none, hy = none, hz = none, mine = none, before = none, ex = none, ey = none, ez = none;
         if (k > 0) {
             Node& E = node[k - 1];
-            mine = max(E.r * E.inv + (k < m ? q * lam : none), E.low);
+            mine = E.r;
             ex = E.nx; ey = E.ny; ez = E.nz;
             hx = ex * mine; hy = ey * mine; hz = ez * mine;
             float* e = longer + 4 * (k - 1);
             store(e, maskz(mine > none, loadu(edge[k - 1].k) * kt * mine + keep * load(e)));
             if (pull) store(pull + 4 * (k - 1), load(pull + 4 * (k - 1)) + mine);
-            q = E.m;
             before = max(mine, none) / max(loadu(edge[k - 1].rest), tiny);
         }
         P.nx = qx - hx; P.ny = qy - hy; P.nz = qz - hz;              // the push on the point
@@ -173,7 +190,7 @@ bool stretchChain(Node* node, int points, const EdgeLanes* edge, float ih2, floa
         tx = ex; ty = ey; tz = ez;
         tight = max(tight, P.w * (before + after));
         after = before;
-        lam = mine; qx = hx; qy = hy; qz = hz;
+        qx = hx; qy = hy; qz = hz;
     }
     const bool taut = any(tight > splat(0.25f));
     if (crossed && !taut) {
@@ -538,6 +555,34 @@ void finishVelocities(Object& o, const Step&, float h, const Runner& run) {
 }
 
 // The whole sheet at once, on its coarse copy.
+// The long pieces are no springs beside the threads, or the cloth would be too stiff: they start to
+// pull where the threads are longer than their tension explains. They learn the tension slowly, so
+// that they still hold against everything quick.
+static void allowTension(Object& o, float h) {
+    const float learn = h / (h + 0.2f);
+    Object& c = o.coarse[0];
+    for (size_t s = 0; s < 2; ++s) {
+        ChainSet& set = c.chains[s];
+        const ChainSet& fine = o.chains[s];
+        set.asMade = set.edges;
+        const std::vector<int32_t>&line = s ? o.lineY : o.lineX, &way = s ? o.lineX : o.lineY;
+        for (const ChainGroup& g : set.groups) for (int l = 0; l < 4; ++l) {
+            const int first = particleOf(set, g, 0, l);
+            if (first < 0) continue;
+            const int number = line[size_t(s ? first / int(way.size()) : first)];  // of the thread below
+            const ChainGroup& f = fine.groups[size_t(number / 4)];
+            for (int k = 0; k + 1 < g.points; ++k) {
+                float more = 0;
+                for (int e = way[size_t(k)]; e < way[size_t(k) + 1]; ++e) more += fine.longer[size_t(f.edges + e) * 4 + size_t(number % 4)];
+                float& rest = set.edges[size_t(g.edges + k)].rest[l];
+                float& known = set.allowed[size_t(g.edges + k) * 4 + size_t(l)];
+                known += (more - known) * learn;
+                if (rest > 0) rest += known;
+            }
+        }
+    }
+}
+
 void solveCoarse(Object& o, float h, const Runner& run, std::vector<Scratch>& scratch, bool odd) {
     Object& c = o.coarse[0];
     const int cx = int(o.lineX.size()), cy = int(o.lineY.size()), nx = o.gridX;
@@ -575,6 +620,7 @@ void solveCoarse(Object& o, float h, const Runner& run, std::vector<Scratch>& sc
             if (a >= 0 && r > -1e29f && (c.boundOf[size_t(a)] == 0 || c.boundOf[size_t(b)] == 0)) r = -r;
         }
     };
+    allowTension(o, h);
     if (!o.bound.empty()) rest();
     for (const Pin& p : o.pins) {
         if (p.proxy >= 0) continue;
@@ -590,7 +636,8 @@ void solveCoarse(Object& o, float h, const Runner& run, std::vector<Scratch>& sc
     for (ChainSet& s : c.chains) for (ChainGroup& g : s.groups) g.holds = !c.pins.empty();
     const Runner here{nullptr, run.jobs ? 0 : run.worker};
     for (int pass = 0; pass < 2; ++pass) for (int s = 0; s < 2; ++s) solveChains(c, c.chains[size_t(odd ? 1 - s : s)], false, h, here, scratch);
-    if (!o.bound.empty()) { rest(); std::fill(c.boundOf.begin(), c.boundOf.end(), -1); }
+    if (!o.bound.empty()) std::fill(c.boundOf.begin(), c.boundOf.end(), -1);
+    for (ChainSet& s : c.chains) s.edges.swap(s.asMade);
     // spread the motion
     float most = 0;
     for (size_t k = 0; k < size_t(cx * cy); ++k) {

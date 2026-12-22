@@ -1022,6 +1022,7 @@ uint64_t SoftWorld::stateHash() const {
         const auto threads = [&](const Object& t) {
             for (const ChainSet& c : t.chains) {
                 for (float v : c.longer) h.f32(v);
+                for (float v : c.allowed) h.f32(v);
                 h.u8(c.anyTaut);
                 if (c.anyTaut) for (float v : c.across) h.f32(v);
             }

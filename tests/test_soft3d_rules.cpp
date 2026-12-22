@@ -4,6 +4,7 @@
 #include <cinttypes>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
 #include <limits>
 #include <new>
@@ -14,12 +15,22 @@
 #include "d3/physics/d3/soft.h"
 
 static std::atomic<long> g_news{0};
-void* operator new(size_t n) { ++g_news; if (void* p = std::malloc(n ? n : 1)) return p; std::abort(); }
-void* operator new(size_t n, std::align_val_t a) { ++g_news; const size_t k = size_t(a); if (void* p = std::aligned_alloc(k, (n + k - 1) / k * k)) return p; std::abort(); }
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, size_t) noexcept { std::free(p); }
-void operator delete(void* p, std::align_val_t) noexcept { std::free(p); }
-void operator delete(void* p, size_t, std::align_val_t) noexcept { std::free(p); }
+// Every block remembers where malloc put it: aligned_alloc does not exist everywhere.
+static void* take(size_t n, size_t align) {
+    ++g_news;
+    char* raw = static_cast<char*>(std::malloc(n + align + sizeof(void*)));
+    if (!raw) std::abort();
+    const uintptr_t at = (reinterpret_cast<uintptr_t>(raw) + sizeof(void*) + align - 1) / align * align;
+    reinterpret_cast<void**>(at)[-1] = raw;
+    return reinterpret_cast<void*>(at);
+}
+static void give(void* p) { if (p) std::free(static_cast<void**>(p)[-1]); }
+void* operator new(size_t n) { return take(n, 16); }
+void* operator new(size_t n, std::align_val_t a) { return take(n, size_t(a)); }
+void operator delete(void* p) noexcept { give(p); }
+void operator delete(void* p, size_t) noexcept { give(p); }
+void operator delete(void* p, std::align_val_t) noexcept { give(p); }
+void operator delete(void* p, size_t, std::align_val_t) noexcept { give(p); }
 
 using namespace d3;
 using namespace d3::phys::dim3;

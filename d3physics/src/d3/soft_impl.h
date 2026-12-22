@@ -71,9 +71,10 @@ struct ChainGroup {
 struct ChainSet {
     std::vector<ChainGroup> groups;
     std::vector<int32_t> index;   // 4 per point; -1: padding
-    AVec<EdgeLanes> edges;
+    AVec<EdgeLanes> edges, asMade; // asMade: put aside while the coarse copy is solved
     AVec<float> pull;             // 4 per edge group: sum of the tension over the step, if anyone asks
     AVec<float> longer;           // m, 4 per edge group: how much longer than at rest after the last sub-step
+    AVec<float> allowed;          // m, coarse copy: elastic stretch of the threads below, smoothed over time
     // Taut lines resist being moved sideways: tension / length, N*h^2/m per particle. A line that
     // crosses them counts it as a drag; what the drag swallows is noted and given back.
     AVec<float> across;
@@ -173,6 +174,8 @@ struct Push { Vec3 J, L; int32_t count = 0; };
 
 // ---------------------------------------------------------------- an object
 
+constexpr int kPlanes = 3;        // a particle can touch at once: a corner has three
+
 struct Object {
     bool alive = false;
     uint32_t gen = 0;
@@ -251,7 +254,7 @@ struct Object {
     float dt = 0;
     Aabb box;
     std::vector<NearShape> near;
-    std::vector<std::vector<Touch>> found[2];   // per chunk
+    std::vector<std::vector<Touch>> found[kPlanes];   // per chunk
     AVec<ContactBlock> blocks;
     std::vector<ContactRun> runs, keys;
     std::vector<int32_t> keyOf;                   // by near shape
@@ -279,7 +282,7 @@ struct Object {
     float moved = 0;              // farthest from the watch position
 };
 
-struct Node { F4 x, y, z, w, nx, ny, nz, m, inv, r, low, gx, gy, gz; };  // a chain while it is solved
+struct Node { F4 x, y, z, w, nx, ny, nz, m, inv, r, low, cut, gx, gy, gz; };  // a chain while it is solved
 
 
 struct Step {                     // what the solvers of one group need
