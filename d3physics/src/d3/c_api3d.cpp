@@ -49,9 +49,8 @@ d3p3_world* d3p3_world_create(void) { return new d3p3_world; }
 void d3p3_world_destroy(d3p3_world* w) { if (w && w->own) delete w; }
 d3p3_world* d3p3_world_copy(const d3p3_world* w) { return w ? new d3p3_world(w->w) : nullptr; }
 void d3p3_world_set_threads(d3p3_world* w, int threads) {
-    if (!w) return;
+    if (!w || !w->own) return;   // the world of a simulation uses the threads of that
     w->w.setJobs(nullptr);
-    if (!w->own) return;
     w->jobs.reset(threads == 1 ? nullptr : new Jobs(std::max(threads, 0)));
     w->w.setJobs(w->jobs.get());
 }
