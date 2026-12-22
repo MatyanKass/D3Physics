@@ -13,6 +13,8 @@ namespace {
 // Everything is asked in the frame of the body: turning one point is cheaper than turning a polygon.
 inline Vec2 into(const Body& b, Vec2 p) { return invRotate(b.q, p - b.c); }
 
+}  // namespace
+
 bool rayShape(const Shape& s, Vec2 o, Vec2 d, float limit, float& t, Vec2& n) {
     if (s.count == 0) {
         const Vec2 m = o - s.at;
@@ -39,6 +41,8 @@ bool rayShape(const Shape& s, Vec2 o, Vec2 d, float limit, float& t, Vec2& n) {
     n = {s.nx[edge], s.ny[edge]};
     return true;
 }
+
+namespace {
 
 bool inside(const Shape& s, Vec2 p) {
     if (s.count == 0) return lengthSq(p - s.at) <= s.radius * s.radius;

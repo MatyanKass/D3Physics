@@ -80,7 +80,7 @@ struct WorldParams {
     float sleepAngular = 0.05f;        // rad/s
     float timeToSleep = 0.5f;          // s of stillness before an island falls asleep
     bool continuous = true;            // look ahead for fast bodies (no tunnelling)
-    float fastFraction = 0.5f;         // a body is "fast" when it moves more than this share of its size per step
+    float fastFraction = 0.5f;         // a body is "fast" when it moves more than this share of its size per step, or more than speculativeDistance
     float hitSpeed = 1.0f;             // m/s: touching faster than this makes a hit event
 };
 

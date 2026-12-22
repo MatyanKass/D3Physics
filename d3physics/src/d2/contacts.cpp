@@ -262,22 +262,22 @@ void World::Data::collideAll() {
     // contacts once more on one thread.
     runner().chunks(n, kGrain, [&](int chunk, int b, int e, int) {
         Chunk& o = out[chunk];
-        o.a.clear();  // live
+        o.live.clear();
         o.b.clear();  // to be woken
         o.full = o.gone = 0;
         for (int i = b; i < e; ++i) {
             Listed& l = awakeContacts[size_t(i)];
             const int ci = l.contact;
             const uint32_t sa = stamp[size_t(l.bodyA)], sb = stamp[size_t(l.bodyB)];
-            if (l.stampA == sa && l.stampB == sb) { if (l.live) o.a.push_back(ci); continue; }
+            if (l.stampA == sa && l.stampB == sb) { if (l.live) o.live.push_back({ci, l.bodyA, l.bodyB, l.live}); continue; }
             l.stampA = sa;
             l.stampB = sb;
             Contact& c = contacts[size_t(ci)];
             updateContact(c);
-            l.live = (c.flags & (kTouching | kPressed)) != 0;
+            l.live = liveCode(c);
             if (c.flags & kGone) { ++o.gone; continue; }
             o.full += (c.flags & kFull) != 0;
-            if (l.live) o.a.push_back(ci);
+            if (l.live) o.live.push_back({ci, l.bodyA, l.bodyB, l.live});
             if (!(c.flags & kTouching) || (c.flags & kSensor)) continue;
             const Body& A = bodies[size_t(c.bodyA)];
             const Body& B = bodies[size_t(c.bodyB)];
@@ -290,7 +290,7 @@ void World::Data::collideAll() {
     for (int k = 0; k < count; ++k) {
         const Chunk& o = out[k];
         stats.fullCollisions += o.full;
-        live.insert(live.end(), o.a.begin(), o.a.end());
+        live.insert(live.end(), o.live.begin(), o.live.end());
         list.insert(list.end(), o.b.begin(), o.b.end());
         if (o.gone)
             for (int i = k * kGrain; i < std::min(n, (k + 1) * kGrain); ++i)
@@ -302,7 +302,7 @@ void World::Data::collideAll() {
         tidy();
         if (woke) {
             live.clear();
-            for (const Listed& l : awakeContacts) if (contacts[size_t(l.contact)].flags & (kTouching | kPressed)) live.push_back(l.contact);
+            for (Listed& l : awakeContacts) if ((l.live = liveCode(contacts[size_t(l.contact)]))) live.push_back({l.contact, l.bodyA, l.bodyB, l.live});
         }
     }
 }
@@ -317,7 +317,8 @@ void World::Data::contactEvents() {
         o.events.clear();
         o.a.clear();
         for (int i = b; i < e; ++i) {
-            const int ci = live[size_t(i)];
+            const int ci = live[size_t(i)].contact;
+            if (i + 6 < e) { const Live& l = live[size_t(i) + 6]; prefetch(&contacts[size_t(l.contact)]); prefetch(&bodies[size_t(l.bodyA)]); prefetch(&bodies[size_t(l.bodyB)]); }
             Contact& c = contacts[size_t(ci)];
             const bool touches = c.flags & kTouching;
             const bool pressed = touches && ((c.flags & kSensor) || c.total > 0);

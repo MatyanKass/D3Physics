@@ -91,7 +91,8 @@ private:
     static constexpr int kColors = 128;    // 0..63 between moving bodies, 64..127 against the rest
     static constexpr int kSerial0 = 63, kSerial1 = 127;  // what did not fit: solved one by one
     struct Item {
-        int32_t contact, a, b, write;  // a, b, write: indices into the state
+        int32_t contact, bodyA, bodyB;
+        int32_t a, b, write;           // a, b, write: indices into the state
         uint8_t kind;                  // 0 1: with something still, 1 or 2 points; 2 3: two bodies
         uint8_t color;
         bool flip;                     // body B of the contact is A here
@@ -102,7 +103,7 @@ private:
     template <class Op> void runPart(int color, int begin, int end, Op&& op);
     template <class Block> void fill(World::Data& d, Block& c, const int32_t* lanes);
     template <class Block> void put(World::Data& d, const Block& c, const int32_t* lanes);
-    template <class Op> void eachBlock(Jobs& jobs, Op&& op);
+    template <class Op> void eachBlock(World::Data& d, Op&& op);
 
     std::vector<Item> items_;
     std::vector<uint64_t> used_;

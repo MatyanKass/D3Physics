@@ -208,13 +208,23 @@ void ContactSolver::run(Jobs& jobs, Op&& op) {
 }
 
 template <class Op>
-void ContactSolver::eachBlock(Jobs& jobs, Op&& op) {
-    jobs.range(blocks_, 64, [&](int b, int e, int) {
+void ContactSolver::eachBlock(World::Data& d, Op&& op) {
+    const Contact* contacts = d.contacts.data();
+    const Body* bodies = d.bodies.data();
+    d.runner().range(blocks_, 64, [&](int b, int e, int) {
         int kind = 0;
         for (int i = b; i < e; ++i) {
             while (i >= blockStart_[kind + 1]) ++kind;
             const size_t n = size_t(i - blockStart_[kind]);
             const int32_t* lanes = &lanes_[size_t(i) * 4];
+            if (i + 3 < e)
+                for (int k = 12; k < 16; ++k)
+                    if (lanes[k] >= 0) {
+                        const Item& it = items_[size_t(lanes[k])];
+                        prefetch(&contacts[it.contact]);
+                        prefetch(&bodies[it.bodyA]);
+                        prefetch(&bodies[it.bodyB]);
+                    }
             switch (kind) {
                 case 0: op(one1_[n], lanes); break;
                 case 1: op(one2_[n], lanes); break;
@@ -376,21 +386,19 @@ void ContactSolver::build(World::Data& d, float h) {
         return free ? lowestBit(free) : 63;
     };
     overflow_ = 0;
-    for (int32_t ci : d.live) {
-        const Contact& c = d.contacts[size_t(ci)];
-        if (!(c.flags & kTouching) || (c.flags & kSensor)) continue;
-        const Body& A = d.bodies[size_t(c.bodyA)];
-        const Body& B = d.bodies[size_t(c.bodyB)];
-        const bool da = A.type == BodyType::Dynamic && A.awake >= 0, db = B.type == BodyType::Dynamic && B.awake >= 0;
+    for (const World::Data::Live& l : d.live) {
+        if (l.code < 2) continue;
+        const int32_t A = d.seat[size_t(l.bodyA)], B = d.seat[size_t(l.bodyB)];
+        const bool da = A & 1, db = B & 1;
         if (!da && !db) continue;
         Item it;
-        it.contact = ci;
+        it.contact = l.contact; it.bodyA = l.bodyA; it.bodyB = l.bodyB;
         it.flip = !da;
-        it.a = (da ? A : B).awake + 1;
-        it.b = (da ? B : A).awake + 1;
+        it.a = (da ? A : B) >> 1;
+        it.b = (da ? B : A) >> 1;
         const bool both = da && db;
         it.write = both ? it.b : 0;
-        it.kind = uint8_t((it.b ? 2 : 0) + (c.count - 1));
+        it.kind = uint8_t((it.b ? 2 : 0) + int(l.code >> 1) - 1);
         uint64_t& ua = used_[size_t(it.a) * 2 + (both ? 0 : 1)];
         if (both) {
             uint64_t& ub = used_[size_t(it.b) * 2];
@@ -433,7 +441,7 @@ void ContactSolver::build(World::Data& d, float h) {
     }
     auto grow = [](auto& v, int n) { if (int(v.size()) < n) v.resize(size_t(n + n / 4)); };
     grow(one1_, perKind[0]); grow(one2_, perKind[1]); grow(two1_, perKind[2]); grow(two2_, perKind[3]);
-    eachBlock(d.runner(), [&](auto& c, const int32_t* lanes) { fill(d, c, lanes); });
+    eachBlock(d, [&](auto& c, const int32_t* lanes) { fill(d, c, lanes); });
     bouncy_ = false;
     for (int b = 0; b < perKind[0]; ++b) bouncy_ = bouncy_ || one1_[size_t(b)].bounces;
     for (int b = 0; b < perKind[1]; ++b) bouncy_ = bouncy_ || one2_[size_t(b)].bounces;
@@ -464,7 +472,7 @@ void ContactSolver::bounce(BodyState* s, Jobs& jobs, float threshold) {
 }
 
 void ContactSolver::store(World::Data& d) {
-    eachBlock(d.runner(), [&](auto& c, const int32_t* lanes) { put(d, c, lanes); });
+    eachBlock(d, [&](auto& c, const int32_t* lanes) { put(d, c, lanes); });
 }
 
 size_t ContactSolver::bytes() const {

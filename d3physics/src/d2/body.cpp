@@ -197,7 +197,7 @@ int World::createBody(const BodyDef& def) {
     Data& d = *d_;
     int id;
     if (!d.freeBodies.empty()) { id = d.freeBodies.back(); d.freeBodies.pop_back(); }
-    else { id = int(d.bodies.size()); d.bodies.push_back({}); d.stamp.push_back(0); }
+    else { id = int(d.bodies.size()); d.bodies.push_back({}); d.stamp.push_back(0); d.seat.push_back(0); }
     Body& b = d.bodies[size_t(id)];
     const uint32_t gen = b.gen + 1;  // ids are reused: the generation tells a new body from an old one
     b = Body{};
@@ -231,11 +231,11 @@ void World::destroyBody(int body) {
     if (b.awake >= 0) {  // the number may be given away at once: take it out of the list now
         const int32_t last = d.awakeBodies.back();
         d.awakeBodies[size_t(b.awake)] = last;
-        d.bodies[size_t(last)].awake = b.awake;
+        d.setAwake(last, b.awake);
         d.awakeBodies.pop_back();
         d.untidyBodies = true;
     }
-    b.awake = -1;
+    d.setAwake(body, -1);
     b.alive = false;
     d.freeBodies.push_back(body);
     --d.bodyCount;
@@ -307,7 +307,7 @@ void World::Data::wakeBody(int body) {
         b.sleepTime = 0;
         if (b.type == BodyType::Dynamic) --sleepers;
         untidyBodies = untidyBodies || (!awakeBodies.empty() && awakeBodies.back() > at);
-        b.awake = int(awakeBodies.size());
+        setAwake(at, int(awakeBodies.size()));
         awakeBodies.push_back(at);
         for (int32_t i = b.shape; i >= 0; i = shapes[size_t(i)].next) {
             Shape& s = shapes[size_t(i)];
@@ -327,7 +327,7 @@ void World::Data::wakeBody(int body) {
 void World::Data::sleepBody(int body) {
     Body& b = bodies[size_t(body)];
     if (b.awake < 0) return;
-    b.awake = -1;
+    setAwake(body, -1);
     b.v = {};
     b.w = b.sleepTime = b.lookAhead = 0;
     if (b.type == BodyType::Dynamic) ++sleepers;
@@ -373,7 +373,7 @@ void World::Data::tidy() {
         for (int32_t s : awakeBodies) if (bodies[size_t(s)].awake >= 0) awakeBodies[n++] = s;
         awakeBodies.resize(n);
         if (!std::is_sorted(awakeBodies.begin(), awakeBodies.end())) std::sort(awakeBodies.begin(), awakeBodies.end());
-        for (size_t i = 0; i < n; ++i) bodies[size_t(awakeBodies[i])].awake = int32_t(i);
+        for (size_t i = 0; i < n; ++i) setAwake(awakeBodies[i], int(i));
     }
     if (untidyContacts || !incoming.empty()) {
         untidyContacts = false;
@@ -422,10 +422,7 @@ void World::Data::updateSleep() {
         else if (da && B.awake >= 0) marks[size_t(A.awake)] = 1;  // on something that moves by itself
         else if (db && A.awake >= 0) marks[size_t(B.awake)] = 1;
     };
-    for (int32_t ci : live) {
-        const Contact& c = contacts[size_t(ci)];
-        if ((c.flags & kTouching) && !(c.flags & kSensor)) tie(bodies[size_t(c.bodyA)], bodies[size_t(c.bodyB)]);
-    }
+    for (const Live& l : live) if (l.code > 1) tie(bodies[size_t(l.bodyA)], bodies[size_t(l.bodyB)]);
     if (jointCount)
         for (const Joint& j : joints) if (j.alive && j.a >= 0) tie(bodies[size_t(j.a)], bodies[size_t(j.b)]);
     lastOf.assign(size_t(n), -1);

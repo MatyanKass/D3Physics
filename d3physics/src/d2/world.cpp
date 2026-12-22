@@ -34,7 +34,7 @@ void World::Data::growBoxes(float dt) {
             b.lookAhead = 0;
             if (p.continuous) {
                 const float way = (length(b.v) + std::fabs(b.w) * b.inner) * dt;
-                if (b.bullet || way > p.fastFraction * b.inner) b.lookAhead = way;
+                if (b.bullet || way > minf(p.fastFraction * b.inner, p.speculativeDistance)) b.lookAhead = way;
             }
             if (b.lookAhead == 0) {
                 const Vec2 d = b.c - b.boxC;
@@ -119,6 +119,29 @@ void World::Data::addPositions(float h) {
     });
 }
 
+// Contacts made ahead of touching know only where the body wanted to go when the step began; one that
+// was thrown aside by a collision may still head through a wall. So look once more: which share of
+// the way can the middles of its shapes go before they are inside something fixed?
+float World::Data::freeWay(const Body& b, Vec2 move) const {
+    float best = 1;
+    for (int32_t i = b.shape; i >= 0; i = shapes[size_t(i)].next) {
+        const Shape& s = shapes[size_t(i)];
+        if (s.sensor) continue;
+        const Vec2 o = b.c + rotate(b.q, s.at);
+        still.ray(o, move, 1, [&](int32_t k) {
+            const Shape& t = shapes[size_t(k)];
+            const Body& w = bodies[size_t(t.body)];
+            float f;
+            Vec2 n;
+            if (t.sensor || w.type == BodyType::Dynamic || !shouldCollide(i, k)) return 1.0f;
+            const Vec2 d = invRotate(w.q, move);
+            if (rayShape(t, invRotate(w.q, o - w.c), d, 1, f, n)) best = minf(best, maxf(f + b.inner / dot(n, d), 0.0f));  // n . d < 0
+            return 1.0f;
+        });
+    }
+    return best;
+}
+
 void World::Data::finishBodies(float dt) {
     const WorldParams& p = *params;
     const float lin2 = p.sleepLinear * p.sleepLinear, ang2 = p.sleepAngular * p.sleepAngular;
@@ -132,7 +155,9 @@ void World::Data::finishBodies(float dt) {
             b.w = s.w;
             b.force = {};
             b.torque = 0;
-            b.c += {s.dx, s.dy};
+            Vec2 move{s.dx, s.dy};
+            if (b.lookAhead > 0 && b.type == BodyType::Dynamic) move = move * freeWay(b, move);
+            b.c += move;
             const Rot q = mul(b.q, {1 + s.dc, s.ds});
             const float fix = 1.5f - 0.5f * (q.c * q.c + q.s * q.s);  // one Newton step back to length 1
             b.q = {q.c * fix, q.s * fix};
@@ -329,11 +354,11 @@ std::vector<TouchingPair> World::touchingPairs() const {
 size_t World::memoryBytes() const {
     const Data& d = *d_;
     auto of = [](const auto& v) { return v.capacity() * sizeof(v[0]); };
-    size_t n = sizeof(World) + sizeof(Data) + of(d.bodies) + of(d.stamp) + of(d.shapes) + of(d.contacts) + of(d.joints) + of(d.freeBodies) + of(d.freeShapes) + of(d.freeContacts) +
+    size_t n = sizeof(World) + sizeof(Data) + of(d.bodies) + of(d.stamp) + of(d.seat) + of(d.shapes) + of(d.contacts) + of(d.joints) + of(d.freeBodies) + of(d.freeShapes) + of(d.freeContacts) +
                of(d.freeJoints) + of(d.awakeBodies) + of(d.awakeContacts) + of(d.incoming) + of(d.merged) + of(d.deadContacts) + of(d.seekers) + d.moving.bytes() +
                d.still.bytes() + d.pairs.bytes() + d.solver.bytes() + of(d.state) + of(d.drive) + of(d.events) + of(d.hits) + of(d.ends) + of(d.laterEnds) + of(d.live) +
                of(d.newPairs) + of(d.parent) + of(d.list) + of(d.lastOf) + of(d.marks) + of(d.jointWork) + of(d.jointSorted) + of(d.jointColor) + of(d.jointNext) + of(d.chunks);
-    for (const Data::Chunk& c : d.chunks) n += of(c.a) + of(c.b) + of(c.pairs) + of(c.events);
+    for (const Data::Chunk& c : d.chunks) n += of(c.a) + of(c.b) + of(c.live) + of(c.pairs) + of(c.events);
     return n;
 }
 
@@ -413,7 +438,7 @@ void World::registerProperties(PropertyRegistry& reg, const std::string& prefix)
     reg.addFloat(prefix + "sleepLinear", &params.sleepLinear, "m/s", 0, 10, "Slower than this counts as still", O::Tuned);
     reg.addFloat(prefix + "sleepAngular", &params.sleepAngular, "rad/s", 0, 10, "Turning slower than this counts as still", O::Tuned);
     reg.addFloat(prefix + "timeToSleep", &params.timeToSleep, "s", 0, 60, "Stillness needed before a group of bodies falls asleep", O::Tuned);
-    reg.addFloat(prefix + "fastFraction", &params.fastFraction, "1", 0, 10, "A body looks ahead when it moves more than this share of its size per step", O::Tuned);
+    reg.addFloat(prefix + "fastFraction", &params.fastFraction, "1", 0, 10, "A body looks ahead when it moves more than this share of its size per step (or more than speculativeDistance)", O::Tuned);
     reg.addFloat(prefix + "hitSpeed", &params.hitSpeed, "m/s", 0, 1000, "Touching faster than this makes a hit event", O::Tuned);
     ro("stats/bodies", PropType::Int, "1", "Live bodies", [this] { return double(bodyCount()); });
     ro("stats/awake", PropType::Int, "1", "Dynamic bodies that are awake", [this] { return double(awakeCount()); });

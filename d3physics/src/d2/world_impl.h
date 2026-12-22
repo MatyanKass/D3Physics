@@ -19,6 +19,16 @@ inline Rot mulT(Rot a, Rot b) { return {a.c * b.c + a.s * b.s, a.c * b.s - a.s *
 inline bool finite(float v) { return std::isfinite(v); }
 inline bool finite(Vec2 v) { return std::isfinite(v.x) && std::isfinite(v.y); }
 
+// Contacts and bodies lie anywhere in memory: ask for those of a later round in time.
+inline void prefetch(const void* p) {
+#if defined(__GNUC__) || defined(__clang__)
+    __builtin_prefetch(p);
+    __builtin_prefetch(static_cast<const char*>(p) + 64);
+#else
+    (void)p;
+#endif
+}
+
 struct alignas(64) Body {
     Vec2 c;                     // centre of mass, world
     Rot q;
@@ -80,23 +90,23 @@ enum ContactFlag : uint32_t {
     kBegan = 128,
 };
 
-struct Contact {
-    int32_t shapeA = -1, shapeB = -1, bodyA = -1, bodyB = -1;  // shapeA < shapeB
-    uint32_t flags = 0;
-    uint32_t cache = 0;                // the edge that kept them apart last time: number * 2 + side + 1
-    int32_t nextA = -1, prevA = -1, nextB = -1, prevB = -1;
-    Vec2 relP; Rot relQ;               // the smaller body seen from the larger one at the last full collision
-    float slack = 0;                   // m: may move this far before it must be collided again
-    float friction = 0, restitution = 0, rolling = 0, belt = 0;
-    int32_t count = 0;
+struct alignas(64) Contact {           // what the solver reads comes first: two cache lines
+    int32_t bodyA = -1, bodyB = -1, shapeA = -1, shapeB = -1;  // shapeA < shapeB
     // The rest pose: orientation of A and place of B's centre seen from A's. Levers and normal are
     // those of this pose until the bodies really move: resting piles see constant numbers.
     Rot restQ; Vec2 restD;
     Vec2 n;                            // from A to B, axes of A
     ManifoldPoint p[2];
+    float friction = 0, restitution = 0, rolling = 0, belt = 0;
     float jt = 0, jr = 0;              // friction and rolling impulse of a sub-step
     float total = 0;                   // N*s along the normal during the whole step
     float approach = 0;                // m/s before the solver, positive when closing
+    uint32_t flags = 0;
+    int32_t count = 0;
+    uint32_t cache = 0;                // the edge that kept them apart last time: number * 2 + side + 1
+    float slack = 0;                   // m: may move this far before it must be collided again
+    Vec2 relP; Rot relQ;               // the smaller body seen from the larger one at the last full collision
+    int32_t nextA = -1, prevA = -1, nextB = -1, prevB = -1;
 };
 
 // Impulses of one sub-step: what the next one starts from.
@@ -156,19 +166,23 @@ struct LocalManifold {
 // B at (p, q) seen from A. margin: how far apart they may be and still get points.
 void collide(const Shape& a, const Shape& b, Vec2 p, Rot q, float margin, float slop, uint32_t& cache, LocalManifold& out);
 
+// Ray o + t*d (0 <= t <= limit) in the frame of the centre of mass; a ray that starts inside does not hit.
+bool rayShape(const Shape& s, Vec2 o, Vec2 d, float limit, float& t, Vec2& n);
+
 struct World::Data {
     WorldParams* params = nullptr;     // of the World that owns this
     Jobs* jobs = nullptr;
 
     std::vector<Body> bodies;
     std::vector<uint32_t> stamp;                // per body: changes when it moved by more than a hair
+    std::vector<int32_t> seat;                  // per body: (awake + 1) * 2 + (1 if dynamic); 0: static or asleep
     std::vector<Shape> shapes;
     std::vector<Contact> contacts;
     std::vector<Joint> joints;
     std::vector<int32_t> freeBodies, freeShapes, freeContacts, freeJoints;
     // stampA, stampB: the stamps of the bodies when the contact was last looked at. If both are still
     // the same, nothing moved and the contact itself is not even read.
-    struct Listed { uint64_t key; int32_t contact, bodyA, bodyB; uint32_t stampA, stampB, live; };
+    struct Listed { uint64_t key; int32_t contact, bodyA, bodyB; uint32_t stampA, stampB, live; };  // live: see liveCode()
     std::vector<int32_t> awakeBodies;           // by number after tidy()
     std::vector<Listed> awakeContacts;          // those with an awake body, by shape pair
     std::vector<Listed> incoming, merged;       // listed since the last tidy()
@@ -192,11 +206,12 @@ struct World::Data {
     StepStats stats;
 
     // scratch, kept to avoid allocations
-    std::vector<int32_t> live;                  // awake contacts with points or that pushed until now
+    struct Live { int32_t contact, bodyA, bodyB; uint32_t code; };
+    std::vector<Live> live;                     // awake contacts with points or that pushed until now
     std::vector<uint64_t> newPairs;
     std::vector<int32_t> parent, list, lastOf;
     std::vector<uint8_t> marks;
-    struct Chunk { std::vector<int32_t> a, b; std::vector<uint64_t> pairs; std::vector<ContactEvent> events; int full = 0, gone = 0; };
+    struct Chunk { std::vector<int32_t> a, b; std::vector<Live> live; std::vector<uint64_t> pairs; std::vector<ContactEvent> events; int full = 0, gone = 0; };
     std::vector<Chunk> chunks;
     std::vector<JointWork> jointWork, jointSorted;
     std::vector<int32_t> jointColor, jointNext;
@@ -217,6 +232,13 @@ struct World::Data {
     void placeBoxes(int body, std::vector<int32_t>* out, float dt);  // out: only list what changed, for later
     void wakeTouching(int body);
     void wakeOverlapping(int shape);
+    // 0: nothing to do; else 1 + 2 * (number of points to solve)
+    static uint32_t liveCode(const Contact& c) { return c.flags & (kTouching | kPressed) ? 1 + ((c.flags & (kTouching | kSensor)) == kTouching ? 2 * uint32_t(c.count) : 0) : 0; }
+    void setAwake(int body, int index) {
+        Body& b = bodies[size_t(body)];
+        b.awake = index;
+        seat[size_t(body)] = index < 0 ? 0 : (index + 1) * 2 + (b.type == BodyType::Dynamic);
+    }
     void restamp(int body) { ++stamp[size_t(body)]; Body& b = bodies[size_t(body)]; b.stampC = b.c; b.stampQ = b.q; }
     void wakeBody(int body);                              // with its island
     void sleepBody(int body);                             // only this one; tidy() afterwards
@@ -248,6 +270,7 @@ struct World::Data {
     void prepareBodies(float h);
     void addVelocities(bool first);
     void addPositions(float h);
+    float freeWay(const Body& b, Vec2 move) const;
     void finishBodies(float dt);
     void step(float dt);
 };

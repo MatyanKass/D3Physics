@@ -53,7 +53,7 @@ int main() {
         CHECK(t.stateHash() == a[299], "a run after reset() differs from a fresh run");
     }
 
-    const uint64_t golden[] = {0xda4289d8fcc6ce3bULL, 0x65b724620ad88d49ULL};
+    const uint64_t golden[] = {0x79b722cb43b15388ULL, 0x100b7c5f9386b1f3ULL};
     std::printf("hash after 300 steps:  0x%016" PRIx64 "\nhash after %d steps: 0x%016" PRIx64 "\n", a[299], steps, a[size_t(steps) - 1]);
     CHECK(a[299] == golden[0], "D3: step 300 hash 0x%016" PRIx64 " differs from golden 0x%016" PRIx64, a[299], golden[0]);
     CHECK(a[size_t(steps) - 1] == golden[1], "D3: final hash 0x%016" PRIx64 " differs from golden 0x%016" PRIx64, a[size_t(steps) - 1], golden[1]);
