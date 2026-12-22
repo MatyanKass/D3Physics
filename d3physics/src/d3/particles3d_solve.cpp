@@ -188,8 +188,8 @@ void ParticleMatter::Data::spread(bool, float dt) {
                     const Touch& a = touch[q];
                     slip[q] = a.slide;
                     if (a.partner >= 0) { const Partner& body = partners[size_t(partnerOf[size_t(a.body)])]; slip[q] += (body.dv + cross(body.dw, a.arm)) * dt; }
-                    normal[q] = maxf(0, lam[p]) * mirror * a.beta * w[p];
-                    got[q] = a.n * normal[q];
+                    got[q] = a.press * (maxf(0, lam[p]) * mirror * w[p]);
+                    normal[q] = maxf(0, dot(got[q], a.n));
                     at += got[q];
                 }
                 for (int round = 0; round < (touching > 1 ? 3 : 1); ++round)
@@ -274,7 +274,7 @@ void ParticleMatter::Data::correct(float omega, float beta, float dt) {
                 const Touch& a = ch.touches[size_t(touchFirst[p] + q)];
                 Vec3 way = at;
                 if (a.partner >= 0) { const Partner& body = partners[size_t(partnerOf[size_t(a.body)])]; way -= (body.dv + cross(body.dw, a.arm)) * dt; }
-                now -= mirror * a.beta * dot(a.n, way);  // the transpose of the push, or energy would not balance
+                now -= mirror * dot(a.press, way);  // the transpose of the push, or energy would not balance
             }
             const float before = lam[p];
             const float value = maxf(-rule.tension, before + omega * now * diag[p]);
@@ -338,9 +338,9 @@ void ParticleMatter::Data::solve(float dt, int iterations) {
             float own = diag[p], open = 1;
             for (int q = 0; q < touchCount[p]; ++q) {
                 const Touch& a = ch.touches[size_t(touchFirst[p] + q)];
-                g += a.n * (mirror * a.beta);
-                open *= 1 - minf(1, wallAmount * wallShare(maxf(0, a.gap) / h));
-                if (a.partner >= 0) own += mirror * mirror * a.beta * a.beta * w[p] * 0.5f;
+                g += a.press * mirror;
+                open *= 1 - minf(1, a.share);
+                if (a.partner >= 0) own += mirror * mirror * lengthSq(a.press) * w[p] * 0.5f;
             }
             err[p] += 1 - open;
             if (solids && matters[mat[p]].solid()) {
@@ -380,12 +380,12 @@ void ParticleMatter::Data::solve(float dt, int iterations) {
                 flow += loadu(co + t * 4) * ((xi - loadu(&x[j])) * (vxi - loadu(&vx[j])) + (yi - loadu(&y[j])) * (vyi - loadu(&vy[j])) + (zi - loadu(&z[j])) * (vzi - loadu(&vz[j])));
             }
             float fresh = -hsum(flow) * dt;
-            for (int q = 0; q < touchCount[p]; ++q) { const Touch& a = ch.touches[size_t(touchFirst[p] + q)]; fresh -= mirror * a.beta * (dot(a.n, Vec3{vx[p], vy[p], vz[p]}) * dt - dot(a.n, a.slide)); }
+            for (int q = 0; q < touchCount[p]; ++q) { const Touch& a = ch.touches[size_t(touchFirst[p] + q)]; fresh -= mirror * dot(a.press, Vec3{vx[p], vy[p], vz[p]} * dt - a.slide); }
             // The same for a small gap: closing it freely would let matter sink at one place and be lifted at another,
             // an engine that stirs still water for ever. Only spray (more than `slack` missing) falls together freely.
             const float old = err[p] - fresh;
             err[p] = minf(fresh, 0.2f) + (old > -slack ? bleed * old : old + slack * (1 - bleed));
-            for (int q = 0; q < touchCount[p]; ++q) { const Touch& a = ch.touches[size_t(touchFirst[p] + q)]; row += mirror * a.beta * dot(a.n, Vec3{px[p], py[p], pz[p]}); }
+            for (int q = 0; q < touchCount[p]; ++q) { const Touch& a = ch.touches[size_t(touchFirst[p] + q)]; row += mirror * dot(a.press, Vec3{px[p], py[p], pz[p]}); }
             const float all = diag[p] + rowShare * maxf(0, row);
             diag[p] = all > 1e-6f ? 1 / all : 0;
         }

@@ -25,7 +25,8 @@ struct Touch {                     // a particle near a wall: a plane
     Vec3 n;                        // out of the wall
     Vec3 arm;                      // from the centre of the body
     float gap = 0;                 // from the surface to the centre of the particle, at the predicted place
-    float beta = 0;                // how fast the wall's share of the density grows towards it, 1/m
+    Vec3 press;                    // how fast the wall's share of the density falls when the particle moves, 1/m
+    float share = 0;               // of a full neighbourhood that lies in the wall
     float mu = 0;
     Vec3 slide;                    // displacement of the wall in this sub-step
     int32_t body = -1;             // slot; -1: can not be moved
@@ -100,6 +101,7 @@ struct ParticleMatter::Data {
     float slack = 0.12f;           // matter with more than this missing falls together freely
     float hardAt = 0.5f;           // spacings between a wall and the nearest centre
     float lossGain = 1.4f;         // 1: exact on a lattice
+    float standOff = 0.25f;        // spacings: matter keeps this much too far from floating bodies; measured, taken off again
     float wallDrag = 2.0f;         // smoothing against walls
     std::vector<int32_t> first, blocks, touchFirst;
     std::vector<uint8_t> touchCount, asleep;
@@ -149,6 +151,9 @@ struct ParticleMatter::Data {
 // Share of a full neighbourhood behind a plane at distance q*h, for the kernel (1-q)^3; and -d/dq of it.
 inline float wallShare(float q) { const float t = q < 1 ? 1 - q : 0; const float u = t < 1 ? t : 1; const float u2 = u * u; return 30 * u2 * u2 * u * (0.05f - u * (1.0f / 30)); }
 inline float wallSlope(float q) { const float t = q < 1 ? 1 - q : 0; const float u = t < 1 ? t : 1; const float u2 = u * u; return 30 * u2 * u2 * (0.25f - 0.2f * u); }
+
+// The same for a point at the signed distance x*h outside a plane, inside too.
+inline float halfSpace(float q) { return q >= 0 ? wallShare(q) : 1 - wallShare(-q); }
 
 // Next to a wall the neighbours behind it are missing, and with them a share of every force along the wall: the
 // layer would weigh more than its surroundings and creep down for ever. The share, for a wall at distance q*h

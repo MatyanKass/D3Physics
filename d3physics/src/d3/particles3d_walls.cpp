@@ -8,7 +8,57 @@
 namespace d3::phys::dim3 {
 namespace {
 
-struct Plane { Vec3 n; float gap = 0; Vec3 on; };  // on: a point of the wall, all in the frame of the shape
+// on: a point of the wall; share: how much of the kernel around the particle lies in the shape; press: minus the
+// slope of that. All in the frame of the shape.
+struct Plane { Vec3 n; float gap = 0; Vec3 on; float share = 0; Vec3 press; };
+
+void halfSpaceShare(Plane& p, float h, float aside = 1) {
+    const float q = maxf(0, p.gap) / h;
+    p.share = wallShare(q) * aside;
+    p.press = p.n * (wallSlope(q) / h * aside);
+}
+// The kernel is nearly a product of three functions of one coordinate each. So the share inside a box is a
+// product of slabs: right at faces, edges and corners, for thin plates and small boxes.
+void boxShare(Plane& p, Vec3 at, Vec3 half, float h) {
+    float f[3], g[3];
+    for (int k = 0; k < 3; ++k) {
+        const float x = std::fabs(get(at, k)), a = (x - get(half, k)) / h, b = (x + get(half, k)) / h;
+        f[k] = maxf(0, halfSpace(a) - halfSpace(b));
+        g[k] = (wallSlope(std::fabs(a)) - wallSlope(std::fabs(b))) / h;
+        if (get(at, k) < 0) g[k] = -g[k];
+    }
+    p.share = f[0] * f[1] * f[2];
+    p.press = {g[0] * f[1] * f[2], f[0] * g[1] * f[2], f[0] * f[1] * g[2]};
+}
+void convexShare(const Shape& s, const HullView* hull, Plane& p, Vec3 at, float h) {
+    if (s.c.type == ShapeType::Box) { boxShare(p, at, s.c.half, h); return; }
+    if (s.c.type == ShapeType::Sphere || s.c.type == ShapeType::Capsule) {
+        // the round body ends sideways: a slab as thick as the body, as wide as the body is one third of h deep
+        const float r = s.c.radius, wide = 0.886f * std::sqrt(minf(0.67f * h * r, r * r)) / h;
+        const float side = 1 - 2 * halfSpace(wide), length = s.c.type == ShapeType::Sphere ? side : maxf(side, 1 - 2 * halfSpace(s.c.half.y / h));
+        halfSpaceShare(p, h, side * length);
+        return;
+    }
+    if (s.c.type == ShapeType::Hull) {
+        // the nearest face, cut off by the faces that stand across it
+        float aside = 1;
+        Vec3 used[4];
+        int n = 0;
+        used[n++] = p.n;
+        for (int f = 0; f < hull->faceCount && n < 4; ++f) {
+            const float q = (dot(hull->normals[f], at) - hull->offsets[f]) / h;
+            if (q < -1) continue;
+            bool across = true;
+            for (int k = 0; k < n; ++k) across &= dot(used[k], hull->normals[f]) < 0.7f;
+            if (!across) continue;
+            used[n++] = hull->normals[f];
+            aside *= halfSpace(minf(q, 1));
+        }
+        halfSpaceShare(p, h, aside);
+        return;
+    }
+    halfSpaceShare(p, h);
+}
 
 // Signed distance to a convex shape, exact outside; n: the way out. Farther than `reach`: any larger number.
 float distanceTo(const Shape& s, const HullView* hull, Vec3 p, float reach, Vec3& n) {
@@ -51,7 +101,8 @@ float distanceTo(const Shape& s, const HullView* hull, Vec3 p, float reach, Vec3
 }
 
 // from: where the particle was, seen from the shape then; to: where it will be, seen from the shape then.
-bool againstConvex(const Shape& s, const HullView* hull, Vec3 from, Vec3 to, float reach, Plane& out) {
+// inset: the wall counts as this much farther away.
+bool againstConvex(const Shape& s, const HullView* hull, Vec3 from, Vec3 to, float reach, float inset, Plane& out) {
     Vec3 n;
     const Vec3 way = to - from;
     const float far = length(way);
@@ -74,7 +125,8 @@ bool againstConvex(const Shape& s, const HullView* hull, Vec3 from, Vec3 to, flo
         }
     }
     if (d > reach) return false;
-    out = {n, d, to - n * d};
+    out = {n, d + inset, to - n * d, 0, {}};
+    convexShare(s, hull, out, to + n * (maxf(0, -d) + inset), reach);
     return true;
 }
 
@@ -106,7 +158,8 @@ bool againstTriangle(const Triangle& t, bool oneSided, Vec3 from, Vec3 to, float
     if (after < 0) {
         const bool crossed = before >= 0 && inside(t, up, from + (to - from) * (before / (before - after)));
         if (!crossed && !(oneSided && before < 0 && after > -reach && inside(t, up, to))) return false;
-        out = {n, after, to - n * after};
+        out = {n, after, to - n * after, 0, {}};
+        halfSpaceShare(out, reach);
         return true;
     }
     if (after > reach) return false;
@@ -114,7 +167,8 @@ bool againstTriangle(const Triangle& t, bool oneSided, Vec3 from, Vec3 to, float
     const Vec3 e = to - on;
     const float d = length(e);
     if (d > reach) return false;
-    out = {d > 1e-6f ? e * (1 / d) : n, d, on};
+    out = {d > 1e-6f ? e * (1 / d) : n, d, on, 0, {}};
+    halfSpaceShare(out, reach);
     return true;
 }
 
@@ -191,9 +245,6 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
             const bool floor = wp.groundPlane && double(wp.groundHeight) > double(box.lo.y) - 1;
             if (ch.shapes.empty() && !floor) continue;
             const float floorY = float(double(wp.groundHeight) - desc.origin.y);
-            const size_t c0 = ch.touches.size();
-            for (int i = i0; i < i1; ++i) touchFirst[size_t(i)] = -1;
-            (void)c0;
             // found per particle: at most kMaxPlanes, the nearest ones
             for (int i = i0; i < i1; ++i) {
                 const size_t p = size_t(i);
@@ -212,6 +263,7 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
                 if (floor && to.y - floorY < h) {
                     Touch t;
                     t.n = {0, 1, 0}; t.gap = to.y - floorY; t.mu = minf(hold, wp.groundFriction);
+                    t.share = wallAmount * wallShare(maxf(0, t.gap) / h); t.press = t.n * (wallAmount * wallSlope(maxf(0, t.gap) / h) / h);
                     keep(t);
                 }
                 for (int si : ch.shapes) {
@@ -233,6 +285,7 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
                     auto put = [&](const Plane& pl) {
                         Touch t;
                         t.n = rotate(s1, pl.n); t.gap = pl.gap;
+                        t.share = wallAmount * pl.share; t.press = rotate(s1, pl.press * wallAmount);
                         t.arm = c1b + rotate(s1, pl.on) - centre;
                         t.mu = minf(hold, s.friction);
                         t.slide = (v0 + cross(w0, t.arm) + rotate(body.q * conj(body.axes), s.surfaceVelocity)) * dt;
@@ -243,7 +296,7 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
                     if (!s.concave()) {
                         HullView view;
                         if (s.c.type == ShapeType::Hull) view = viewOf(*s.hull);
-                        if (againstConvex(s, &view, lf, lt, h, one)) put(one);
+                        if (againstConvex(s, &view, lf, lt, h, dynamic ? standOff * desc.spacing : 0, one)) put(one);
                         continue;
                     }
                     const Vec3 r{h, h, h};
@@ -253,7 +306,7 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
                         const float ex = 0.5f * float(f.nx - 1) * f.cell, ez = 0.5f * float(f.nz - 1) * f.cell;
                         if (std::fabs(lf.x) < ex && std::fabs(lf.z) < ez && f.materials.empty()) {
                             const float deep = f.heightAt(lf.x, lf.z) - lf.y;
-                            if (deep > 0.01f * h) { put({{0, 1, 0}, lt.y - f.heightAt(lt.x, lt.z), {lt.x, f.heightAt(lt.x, lt.z), lt.z}}); continue; }
+                            if (deep > 0.01f * h) { one = {{0, 1, 0}, lt.y - f.heightAt(lt.x, lt.z), {lt.x, f.heightAt(lt.x, lt.z), lt.z}, 0, {}}; halfSpaceShare(one, h); put(one); continue; }
                         }
                     }
                     Plane list[24];
@@ -277,13 +330,13 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
                 touchFirst[p] = int32_t(ch.touches.size());
                 touchCount[p] = uint8_t(k);
                 float there = 1;
-                for (int q = 0; q < k; ++q) there *= 1 - wallLoss(maxf(0, found[q].gap) / h);
+                for (int q = 0; q < k; ++q) { const float g = maxf(0, found[q].gap) / h, flat = wallAmount * wallShare(g); if (flat > 0) there *= 1 - wallLoss(g) * minf(1, found[q].share / flat); }
                 lost[p] = lossGain * 0.5f * (1 / there - 1);
                 for (int q = 0; q < k; ++q) {
                     Touch& t = found[q];
                     float open = 1;
-                    for (int r = 0; r < k; ++r) if (r != q) open *= 1 - minf(1, wallAmount * wallShare(maxf(0, found[r].gap) / h));
-                    t.beta = wallAmount * wallSlope(maxf(0, t.gap) / h) / h * open;
+                    for (int r = 0; r < k; ++r) if (r != q) open *= 1 - minf(1, found[r].share);
+                    t.press = t.press * open;
                     if (t.body >= 0) {
                         for (size_t a = 0; a < ch.sums.size() && t.partner < 0; ++a) if (ch.sums[a].body == t.body) t.partner = int32_t(a);
                         if (t.partner < 0) { t.partner = int32_t(ch.sums.size()); ch.sums.push_back({t.body, {}, {}, 0}); }
