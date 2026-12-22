@@ -59,14 +59,13 @@ if(NOT TARGET d3physics)
   # every file of the 3D part belongs to the library: a new module needs no edit here
   file(GLOB D3P_3D_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/d3physics/src/d3/*.cpp)
   list(SORT D3P_3D_SOURCES)
+  file(GLOB D3P_2D_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/d3physics/src/d2/*.cpp)
+  list(SORT D3P_2D_SOURCES)
   add_library(d3physics STATIC
     d3core/src/parallel.cpp
     d3core/src/jobs.cpp
     d3physics/src/water.cpp
-    d3physics/src/d2/world.cpp
-    d3physics/src/d2/light.cpp
-    d3physics/src/d2/particles.cpp
-    d3physics/src/d2/wind.cpp
+    ${D3P_2D_SOURCES}
     ${D3P_3D_SOURCES}
     d3physics/src/sound.cpp
     d3physics/src/chem.cpp
