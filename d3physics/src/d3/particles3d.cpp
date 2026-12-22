@@ -436,7 +436,7 @@ void ParticleMatter::step(float dt, World* world) {
     }
     if (d.lastDt > 0) squeeze *= 0.0625f * kRef / (d.lastDt * d.lastDt);  // m^2/s^2
     const float layers = squeeze / maxf(1e-6f, length(params.gravity) * d.desc.spacing);  // of the deepest column
-    const int bySqueeze = int(minf(16, dt * std::sqrt(squeeze) / ((0.58f - 0.05f * quality) * d.desc.spacing))) + 1;
+    const int bySqueeze = int(minf(16, dt * std::sqrt(squeeze) / (0.53f * d.desc.spacing))) + 1;
     const int cap = params.maxSubsteps > 0 ? std::min(params.maxSubsteps, 16) : 8, most = std::min(cap, 1 + int(3 * quality + 0.5f));
     const float travel = (params.travel > 0.1f ? params.travel : 0.1f) * d.desc.spacing;
     const float want = (top + 0.5f * length(params.gravity) * dt) * dt / travel;
