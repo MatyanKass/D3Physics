@@ -2,8 +2,8 @@
 // same bits on every machine and for any number of threads.
 #include <atomic>
 #include <cstdlib>
-#include <memory>
 #include <new>
+#include <optional>
 
 #include "check.h"
 #include "d3/core/jobs.h"
@@ -43,12 +43,13 @@ static void furnish(Environment& e) {  // a closed stone room with a burner unde
 }
 
 static void noAllocations(int threads, bool kinetic, float quality) {
-    std::unique_ptr<Jobs> jobs = threads > 1 ? std::make_unique<Jobs>(threads) : nullptr;
+    std::optional<Jobs> jobs;
+    if (threads > 1) jobs.emplace(threads);
     EnvParams p;
     p.kinetic = kinetic;
     p.quality = quality;
     Environment e(p);
-    e.setJobs(jobs.get());
+    e.setJobs(jobs ? &*jobs : nullptr);
     furnish(e);
     // ten seconds: by then the smoke has been in every brick (pages are taken when a gas first gets there)
     for (int i = 0; i < 600; ++i) { if (i < 40) e.ignite({2, 0.5, 1.5}, 0.5f); e.step(kDt); }
