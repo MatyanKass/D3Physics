@@ -94,6 +94,11 @@ void World::Data::updateMass(int slot) {
     const DVec3 pu = userPosition(b);
     const Vec3 oldCenter = b.center;
     const Quat oldAxes = b.axes;
+    // setMass() on a grain of dust makes a density that a larger shape cannot have in a float
+    auto weigh = [](const Shape& sh) {
+        const MassProps p = massOf(sh.c, sh.density);
+        return p.mass <= 1.01f * kHeaviest ? p : massOf(sh.c, kHeaviest / massOf(sh.c, 1).mass);
+    };
     double m = 0;
     double cx = 0, cy = 0, cz = 0;
     if (b.type == BodyType::Dynamic) {
@@ -105,7 +110,7 @@ void World::Data::updateMass(int slot) {
         for (int32_t s = b.shape; s >= 0; s = shapes[size_t(s)].next) {
             const Shape& sh = shapes[size_t(s)];
             if (sh.sensor || sh.density <= 0 || sh.c.type > ShapeType::Hull) continue;
-            const MassProps p = massOf(sh.c, sh.density);
+            const MassProps p = weigh(sh);
             const Vec3 c = sh.userPosition + rotate(sh.userRotation, p.center);
             m += double(p.mass);
             cx += double(p.mass) * double(c.x); cy += double(p.mass) * double(c.y); cz += double(p.mass) * double(c.z);
@@ -121,7 +126,7 @@ void World::Data::updateMass(int slot) {
         for (int32_t s = b.shape; s >= 0; s = shapes[size_t(s)].next) {
             const Shape& sh = shapes[size_t(s)];
             if (sh.sensor || sh.density <= 0 || sh.c.type > ShapeType::Hull) continue;
-            const MassProps p = massOf(sh.c, sh.density);
+            const MassProps p = weigh(sh);
             const bool plain = sh.userRotation.x == 0 && sh.userRotation.y == 0 && sh.userRotation.z == 0;
             const Sym3 i = (plain ? p.inertia : rotated(p.inertia, toMat3(sh.userRotation))) + pointInertia(p.mass, sh.userPosition + rotate(sh.userRotation, p.center) - b.center);
             a.m[0][0] += double(i.xx); a.m[1][1] += double(i.yy); a.m[2][2] += double(i.zz);

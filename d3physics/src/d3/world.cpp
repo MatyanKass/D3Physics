@@ -625,9 +625,9 @@ Vec3 World::velocityAt(int b, const DVec3& at) const { const Body* p = d_->get(b
 float World::mass(int b) const { const Body* p = d_->get(b); return p ? p->mass : 0; }
 void World::setMass(int b, float kg) {
     Body* p = d_->get(b);
-    if (!p || p->mass <= 0 || !(kg >= 1e-12f && kg <= 1e15f)) return;
+    if (!p || p->mass <= 0 || !(kg >= 1e-12f && kg <= kHeaviest)) return;
     const float k = kg / p->mass;
-    for (int32_t s = p->shape; s >= 0; s = d_->shapes[size_t(s)].next) d_->shapes[size_t(s)].density *= k;
+    for (int32_t s = p->shape; s >= 0; s = d_->shapes[size_t(s)].next) d_->shapes[size_t(s)].density = minf(d_->shapes[size_t(s)].density * k, 1e36f);
     d_->updateMass(slotOf(b));
     d_->wakeBody(slotOf(b));
 }

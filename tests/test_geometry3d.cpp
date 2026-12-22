@@ -7,7 +7,6 @@
 #include <cstring>
 #include <memory>
 #include <set>
-#include <thread>
 #include <vector>
 
 #include "../d3physics/src/d3/tree.h"
@@ -15,6 +14,9 @@
 #include "d3/core/hash.h"
 #include "d3/core/jobs.h"
 #include "d3/core/math.h"
+#if !defined(D3_NO_THREADS)
+#include <thread>
+#endif
 #include "d3/core/simd.h"
 #include "d3/physics/d3/geometry.h"
 
@@ -492,8 +494,13 @@ static void simds() {
 // ---------------------------------------------------------------- jobs
 
 static void jobs() {
-    for (int threads : {1, 2, 3, 4, 7}) {
-        Jobs j(threads);
+    for (int asked : {1, 2, 3, 4, 7}) {
+#if defined(D3_NO_THREADS)
+        const int threads = std::min(asked, 1);
+#else
+        const int threads = asked;
+#endif
+        Jobs j(asked);
         CHECK(j.threads() == threads, "Jobs(%d) has %d threads", threads, j.threads());
         int wrong = 0;
         for (int round = 0; round < 300; ++round) {
@@ -518,9 +525,14 @@ static void jobs() {
         // two threads share the object
         std::atomic<int> both{0};
         auto work = [&] { for (int i = 0; i < 500; ++i) j.chunks(16, 1, [&](int, int, int, int) { ++both; }); };
+#if defined(D3_NO_THREADS)
+        work();
+        work();
+#else
         std::thread other(work);
         work();
         other.join();
+#endif
         CHECK(both == 16000, "%d threads: two callers got %d of 16000 done", threads, both.load());
         j.chunks(0, 1, [&](int, int, int, int) { ++both; });
         j.chunks(-5, 0, [&](int, int, int, int) { ++both; });
