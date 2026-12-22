@@ -351,10 +351,12 @@ void Environment::Data::bodiesToAir(World& world, float dt) {
         for (int i : active) if (!at(i).read) readWorld(at(i), world);
         rebuildLists();
     }
+    swept = 0;
     if (!use.bodiesDragAir) return;
     const World::Data& w = world.data();
     std::vector<int>& found = scratch2;
-    const float hh = h;
+    // A wall faster than sound drives a shock, which this air does not know: it is taken along at the speed of sound.
+    const float hh = h, sound = std::sqrt(1.4f * ambientP / ambientRho);
     for (int index : active) {
         Brick& b = at(index);
         const DVec3 o = origin(b);
@@ -392,7 +394,17 @@ void Environment::Data::bodiesToAir(World& world, float dt) {
                             if (open && !(open[c] > 0)) continue;
                             const DVec3 p = moved(centre(b, c), back);
                             if (!small && !inside(s, k, p)) continue;
-                            v[c] += (get(k.v + cross(k.w, between(k.x, p)), axis) - v[c]) * share;
+                            // the velocity of the nearest place of the body: beyond its surface nothing turns with it
+                            Vec3 at = between(k.x, p);
+                            if (small) {
+                                const Vec3 c0 = toVec3(k.x);
+                                at = vmax(box.lo - c0, vmin(box.hi - c0, at));
+                            }
+                            Vec3 wall = k.v + cross(k.w, at);
+                            const float fast = length(wall);
+                            if (!(fast <= sound)) wall = fast < 1e18f ? wall * (sound / fast) : Vec3{};
+                            swept = maxf(swept, minf(fast, sound));
+                            v[c] += (get(wall, axis) - v[c]) * share;
                         }
             }
         }

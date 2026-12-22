@@ -456,7 +456,7 @@ double Environment::Data::regress(const Lump& l, double H) const {
 }
 
 float Environment::Data::rateAt(const SolidReaction& r, float T) const {
-    const float x = clampf(T - 200, 0, 4000 - 0.01f);
+    const float x = T > 200 ? minf(T - 200, 4000 - 0.01f) : 0.0f;  // nan is cold: it must not become an index
     const int i = int(x);
     return r.table[size_t(i)] + (x - float(i)) * (r.table[size_t(i) + 1] - r.table[size_t(i)]);
 }

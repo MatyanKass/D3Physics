@@ -256,6 +256,7 @@ public:
     const chem::Chemistry& chemistry() const;
 
     // ---- things that happen
+    // Air takes up to about 23000 K, the rest of the joules is dropped.
     void addHeat(const DVec3& p, float radius, double joules);
     // Returns false if the substance is unknown or not a gas.
     bool addGas(const DVec3& p, float radius, const std::string& substance, double moles, float temperature = 293.15f);

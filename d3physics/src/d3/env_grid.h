@@ -295,6 +295,7 @@ struct Environment::Data {
 
     // the tick
     int stage = 0, stages = 1;
+    float swept = 0;                // m/s, the fastest wall that dragged air along in this tick
     float tickDt = 0;
     float pace = 1;                     // below 1: the grid runs in slow motion, see plan()
     double clock = 0;                   // s that have passed in the grid
@@ -458,7 +459,7 @@ struct Environment::Data {
     void airToBodies(World& world, float dt);
     void bodiesToAir(World& world, float dt);
     void moveBlasts(World* world, float dt);
-    void addHeat(const DVec3& p, float radius, double joules, double most);  // most: J/m^3 per cell
+    void addHeat(const DVec3& p, float radius, double joules, double most);  // most: J/m^3 in air
     Vec3 freeWind(const DVec3& p) const;
     float shelter(const DVec3& p, const World& world, int ignore) const;
     AirSample sample(const DVec3& p) const;
