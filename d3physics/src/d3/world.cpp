@@ -70,7 +70,7 @@ void World::Data::prepareBodies(float dt, float h) {
                 if (b.lockAngular & 2) f.I.yy = f.I.xy = f.I.yz = 0;
                 if (b.lockAngular & 4) f.I.zz = f.I.xz = f.I.yz = 0;
             }
-            f.invMass = b.invMass;
+            f.invMass = b.lockLinear == 7 ? 0 : b.invMass;  // locked all round: as heavy as the world
             put(s.v, b.v);
             put(s.w, w);
             const float kv = 1.0f / (1.0f + h * b.linearDamping), kw = 1.0f / (1.0f + h * b.angularDamping);
@@ -220,7 +220,7 @@ void World::Data::finishBodies(float dt) {
                 }
             }
             place(b, from, q, dp, dr, share);
-            b.v = capped(v, p.maxLinearSpeed);
+            b.v = without(capped(v, p.maxLinearSpeed), b.lockLinear);
             if (b.spins) {  // back to the spin that this angular momentum means in the new orientation
                 const Vec3 l = tmul(b.R, mul(fixed[size_t(k) + 1].R, Vec3{L.x / b.invI.x, L.y / b.invI.y, L.z / b.invI.z}));
                 w = mul(b.R, dim3::mul(l, b.invI));

@@ -14,9 +14,10 @@ inline Vec3 v3(const float* p) { return {p[0], p[1], p[2]}; }
 inline void put(float* p, Vec3 v) { p[0] = v.x; p[1] = v.y; p[2] = v.z; }
 inline Velo read(const JointWork& j, const BodyState* s) { return {v3(s[j.a].v), v3(s[j.a].w), v3(s[j.b].v), v3(s[j.b].w)}; }
 // Immovable bodies are never written: many joints of one colour may hang on the same one.
+inline bool movable(float m, const Sym3& i) { return m + i.xx + i.yy + i.zz > 0; }
 inline void write(const JointWork& j, BodyState* s, const Velo& v) {
-    if (j.mA > 0) { put(s[j.a].v, v.va); put(s[j.a].w, v.wa); }
-    if (j.mB > 0) { put(s[j.b].v, v.vb); put(s[j.b].w, v.wb); }
+    if (movable(j.mA, j.IA)) { put(s[j.a].v, v.va); put(s[j.a].w, v.wa); }
+    if (movable(j.mB, j.IB)) { put(s[j.b].v, v.vb); put(s[j.b].w, v.wb); }
 }
 inline float speed(const Velo& v, const JointRow& r) { return dot(r.n, v.vb - v.va) + dot(r.b, v.wb) - dot(r.a, v.wa); }
 inline void push(const JointWork& j, Velo& v, Vec3 P, Vec3 TA, Vec3 TB) {
