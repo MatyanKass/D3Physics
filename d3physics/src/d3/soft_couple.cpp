@@ -164,6 +164,12 @@ void solveLines(Object& o, ChainSet& s, const ChainGroup& g, bool crossed, float
         A.stiff = max(lam, O) / max(loadu(edge[k].rest), tiny);
     }
 
+    // A line that is hardly taut does without its stiffness, like in stretchChain.
+    F4 tight = O;
+    for (int k = 0; k <= m; ++k) tight = max(tight, bay[k].wt * ((k < m ? bay[k].stiff : O) + (k > 0 ? bay[k - 1].stiff : O)));
+    const bool taut = any(tight > splat(0.25f));
+    if (!taut) for (int k = 0; k < m; ++k) bay[k].stiff = O;
+
     // ---- motion, with the stiffness across the line: S D = push - stiffness * u, block by block
     const auto pushOf = [&](int k, int j) {
         V3x4 p = zero3();
@@ -178,8 +184,13 @@ void solveLines(Object& o, ChainSet& s, const ChainGroup& g, bool crossed, float
         if (k > 0) p = p + across(bay[k - 1].e, of(k) - of(k - 1)) * bay[k - 1].stiff;
         return p;
     };
+    if (!taut) for (int k = 0; k <= m; ++k) {
+        Bay<R>& P = bay[k];
+        const F4 z = P.wt / (one + P.wt * P.other);
+        for (int j = 0; j <= R; ++j) P.D[j] = across(P.n, pushOf(k, j) - across(P.n, P.u[j]) * P.m) * z;
+    }
     F4 C[6] = {O, O, O, O, O, O};
-    for (int k = 0; k <= m; ++k) {
+    if (taut) for (int k = 0; k <= m; ++k) {
         Bay<R>& P = bay[k];
         F4 E[6] = {O, O, O, O, O, O};
         if (k < m) {
@@ -213,7 +224,7 @@ void solveLines(Object& o, ChainSet& s, const ChainGroup& g, bool crossed, float
         }
         for (int j = 0; j < 6; ++j) C[j] = E[j];
     }
-    for (int k = m; k >= 0; --k) {
+    if (taut) for (int k = m; k >= 0; --k) {
         Bay<R>& P = bay[k];
         for (int j = 0; j <= R; ++j) {
             V3x4 d = times(P.S, P.y[j]);
@@ -235,9 +246,11 @@ void solveLines(Object& o, ChainSet& s, const ChainGroup& g, bool crossed, float
     if constexpr (R == 0) {
         const size_t me = size_t(&g - s.groups.data());
         V3x4 sum = zero3();
-        s.taut[me] = 1;
+        const bool note = taut || s.taut[me];
+        s.taut[me] = taut;
         for (int k = 0; k <= m; ++k) {
             sum = sum + bay[k].D[0] * bay[k].other;
+            if (!note) continue;
             alignas(16) float t[4];
             store(t, (k > 0 ? bay[k - 1].stiff : O) + (k < m ? bay[k].stiff : O));
             for (int l = 0; l < 4; ++l) { const int p = particleOf(s, g, k, l); if (p >= 0) s.across[size_t(p)] = t[l]; }
