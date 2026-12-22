@@ -137,6 +137,7 @@ struct Proxy {
     DVec3 x;
     Quat q;
     Mat3 R;
+    Vec3 ahead, whirl;            // m/s, rad/s: how much faster it is here than in the World, see afterwards()
     Vec3 v, w, a;                 // a: what the world will do to it, as in the last step
     float invMass = 0;
     Vec3 open{1, 1, 1};           // 0: this world axis is locked
@@ -158,6 +159,16 @@ struct Proxy {
     bool moves() const { return dynamic || asleep; }
     void carry(float part) { if (moves()) { loadNext += part; ++loadsNext; } }
 };
+// What a rope and its bodies were before a line was solved, to try again with another friction.
+struct Trial {
+    AVec<float> x, y, z, ws, longer, slack, pull, across, seen;
+    std::vector<uint8_t> taut;
+    std::vector<Vec3> lost;
+    std::vector<Pin> pins;
+    std::vector<Proxy> bodies;
+    std::vector<int32_t> which;   // proxies
+    bool anyTaut = false;
+};
 struct NearShape {
     int32_t shape = -1, proxy = -1;
     Vec3 p, move, spin;           // pose relative to the object's origin; velocity at p
@@ -167,7 +178,7 @@ struct NearShape {
     bool round = false;           // ball or capsule
     float mu = 0, small = 0;      // small: motion per step beyond this needs a ray
 };
-struct BodyMemory { int32_t body = -1; Vec3 v, dv; };  // id; velocity seen last time, what we added
+struct BodyMemory { int32_t body = -1; Vec3 v, dv, ahead, whirl; };  // id; velocity seen last time, what we added; see Proxy
 
 // n: out of the body, world axes. part: N*s it carried in the last sub-step. The surface: like a
 // Touch (flat: the plane; round: offset is the distance from the axis); offset < 0: not known.
@@ -337,7 +348,9 @@ struct Object {
     std::vector<int32_t> order, known, latest;
     std::vector<Vec3> outward;
     size_t heldOver = 0;                          // so many of the meetings are from the last step
+    bool solved = false;                          // already, see slides
     bool ready = false;                           // could fall asleep
+    std::vector<Trial> trial;                     // none or one
     AVec<float> sorted;                           // x y z and the place in the rest shape, cell after cell
     std::vector<int32_t> cellStart, cellItem;
     std::vector<uint32_t> cellKey;
@@ -409,6 +422,10 @@ void flow(Object& o, float dt);                        // plastic
 // ---------------------------------------------------------------- soft_couple.cpp
 
 void takeLoads(Object& o, const Step& s, float h);      // binds; before the constraints
+void keepTrial(Object& o, const Step& s);
+void undoTrial(Object& o, const Step& s);
+bool slides(const Object& o, const Step& s);            // a rope that hangs over something fixed
+bool matchFriction(Object& o, const Step& s, float h);  // after a solve: was the friction right? If not, a better guess
 void settleLoads(Object& o, const Step& s, float h);    // before the lines
 void solveBound(Object& o, ChainSet& c, bool crossed, const Step& s, float h, const Runner& run, std::vector<LineScratch>& scratch);
 void giveBack(Object& o, const ChainSet& c, const Step& s, float h);  // the lost momentum

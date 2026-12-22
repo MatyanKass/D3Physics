@@ -38,9 +38,11 @@
 //     something hits it at 40 m/s.
 //   * A thing that hardly moves any more is calmed down and falls asleep within some seconds, a few
 //     mm from where it would have come to rest after minutes (switch off: allowSleep = false).
-//   * Rope over a post: slips and sticks by turns; over many weights the mean speed is 10 to 30 %
-//     below the capstan formula with a load of 3 to 3.8 times the other, up to a half below beyond.
-//     It holds up to four fifths of the greatest load; above that it creeps by some cm/s.
+//   * Rope over a post, against the capstan formula: holds up to 0.9 of the greatest load, creeps by cm/s from
+//     there to 1.1 of it, and slides right beyond: the speed after 1 s is within 15 %. Later in the slide the
+//     acceleration is 5 to 15 % low, up to a third just above 1.1.
+//   * What hangs on or bounces on threads loses energy slowly: a ball on a cloth held at its corners jumps
+//     for some 20 s. Damping of the body (BodyDef::linearDamping) or of the cloth ends it sooner.
 //   * A body lighter than twice a particle that touches it or is pinned to it is moved as if it had
 //     that weight, and the soft thing feels that weight: a lantern of 50 g on a rope of 250 g per
 //     piece hangs and swings, but pulls too hard. Thinner or more pieces, if it matters.
