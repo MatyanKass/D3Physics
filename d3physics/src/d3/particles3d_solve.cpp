@@ -77,7 +77,7 @@ void partnerIn(Slab& s, Touch& a) {  // finds the sum of the body in this slab
 }
 }  // namespace
 
-void ParticleMatter::Data::buildLists(Vec3 fall, float dt, int steps, bool forReaders) {
+void ParticleMatter::Data::buildLists(Vec3 fall, float dt, int steps, bool forReaders, bool search) {
     // ---- slabs of whole blocks
     const int size = std::max(kSlab, (n / 63 + 4) & ~3), count = (n + size - 1) / size;
     if (int(slabs.size()) != count) slabs.resize(size_t(count));
@@ -173,8 +173,11 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt, int steps, bool forRe
     };
     runner().chunks(count, 1, [&](int si, int, int, int) {
         Slab& s = slabs[size_t(si)];
+        s.pairs = 0;
+        auto sums = [&] { if (level == 2) pairs(std::integral_constant<int, 2>{}, s); else if (level == 1) pairs(std::integral_constant<int, 1>{}, s); else pairs(std::integral_constant<int, 0>{}, s); };
+        if (!search) { if (s.used) sums(); return; }  // the lists of the last sub-step
         s.a = si * size; s.b = std::min(s.a + size, (n + 3) & ~3); s.reach = s.a;
-        s.used = 0; s.pairs = 0;
+        s.used = 0;
         const int end = std::min(s.b, n);
         const F4 h2 = splat(h * h);
         const float *const X = x.data(), *const Y = y.data(), *const Z = z.data();
@@ -270,7 +273,7 @@ void ParticleMatter::Data::buildLists(Vec3 fall, float dt, int steps, bool forRe
         if (s.c.size() < s.used * 4) s.c.resize(s.used * 5);
         if (!s.used) return;
         s.reach = std::max(s.reach, s.b);
-        if (level == 2) pairs(std::integral_constant<int, 2>{}, s); else if (level == 1) pairs(std::integral_constant<int, 1>{}, s); else pairs(std::integral_constant<int, 0>{}, s);
+        sums();
     });
 
     // ---- what each particle makes of its sums

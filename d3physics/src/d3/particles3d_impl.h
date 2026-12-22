@@ -204,7 +204,7 @@ struct ParticleMatter::Data {
     void sort();
     void sleepCells();
     // steps: sub-steps this one answers for, 2 when a light one follows
-    void buildLists(Vec3 fall, float dt, int steps, bool forReaders);
+    void buildLists(Vec3 fall, float dt, int steps, bool forReaders, bool search);
     void coast(float dt, bool walls);
     float reaches(Vec3 fall, float dt) const;  // fall: what gravity just added to the speeds; forReaders: fills stirred and bears
     void solve(float dt, int iterations);

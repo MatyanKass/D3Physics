@@ -522,9 +522,10 @@ void ParticleMatter::step(float dt, World* world) {
     const int iterations = params.iterations > 0 ? std::min(params.iterations, 64) : d.solids ? 2 + (quality >= 0.2f) + (quality >= 0.75f) : 2;
     const float h = dt / float(sub);
     // Cheap water: every second sub-step is a light one. Not with a body that gives way: it would answer to old pressures.
-    bool light = !d.solids && !d.jelly && quality < 0.5f;
+    // And only well below the limit above: at 0.5 water of 1 m boils with 0.2 m/s, at 0.4 it is as calm as without.
+    bool light = !d.solids && !d.jelly && quality < 0.5f && h * std::sqrt(squeeze) < 0.4f * d.desc.spacing;
     if (wd && params.pushBodies) for (const Data::Held& q : d.held) light = light && !(size_t(q.slot) < wd->bodies.size() && wd->bodyId(q.slot) == q.body && wd->bodies[size_t(q.slot)].awake >= 0);
-    bool full = false;  // the last one was a full one
+    bool full = false;  // the last one looked for neighbours
     st.light = 0;
     for (auto& held : d.held) { held.now = false; }
     if (d.lastDt > 0 && d.lastDt != h) {  // stresses are kept in units of h^2
@@ -537,8 +538,11 @@ void ParticleMatter::step(float dt, World* world) {
     for (int k = 0; k < sub && d.n > 0; ++k) {
         const Vec3 g = params.gravity * h;
         // walls are known up to h away: nothing may have come so far since they were looked for
-        const bool coasts = light && full && d.reaches(g, h) < d.desc.spacing;
-        full = !coasts;
+        const float way = full ? d.reaches(g, h) : 1e30f;
+        // The weight of a pair goes to zero with its slope where the neighbourhood ends: after a short way nobody is
+        // missed, and the lists serve a second sub-step.
+        const bool coasts = light && way < d.desc.spacing, search = !coasts && way > 0.5f * d.desc.spacing;
+        full = search;
         st.light += coasts;
         const bool walls = !coasts || !d.partners.empty() || !d.fastBodies.empty();
         const int steps = light && !coasts && k + 1 < sub ? 2 : 1;  // that a full one answers for
@@ -548,15 +552,15 @@ void ParticleMatter::step(float dt, World* world) {
         d.sinceStep = h * float(k);
         for (int i = 0; i < d.n; ++i) {
             const size_t p = size_t(i);
-            if (coasts ? d.asleep[p] != 0 : d.still[p] >= kStill && params.sleeping) continue;
+            if (!search ? d.asleep[p] != 0 : d.still[p] >= kStill && params.sleeping) continue;
             d.vx[p] += g.x; d.vy[p] += g.y; d.vz[p] += g.z;
             d.x[p] += d.vx[p] * h; d.y[p] += d.vy[p] * h; d.z[p] += d.vz[p] * h;
         }
         d.resize(d.n);
-        if (!coasts) { d.sort(); d.sleepCells(); }
+        if (search) { d.sort(); d.sleepCells(); }
         for (int i = 0; i < d.n; ++i) {
             const size_t p = size_t(i);
-            if (!coasts && d.still[p] >= kStill && params.sleeping && !d.asleep[p]) {  // woken by a neighbour: catch up
+            if (search && d.still[p] >= kStill && params.sleeping && !d.asleep[p]) {  // woken by a neighbour: catch up
                 d.vx[p] = g.x; d.vy[p] = g.y; d.vz[p] = g.z;
                 d.x[p] += g.x * h; d.y[p] += g.y * h; d.z[p] += g.z * h;
             }
@@ -567,7 +571,7 @@ void ParticleMatter::step(float dt, World* world) {
         if (walls) d.findWalls(wd, h);
         if (wd && params.pushBodies) d.seep(*wd, h);
         st.msWalls += msSince(t); t = Clock::now();
-        if (!coasts) d.buildLists(g, h, steps, k + steps == sub);
+        if (!coasts) d.buildLists(g, h, steps, k + steps == sub, search);
         st.msLists += msSince(t); t = Clock::now();
         if (coasts) d.coast(h, walls); else d.solve(h, iterations);
         d.finish(h, world);

@@ -79,7 +79,7 @@ static void surface() {
     }
     q.setJobs(nullptr);
     std::printf("surface hash 0x%016llx\n", (unsigned long long)one);
-    CHECK(one == 0xd26d0ec251973e80ULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
+    CHECK(one == 0xda4920a19182d0daULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
     s.update(q, sand); s.buildEllipsoids();
     int grains = 0; for (int i = 0; i < q.count(); ++i) grains += q.matterOf(i) == sand;
     CHECK(int(s.ellipsoids().size()) == grains, "one matter alone: %zu of %d", s.ellipsoids().size(), grains);

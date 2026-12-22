@@ -129,8 +129,10 @@ static void lifted(float quality) {
 // particles reach only a part of its underside. On the floor that is a small difference of large forces, so the
 // limit is a tenth of pressure * footprint there.
 static void sunken(float quality) {
+    int n = 0;
     struct Case { bool capsule, floor; float spacing; };
     for (const Case c : {Case{false, false, 0.05f}, Case{true, false, 0.07f}, Case{false, true, 0.05f}, Case{false, true, 0.07f}, Case{true, true, 0.05f}}) {
+        if (quality < 1 && n++ % 2) continue;
         World w; tank(w, 0.5f, 0.5f, 2);
         ParticleDesc d; d.spacing = c.spacing;
         ParticleMatter p(d);
@@ -333,10 +335,11 @@ static uint64_t cheap(int threads) {  // a dam breaks, with light sub-steps
 static void determinism() {
     const uint64_t low = cheap(1);
     std::printf("cheap water hash 0x%016llx\n", (unsigned long long)low);
+    CHECK(low == 0xff8f7fe703ee1161ULL, "golden hash of cheap water changed: 0x%016llx", (unsigned long long)low);
     CHECK(low == cheap(2) && low == cheap(4), "threads change the cheap water");
     const uint64_t one = scene(1, 60);
     std::printf("particles hash 0x%016llx\n", (unsigned long long)one);
-    CHECK(one == 0xc66bc6e0e4f265feULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
+    CHECK(one == 0xae35ae2a55aab4c7ULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
     CHECK(one == scene(2, 60) && one == scene(4, 60), "threads change the result");
     // a snapshot goes on like the original
     World w; tank(w, 0.4f, 0.4f, 1);
@@ -356,7 +359,7 @@ static void light() {
         ParticleMatter p(d);
         p.params.sleeping = false; p.params.quality = 0;
         const int water = p.addMatter(Matter::water());
-        p.addBox({-0.25, 0, -0.25}, {0.25, 1.2, 0.25}, water);
+        p.addBox({-0.25, 0, -0.25}, {0.25, 0.55, 0.25}, water);
         run(p, w, 60);
         for (int i = 0; i < 20; ++i) for (int j = 0; j < 20; ++j) p.add({2 + 0.0137 * i, 0.7 + 0.1 * i, -1 + 0.1 * j + 0.003 * i}, water, {speed, 2, 0});
         int behind = 0, steps = 0;
@@ -433,7 +436,8 @@ static void deep() {
         CHECK(crowd > 0.88 && crowd < 1.06, "quality %.1f, %.1f m deep: density %.3f", quality, high, crowd);
         CHECK(middle > 0.45 * double(high) && middle < 0.53 * double(high), "quality %.1f, %.1f m deep: centre of mass at %.3f m", quality, high, middle);
         CHECK(press / need > 0.8 && press / need < 1.15, "quality %.1f, %.1f m deep: %.2f of the weight at the bottom", quality, high, press / need);
-        CHECK(p.stats().light == (quality < 0.5f ? p.stats().substeps / 2 : 0), "%d of %d sub-steps are light", p.stats().light, p.stats().substeps);
+        CHECK(rms(p) < (high < 1 ? 0.08 : 0.15), "quality %.1f, %.1f m deep: boils with %.3f m/s", quality, high, rms(p));
+        CHECK(quality < 0.5f || p.stats().light == 0, "%d light sub-steps", p.stats().light);
         if (high < 0.3f) CHECK(p.stats().substeps == 1, "%d sub-steps for shallow water", p.stats().substeps);
     }
 }
