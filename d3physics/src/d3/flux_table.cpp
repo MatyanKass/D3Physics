@@ -30,21 +30,58 @@ static F4 unpackTint(uint32_t v) {
 
 void Table::init(int cells) {
     n = cells;
-    const size_t c = size_t(n) * size_t(n);
-    depth.assign(c, kFar); moving.assign(c, kFar);
-    glass.assign(c, kFar); movingGlass.assign(c, kFar);
-    tint.assign(c, 0xFFFFFFFFu); movingTint.assign(c, 0xFFFFFFFFu);
+    for (auto* v : {&depth, &moving, &glass, &movingGlass}) std::vector<float>().swap(*v);
+    for (auto* v : {&tint, &movingTint}) std::vector<uint32_t>().swap(*v);
+    for (auto& v : depth16) std::vector<uint16_t>().swap(v);
+    for (auto& v : glass16) std::vector<uint16_t>().swap(v);
     anyGlass = anyMovingGlass = anyMoving = false;
 }
 void Table::clearFixed(const int q[4]) {
     for (int y = q[1]; y < q[3]; ++y) {
         const int64_t b = int64_t(y) * n + q[0], e = int64_t(y) * n + q[2];
-        std::fill(depth.begin() + b, depth.begin() + e, kFar);
+        if (!depth.empty()) std::fill(depth.begin() + b, depth.begin() + e, kFar);
         if (anyGlass) { std::fill(glass.begin() + b, glass.begin() + e, kFar); std::fill(tint.begin() + b, tint.begin() + e, 0xFFFFFFFFu); }
     }
 }
+void Table::aimAt(const Table& t) {
+    n = t.n; persp = t.persp; origin = t.origin; r = t.r; u = t.u; f = t.f; cell = t.cell; half = t.half; reach = t.reach;
+}
+void Table::take(Table& b, bool asMoving) {
+    const size_t cells = size_t(n) * size_t(n), layer = asMoving;
+    bool& any = asMoving ? anyMovingGlass : anyGlass;
+    std::vector<uint32_t>& T = asMoving ? movingTint : tint;
+    // ---- forget the old, only where there was something
+    const int whole[4] = {0, 0, n, n}, *was = asMoving ? movingRect : whole;
+    if (!asMoving || anyMoving) for (int y = was[1]; y < was[3]; ++y) {
+        const int64_t from = int64_t(y) * n + was[0], to = int64_t(y) * n + was[2];
+        if (!depth16[layer].empty()) std::fill(depth16[layer].begin() + from, depth16[layer].begin() + to, uint16_t(65535));
+        if (any) { std::fill(glass16[layer].begin() + from, glass16[layer].begin() + to, uint16_t(65535)); std::fill(T.begin() + from, T.begin() + to, 0xFFFFFFFFu); }
+    }
+    any = b.anyMovingGlass;
+    if (asMoving) { anyMoving = b.anyMoving; std::copy(b.movingRect, b.movingRect + 4, movingRect); }
+    if (!b.anyMoving) return;
+    const float scale = 1 / reach;
+    const auto pack = [&](const std::vector<float>& in, std::vector<uint16_t>& out) {
+        if (out.empty()) out.assign(cells, 65535);
+        for (int y = b.movingRect[1]; y < b.movingRect[3]; ++y) for (int x = b.movingRect[0]; x < b.movingRect[2]; ++x) {
+            const size_t k = size_t(y) * size_t(n) + size_t(x);
+            out[k] = uint16_t(int(std::sqrt(minf(in[k] * scale, 1.00002f)) * 65534.0f + 0.5f));  // 1.00002: 65535
+        }
+    };
+    if (b.moving.size() >= cells) pack(b.moving, depth16[layer]);
+    if (any) {
+        pack(b.movingGlass, glass16[layer]);
+        if (T.empty()) T.assign(cells, 0xFFFFFFFFu);
+        for (int y = b.movingRect[1]; y < b.movingRect[3]; ++y) {
+            const int64_t from = int64_t(y) * n + b.movingRect[0], to = int64_t(y) * n + b.movingRect[2];
+            std::copy(b.movingTint.begin() + from, b.movingTint.begin() + to, T.begin() + from);
+        }
+    }
+    b.clearMoving();
+}
 void Table::scroll(int dx, int dy) {
     auto shift = [&](auto& v) {
+        if (v.empty()) return;
         const int w = n - std::abs(dx), sx = dx > 0 ? dx : 0, tx = dx > 0 ? 0 : -dx;
         for (int k = 0; k < n; ++k) {
             const int y = dy > 0 ? k : n - 1 - k, from = y + dy;
@@ -62,7 +99,7 @@ void Table::clearMoving() {
     if (!anyMoving) return;
     for (int y = movingRect[1]; y < movingRect[3]; ++y) {
         const size_t b = size_t(y) * size_t(n) + size_t(movingRect[0]), e = size_t(y) * size_t(n) + size_t(movingRect[2]);
-        std::fill(moving.begin() + int64_t(b), moving.begin() + int64_t(e), kFar);
+        if (!moving.empty()) std::fill(moving.begin() + int64_t(b), moving.begin() + int64_t(e), kFar);
         if (anyMovingGlass) {
             std::fill(movingGlass.begin() + int64_t(b), movingGlass.begin() + int64_t(e), kFar);
             std::fill(movingTint.begin() + int64_t(b), movingTint.begin() + int64_t(e), 0xFFFFFFFFu);
@@ -112,16 +149,21 @@ bool Table::window(const Solid& s, const int rect[4], int out[4], float& nearest
     return out[0] < out[2] && out[1] < out[3];
 }
 
-void Table::draw(const Solid& s, const std::vector<SurfRow>& rows, bool intoMoving, const int rect[4]) {
+// Returns the cells looked at.
+int Table::draw(const Solid& s, const std::vector<SurfRow>& rows, bool intoMoving, const int rect[4]) {
     int q[4];
     float nearest;
-    if (!window(s, rect, q, nearest)) return;
+    if (!window(s, rect, q, nearest)) return 0;
+    const int area = (q[2] - q[0]) * (q[3] - q[1]);
     const int xa = q[0], ya = q[1], xb = q[2], yb = q[3];
     const Vec3 c = between(origin, s.at);
     const float inv = 1.0f / cell, N = float(n);
     std::vector<float>& D = intoMoving ? moving : depth;
     std::vector<float>& G = intoMoving ? movingGlass : glass;
     std::vector<uint32_t>& T = intoMoving ? movingTint : tint;
+    const size_t cells = size_t(n) * size_t(n);
+    const auto needDepth = [&] { if (D.size() < cells) D.assign(cells, kFar); };
+    const auto needGlass = [&] { if (G.size() < cells) { G.assign(cells, kFar); T.assign(cells, 0xFFFFFFFFu); } };
     if (intoMoving) {
         if (!anyMoving) { movingRect[0] = movingRect[1] = n; movingRect[2] = movingRect[3] = 0; }
         movingRect[0] = std::min(movingRect[0], xa); movingRect[1] = std::min(movingRect[1], ya);
@@ -178,7 +220,8 @@ void Table::draw(const Solid& s, const std::vector<SurfRow>& rows, bool intoMovi
                 const size_t k = size_t(j) * size_t(n) + size_t(i);
                 const float size = persp ? cell * z : cell, slope = minf(4.0f, std::sqrt(nt.x * nt.x + nt.y * nt.y) / maxf(1e-3f, std::fabs(nt.z)));
                 const float at = z + 0.01f + size * (0.5f + slope);
-                if (!clear) { if (at < D[k]) D[k] = at; continue; }
+                if (!clear) { needDepth(); if (at < D[k]) D[k] = at; continue; }
+                needGlass();
                 const SurfRow& row = rows[surf];
                 if (at < G[k]) G[k] = at;
                 T[k] = packTint(unpackTint(T[k]) * paneTint(row, 0.5f * row.refThickness, std::fabs(nt.z)));
@@ -196,7 +239,7 @@ void Table::draw(const Solid& s, const std::vector<SurfRow>& rows, bool intoMovi
         if (s.mesh) forTriangles(*s.mesh, box, put);
         else if (s.field) forTriangles(*s.field, box, put);
         else if (s.voxels) forTriangles(*s.voxels, box, put);
-        return;
+        return area;
     }
 
     const bool clear = s.surf < rows.size() && rows[s.surf].clear;
@@ -204,8 +247,9 @@ void Table::draw(const Solid& s, const std::vector<SurfRow>& rows, bool intoMovi
     // Seen from inside: a lamp in its housing, a headlight in the car. Such a shape casts no shadow.
     if (persp) {
         float a, b;
-        if (chord(s, origin, f, a, b) && a < 0 && b > 0) return;
+        if (chord(s, origin, f, a, b) && a < 0 && b > 0) return 0;
     }
+    if (clear) needGlass(); else needDepth();
     // ---- an opaque box, by far the most common: slabs without the detour through chord4
     if (s.type == ShapeType::Box && !clear) {
         const F4 before = splat(nearest), deep = splat(kDeepest), h = splat(0.5f), z0 = zero();
@@ -240,7 +284,7 @@ void Table::draw(const Solid& s, const std::vector<SurfRow>& rows, bool intoMovi
                 else { store(part, now); for (int l = 0; l < xb - i; ++l) line[i + l] = part[l]; }
             }
         }
-        return;
+        return area;
     }
     for (int j = ya; j < yb; ++j) {
         const float y = (float(j) + 0.5f) * cell + shift;
@@ -275,7 +319,7 @@ void Table::draw(const Solid& s, const std::vector<SurfRow>& rows, bool intoMovi
                 if (!((m >> l) & 1)) continue;
                 const size_t k = line + size_t(i + l);
                 if (!clear) { if (c4[l] < D[k]) D[k] = c4[l]; continue; }
-                if (D[k] <= a[l]) continue;  // nobody looks at it through the wall before it
+                if (!D.empty() && D[k] <= a[l]) continue;  // nobody looks at it through the wall before it
                 const float tx = (float(i + l) + 0.5f) * cell + shift;
                 const Vec3 dir = persp ? f + r * tx + u * y : f;
                 const float len = length(dir);
@@ -288,6 +332,7 @@ void Table::draw(const Solid& s, const std::vector<SurfRow>& rows, bool intoMovi
             }
         }
     }
+    return area;
 }
 
 F4 Table::look(Vec3 rel, Vec3 normal, bool& inside, bool& edge) const {
@@ -322,11 +367,16 @@ F4 Table::look(Vec3 rel, Vec3 normal, bool& inside, bool& edge) const {
         }
     }
     const size_t k0 = size_t(iy) * size_t(n) + size_t(ix), k1 = k0 + size_t(n);
-    auto four = [&](const std::vector<float>& v) { return set(v[k0], v[k0 + 1], v[k1], v[k1 + 1]); };
+    const auto depths = [&](const std::vector<float>& v, const std::vector<uint16_t>& p) {
+        if (!packed) return v.empty() ? splat(kFar) : set(v[k0], v[k0 + 1], v[k1], v[k1 + 1]);
+        if (p.empty()) return splat(kFar);
+        const F4 code = set(float(p[k0]), float(p[k0 + 1]), float(p[k1]), float(p[k1 + 1])), share = code * splat(1.0f / 65534.0f);
+        return select(code > splat(65534.5f), splat(kFar), share * share * splat(reach));
+    };
     const F4 Z = load(zs) - splat(1e-3f + 2e-4f * z);
     const F4 w = set((1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy);
-    M4 lit = Z < four(depth);
-    if (anyMoving) lit = lit & (Z < four(moving));
+    M4 lit = Z < depths(depth, depth16[0]);
+    if (anyMoving) lit = lit & (Z < depths(moving, depth16[1]));
     edge = bits(lit) != 0 && bits(lit) != 15;
     if (!anyGlass && !anyMovingGlass) {
         alignas(16) float t[4];
@@ -335,7 +385,7 @@ F4 Table::look(Vec3 rel, Vec3 normal, bool& inside, bool& edge) const {
     }
     alignas(16) float t[4], g[4], mg[4];
     store(t, maskz(lit, w));
-    store(g, four(glass)); store(mg, four(movingGlass));
+    store(g, depths(glass, glass16[0])); store(mg, depths(movingGlass, glass16[1]));
     const size_t kk[4] = {k0, k0 + 1, k1, k1 + 1};
     F4 sum = zero();
     alignas(16) float zz[4];
@@ -353,7 +403,8 @@ F4 Table::look(Vec3 rel, Vec3 normal, bool& inside, bool& edge) const {
 }
 
 size_t Table::bytes() const {
-    return (depth.capacity() + moving.capacity() + glass.capacity() + movingGlass.capacity() + tint.capacity() + movingTint.capacity()) * 4;
+    return (depth.capacity() + moving.capacity() + glass.capacity() + movingGlass.capacity() + tint.capacity() + movingTint.capacity()) * 4
+         + (depth16[0].capacity() + depth16[1].capacity() + glass16[0].capacity() + glass16[1].capacity()) * 2;
 }
 
 }  // namespace d3::phys::dim3::flux

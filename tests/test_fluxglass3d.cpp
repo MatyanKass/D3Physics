@@ -63,7 +63,7 @@ static float shaderSun(const Flux::Shadow& t, const DVec3& p, Vec3 n) {
         const int cx = k & 1, cy = k >> 1;
         const float here = z + clampf((float(cx) - fx) * sx + (float(cy) - fy) * sy, -limit, limit) - bias;
         const size_t i = size_t(iy + cy) * size_t(t.size) + size_t(ix + cx);
-        if (here < minf(t.depth[i], t.movingDepth[i])) sum += (cx ? fx : 1 - fx) * (cy ? fy : 1 - fy);
+        if (here < minf(t.depth ? t.depth[i] : 1e30f, t.movingDepth ? t.movingDepth[i] : 1e30f)) sum += (cx ? fx : 1 - fx) * (cy ? fy : 1 - fy);
     }
     return sum;
 }
@@ -196,12 +196,13 @@ int main() {
         block(w, {0, -0.5f, 0}, {20, 0.5f, 20}, 1);
         block(w, {1, 0.8f, -1}, {0.5f, 0.8f, 0.7f}, 1, axisAngle(normalize(Vec3{0.2f, 1, 0.1f}), 0.5f));
         BodyDef b; b.type = BodyType::Kinematic; b.position = {-1.2, 1, 0.5}; b.rotation = axisAngle(normalize(Vec3{1, 1, 0}), 0.7f);
-        w.addBox(b, {0.4f, 0.4f, 0.4f});
+        const int box = w.addBox(b, {0.4f, 0.4f, 0.4f});
         const Vec3 sun = normalize(Vec3{0.5f, -1, 0.35f});
         f.setSun({sun, {800, 800, 800, 0}});
         f.settle(w, {0, 1, 0}, 2);
+        for (int i = 1; i <= 3; ++i) { w.setTransform(box, {-1.2 + 0.1 * i, 1, 0.5}, axisAngle(normalize(Vec3{1, 1, 0}), 0.7f + 0.1f * float(i))); f.update(w, {0, 1, 0}); }
         const Flux::Shadow t = f.sunShadow(0);
-        CHECK(t.depth && t.movingDepth && t.size > 0, "a table of the sun");
+        CHECK(t.depth && t.movingDepth && !t.tint && t.size > 0, "tables of the sun for fixed and for moving shapes, none for glass");
         int wrong = 0, lit = 0, dark = 0;
         for (int i = 0; t.depth && i < 6000; ++i) {
             const float a = rnd(), c = rnd(), e = rnd(), g = rnd();

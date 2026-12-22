@@ -206,6 +206,9 @@ float fresnel(float cosine, float ior);
 float paneReflection(float cosine, float ior);  // both surfaces, incoherent
 F4 paneTint(const SurfRow& s, float length, float cosine);  // length: m of glass along the way
 
+// Room for n elements without the doubling of std::vector: an eighth to spare.
+template <class V> void makeRoom(V& v, size_t n) { if (v.capacity() < n) v.reserve(n + n / 8 + 4); }
+
 // ---------------------------------------------------------------- shadow tables
 
 // Depths seen from a light through a square window. Orthographic: the way along `f` from the
@@ -223,11 +226,17 @@ struct Table {
     std::vector<uint32_t> tint, movingTint;  // what all clear things on the way let through, RGBA8
     bool anyGlass = false, anyMovingGlass = false, anyMoving = false;
     int movingRect[4] = {0, 0, 0, 0};        // x0 y0 x1 y1 touched by moving shapes
+    // Tables of lamps keep 16 bits per depth instead: (code / 65534)^2 of `reach`, 65535: nothing there. The rounding
+    // stays below the bias of look() for ranges up to 800 m. They are drawn in a common Table and then taken over.
+    bool packed = false;
+    std::vector<uint16_t> depth16[2], glass16[2];  // fixed, moving
 
-    void init(int cells);
+    void init(int cells);                    // frees everything: memory comes with the first shape of its kind
     void clearFixed(const int rect[4]);      // x0 y0 x1 y1
     void clearMoving();
-    void draw(const Solid& s, const std::vector<SurfRow>& rows, bool intoMoving, const int rect[4]);
+    void take(Table& brush, bool asMoving);  // what is in the moving layer of the brush; wipes the brush
+    void aimAt(const Table& t);              // the same view, own memory
+    int draw(const Solid& s, const std::vector<SurfRow>& rows, bool intoMoving, const int rect[4]);
     void scroll(int dx, int dy);             // ortho: the window moves by whole cells; the new part is not drawn yet
     bool window(const Solid& s, const int rect[4], int out[4], float& nearest) const;  // the cells its box may cover, its least depth
     // Share of light that arrives at the point `rel` (from origin) of a surface with this normal
@@ -266,7 +275,7 @@ struct Field {
     std::vector<uint8_t> open;     // bits 0..2: the face to +x, +y, +z is open; 3: solid
     std::vector<int32_t> cells;    // of each probe
     std::vector<uint8_t> cut;      // probe * 6: way from the centre to the surface towards +x -x +y .., 255 = one cell
-    std::vector<F4> e;             // probe * 6 * groups; sides +x -x +y -y +z -z
+    std::vector<F4> e;             // probe * 6 * groups; sides +x -x +y -y +z -z; empty in the one being made
     int cellOf(int x, int y, int z) const { return x + n * (y + n * z); }
 };
 // The steps of a slanted surface have more area than the surface: |n|_1 times as much.
@@ -336,6 +345,7 @@ struct Transport {
 
     Transport();
     ~Transport();
+    Transport& operator=(Transport&&) noexcept;
     void init(Grid* g, int groups, int perCycle);
     // Surfels, walls, probes, open bits: begin, every plane of bricks in turn, end. The grid must not change meanwhile.
     void beginLists(bool sound);
@@ -410,9 +420,14 @@ struct Lamp {
     uint32_t gen = 0;
     DVec3 at;
     Vec3 dir;
-    Table face[6];
+    Table face[6];                 // each remembers where the lamp was when it was drawn
     int faces = 0;
+    uint8_t drawn = 0;             // bit per face: holds something true
+    uint8_t staleFaces = 0, movingFaces = 0;  // to draw again: all, moving shapes only
+    int next = 0;                  // face of the running turn
     float cosInner = 1, cosOuter = 0;
+    DVec3 from;                    // where it was when `stale` was set last
+    float reach = 0;               // range the tables are drawn for
     bool stale = true;             // everything
     bool movingStale = true;
 };
@@ -498,7 +513,9 @@ struct Flux::Data {
     void build();
     void updateRows();
     void drawTables(bool all);
-    void drawLamp(flux::Lamp& l);
+    int drawFace(flux::Lamp& l, int face);      // returns the work done
+    void drawLamps(bool all, int work);
+    flux::Table brush;                          // where the tables of lamps are drawn before they are packed
     void inOrder(const flux::Table& t, int32_t slot);  // adds to `order`
     simd::F4 directAt(const DVec3& p, Vec3 n) const;
     bool indirectAt(const DVec3& p, simd::F4 six[6], int from = 0) const;
