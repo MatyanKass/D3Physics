@@ -9,6 +9,10 @@
 #include <set>
 #include <vector>
 
+#ifdef _MSC_VER
+#include <malloc.h>
+#endif
+
 #include "../d3physics/src/d2/tree2.h"
 #include "check.h"
 #include "d3/core/jobs.h"
@@ -22,16 +26,27 @@ static bool g_count = false;
 static long g_allocs = 0;
 static void* take(size_t n, size_t align) {
     if (g_count) ++g_allocs;
+#ifdef _MSC_VER
+    void* p = _aligned_malloc(n ? n : 1, align);
+#else
     void* p = std::aligned_alloc(align, (n + align - 1) / align * align);
+#endif
     if (!p) std::abort();
     return p;
 }
+static void give(void* p) {
+#ifdef _MSC_VER
+    _aligned_free(p);
+#else
+    std::free(p);
+#endif
+}
 void* operator new(size_t n) { return take(n, 16); }
 void* operator new(size_t n, std::align_val_t a) { return take(n, size_t(a)); }
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, size_t) noexcept { std::free(p); }
-void operator delete(void* p, std::align_val_t) noexcept { std::free(p); }
-void operator delete(void* p, size_t, std::align_val_t) noexcept { std::free(p); }
+void operator delete(void* p) noexcept { give(p); }
+void operator delete(void* p, size_t) noexcept { give(p); }
+void operator delete(void* p, std::align_val_t) noexcept { give(p); }
+void operator delete(void* p, size_t, std::align_val_t) noexcept { give(p); }
 
 static const float kDt = 1 / 60.0f;
 
