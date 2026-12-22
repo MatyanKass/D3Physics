@@ -301,6 +301,28 @@ static void cushion() {
         for (int j = 0; j < 60; ++j) s.step(w, dt);
         CHECK(w.position(load).y < 0, "case %d: %g kg hang on nothing at y = %g", k, w.mass(load), double(w.position(load).y));
     }
+    // The shelf under a sleeping cloth or cushion, or the pole that holds a flag, is destroyed, moved or let loose.
+    for (int thing = 0; thing < 3; ++thing) for (int how = 0; how < 3; ++how) {
+        World w;
+        w.params.groundPlane = true;
+        SoftWorld s;
+        BodyDef b;
+        b.type = BodyType::Static; b.position = {0, 1, 0};
+        const int shelf = w.addBox(b, {1, 0.1f, 1});
+        int c = -1;
+        if (thing == 0) c = s.addCloth(ClothDef{}, {0, 1.15, 0}, axisAngle({1, 0, 0}, 1.5707963f), 8, 8, 1, 1);
+        if (thing == 1) c = s.addSoftBox(SoftBodyDef{}, {0, 1.25, 0}, Quat{}, {0.2f, 0.1f, 0.2f}, 2, 1, 2);
+        if (thing == 2) { c = s.addRope({}, {1.2, 1, 0}, {1.2, 0.5, 0}, 6); s.pin(c, 0, shelf); }
+        int i = 0;
+        for (; i < 1200 && s.isAwake(c); ++i) s.step(w, dt);
+        if (how == 0) w.destroyBody(shelf);
+        if (how == 1) w.setTransform(shelf, {5, 1, 0}, Quat{});
+        if (how == 2) w.setBodyType(shelf, BodyType::Dynamic);
+        for (int j = 0; j < 120; ++j) s.step(w, dt);
+        const SoftView v = s.view(c);
+        const double x = v.origin.x + double(v.x[0]), y = v.origin.y + double(v.y[0]);
+        CHECK(i < 1200 && (thing == 2 && how == 1 ? x > 5.5 : y < 0.6), "thing %d, case %d: stays in the air at %g %g (slept after %d)", thing, how, x, y, i);
+    }
     // A step of a microsecond between two others, as from a clock that is read twice.
     World w;
     w.params.groundPlane = true;

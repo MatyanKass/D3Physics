@@ -179,6 +179,12 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
         if (!o.awake) {
             bool up = !p.enableSleep || blown(o) || visited(o, 0.01f);
             for (int32_t b : o.touching) up = up || !w.valid(b) || w.bodies[size_t(slotOf(b))].awake >= 0;
+            for (const Still& t : o.lying) {
+                up = up || !w.valid(t.body);
+                if (up) break;
+                const Body& b = w.bodies[size_t(slotOf(t.body))];
+                up = b.type != BodyType::Static || b.x.x != t.x.x || b.x.y != t.x.y || b.x.z != t.x.z || b.q.x != t.q.x || b.q.y != t.q.y || b.q.z != t.q.z || b.q.w != t.q.w;
+            }
             if (!up) continue;
             wakeUp(o);
         } else if (o.settle > 0 && (blown(o) || visited(o, 1e-6f))) wakeUp(o);
@@ -680,6 +686,16 @@ void SoftWorld::Data::afterwards(World& world, const SoftParams& p, float dt) {
         for (const NearShape& t : o.near) if (const Proxy& b = proxies[size_t(t.proxy)]; b.dynamic && lengthSq(b.J) > 0) o.touching.push_back(w.bodyId(b.body));
         for (const Pin& i : o.pins) if (i.body >= 0) o.touching.push_back(i.body);
         if (o.follow >= 0) o.touching.push_back(o.follow);
+        // and it wakes when the shelf it lies on, or the pole it hangs on, is taken away
+        o.lying.clear();
+        const auto lies = [&](int32_t b) {
+            if (b < 0 || !w.valid(b) || w.bodies[size_t(slotOf(b))].type != BodyType::Static) return;
+            for (const Still& t : o.lying) if (t.body == b) return;
+            o.lying.push_back({b, w.bodies[size_t(slotOf(b))].x, w.bodies[size_t(slotOf(b))].q});
+        };
+        for (const NearShape& t : o.near) lies(w.bodyId(proxies[size_t(t.proxy)].body));
+        for (const Pin& i : o.pins) lies(i.body);
+        lies(o.follow);
         std::sort(o.touching.begin(), o.touching.end());
         o.touching.erase(std::unique(o.touching.begin(), o.touching.end()), o.touching.end());
         o.touching.erase(std::remove_if(o.touching.begin(), o.touching.end(), [&](int32_t b) { return b < 0 || w.bodies[size_t(slotOf(b))].type == BodyType::Static; }), o.touching.end());  // the ground plane has no id

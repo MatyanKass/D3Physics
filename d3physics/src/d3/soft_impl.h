@@ -166,6 +166,7 @@ struct NearShape {
     bool round = false;           // ball or capsule
     float mu = 0, small = 0;      // small: motion per step beyond this needs a ray
 };
+struct Still { int32_t body = -1; DVec3 x; Quat q; };  // id and pose of a static body
 struct BodyMemory { int32_t body = -1; Vec3 v, dv; };  // id; velocity seen last time, what we added
 
 // n: out of the body, world axes. part: N*s it carried in the last sub-step. The surface: like a
@@ -271,6 +272,7 @@ struct Object {
     float settle = -0.45f;        // if positive: the part of every move that is taken back, see settleDown
     AVec<float> sx, sy, sz;       // positions when the watch started
     std::vector<int32_t> touching;  // World ids of the bodies it fell asleep with
+    std::vector<Still> lying;       // static ones near it then
 
     // of this step
     bool active = false, simple = false;  // simple: low quality
