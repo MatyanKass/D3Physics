@@ -291,17 +291,17 @@ void ParticleMatter::Data::correct(float omega, float beta, float dt) {
             const float third = (gxx + gyy + gzz) * (1.0f / 3);
             const float strain[6] = {gxx - third, gyy - third, gzz - third, 0.5f * (gxy + gyx), 0.5f * (gxz + gzx), 0.5f * (gyz + gzy)};
             const float gain = shearGain[p];
-            float next[6], size = 0, rate = 0;
+            float next[6], size = 0;
             for (int q = 0; q < 6; ++q) {
                 next[q] = s[q][p] + gain * strain[q];
-                const float twice = q < 3 ? 1.0f : 2.0f;
-                size += twice * next[q] * next[q]; rate += twice * strain[q] * strain[q];
+                size += (q < 3 ? 1.0f : 2.0f) * next[q] * next[q];
             }
-            const float most = rule.yield + rule.friction * bears[p] * maxf(0, minf(calm[p], 4 * lam[p])) + rule.thick * std::sqrt(rate);
             size = std::sqrt(size);
-            const float f = size > most ? most / size : 1;
+            // Up to the yield stress a solid; what is above it relaxes to viscosity * rate (Bingham).
+            const float yield = rule.yield + rule.friction * bears[p] * maxf(0, minf(calm[p], 4 * lam[p]));
+            const float f = size > yield ? (yield + (size - yield) * rule.thick / (rule.thick + gain + 1e-20f)) / size : 1;
             // what holds is calmed like a solid, what flows is not
-            firm[p] = size > most ? maxf(0, 1 - firmness * (size - most) / maxf(most, 1e-20f)) : 1;
+            firm[p] = yield > 0 ? clampf(1 - firmness * (size - yield) / yield, 0, 1) : 0;
             for (int q = 0; q < 6; ++q) s[q][p] = next[q] * f;
             turnStress(*this, p);
         }
@@ -405,7 +405,7 @@ void ParticleMatter::Data::solve(float dt, int iterations) {
 }
 
 // New velocities and places; then neighbours calm each other a little.
-void ParticleMatter::Data::finish(float dt) {
+void ParticleMatter::Data::finish(float dt, const World* world) {
     const int m = int(cells.size()) - 1;
     const float slow = params->sleepSpeed * params->sleepSpeed;
     float share[256];
@@ -422,6 +422,19 @@ void ParticleMatter::Data::finish(float dt) {
         const size_t p = size_t(i);
         if (asleep[p]) continue;
         vx[p] += px[p] / dt; vy[p] += py[p] / dt; vz[p] += pz[p] / dt;
+        // Pushed far from the predicted place it may have met walls that were not near there: sweep it again.
+        if (world && px[p] * px[p] + py[p] * py[p] + pz[p] * pz[p] > (touchCount[p] ? 0.0025f : 0.0625f) * h * h) {
+            const Vec3 from{ox[p], oy[p], oz[p]}, way = Vec3{x[p] + px[p], y[p] + py[p], z[p] + pz[p]} - from;
+            QueryFilter filter;
+            filter.mask = params->mask;
+            const RayHit hit = world->raycast(moved(desc.origin, from), way, filter);
+            if (hit.hit && hit.fraction < 1 && dot(way, hit.normal) < 0) {
+                const float back = minf(0.1f * desc.spacing, hit.fraction * length(way));
+                const Vec3 to = from + way * hit.fraction + hit.normal * back;
+                px[p] = to.x - x[p]; py[p] = to.y - y[p]; pz[p] = to.z - z[p];
+                vx[p] = (to.x - from.x) / dt; vy[p] = (to.y - from.y) / dt; vz[p] = (to.z - from.z) / dt;
+            }
+        }
     }
     runner().chunks(m, 24, [&](int ci, int b, int e, int) {
         const Chunk& ch = chunks[size_t(ci)];

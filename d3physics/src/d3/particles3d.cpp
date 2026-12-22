@@ -449,7 +449,7 @@ void ParticleMatter::step(float dt, World* world) {
         d.buildLists();
         st.msLists += msSince(t); t = Clock::now();
         d.solve(h, iterations);
-        d.finish(h);
+        d.finish(h, world);
         if (world) d.giveBack(*world, h, 1 / float(sub));
         st.msSolve += msSince(t);
     }

@@ -248,7 +248,8 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
             // found per particle: at most kMaxPlanes, the nearest ones
             for (int i = i0; i < i1; ++i) {
                 const size_t p = size_t(i);
-                const Vec3 to{x[p], y[p], z[p]}, from{ox[p], oy[p], oz[p]};
+                const Vec3 goal{x[p], y[p], z[p]}, from{ox[p], oy[p], oz[p]};
+                Vec3 to = goal;
                 const float hold = matters[mat[p]].wallFriction;
                 Touch found[kMaxPlanes];
                 int k = 0;
@@ -260,6 +261,8 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
                     for (int q = 1; q < k; ++q) if (found[q].gap > found[worst].gap) worst = q;
                     if (t.gap < found[worst].gap) found[worst] = t;
                 };
+                auto look = [&] {
+                k = 0;
                 if (floor && to.y - floorY < h) {
                     Touch t;
                     t.n = {0, 1, 0}; t.gap = to.y - floorY; t.mu = minf(hold, wp.groundFriction);
@@ -309,6 +312,36 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
                             if (deep > 0.01f * h) { one = {{0, 1, 0}, lt.y - f.heightAt(lt.x, lt.z), {lt.x, f.heightAt(lt.x, lt.z), lt.z}, 0, {}}; halfSpaceShare(one, h); put(one); continue; }
                         }
                     }
+                    if (s.c.type == ShapeType::Voxels) {  // by cells, which have no seams as faces do
+                        const VoxelGrid& g = *s.voxels;
+                        const float inv = 1 / g.cell;
+                        auto solid = [&](Vec3 q) { return g.at(detail::cellFloor(q.x * inv), detail::cellFloor(q.y * inv), detail::cellFloor(q.z * inv)) != 0; };
+                        if (solid(lf)) {  // buried: the nearest open side
+                            const int c3[3] = {detail::cellFloor(lf.x * inv), detail::cellFloor(lf.y * inv), detail::cellFloor(lf.z * inv)};
+                            float best = 1e30f;
+                            for (int axis = 0; axis < 3; ++axis) for (int side = -1; side <= 1; side += 2) {
+                                int at[3] = {c3[0], c3[1], c3[2]};
+                                at[axis] += side;
+                                if (g.at(at[0], at[1], at[2])) continue;
+                                const float face = float(c3[axis] + (side > 0 ? 1 : 0)) * g.cell, deep = float(side) * (face - get(lf, axis));
+                                if (deep >= best) continue;
+                                best = deep;
+                                Vec3 n;
+                                setAt(n, axis, float(side));
+                                one = {n, float(side) * (get(lt, axis) - face), lt, 0, {}};
+                                setAt(one.on, axis, face);
+                            }
+                            if (best < 1e30f) { halfSpaceShare(one, h); put(one); continue; }
+                        } else {
+                            RayCastOut hit;
+                            const Vec3 way = lt - lf;
+                            if (lengthSq(way) > 0 && rayCast(g, lf, way, 1, hit) && dot(hit.normal, way) < 0) {
+                                const Vec3 on = lf + way * hit.fraction;
+                                one = {hit.normal, dot(hit.normal, lt - on), lt - hit.normal * dot(hit.normal, lt - on), 0, {}};
+                                halfSpaceShare(one, h); put(one); continue;
+                            }
+                        }
+                    }
                     Plane list[24];
                     int got = 0;
                     const bool solidBack = s.c.type != ShapeType::Mesh;
@@ -327,6 +360,23 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
                         got = left;
                     }
                 }
+                };
+                look();
+                // It would end behind a wall: stop it at the first one it meets and look at the others from there. Seen
+                // from the wrong side of the floor, the nearest way out of a wall may point down.
+                for (int round = 0; round < 3; ++round) {
+                    int hit = -1;
+                    float soonest = 2;
+                    for (int q = 0; q < k; ++q) {
+                        if (found[q].gap >= 0) continue;
+                        const float start = maxf(0, found[q].gap + dot(found[q].n, from - to)), when = start / (start - found[q].gap);
+                        if (when < soonest) { soonest = when; hit = q; }
+                    }
+                    if (hit < 0) break;
+                    to += found[hit].n * (0.25f * desc.spacing - found[hit].gap);
+                    look();
+                }
+                for (int q = 0; q < k; ++q) found[q].gap += dot(found[q].n, goal - to);
                 touchFirst[p] = int32_t(ch.touches.size());
                 touchCount[p] = uint8_t(k);
                 float there = 1;

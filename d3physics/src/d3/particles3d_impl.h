@@ -140,7 +140,7 @@ struct ParticleMatter::Data {
     void buildLists();
     void geometry(float dt);
     void solve(float dt, int iterations);
-    void finish(float dt);
+    void finish(float dt, const World* world);
     void findWalls(World::Data* world, float dt);
     void readBodies(World::Data& world, float dt);
     void giveBack(World& world, float dt, float share);
