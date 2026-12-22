@@ -499,7 +499,7 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
         o.dt = dt;
         findContacts(o, s, run);
         const World::Data& w = *s.world;
-        if (o.simple) o.selfPairs.clear(); else findSelf(o);
+        if (o.simple) o.selfPairs.clear(); else findSelf(o, run);
         // the loads go on from the last step, if the bodies are still near
         size_t left = 0;
         for (Loaded l : o.loaded) {
@@ -1043,11 +1043,11 @@ size_t SoftWorld::memoryBytes() const {
     size_t n = sizeof(Data) + d_->objects.capacity() * sizeof(Object);
     auto add = [&](const auto& v) { n += v.capacity() * sizeof(v[0]); };
     for (const Object& o : d_->objects) {
-        for (const AVec<float>* a : {&o.x, &o.y, &o.z, &o.px, &o.py, &o.pz, &o.vx, &o.vy, &o.vz, &o.w, &o.ws, &o.nx, &o.ny, &o.nz, &o.area, &o.sx, &o.sy, &o.sz, &o.tx, &o.ty, &o.tz, &o.gx, &o.gy, &o.gz, &o.hold, &o.press, &o.into, &o.grip, &o.lx, &o.ly, &o.lz}) add(*a);
-        for (const ChainSet& c : o.chains) { add(c.groups); add(c.index); add(c.edges); add(c.pull); add(c.longer); }
+        for (const AVec<float>* a : {&o.x, &o.y, &o.z, &o.px, &o.py, &o.pz, &o.vx, &o.vy, &o.vz, &o.w, &o.ws, &o.nx, &o.ny, &o.nz, &o.area, &o.sx, &o.sy, &o.sz, &o.tx, &o.ty, &o.tz, &o.gx, &o.gy, &o.gz, &o.hold, &o.press, &o.into, &o.grip, &o.lx, &o.ly, &o.lz, &o.ux, &o.uy, &o.uz, &o.fx, &o.fy, &o.fz}) add(*a);
+        for (const ChainSet& c : o.chains) { add(c.groups); add(c.index); add(c.edges); add(c.pull); add(c.longer); add(c.slack); }
         add(o.pairs.blocks); add(o.bends.blocks); add(o.tets.blocks); add(o.plastic);
         add(o.tris); add(o.shown); add(o.triDead); add(o.triStart); add(o.triList); add(o.restAt); add(o.pins); add(o.tethers); add(o.held);
-        add(o.near); add(o.blocks); add(o.runs); add(o.loaded); add(o.keep); add(o.before); add(o.bound); add(o.boundOf); add(o.lines); add(o.lineGroups); add(o.sums); add(o.movers); add(o.betweens); add(o.points3); add(o.clusters); add(o.selfPairs); add(o.cellStart); add(o.cellItem); add(o.cellKey);
+        add(o.near); add(o.blocks); add(o.runs); add(o.loaded); add(o.keep); add(o.before); add(o.bound); add(o.boundOf); add(o.carries); add(o.lines); add(o.lineGroups); add(o.sums); add(o.movers); add(o.betweens); add(o.points3); add(o.clusters); add(o.selfPairs); add(o.sorted); for (const auto& f : o.selfFound) add(f); add(o.cellStart); add(o.cellItem); add(o.cellKey);
         for (const auto& f : o.found) for (const auto& v : f) add(v);
         for (const auto& v : o.pressed) add(v);
         for (const auto& v : o.triScratch) add(v);
@@ -1068,6 +1068,7 @@ uint64_t SoftWorld::stateHash() const {
         const auto threads = [&](const Object& t) {
             for (const ChainSet& c : t.chains) {
                 for (float v : c.longer) h.f32(v);
+                for (float v : c.slack) h.f32(v);
                 for (float v : c.allowed) h.f32(v);
                 h.u8(c.anyTaut);
                 if (c.anyTaut) for (float v : c.across) h.f32(v);

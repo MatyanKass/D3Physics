@@ -74,6 +74,7 @@ struct ChainSet {
     AVec<EdgeLanes> edges, asMade; // asMade: put aside while the coarse copy is solved
     AVec<float> pull;             // 4 per edge group: sum of the tension over the step, if anyone asks
     AVec<float> longer;           // m, 4 per edge group: how much longer than at rest after the last sub-step
+    AVec<float> slack;            // 4 per edge group, 1: hardly pushed at the end of the last sub-step
     AVec<float> allowed;          // m, coarse copy: elastic stretch of the threads below, smoothed over time
     // Taut lines resist being moved sideways: tension / length, N*h^2/m per particle. A line that
     // crosses them counts it as a drag; what the drag swallows is noted and given back.
@@ -87,7 +88,7 @@ struct ChainSet {
     bool shaped = false;          // bends towards the rest shape (strands)
     int grain = 4;                // groups per chunk
     std::vector<int32_t> groupOf; // by particle; -1: in none
-    std::vector<uint8_t> heavy;   // by group: has loaded particles in this sub-step
+    std::vector<uint8_t> heavy;   // by group, in this sub-step: 1 it has loaded particles, 2 on bodies that can move
 };
 struct alignas(16) PairBlock { int32_t a[4], b[4]; float rest[4], k[4]; };  // a[lane] < 0: nothing
 struct alignas(16) BendBlock { int32_t p[4][4]; float c[4][4]; float k[4]; float rest[4]; };  // |sum c_i x_i| = rest
@@ -172,6 +173,7 @@ struct Bound {                // a loaded particle or one pinned to a body, with
     Vec3 start;               // where it would go by itself
     Vec3 u;                   // motion with the body in the lines that are being solved
     Vec3 P, J;                // for the body: N*s*h, not handed over yet; N*s, sum
+    bool fixed = false;       // the body does not give way: the lines need not know it, see takeLoads
 };
 struct Between { int32_t on, by; double K[36]; };  // force on one body from unit motions of another
 struct BodySum { double K[36], F[6]; std::vector<Between> others; };
@@ -241,7 +243,7 @@ struct Object {
     std::vector<Object> coarse;                   // none or one
     std::vector<int32_t> lineX, lineY;            // which columns and rows it consists of
     std::vector<int32_t> cellX, cellY;            // coarse cell of every column and row, and how far into it
-    AVec<float> partX, partY;
+    AVec<float> partX, partY, lanes;              // lanes: the motion along the coarse rows, for every column
 
     std::vector<Pin> pins;
     std::vector<Tether> tethers;
@@ -275,6 +277,7 @@ struct Object {
     std::vector<int32_t> held;                    // number of its pin + 1; 0: free. Contacts leave pinned ones alone
     std::vector<Loaded> keep, before;
     std::vector<Bound> bound;
+    std::vector<uint8_t> carries;                 // by particle: it is bound
     std::vector<int32_t> boundOf, lineGroups;     // by particle, -1: free; groups with bound particles
     std::vector<Pair> lines;                      // (proxy, group)
     std::vector<BodySum> sums;
@@ -285,11 +288,15 @@ struct Object {
     AVec<float> press;                            // m: friction not used up yet, as motion of the particle under the load
     AVec<float> into;                             // N*s: pressed by it, in this sub-step
     AVec<float> grip;                             // kg borrowed along the surface; < 0: not known yet
+    AVec<float> ux, uy, uz;                       // normal of the fixed surface it slides on while the lines are solved, else 0
+    AVec<float> fx, fy, fz;                       // N*s*h: what the lines put on it, if its line has such particles
     AVec<float> lx, ly, lz;                       // s of W = ws - s s^T, zero without a load
     std::vector<Push> pushes;                     // per chunk
     std::vector<PointContact> points3;
     std::vector<Aabb> clusters;
     std::vector<Pair> selfPairs;
+    std::vector<std::vector<Pair>> selfFound;     // per chunk
+    AVec<float> sorted;                           // x y z and the place in the rest shape, cell after cell
     std::vector<int32_t> cellStart, cellItem;
     std::vector<uint32_t> cellKey;
     int32_t contactCount = 0;
@@ -297,7 +304,18 @@ struct Object {
     float moved = 0, spread = 0;  // m^2 from the watch position: the farthest particle and the mean
 };
 
-struct Node { F4 x, y, z, w, nx, ny, nz, m, inv, r, low, cut, c, off, dia, gx, gy, gz; };  // a chain while it is solved
+// Four points of a line while it is solved, and the edge after them. Kept small: 64 of them have to
+// fit into the first level cache together with what the edges are made of.
+struct Node {
+    V3x4 x;                       // position
+    V3x4 e;                       // direction of the edge; while bending is solved: where the rest shape has the point
+    V3x4 d;                       // first the row of the system, then the motion across the line
+    V3x4 n, push;                 // only if one of the four rides on a surface: its normal (0: free); N*s*h, what the line puts on it
+    F4 w, drag, stiff;            // 1/kg; N*h^2/m: of the lines that cross; tension / length of the edge
+    F4 low, q, lam;
+    M4 on, cut;
+    uint32_t rides;               // 0: all four are free
+};
 
 
 struct Step {                     // what the solvers of one group need
@@ -358,7 +376,7 @@ size_t baySize(int points);                             // of LineScratch::bay
 
 void findContacts(Object& o, const Step& s, const Runner& run);
 void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run);
-void findSelf(Object& o);
+void findSelf(Object& o, const Runner& run);
 void solveSelf(Object& o, float h);
 
 // ---------------------------------------------------------------- small helpers

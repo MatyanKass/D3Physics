@@ -123,11 +123,11 @@ int main() {
         for (int i = 0; i < 120; ++i) s.step(w, kDt);
         CHECK(a.s.stateHash() == one, "without jobs: other bits");
         CHECK(s.stateHash() == one && w.stateHash() == world, "a snapshot goes on differently");
-        const uint64_t golden = 0x0be06bbfc10cd91bULL;
+        const uint64_t golden = 0xa229ad19d42d93aeULL;
         CHECK(one == golden, "hash differs from golden");
     }
     {
-        const uint64_t one = otherScene(1), golden = 0x28438a00d03e3ffaULL;
+        const uint64_t one = otherScene(1), golden = 0xa059cf1846b0d8e8ULL;
         std::printf("other scene hash: 0x%016" PRIx64 "\n", one);
         CHECK(one == otherScene(2) && one == otherScene(4), "other scene: other bits with threads");
         CHECK(one == golden, "other scene: hash differs from golden");
