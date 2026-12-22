@@ -87,6 +87,7 @@ void ParticleMatter::Data::buildLists() {
                 }
                 out.pairs += pairs;
                 err[p] = hsum(rho) / rest - 1;
+                dense[p] = err[p] + 1;
                 px[p] = hsum(gx); py[p] = hsum(gy); pz[p] = hsum(gz);
                 diag[p] = hsum(d2);
                 // true pressure / lam here; what walls take away is made up for as in `lost`
@@ -444,13 +445,16 @@ void ParticleMatter::Data::finish(float dt, const World* world) {
             const int32_t* near = ch.near.data() + first[p];
             const float* co = ch.c.data() + size_t(first[p]) * 4;
             const F4 a = splat(vx[p]), bb = splat(vy[p]), c = splat(vz[p]), mine = splat(last[p]);
-            F4 sx = zero(), sy = zero(), sz = zero();
+            F4 sx = zero(), sy = zero(), sz = zero(), wild = zero();
             for (int t = 0; t < blocks[p]; ++t) {
                 const size_t j = size_t(near[t]);
                 const F4 f = loadu(co + t * 4) * (mine + loadu(&last[j]));
-                sx += f * (loadu(&vx[j]) - a); sy += f * (loadu(&vy[j]) - bb); sz += f * (loadu(&vz[j]) - c);
+                const F4 ux = loadu(&vx[j]) - a, uy = loadu(&vy[j]) - bb, uz = loadu(&vz[j]) - c;
+                sx += f * ux; sy += f * uy; sz += f * uz;
+                wild += loadu(co + t * 4) * (ux * ux + uy * uy + uz * uz);
             }
             const float k = 2 * last[p];
+            stirred[p] = std::sqrt(hsum(wild) / full);
             ox[p] = hsum(sx) * w[p]; oy[p] = hsum(sy) * w[p]; oz[p] = hsum(sz) * w[p];
             for (int q = 0; q < touchCount[p]; ++q) {  // the wall is a neighbour too, one that stands still
                 const Touch& a = ch.touches[size_t(touchFirst[p] + q)];

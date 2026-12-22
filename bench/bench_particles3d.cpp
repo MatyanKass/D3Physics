@@ -29,7 +29,7 @@ int main() {
         p.params.sleeping = false; p.params.quality = c.quality;
         Jobs jobs(c.threads);
         p.setJobs(&jobs);
-        p.addBox({-1.25, 0, -0.5}, {0, 2.5 * 20 / 25, 0.5}, p.addMatter(c.matter));
+        p.addBox({-1.25, 0, -0.5}, {0, 1, 0.5}, p.addMatter(c.matter));
         for (int i = 0; i < 120; ++i) p.step(dt, &w);
         std::vector<double> ms;
         ParticleStats best;

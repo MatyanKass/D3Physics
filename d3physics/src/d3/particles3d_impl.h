@@ -71,6 +71,7 @@ struct ParticleMatter::Data {
     Floats x, y, z;                // relative to the origin
     Floats vx, vy, vz;
     Floats lam;
+    Floats stirred, dense;         // for spray: rms velocity difference, m/s; density in shares
     Floats bears;                  // true pressure / lam, from the neighbours it has
     Floats calm;                   // lam, averaged over a few sub-steps; as s
     Floats s[6];                   // shear stress xx yy zz xy xz yz, solver units; only if a solid is there

@@ -116,6 +116,8 @@ public:
     void setSourceSpeed(int source, float speed);      // 0: shut
     float sourceRate(int source) const;                // m^3/s that it really delivers
     int removeBox(const DVec3& lo, const DVec3& hi);   // a drain; returns how many
+    bool remove(int id);
+    int remove(const std::vector<int>& ids);           // all at once, quicker; returns how many were there
     void clear();
     void wake();                                       // after changing the ground under sleeping matter
 
@@ -128,6 +130,8 @@ public:
     Vec3 velocity(int index) const;
     float pressure(int index) const;                   // Pa
     int matterOf(int index) const;
+    float stir(int index) const;                       // m/s: how much the neighbours move against it (foam)
+    float crowd(int index) const;                      // density / density at rest, about: 1 inside, < 0.7 at a surface, 0.5 alone
     bool awake(int index) const;
     int idOf(int index) const;
     int indexOf(int id) const;                         // -1: gone
