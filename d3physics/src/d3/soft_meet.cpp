@@ -24,6 +24,7 @@ struct Room {                      // what the search for one pair works with
     float reach, margin, dt, mu;   // m, m, s
 };
 
+// Piece i of a rope lies between its points i and i + 1; triDead[i]: it has snapped, there is nothing.
 bool isRope(const Object& o) { return o.kind == SoftKind::Rope; }
 
 // The place on the triangle that is closest to p, as weights of its corners. True: straight above it.
@@ -95,7 +96,7 @@ void lookAround(const Room& r, bool pieces) {
         for (int i = 0; i < count; i += 4) {
             const V3x4 x{load(&P.x[size_t(i)]), load(&P.y[size_t(i)]), load(&P.z[size_t(i)])};
             const int in = bits((x.x >= lo.x) & (x.x <= hi.x) & (x.y >= lo.y) & (x.y <= hi.y) & (x.z >= lo.z) & (x.z <= hi.z));
-            if (in) for (int l = 0; l < 4 && i + l < count; ++l) if ((in >> l) & 1) o.cellItem.push_back(i + l);
+            if (in) for (int l = 0; l < 4 && i + l < count; ++l) if (((in >> l) & 1) && !(pieces && P.triDead[size_t(i + l)])) o.cellItem.push_back(i + l);
         }
     }
     if (o.cellItem.empty()) return;
@@ -170,7 +171,7 @@ void lookAround(const Room& r, bool pieces) {
         const Vec3 p = at(P, i) + r.fromPoints, d1 = at(P, i + 1) + r.fromPoints - p, d2 = b - a;
         float s, u;
         nearest(p, d1, a, d2, s, u);
-        if ((s >= 1 && i + 2 < P.n) || (u >= 1 && more)) return;  // one per joint
+        if ((s >= 1 && i + 2 < P.n && !P.triDead[size_t(i) + 1]) || (u >= 1 && more)) return;  // one per joint
         const Vec3 go = (speed(P, i) * (1 - s) + speed(P, i + 1) * s - speed(T, from) * (1 - u) - speed(T, to) * u) * r.dt;
         const Vec3 away = p + d1 * s - a - d2 * u;
         float dist = length(away);
@@ -251,7 +252,7 @@ void lookAround(const Room& r, bool pieces) {
                     m.reach = r.reach; m.mu = r.mu;
                     m.line = pieces;
                     if (pieces) {
-                        if (line) alongside(m, 0, 1, a, b, t + 1 < faces);
+                        if (line) alongside(m, 0, 1, a, b, t + 1 < faces && int(T.shown[size_t(t) * 2 + 2]) == j[1]);
                         else { alongside(m, 0, 1, a, b, false); alongside(m, 1, 2, b, c, false); alongside(m, 2, 0, c, a, false); }
                         continue;
                     }
