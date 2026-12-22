@@ -7,6 +7,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <new>
 #include <vector>
 
 #include "check.h"
@@ -16,6 +17,7 @@
 // counts what a step asks from the heap
 static std::atomic<size_t> gNews{0};
 void* operator new(size_t n) { ++gNews; if (void* p = std::malloc(n ? n : 1)) return p; std::abort(); }
+void* operator new(size_t n, const std::nothrow_t&) noexcept { ++gNews; return std::malloc(n ? n : 1); }
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, size_t) noexcept { std::free(p); }
 
