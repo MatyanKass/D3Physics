@@ -350,6 +350,8 @@ struct Object {
     size_t heldOver = 0;                          // so many of the meetings are from the last step
     bool solved = false;                          // already, see slides
     bool ready = false;                           // could fall asleep
+    bool broken = false;                          // something in it is no number, see stopThere
+    std::vector<uint8_t> wrong;                   // per chunk, the same
     std::vector<Trial> trial;                     // none or one
     AVec<float> sorted;                           // x y z and the place in the rest shape, cell after cell
     std::vector<int32_t> cellStart, cellItem;
@@ -372,6 +374,9 @@ struct Node {
     uint32_t rides;               // 0: all four are free
 };
 
+
+// The cell of a grid, at the edge for what is outside; 0 for nan, which must never be made an int.
+inline int cellAt(float v, int cells) { return v > 0 ? int(minf(v, float(cells - 1))) : 0; }
 
 struct Step {                     // what the solvers of one group need
     std::vector<Proxy>* proxies = nullptr;
@@ -528,6 +533,7 @@ struct SoftWorld::Data {
     std::vector<soft::BodyMemory> memory;  // sorted by body
     SoftStats stats;
     uint64_t steps = 0;
+    int stopped = 0;              // see SoftStats
     float owed = 0;               // s, of steps too short to be done alone
     std::vector<int32_t> orphans;  // World ids of bodies that slept on something destroyed since
     Vec3 wind;                             // a change wakes things

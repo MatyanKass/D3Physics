@@ -156,6 +156,8 @@ struct SoftTear { int object; int a, b; float force; };            // vertices; 
 struct SoftStats {
     int objects = 0, awake = 0, stepped = 0, particles = 0;        // particles: of the stepped ones
     int groups = 0, contacts = 0, selfPairs = 0, substeps = 0;
+    int stopped = 0;           // since the SoftWorld was made: how often an object had a place or speed that is no number or
+                               // beyond all measure (1000 km). It was stopped where it was before.
     float msFind = 0, msSolve = 0, msFinish = 0, msTotal = 0;      // msSolve includes finding the contacts
 };
 
@@ -228,7 +230,7 @@ public:
     void setVelocity(int object, Vec3 v);
     void applyImpulse(int object, int vertex, Vec3 impulse);    // N*s
     void explode(const DVec3& center, float radius, float impulse);  // N*s per m^2, like World::explode
-    void teleport(int object, Vec3 offset);
+    void teleport(int object, Vec3 offset);  // no farther than 1e12 m from 0
     void setQuality(int object, float quality);
     void setPressure(int object, float pascal);
     void setTearForce(int object, float force);                 // as in the def; ropes: breakForce

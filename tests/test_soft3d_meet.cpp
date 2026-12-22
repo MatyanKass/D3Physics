@@ -3,6 +3,7 @@
 #include <cinttypes>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <tuple>
 #include <vector>
 
@@ -14,6 +15,11 @@
 
 using namespace d3;
 using namespace d3::phys::dim3;
+
+// The places of particles are private: no user can write nan there, a bug could.
+auto& inner(SoftWorld& s);
+template <auto Member> struct Opened { friend auto& inner(SoftWorld& s) { return *(s.*Member); } };
+template struct Opened<&SoftWorld::d_>;
 
 namespace {
 
@@ -229,6 +235,48 @@ int main() {
             std::printf("self collision, %d points: %zu pairs, by brute force %zu, on the limit %d\n", count, got.size(), want.size(), border);
             CHECK(got == want, "the grid finds other pairs");
         }
+    }
+    // 12. A place or a speed that is no number, or far beyond all measure, in one of three things that touch: it is
+    // stopped and counted once, goes on, and nobody else notices more than that it stopped.
+    {
+        const float inf = std::numeric_limits<float>::infinity(), bad[] = {std::nanf(""), inf, -inf, 1e30f, -3e38f};
+        int stopped = 0, runs = 0;
+        for (int who = 0; who < 4; ++who) for (int which = 0; which < 5; ++which) {
+            World w; w.params.groundPlane = true; SoftWorld s; ClothDef c; c.selfCollision = true;
+            const bool rope = who == 3;  // the third thing: a cloth on the other, or a rope with a ball on it
+            const int id[3] = {s.addSoftBox({}, {0, 0.15, 0}, {}, {0.15f, 0.15f, 0.15f}, 3, 3, 3), s.addCloth(c, {0, 0.36, 0}, kFlat, 17, 17, 0.8f, 0.8f),
+                               rope ? s.addRope({}, {-0.5, 0.43, 0}, {0.5, 0.43, 0}, 30) : s.addCloth(c, {0.02, 0.39, 0.01}, kFlat, 17, 17, 0.8f, 0.8f)};
+            BodyDef bd; bd.position = {rope ? 0.0 : 2.0, 0.55, 0}; bd.density = 300; const int ball = w.addSphere(bd, 0.05f);
+            for (int i = 0; i < 20; ++i) s.step(w, kDt);
+            auto& d = inner(s);
+            soft::Object& o = d.objects[size_t(std::min(who, 2))];
+            const size_t at = size_t(o.n / 2);
+            const float v = bad[which];
+            if ((which + who) % 2) o.y[at] = v; else o.vx[at] = v;
+            if (which == 4) o.x[0] = v;
+            {   // the searches by themselves: with this in it, and with the World none the wiser
+                const soft::Step st{&d.proxies, &d.objects, &w.data(), &s.params, w.params.gravity};
+                soft::Object copy = o;
+                soft::findSelf(copy, {});
+                for (int k = 0; k < 3; ++k) { soft::Object a = d.objects[size_t(k)]; a.company = {0, 1, 2}; a.company.erase(a.company.begin() + k); a.box = {{-3, -3, -3}, {3, 3, 3}}; soft::findMeetings(a, k, st, kDt); }
+            }
+            float fast = 0, far = 0;
+            for (int i = 0; i < 30; ++i) {
+                s.step(w, kDt);
+                for (int k = 0; k < 3; ++k) for (int p = 0; p < s.view(id[k]).vertices; ++p) {
+                    const float u = length(s.velocity(id[k], p)); const DVec3 x = s.vertex(id[k], p);
+                    fast = std::isfinite(u) ? std::fmax(fast, u) : inf;
+                    far = std::isfinite(x.x + x.y + x.z) ? std::fmax(far, float(std::fmax(std::fabs(x.x), std::fmax(std::fabs(x.y), std::fabs(x.z))))) : inf;
+                }
+                fast = std::isfinite(length(w.linearVelocity(ball))) ? std::fmax(fast, length(w.linearVelocity(ball))) : inf;
+            }
+            ++runs; stopped += s.stats().stopped;
+            CHECK(fast < 10 && far < 2, "thing %d, case %d: %g m/s, %g m away", who, which, double(fast), double(far));
+            CHECK(s.stats().stopped == 1, "thing %d, case %d: stopped %d times", who, which, s.stats().stopped);
+        }
+        std::printf("no numbers: %d of %d stopped\n", stopped, runs);
+        SoftWorld s; World w; const int r = s.addRope({}, {0, 0, 0}, {1, 0, 0}, 10);
+        s.teleport(r, {1e30f, 0, 0}); CHECK(s.vertex(r, 0).x < 1, "teleported out of the world"); s.step(w, kDt);
     }
     return finish("soft3d_meet");
 }

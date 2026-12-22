@@ -687,7 +687,7 @@ void findSelf(Object& o, const Runner& run) {
     lo = {lowest(lx), lowest(ly), lowest(lz)}; hi = {highest(hx), highest(hy), highest(hz)};
     fast = highest(top);
     for (size_t i = whole; i < n; ++i) { fast = maxf(fast, lengthSq(speed(o, int(i)) - mean)); const Vec3 x = at(o, int(i)); lo = {minf(lo.x, x.x), minf(lo.y, x.y), minf(lo.z, x.z)}; hi = {maxf(hi.x, x.x), maxf(hi.y, x.y), maxf(hi.z, x.z)}; }
-    if (!finite(lo) || !finite(hi) || !finite(Vec3{fast, 0, 0})) return;
+    if (!finite(lo) || !finite(hi) || !finite(hi - lo) || !finite(Vec3{fast, 0, 0})) return;
     const float reach = d + minf(2 * std::sqrt(fast) * o.dt, d);
     float size = reach * 1.0001f;
     int cx, cy, cz;
@@ -706,7 +706,7 @@ void findSelf(Object& o, const Runner& run) {
     o.sorted.resize(size_t(stride) * 6);
     for (size_t i = 0; i < n; ++i) {
         const Vec3 p = (at(o, int(i)) - lo) * k;
-        const int c = std::min(int(p.x), cx - 1) + cx * (std::min(int(p.y), cy - 1) + cy * std::min(int(p.z), cz - 1));
+        const int c = cellAt(p.x, cx) + cx * (cellAt(p.y, cy) + cy * cellAt(p.z, cz));
         o.cellKey[i] = uint32_t(c);
         ++o.cellStart[size_t(c) + 2];
     }

@@ -747,16 +747,26 @@ void slowDown(Object& o, const Runner& run) {
 }
 
 void finishVelocities(Object& o, const Step& s, float h, const Runner& run) {
-    const F4 k = splat(1.0f / h), top = splat(s.params->maxSpeed), top2 = top * top, one = splat(1);
-    run.chunks((o.n + 3) & ~3, kFree, [&](int, int b, int e, int) {
+    const F4 k = splat(1.0f / h), top = splat(s.params->maxSpeed), top2 = top * top, one = splat(1), none = zero();
+    const size_t chunks = size_t((o.n + kFree - 1) / kFree);
+    if (o.wrong.size() < chunks) o.wrong.resize(chunks, 0);
+    run.chunks((o.n + 3) & ~3, kFree, [&](int c, int b, int e, int) {
         for (size_t i = size_t(b); i < size_t(e); i += 4) {
             V3x4 v = (load3(o.x, o.y, o.z, i) - load3(o.px, o.py, o.pz, i)) * k;
             const F4 v2 = dot(v, v);
             const M4 fast = v2 > top2;  // a correction of centimetres in a very short step
-            if (any(fast)) v = v * select(fast & (load(&o.w[i]) > zero()), top / sqrt(max(v2, one)), one);
+            if (any(fast)) v = v * select(fast & (load(&o.w[i]) > none), top / sqrt(max(v2, one)), one);
+            const M4 sound = v2 <= splat(1e30f);
+            if (!all(sound)) {  // no number: it stays where it was, before anything else sees it
+                const V3x4 x = select(sound, load3(o.x, o.y, o.z, i), load3(o.px, o.py, o.pz, i));
+                store(&o.x[i], x.x); store(&o.y[i], x.y); store(&o.z[i], x.z);
+                v = select(sound, v, splat3(0, 0, 0));
+                o.wrong[size_t(c)] = 1;
+            }
             store(&o.vx[i], v.x); store(&o.vy[i], v.y); store(&o.vz[i], v.z);
         }
     });
+    for (size_t c = 0; c < chunks; ++c) if (o.wrong[c]) { o.broken = true; o.wrong[c] = 0; }
 }
 
 // The whole sheet at once, on its coarse copy.

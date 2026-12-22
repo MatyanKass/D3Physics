@@ -61,6 +61,57 @@ float topSpeed(const Object& o) {
     }
     return std::sqrt(maxf(maxf(simd::lane(m, 0), simd::lane(m, 1)), maxf(simd::lane(m, 2), simd::lane(m, 3))));
 }
+bool sound(float v) { return std::fabs(v) < 1e6f; }  // m from its origin
+bool sound(const Object& o) {
+    const F4 far = simd::splat(1e6f), wild = simd::splat(1e15f);  // m; m/s, moveFree takes care of the finite ones
+    int good = 15;
+    for (size_t i = 0; i < size_t(o.n); i += 4) {
+        good &= simd::bits((abs(simd::load(&o.x[i])) < far) & (abs(simd::load(&o.y[i])) < far) & (abs(simd::load(&o.z[i])) < far));
+        good &= simd::bits((abs(simd::load(&o.vx[i])) < wild) & (abs(simd::load(&o.vy[i])) < wild) & (abs(simd::load(&o.vz[i])) < wild));
+    }
+    return good == 15;
+}
+// Something in it is no number, or 1000 km away: back to where it was a sub-step ago, or when the watch over it started, without a
+// speed and without what the solvers remember, so that it can go on.
+void stopThere(Object& o) {
+    const size_t n = size_t(o.n);
+    const auto ok = [&](size_t i) { return sound(o.x[i]) && sound(o.y[i]) && sound(o.z[i]); };
+    Vec3 mean;
+    float many = 0;
+    for (size_t i = 0; i < n; ++i) if (ok(i)) { mean += soft::at(o, int(i)); ++many; }
+    if (many > 0) mean = mean * (1 / many);
+    for (size_t i = 0; i < n; ++i) {
+        if (!ok(i)) {
+            const auto good = [](Vec3 p) { return sound(p.x) && sound(p.y) && sound(p.z); };
+            const Vec3 last = before(o, int(i)), was{o.sx[i], o.sy[i], o.sz[i]}, to = good(last) ? last : (good(was) ? was : mean);
+            o.x[i] = to.x; o.y[i] = to.y; o.z[i] = to.z;
+        }
+        o.px[i] = o.x[i]; o.py[i] = o.y[i]; o.pz[i] = o.z[i];
+        o.vx[i] = o.vy[i] = o.vz[i] = 0;
+    }
+    for (AVec<float>* a : {&o.press, &o.into, &o.lx, &o.ly, &o.lz, &o.ux, &o.uy, &o.uz, &o.fx, &o.fy, &o.fz}) std::fill(a->begin(), a->end(), 0.0f);
+    std::fill(o.grip.begin(), o.grip.end(), -1.0f);
+    const auto forget = [](Object& c) {
+        for (ChainSet& s : c.chains) {
+            for (AVec<float>* a : {&s.pull, &s.longer, &s.slack, &s.seen, &s.allowed, &s.across}) std::fill(a->begin(), a->end(), 0.0f);
+            std::fill(s.taut.begin(), s.taut.end(), uint8_t(0));
+            std::fill(s.lost.begin(), s.lost.end(), Vec3{});
+            s.anyTaut = false;
+        }
+    };
+    forget(o);
+    for (Object& c : o.coarse) forget(c);
+    for (float& e : o.plastic) if (!std::isfinite(e)) e = 0;
+    for (Pin& p : o.pins) p.sum = p.total = p.force = {};
+    if (!std::isfinite(o.twist)) o.twist = 0;
+    o.loaded.clear();
+    o.meetings.clear();
+    o.selfPairs.clear();
+    o.freeVolume = 0;
+    o.jolt = o.hit = 0;
+    o.strain = o.crowd = 1;
+    o.broken = false;
+}
 Pin* pinOf(Object& o, int vertex) {
     for (Pin& p : o.pins) if (p.particle == vertex) return &p;
     return nullptr;
@@ -209,8 +260,9 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
         // Gas throws a light skin outwards and the threads pull it back: the pressure that is left for
         // others is right only if a throw is a small part of a cell.
         if (o.closed && o.gauge > 0) finer = std::max(finer, o.dt / (float(std::max(1, p.substeps)) * q) * std::sqrt(o.gauge * 8 / (o.density * o.cell)));
-        o.steps = std::clamp(int(std::ceil(float(std::max(1, p.substeps)) * q)) * std::clamp(int(std::ceil(finer)), 1, std::max(1, p.loadSubsteps)), 1, 64);
+        o.steps = std::clamp(int(std::ceil(float(std::max(1, p.substeps)) * q)) * std::clamp(int(std::ceil(minf(finer, 64))), 1, std::max(1, p.loadSubsteps)), 1, 64);
         o.active = true;
+        if (!sound(o)) { stopThere(o); ++stopped; }
         o.moved = o.spread = 0;
         o.tears.clear();
         active.push_back(int32_t(k));
@@ -619,6 +671,10 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
         for (int k = proxyStart[size_t(g)]; k < proxyStart[size_t(g) + 1]; ++k) {
             Proxy& b = proxies[size_t(groupProxies[size_t(k)])];
             if (b.asleep) continue;
+            if (!finite(b.v) || !finite(b.w)) {  // from something that broke: this step does nothing to it
+                const Body& body = s.world->bodies[size_t(b.body)];
+                b.x = body.x; b.q = body.q; b.v = body.v; b.w = body.w; b.J = b.L = b.dJ = b.dL = {}; b.ahead = b.whirl = {};
+            }
             b.v += b.a * h;
             b.x = moved(b.x, b.v * h);
             b.q = integrate(b.q, b.w * h);
@@ -746,6 +802,7 @@ void SoftWorld::Data::afterwards(World& world, const SoftParams& p, float dt) {
     memory.swap(memoryNext);
 
     tears.clear();
+    for (int32_t k : active) if (Object& o = objects[size_t(k)]; o.broken) { stopThere(o); stats.stopped = ++stopped; }
     for (int32_t k : active) {
         Object& o = objects[size_t(k)];
         for (SoftTear t : o.tears) { t.object = idOf(o); tears.push_back(t); }
@@ -826,6 +883,7 @@ void SoftWorld::Data::advance(World& world, const SoftParams& p, float dt) {
     auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<float, std::milli>(b - a).count(); };
     const auto t0 = Clock::now();
     stats = {};
+    stats.stopped = stopped;
     tears.clear();
     // In a step of microseconds a correction of a hair is a speed of 1000 m/s: they are put together.
     owed += dt;
@@ -1165,7 +1223,7 @@ void SoftWorld::explode(const DVec3& center, float radius, float impulse) {
 }
 void SoftWorld::teleport(int id, Vec3 offset) {
     Object* o = d_->get(id);
-    if (!o || !finite(offset)) return;
+    if (!o || !finite(offset) || !good(moved(o->origin, offset))) return;
     o->origin = moved(o->origin, offset);
     for (Pin& p : o->pins) if (p.body < 0) p.place = moved(p.place, offset);
     wakeUp(*o);

@@ -119,7 +119,7 @@ void lookAround(const Room& r, bool pieces) {
     Vec3 lo{1e30f, 1e30f, 1e30f}, hi = -lo;
     for (int32_t i : o.cellItem) { const Vec3 x = place(i); lo = vmin(lo, x); hi = vmax(hi, x); fast = maxf(fast, lengthSq(speedOf(i) - mean)); }
     const float around = r.reach + r.margin + half + std::sqrt(fast) * r.dt;  // of a triangle that moves like the points do on average
-    if (!finite(lo) || !finite(hi) || !finite(Vec3{around, 0, 0})) return;
+    if (!finite(lo) || !finite(hi) || !finite(hi - lo) || !finite(Vec3{around, 0, 0})) return;
     // ---- the points in a grid, cell after cell along x
     const size_t n = o.cellItem.size();
     float size = maxf(T.cell, around);
@@ -131,7 +131,7 @@ void lookAround(const Room& r, bool pieces) {
         if (double(cx) * cy * cz <= 2.0 * double(n) + 64) break;
     }
     const float k = 1.0f / size;
-    const auto cellOf = [&](float v, float from, int most) { return int(clampf((v - from) * k, 0, float(most - 1))); };
+    const auto cellOf = [&](float v, float from, int most) { return cellAt((v - from) * k, most); };
     const size_t cells = size_t(cx) * size_t(cy) * size_t(cz), stride = (n + 7) & ~size_t(3);
     o.cellStart.assign(cells + 2, 0);
     o.cellKey.resize(n);
