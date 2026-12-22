@@ -495,7 +495,7 @@ uint64_t Fracture::stateHash() const {
         h.u8(o.alive ? 1 : 0);
         if (!o.alive) continue;
         h.i32(o.body);
-        h.f32(o.age); h.f32(o.restTime); h.f32(o.slowTime);
+        h.f32(o.age); h.f32(o.restTime); h.f32(o.slowTime); h.i32(o.waited);
         h.u8(uint8_t(o.phase)); h.u8(o.anchored ? 1 : 0);
         for (const Piece& p : o.pieces) {
             h.i32(p.shape); h.i32(p.source); h.f32(p.volume); h.f32(p.damage);
