@@ -107,6 +107,54 @@ int ParticleMatter::Data::put(Vec3 at, Vec3 v, int matter) {
 }
 
 // dead: one flag per particle
+// What lay on particles that go away has to fall.
+void ParticleMatter::Data::wakeAround(const std::vector<uint8_t>& dead) {
+    const float k = 1 / h;
+    uint32_t key = 0;
+    wakeKeys.clear();
+    for (int i = 0; i < n; ++i) if (dead[size_t(i)] && cellOf(x[size_t(i)], y[size_t(i)], z[size_t(i)], k, key)) wakeKeys.push_back(key);
+    std::sort(wakeKeys.begin(), wakeKeys.end());
+    wakeKeys.erase(std::unique(wakeKeys.begin(), wakeKeys.end()), wakeKeys.end());
+    for (int i = 0; i < n; ++i) {
+        const size_t p = size_t(i);
+        if (still[p] < kStill || !cellOf(x[p], y[p], z[p], k, key)) continue;
+        for (int r = 0; r < 9; ++r) {
+            const uint32_t from = key + uint32_t((r / 3 - 1) * (1 << 21) + (r % 3 - 1) * (1 << 11) - 1);
+            const auto at = std::lower_bound(wakeKeys.begin(), wakeKeys.end(), from);
+            if (at != wakeKeys.end() && *at <= from + 2) { still[p] = 0; break; }
+        }
+    }
+}
+
+// Sleeping matter is only woken by what moves. A floor that is taken away does not move: it is looked up.
+void ParticleMatter::Data::checkSupports(const World::Data& wd) {
+    for (const Support& q : supports) {
+        const bool there = wd.valid(q.body);
+        const Body* b = there ? &wd.bodies[size_t(slotOf(q.body))] : nullptr;
+        if (there && (b->type != BodyType::Static || (b->x.x == q.x.x && b->x.y == q.x.y && b->x.z == q.x.z && b->q.x == q.q.x && b->q.y == q.q.y && b->q.z == q.q.z && b->q.w == q.q.w))) continue;
+        std::fill(still.begin(), still.end(), uint16_t(0));
+        supports.clear();
+        return;
+    }
+}
+// Every so many steps, more often than matter takes to fall asleep.
+void ParticleMatter::Data::noteSupports(const World::Data& wd) {
+    supports.clear();
+    if (n == 0) return;
+    Aabb box{{1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}};
+    for (int i = 0; i < n; ++i) { const Vec3 p{x[size_t(i)], y[size_t(i)], z[size_t(i)]}; box.lo = vmin(box.lo, p); box.hi = vmax(box.hi, p); }
+    const Vec3 corner = toVec3(desc.origin), more{h, h, h};
+    box.lo = box.lo + corner - more; box.hi = box.hi + corner + more;
+    wakeKeys.clear();
+    auto take = [&](int si) { wakeKeys.push_back(uint32_t(wd.shapes[size_t(si)].body)); };
+    wd.still.query(box, take);
+    wd.moving.query(box, take);
+    for (int si : wd.planes) take(si);
+    std::sort(wakeKeys.begin(), wakeKeys.end());
+    wakeKeys.erase(std::unique(wakeKeys.begin(), wakeKeys.end()), wakeKeys.end());
+    for (uint32_t slot : wakeKeys) if (const int id = wd.bodyId(int(slot)); wd.valid(id)) supports.push_back({id, wd.bodies[slot].x, wd.bodies[slot].q});  // not the ground plane
+}
+
 void ParticleMatter::Data::erase(std::vector<uint8_t>& dead) {
     int to = 0;
     for (int k = 0; k < n; ++k) {
@@ -239,13 +287,13 @@ void ParticleMatter::Data::sleepCells() {
 void ParticleMatter::Data::flow(float dt) {
     for (Source& s : sources) {
         if (!(s.speed > 0)) continue;
-        s.way += s.speed * dt;
         const float d = desc.spacing;
+        s.way = minf(s.way + s.speed * dt, d * float(desc.maxParticles / std::max(1, s.perLayer) + 1));  // more would only push itself out
         while (s.way >= d) {
             s.way -= d;
             const int R = int(s.radius / d) + 1;
             const bool room = n + s.perLayer <= desc.maxParticles;
-            if (!room && params->recycle) {  // the oldest go: find the birthday that frees enough
+            if (!room && params->recycle && n > 0) {  // the oldest go: find the birthday that frees enough
                 const int need = std::min(n, std::max(n + s.perLayer - desc.maxParticles, desc.maxParticles / 64));
                 tmpI.resize(size_t(n));
                 uint32_t oldest = births;
@@ -256,9 +304,10 @@ void ParticleMatter::Data::flow(float dt) {
                 doomed.resize(size_t(n));
                 for (int i = 0; i < n; ++i) doomed[size_t(i)] = born[size_t(i)] - oldest <= last;
                 const int before = n;
+                wakeAround(doomed);
                 erase(doomed);
                 stats.recycled += before - n;
-            } else if (!room) { s.way = 0; break; }
+            } else if (!room && n > 0) { s.way = 0; break; }
             const Vec3 c = between(desc.origin, s.centre);
             for (int b = -R; b <= R; ++b)
                 for (int a = -R; a <= R; ++a) {
@@ -283,9 +332,9 @@ ParticleMatter::ParticleMatter(const ParticleDesc& desc) : d_(std::make_unique<D
     d_->cells.push_back({0xFFFFFFFFu, 0});
 }
 ParticleMatter::~ParticleMatter() = default;
-ParticleMatter::ParticleMatter(const ParticleMatter& o) : params(o.params), d_(std::make_unique<Data>(*o.d_)) { d_->params = &params; }
+ParticleMatter::ParticleMatter(const ParticleMatter& o) : params(o.params), d_(std::make_unique<Data>(*o.d_)) { d_->params = &params; d_->matters.reserve(256); }
 ParticleMatter& ParticleMatter::operator=(const ParticleMatter& o) {
-    if (this != &o) { params = o.params; d_ = std::make_unique<Data>(*o.d_); d_->params = &params; }
+    if (this != &o) { params = o.params; d_ = std::make_unique<Data>(*o.d_); d_->params = &params; d_->matters.reserve(256); }
     return *this;
 }
 ParticleMatter::ParticleMatter(ParticleMatter&& o) noexcept : params(o.params), d_(std::move(o.d_)) { if (d_) d_->params = &params; }
@@ -390,6 +439,7 @@ int ParticleMatter::remove(const std::vector<int>& ids) {
     int count = 0;
     for (int one : ids) { const int i = indexOf(one); if (i >= 0 && !dead[size_t(i)]) { dead[size_t(i)] = 1; ++count; } }
     if (!count) return 0;
+    d_->wakeAround(dead);
     d_->erase(dead);
     d_->stats.removed += count;
     return count;
@@ -431,6 +481,7 @@ void ParticleMatter::step(float dt, World* world) {
     }
     d.lastDt = h;
     World::Data* wd = world ? &world->data() : nullptr;
+    if (wd && params.sleeping) d.checkSupports(*wd);
     for (int k = 0; k < sub && d.n > 0; ++k) {
         auto t = Clock::now();
         // the cells of the last sub-step tell who sleeps; then everything moves to its predicted place
@@ -470,6 +521,7 @@ void ParticleMatter::step(float dt, World* world) {
     st.particles = d.n; st.substeps = sub; st.iterations = iterations; st.maxSpeed = top;
     st.awake = 0;
     for (int i = 0; i < d.n; ++i) st.awake += !d.asleep[size_t(i)];
+    if (wd && params.sleeping && st.awake > 0 && d.steps % (kStill - 8) == 0) d.noteSupports(*wd);
     st.msTotal = msSince(t0);
 }
 

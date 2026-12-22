@@ -514,6 +514,13 @@ static float strainOf(const Object& o, const std::vector<Proxy>& proxies, float 
     return maxf(minf(want, 64.0f), maxf(1.0f, before - 0.02f));
 }
 
+// See Proxy::real. most, turn: the greatest inverse mass and inertia it may have.
+static void heavier(Proxy& b, float most, float turn) {
+    const auto limit = [](float& inv, float& real, float to) { if (inv > to) { real *= to / inv; inv = to; } };
+    limit(b.invMass, b.real, most);
+    limit(b.invI.x, b.realTurn.x, turn); limit(b.invI.y, b.realTurn.y, turn); limit(b.invI.z, b.realTurn.z, turn);
+}
+
 void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
     const int first = groupStart[size_t(g)], last = groupStart[size_t(g) + 1];
     int n = 1;
@@ -540,10 +547,28 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
             proxies[size_t(l.proxy)].carry(l.part);
         }
         o.loaded.resize(left);
+        for (const ContactRun& r : o.runs) {
+            Proxy& b = proxies[size_t(r.proxy)];
+            if (!b.dynamic) continue;
+            float w = 1e30f;
+            for (int i = r.first; i < r.first + r.count; ++i) for (int32_t p : o.blocks[size_t(i)].p) if (o.w[size_t(p)] > 0) w = minf(w, o.w[size_t(p)]);
+            heavier(b, w / 2, b.invMass > 0 ? w / 2 * maxf(b.invI.x, maxf(b.invI.y, b.invI.z)) / b.invMass : 1e30f);
+        }
+        for (const PointContact& c : o.points3) {
+            Proxy& b = proxies[size_t(c.proxy)];
+            const float w = minf(o.w[size_t(c.p[0])], minf(o.w[size_t(c.p[1])], o.w[size_t(c.p[2])]));
+            if (b.dynamic && w > 0) heavier(b, w / 2, w / 2 * maxf(b.invI.x, maxf(b.invI.y, b.invI.z)) / b.invMass);
+        }
         for (Pin& p : o.pins) {
             p.sum = p.force * (dt / float(n));
             p.total = {};
-            if (p.proxy >= 0) proxies[size_t(p.proxy)].carry(length(p.sum));
+            if (p.proxy < 0) continue;
+            Proxy& b = proxies[size_t(p.proxy)];
+            b.carry(length(p.sum));
+            const float w = o.w[size_t(p.particle)];
+            if (!b.dynamic || !(w > 0)) continue;
+            const Vec3 r = p.fresh ? tmul(b.R, soft::at(o, p.particle) - between(o.origin, b.x)) : p.local;
+            heavier(b, w / 2, w / maxf(lengthSq(r), 1e-12f));
         }
         for (ChainSet& c : o.chains) std::fill(c.pull.begin(), c.pull.end(), 0.0f);
         for (Object& c : o.coarse) for (ChainSet& q : c.chains) std::fill(q.pull.begin(), q.pull.end(), 0.0f);
@@ -620,8 +645,9 @@ void SoftWorld::Data::afterwards(World& world, const SoftParams& p, float dt) {
         proxyOf[size_t(b.body)] = -1;
         if (!b.dynamic && !b.asleep) continue;
         Body& body = w.bodies[size_t(b.body)];
-        const Vec3 F = b.J * (1.0f / dt), T = b.L * (1.0f / dt);
-        const bool strong = length(F) * b.invMass > 0.05f * g + 0.05f || length(mul(b.invIw, T)) > 1.0f;
+        const Vec3 F = b.J * (b.real / dt), T = mul(b.R, soft::times(tmul(b.R, b.L), b.realTurn)) * (1.0f / dt);
+        const Vec3 pull = b.J * (b.invMass / dt), spin = mul(b.invIw, b.L) * (1.0f / dt);  // m/s^2, 1/s^2
+        const bool strong = length(pull) > 0.05f * g + 0.05f || length(spin) > 1.0f;
         if (!finite(F) || !finite(T)) continue;
         const int id = w.bodyId(b.body);
         if (strong) {
@@ -631,7 +657,7 @@ void SoftWorld::Data::afterwards(World& world, const SoftParams& p, float dt) {
             body.force += F;
             body.torque += T;
         }
-        if (b.dynamic) memoryNext.push_back({id, body.v, times(F, b.open) * (dt * b.invMass)});
+        if (b.dynamic) memoryNext.push_back({id, body.v, times(pull, b.open) * dt});
     }
     std::sort(memoryNext.begin(), memoryNext.end(), [](const BodyMemory& a, const BodyMemory& b) { return a.body < b.body; });
     memory.swap(memoryNext);
@@ -1043,7 +1069,7 @@ void SoftWorld::teleport(int id, Vec3 offset) {
     wakeUp(*o);
 }
 void SoftWorld::setQuality(int id, float q) { if (Object* o = d_->get(id)) if (std::isfinite(q)) o->def.quality = clampf(q, 0, 1); }
-void SoftWorld::setPressure(int id, float pa) { if (Object* o = d_->get(id)) if (std::isfinite(pa) && pa > -100000.0f) { o->gauge = pa; wakeUp(*o); } }
+void SoftWorld::setPressure(int id, float pa) { Object* o = d_->get(id); if (o && o->kind == SoftKind::Cloth && std::isfinite(pa) && pa > -100000.0f) { o->gauge = pa; wakeUp(*o); } }
 void SoftWorld::setTearForce(int id, float f) {
     Object* o = d_->get(id);
     if (!o || !(f > 0) || (o->kind != SoftKind::Cloth && o->kind != SoftKind::Rope)) return;

@@ -278,6 +278,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
     const float rho = p.density, g = maxf(p.gravity, 0.01f);
     std::swap(floaters, floaters2);  // floaters2: of the last step, sorted by slot
     floaters.clear();
+    floaters2.erase(std::remove_if(floaters2.begin(), floaters2.end(), [&](const Floater& f) { return !wd.valid(f.id); }), floaters2.end());
     stats.bodies = 0;
     auto levelAnywhere = [&](double x, double z, float& y) {
         if (levelAt(x, z, y)) return true;
@@ -408,7 +409,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
         int ci, cj;
         if (sea && !cellOf(b.x.x, b.x.z, ci, cj)) water = ocean.velocity(b.x.x, b.x.z, time, maxf(0.0f, y0));
         Floater f;
-        f.body = slot;
+        f.body = slot; f.id = wd.bodyId(slot);
         f.hump = at0.hump;
         f.level = y0 + yc; f.slopeX = ax; f.slopeZ = az;
         if (old && old->found) water.y = clampf((f.level - old->level) / dt - ax * b.v.x - az * b.v.z, -4.0f, 4.0f) * 0.5f;
@@ -642,7 +643,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
         }
         // ---- falling in
         const float entry = -dot(rel0, n);
-        if (p.splashes && moves && entry > 1.0f && (!old || !old->found) && f.share < 0.95f && splashes.size() < splashes.capacity()) {
+        if (p.splashes && moves && entry > 1.0f && (!old || !old->found) && f.share < 0.95f && splashes.size() < kSplashes) {
             const float footprint = cell * float(mineCount);
             const float size = std::sqrt(maxf(footprint, 1e-6f));
             if (entry * entry > 0.5f * g * size) {
@@ -756,7 +757,7 @@ WaterSurface::BodyWater WaterSurface::bodyWater(int body) const {
     const int slot = slotOf(body);
     if (body < 0) return {};
     auto it = std::lower_bound(d_->floaters.begin(), d_->floaters.end(), slot, [](const Data::Floater& f, int s) { return f.body < s; });
-    return it != d_->floaters.end() && it->body == slot ? it->out : BodyWater{};
+    return it != d_->floaters.end() && it->id == body ? it->out : BodyWater{};
 }
 
 // ---------------------------------------------------------------- splashes

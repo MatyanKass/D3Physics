@@ -224,7 +224,7 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
             wd->moving.query(box, take);
             if (rests) {  // only a moving body can wake it
                 bool stirred = false;
-                for (int si : ch.shapes) { const Body& body = wd->bodies[size_t(wd->shapes[size_t(si)].body)]; stirred |= body.awake >= 0 && (lengthSq(body.v) > 0.01f || lengthSq(body.w) * body.outer * body.outer > 0.01f); }
+                for (int si : ch.shapes) { const Body& body = wd->bodies[size_t(wd->shapes[size_t(si)].body)]; const float least = body.type == BodyType::Kinematic ? 1e-10f : 0.01f; /* a slow lift does move */ stirred |= body.awake >= 0 && (lengthSq(body.v) > least || lengthSq(body.w) * body.outer * body.outer > least); }
                 for (int fb : fastBodies) for (int si = wd->bodies[size_t(fb)].shape; si >= 0; si = wd->shapes[size_t(si)].next) stirred |= overlap(box, wd->shapes[size_t(si)].fat);
                 if (stirred) for (int i = i0; i < i1; ++i) still[size_t(i)] = 0;
                 continue;

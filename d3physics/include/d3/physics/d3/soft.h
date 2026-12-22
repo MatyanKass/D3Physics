@@ -31,10 +31,14 @@
 //     something hits it at 40 m/s.
 //   * A thing that hardly moves any more is calmed down and falls asleep within some seconds, a few
 //     mm from where it would have come to rest after minutes (switch off: allowSleep = false).
-//   * Rope over a post: slips within about 10 % of the capstan formula with a load of up to 3.5 times
-//     the other, up to a third too slowly beyond; near the limit it creeps by some mm/s.
+//   * Rope over a post: slips and sticks by turns; over many weights the mean speed is 10 to 30 %
+//     below the capstan formula with a load of 3 to 3.8 times the other, up to a half below beyond.
+//     It holds up to four fifths of the greatest load; above that it creeps by some cm/s.
+//   * A body lighter than twice a particle that touches it or is pinned to it is moved as if it had
+//     that weight, and the soft thing feels that weight: a lantern of 50 g on a rope of 250 g per
+//     piece hangs and swings, but pulls too hard. Thinner or more pieces, if it matters.
 //   * Soft bodies: stiffness is limited by the sub-steps. Beyond loadSubsteps the material is softer
-//     than asked. A light body that turns freely on a much heavier soft body can become unstable.
+//     than asked.
 //   * Wires: bending is right to about 2 % with 50 pieces; very stiff ones need fewer pieces.
 //   * Balloons: a light skin at high pressure grows by up to a fifth more than its stiffness allows,
 //     and the gas that is left inside reads too low; what lies on it is carried to about a tenth.

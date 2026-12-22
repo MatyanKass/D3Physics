@@ -122,12 +122,16 @@ void WaterSurface::Data::init(const WaterDesc& d) {
     active.assign(t, 1); process.assign(t, 0); quiet.assign(t, 0);
     speed.assign(t, 0.0f); flow.assign(t, 0.0f);
     rowLoaded.assign(size_t(tz) + 2, 0);
-    runs.reserve(t);
     edgeU.assign(size_t(stride) * size_t(tz + 2) * 2, 0.0f);
     edgeW = edgeU;
     edgeH.assign(edgeU.size(), 0);
+    makeRoom();
+}
+// A copied vector has no spare room: copies need this, too.
+void WaterSurface::Data::makeRoom() {
+    runs.reserve(active.size());
     drops.reserve(size_t(desc.maxDrops));
-    splashes.reserve(16);
+    splashes.reserve(kSplashes);
     touched.reserve(1024);
 }
 
@@ -736,9 +740,10 @@ void WaterSurface::Data::seaEdges( const Ocean& ocean, float dt) {
 void WaterSurface::Data::sourcesStep(float dt) {
     for (Source& s : sources) {
         if (s.rate == 0) continue;
-        s.owed += double(s.rate) * double(dt) / unitVolume();
-        const int i0 = int(std::floor((s.centre.x - double(s.radius) - left()) / double(dx))), i1 = int(std::floor((s.centre.x + double(s.radius) - left()) / double(dx)));
-        const int j0 = int(std::floor((s.centre.z - double(s.radius) - top()) / double(dx))), j1 = int(std::floor((s.centre.z + double(s.radius) - top()) / double(dx)));
+        s.owed = std::clamp(s.owed + double(s.rate) * double(dt) / unitVolume(), -1e18, 1e18);
+        const auto cell = [&](double from, int n) { return int(std::clamp(std::floor(from / double(dx)), -1.0, double(n))); };
+        const int i0 = cell(s.centre.x - double(s.radius) - left(), nx), i1 = cell(s.centre.x + double(s.radius) - left(), nx);
+        const int j0 = cell(s.centre.z - double(s.radius) - top(), nz), j1 = cell(s.centre.z + double(s.radius) - top(), nz);
         auto each = [&](auto&& fn) {
             for (int j = std::max(0, j0); j <= std::min(nz - 1, j1); ++j)
                 for (int i = std::max(0, i0); i <= std::min(nx - 1, i1); ++i) {
@@ -852,9 +857,9 @@ WaterSurface::WaterSurface(const WaterDesc& desc) : d_(std::make_unique<Data>())
     if (d_->desc.edge == WaterDesc::Sea) fill(d_->desc.origin.y + double(d_->desc.seaLevel));
 }
 WaterSurface::~WaterSurface() = default;
-WaterSurface::WaterSurface(const WaterSurface& o) : params(o.params), ocean(o.ocean), d_(std::make_unique<Data>(*o.d_)) {}
+WaterSurface::WaterSurface(const WaterSurface& o) : params(o.params), ocean(o.ocean), d_(std::make_unique<Data>(*o.d_)) { d_->makeRoom(); }
 WaterSurface& WaterSurface::operator=(const WaterSurface& o) {
-    if (this != &o) { params = o.params; ocean = o.ocean; d_ = std::make_unique<Data>(*o.d_); }
+    if (this != &o) { params = o.params; ocean = o.ocean; d_ = std::make_unique<Data>(*o.d_); d_->makeRoom(); }
     return *this;
 }
 WaterSurface::WaterSurface(WaterSurface&&) noexcept = default;
@@ -915,6 +920,13 @@ void WaterSurface::step(float dt, World* world) {
 
 namespace {
 int32_t toUnits(double metres) { return int32_t(std::max(-1.9e9, std::min(1.9e9, std::floor(metres * 1048576.0 + 0.5)))); }
+// Water from the ground up to a level; both within the range of toUnits, their difference is not.
+int32_t depthTo(int32_t level, int32_t ground) { return int32_t(std::clamp<int64_t>(int64_t(level) - ground, 0, 2000000000)); }
+// Water over ground that was raised: the sum has to stay a number of 32 bits.
+void fit(WaterSurface::Data& d, size_t c) {
+    const int32_t most = 2100000000 - std::max(d.b[c], 0);
+    if (d.h[c] > most) { d.inflow += most - d.h[c]; d.h[c] = most; }
+}
 void settle(WaterSurface::Data& d, size_t c) { d.rest[c] = d.rest1[c] = d.surfaceUnits(c); }  // this level is the calm one from now on
 void settleAll(WaterSurface::Data& d) {
     for (int j = 0; j < d.nz; ++j) for (int i = 0; i < d.nx; ++i) settle(d, d.at(i, j));
@@ -934,9 +946,10 @@ void WaterSurface::setGround(std::function<double(double, double)> height) {
             d.b[c] = std::isfinite(y) ? toUnits(y - d.desc.origin.y) : kWall;
             if (d.desc.edge == WaterDesc::Sea) {
                 const int32_t was = d.h[c];
-                d.h[c] = std::max(0, toUnits(double(d.desc.seaLevel)) - d.b[c]);
+                d.h[c] = depthTo(toUnits(double(d.desc.seaLevel)), d.b[c]);
                 d.inflow += d.h[c] - was;
             }
+            fit(d, c);
         }
     settleAll(d);
     d.wakeAll();
@@ -945,8 +958,10 @@ void WaterSurface::setGround(int i, int j, double y) {
     Data& d = *d_;
     if (i < 0 || j < 0 || i >= d.nx || j >= d.nz || !std::isfinite(y)) return;
     const size_t c = d.at(i, j);
-    const float move = float(toUnits(y - d.desc.origin.y) - d.b[c]) * kMetre;
-    d.b[c] = toUnits(y - d.desc.origin.y);
+    const int32_t to = toUnits(y - d.desc.origin.y);
+    const float move = float(int64_t(to) - d.b[c]) * kMetre;
+    d.b[c] = to;
+    fit(d, c);
     if (d.h[c] == 0) settle(d, c); else { d.rest[c] += move; d.rest1[c] += move; }
     d.wakeTile(i, j);
 }
@@ -984,7 +999,7 @@ void WaterSurface::fill(double worldLevel) {
     for (int j = 0; j < d.nz; ++j)
         for (int i = 0; i < d.nx; ++i) {
             const size_t c = d.at(i, j);
-            if (d.b[c] + d.h[c] < y) { d.inflow += y - d.b[c] - d.h[c]; d.h[c] = y - d.b[c]; }
+            if (d.b[c] + d.h[c] < y) { const int32_t had = d.h[c]; d.h[c] = depthTo(y, d.b[c]); d.inflow += d.h[c] - had; }
         }
     settleAll(d);
     d.wakeAll();
@@ -1008,7 +1023,7 @@ void WaterSurface::fillLake(double x, double z, double worldLevel) {
         const auto [p, q] = todo.back();
         todo.pop_back();
         const size_t c = d.at(p, q);
-        if (d.b[c] + d.h[c] < y) { d.inflow += y - d.b[c] - d.h[c]; d.h[c] = y - d.b[c]; }
+        if (d.b[c] + d.h[c] < y) { const int32_t had = d.h[c]; d.h[c] = depthTo(y, d.b[c]); d.inflow += d.h[c] - had; }
         settle(d, c);
         d.wakeTile(p, q);
         visit(p - 1, q); visit(p + 1, q); visit(p, q - 1); visit(p, q + 1);
@@ -1042,8 +1057,9 @@ namespace {
 template <class F> void inDisc(WaterSurface::Data& d, double x, double z, float radius, F&& fn) {  // fn(i, j, 0..1 from the rim to the middle)
     if (!(radius > 0) || !std::isfinite(radius) || !std::isfinite(x) || !std::isfinite(z)) return;
     const double r = double(radius);
-    const int i0 = int(std::max(0.0, std::floor((x - r - d.left()) / double(d.dx)))), i1 = int(std::min(double(d.nx - 1), std::floor((x + r - d.left()) / double(d.dx))));
-    const int j0 = int(std::max(0.0, std::floor((z - r - d.top()) / double(d.dx)))), j1 = int(std::min(double(d.nz - 1), std::floor((z + r - d.top()) / double(d.dx))));
+    const auto cell = [&](double from, int n) { return int(std::clamp(std::floor(from / double(d.dx)), -1.0, double(n))); };  // far away: one beyond the edge
+    const int i0 = std::max(0, cell(x - r - d.left(), d.nx)), i1 = std::min(d.nx - 1, cell(x + r - d.left(), d.nx));
+    const int j0 = std::max(0, cell(z - r - d.top(), d.nz)), j1 = std::min(d.nz - 1, cell(z + r - d.top(), d.nz));
     for (int j = j0; j <= j1; ++j)
         for (int i = i0; i <= i1; ++i) {
             const double a = d.left() + (double(i) + 0.5) * double(d.dx) - x, b = d.top() + (double(j) + 0.5) * double(d.dx) - z;
@@ -1110,7 +1126,7 @@ void WaterSurface::moveTo(double x, double z) {
             d.b[c] = std::isfinite(y) ? toUnits(y - d.desc.origin.y) : kWall;
             d.h[c] = 0;
             if (d.desc.edge == WaterDesc::Sea) {
-                d.h[c] = std::max(0, calm - d.b[c]);
+                d.h[c] = depthTo(calm, d.b[c]);
                 if (d.h[c] > int32_t(1048576 / 4) && !ocean.waves.empty()) d.h[c] = std::max(0, d.h[c] + toUnits(double(ocean.height(gx, gz, d.time, 6.0f * d.dx, 1e30f))));
             }
             d.inflow += d.h[c];
@@ -1265,6 +1281,8 @@ uint64_t WaterSurface::stateHash() const {
             hs.i32(d.b[c]); hs.i32(d.h[c]); hs.f32(d.u[c]); hs.f32(d.w[c]); hs.f32(d.rest[c]);
         }
     for (const SprayDrop& s : d.drops) { hs.i32(s.units); hs.f32(float(s.position.x)); hs.f32(float(s.position.y)); hs.f32(float(s.position.z)); hs.f32(s.velocity.x); hs.f32(s.velocity.y); hs.f32(s.velocity.z); }
+    if (d.middle.x != d.desc.origin.x || d.middle.z != d.desc.origin.z) { hs.f32(float(d.middle.x)); hs.f32(float(d.middle.z)); }
+    for (const Data::Source& s : d.sources) { hs.f32(s.rate); hs.f32(float(s.owed)); }
     return hs.value();
 }
 void WaterSurface::registerProperties(PropertyRegistry& reg, const std::string& prefix) {
