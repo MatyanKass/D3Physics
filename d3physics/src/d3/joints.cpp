@@ -94,7 +94,10 @@ void place(JointWork& j, const BodyState* s) {
     const Vec3 ra = rotate(ta, j.rA0);
     j.rB = rotate(tb, j.rB0);
     const Vec3 d = j.d0 + (v3(s[j.b].dp) - v3(s[j.a].dp)) + (j.rB - j.rB0) - (ra - j.rA0);
-    j.rA = ra + d;
+    // A point is held in world axes: the speed of the error d is that of the two anchors. Where the
+    // axis turns with A, and where the anchors may be far apart, both are pushed at the anchor of B.
+    const bool point3 = def.type == JointType::Ball || def.type == JointType::Hinge || def.type == JointType::Weld;
+    j.rA = point3 ? ra : ra + d;
     const Quat qa = ta * j.qA0, qb = tb * j.qB0, rel = conj(qa) * qb;
     const Mat3 fa = toMat3(qa);
     static const Vec3 kAxis[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
