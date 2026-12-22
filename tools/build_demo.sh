@@ -7,7 +7,7 @@ WASM_CXX=${WASM_CXX:-zig c++ -target wasm32-wasi}
 OUT=build/demo; mkdir -p $OUT
 export WASM_CXX OUT FL="-std=c++20 -O3 -msimd128 -fno-exceptions -fno-rtti -ffp-contract=off -fno-fast-math -Id3core/include -Id3physics/include"
 NEW=$(ls -t $(find d3physics/src/d3 d3physics/include d3core/include -name '*.h') | head -1); export NEW
-(ls d3physics/src/d3/*.cpp d3core/src/*.cpp | grep -v c_api3d; echo examples/phone/demo.cpp) | xargs -P${J:-2} -I{} sh -c 'o=$OUT/$(basename {} .cpp).o; if [ ! -f $o ] || [ {} -nt $o ] || [ $NEW -nt $o ]; then $WASM_CXX $FL -c {} -o $o || exit 255; fi'
+(ls d3physics/src/d3/*.cpp d3core/src/*.cpp d3physics/src/chem*.cpp | grep -v c_api3d; echo examples/phone/demo.cpp) | xargs -P${J:-2} -I{} sh -c 'o=$OUT/$(basename {} .cpp).o; if [ ! -f $o ] || [ {} -nt $o ] || [ $NEW -nt $o ]; then $WASM_CXX $FL -c {} -o $o || exit 255; fi'
 $WASM_CXX -O3 -msimd128 -mexec-model=reactor -Wl,--strip-all,-z,stack-size=1048576 $OUT/*.o -o $OUT/demo.wasm
 python3 - <<'PY'
 import base64, zlib

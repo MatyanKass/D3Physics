@@ -7,6 +7,7 @@
 
 #include "d3/core/detmath.h"
 #include "d3/physics/d3/fracture.h"
+#include "d3/physics/d3/simulation.h"
 #include "d3/physics/d3/ragdoll.h"
 #include "d3/physics/d3/vehicle.h"
 #include "d3/physics/d3/world.h"
@@ -28,17 +29,23 @@ float smooth(float a, float b, float x) { const float t = std::clamp((x - a) / (
 // The track: distance of the centre line from the middle of the map, by direction.
 float lineAt(float a) { return 135 + 32 * det::sin(2 * a) + 16 * det::sin(3 * a + 1); }
 float roadHeight(float a) { return 2.5f + 2.5f * det::sin(2 * a + 0.6f); }
+// A pond in the yard: a bowl to drive into.
+constexpr float kPondX = 34, kPondZ = -38, kPondLevel = -0.3f;
+float pondAt(float x, float z) { const float d = std::sqrt((x - kPondX) * (x - kPondX) + (z - kPondZ) * (z - kPondZ)); return -2.6f * (1 - smooth(4, 14, d)); }
 struct Ground { float height, side, along; };  // m; m from the centre line (outwards positive); m along it, roughly
 Ground groundAt(float x, float z) {
     const float r = std::sqrt(x * x + z * z), a = det::atan2(z, x), line = lineAt(a), d = r - line;
     const float road = roadHeight(a) * smooth(70, 95, r);
     const float hills = 9 * smooth(12, 90, d) * (1 + 0.6f * det::sin(x * 0.031f) * det::cos(z * 0.027f) + 0.4f * det::sin(x * 0.07f + z * 0.05f));
-    return {road + hills, d, a * line};
+    return {road + hills + pondAt(x, z), d, a * line};
 }
 
 struct Demo {
-    World w;
-    std::unique_ptr<Fracture> f;
+    Simulation sim;
+    World& w = sim.world;
+    Fracture* f = nullptr;
+    std::vector<int> cloths;
+    float flood = 0;         // share of the car's buoyancy that is gone: water runs in
     Vehicle car;
     std::vector<Ragdoll> dolls;
     std::vector<uint8_t> down;
@@ -81,7 +88,9 @@ void build(int preset) {
         BodyDef b; b.type = BodyType::Static;
         d.w.addHeightField(b, makeHeightField(kSide, kSide, kCell, h, m));
     }
-    d.f = std::make_unique<Fracture>(d.w);
+    d.f = &d.sim.fracture();
+    d.sim.governor.params.fixed = -1;   // this is a demo of one device: let it adapt
+    d.sim.governor.params.budgetMs = 9;
     Fracture& f = *d.f;
     f.params.maxDebris = 250;
     f.params.maxPiecesPerHit = 20;
@@ -120,6 +129,41 @@ void build(int preset) {
     const Vec3 wedge[] = {{-2.5f, 0, -4}, {2.5f, 0, -4}, {-2.5f, 0, 4}, {2.5f, 0, 4}, {-2.5f, 1.7f, 4}, {2.5f, 1.7f, 4}};
     const auto ramp = buildHull(wedge, 6);
     for (int i = 0; i < 2; ++i) { BodyDef b; b.type = BodyType::Static; b.position = i ? DVec3{-30, 0, 10} : DVec3{42, 0, 10}; b.material = kMetal; d.w.addHull(b, ramp); }
+    // the pond, a ramp into it, things that float
+    {
+        WaterDesc wd; wd.origin = {kPondX, 0, kPondZ}; wd.nx = wd.nz = 128; wd.cell = 0.25f; wd.maxDrops = 700;
+        WaterSurface& water = d.sim.water(wd);
+        water.setGround([](double x, double z) {  // as the height field has it: straight between corners 2 m apart
+            const float gx = float(x) / kCell, gz = float(z) / kCell, x0 = std::floor(gx), z0 = std::floor(gz), u = gx - x0, v = gz - z0;
+            auto h = [](float i, float j) { return groundAt(i * kCell, j * kCell).height; };
+            return double((h(x0, z0) * (1 - u) + h(x0 + 1, z0) * u) * (1 - v) + (h(x0, z0 + 1) * (1 - u) + h(x0 + 1, z0 + 1) * u) * v);
+        });
+        water.fillLake(kPondX, kPondZ, kPondLevel);
+        BodyDef b; b.type = BodyType::Static; b.position = {15.5, 0, kPondZ}; b.rotation = axisAngle({0, 1, 0}, 1.5707963f); b.material = kMetal;
+        d.w.addHull(b, ramp);
+        for (int i = 0; i < 5; ++i) add(d, BodyType::Dynamic, {kPondX + 1.6f * float(i) - 3, 0.4f, kPondZ + 5 - float(i % 2)}, {0.4f, 0.4f, 0.4f}, kBox, 300, 0.4f * float(i));
+        add(d, BodyType::Dynamic, {kPondX + 3, 0.2f, kPondZ - 4}, {1.5f, 0.15f, 1}, kBox, 450, 0.3f);
+    }
+    // a flag, and a banner to drive through
+    {
+        SoftWorld& soft = d.sim.soft();
+        soft.params.wind = {3.5f, 0, 1.5f};
+        add(d, BodyType::Static, {-6, 2.2f, -40}, {0.05f, 2.2f, 0.05f}, kMetal, 1000);
+        ClothDef c; c.density = 0.15f; c.stretch = 6000; c.collide = false;
+        const int flag = soft.addCloth(c, {-4.8, 3.6, -40}, {}, 17, 11, 2.3f, 1.4f);
+        const SoftView v = soft.view(flag);
+        float left = 1e9f;
+        for (int i = 0; i < v.vertices; ++i) left = std::min(left, v.x[i]);
+        for (int i = 0; i < v.vertices; ++i) if (v.x[i] < left + 0.01f) soft.pin(flag, i);
+        for (int sx : {-1, 1}) add(d, BodyType::Static, {3.2f * float(sx), 1.7f, 18}, {0.1f, 1.7f, 0.1f}, kMetal, 1000);
+        ClothDef b; b.density = 0.3f; b.stretch = 15000; b.tearForce = 2500; b.thickness = 0.03f;
+        const int banner = soft.addCloth(b, {0, 2.1, 18}, {}, 25, 11, 6, 2.4f);
+        const SoftView u = soft.view(banner);
+        float top = -1e9f;
+        for (int i = 0; i < u.vertices; ++i) top = std::max(top, u.y[i]);
+        for (int i = 0; i < u.vertices; i += 3) if (u.y[i] > top - 0.01f) soft.pin(banner, i);
+        d.cloths = {flag, banner};
+    }
     // dummies
     for (int i = 0; i < 4; ++i) {
         RagdollDef r; r.material = kDummy; r.mass = 70; r.height = 1.7f + 0.05f * float(i);
@@ -155,8 +199,12 @@ EX(demo_step) void demo_step() {
         if (!d.down[i] && (length(g.state().velocity) > 0.7f || g.state().error > 0.35f)) { d.down[i] = 1; g.fade(0.08f, 0, 0.15f); }
         g.update(d.w, kDt);
     }
-    d.w.step(kDt);
-    d.f->step(kDt);
+    {   // a car floats at first, then fills
+        const WaterSurface::BodyWater in = d.sim.water().bodyWater(d.car.body());
+        d.flood = std::clamp(d.flood + kDt * (in.submerged > 0.05f ? in.submerged * 0.35f : -0.5f), 0.0f, 0.9f);
+        if (in.submerged > 0) d.w.applyForce(d.car.body(), in.buoyancy * -d.flood);
+    }
+    d.sim.step(kDt);
     for (const DustEvent& e : d.f->dust()) if (sparks.size() < 7 * 400) { const float v[] = {e.point.x, e.point.y, e.point.z, e.velocity.x, e.velocity.y, e.velocity.z, 1}; sparks.insert(sparks.end(), v, v + 7); }
     for (const CrackEvent& e : d.f->cracks()) if (sparks.size() < 7 * 400) { const float v[] = {e.point.x, e.point.y, e.point.z, 0, 0.5f, 0, 2 + std::min(20.0f, std::sqrt(e.energy) * 0.1f)}; sparks.insert(sparks.end(), v, v + 7); }
     for (const HitEvent& e : d.w.hits()) if (e.impulse > 60 && sparks.size() < 7 * 400) { const float v[] = {e.point.x, e.point.y, e.point.z, 0, 0, 0, -std::min(30.0f, std::sqrt(e.impulse) * 0.2f)}; sparks.insert(sparks.end(), v, v + 7); }
@@ -244,7 +292,7 @@ EX(demo_info) const float* demo_info() {
     float skid = 0;
     for (int i = 0; i < d.car.wheelCount(); ++i) skid = std::max(skid, d.car.wheel(i).skid);
     const float o[] = {p.x, p.y, p.z, q.x, q.y, q.z, q.w, v.x, v.y, v.z, s.speed, s.rpm, float(s.gear), s.engineLoad, skid, s.nitro,
-                       float(d.w.bodyCount()), float(d.w.awakeCount()), float(d.f->stats().pieces), float(d.w.contactCount()), float(d.w.memoryBytes() + d.f->memoryBytes()) / 1048576.0f, float(s.wheelsOnGround), d.car.def.engine.maxRpm, s.driftAngle};
+                       float(d.w.bodyCount()), float(d.w.awakeCount()), float(d.f->stats().pieces), float(d.w.contactCount()), float(d.sim.memoryBytes()) / 1048576.0f, float(s.wheelsOnGround), d.car.def.engine.maxRpm, s.driftAngle};
     std::copy(std::begin(o), std::end(o), info.begin());
     return info.data();
 }
@@ -258,6 +306,45 @@ EX(demo_skids) int demo_skids(float* out) {
         out[4 * n] = float(s.point.x); out[4 * n + 1] = float(s.point.y); out[4 * n + 2] = float(s.point.z); out[4 * n + 3] = s.skid; ++n;
     }
     return n;
+}
+// The pond: nx * nz cells of 3 floats: height of the water (or the ground), depth, speed. info[28] = quality rung.
+EX(demo_water) const float* demo_water() {
+    static std::vector<float> out, h;
+    const WaterSurface& w = demo->sim.water();
+    w.copyHeights(h);
+    const int nx = w.nx(), nz = w.nz();
+    out.resize(size_t(nx * nz) * 3);
+    for (int j = 0; j < nz; ++j) for (int i = 0; i < nx; ++i) {
+        const size_t k = size_t(j * nx + i);
+        const float depth = w.depth(i, j);
+        out[3 * k] = h[k]; out[3 * k + 1] = depth; out[3 * k + 2] = depth > 0.001f ? length(w.velocity(i, j)) : 0;
+    }
+    info[28] = float(demo->sim.governor.rung());
+    return out.data();
+}
+// Drops in the air: 4 floats each (place, radius); info[27] = how many.
+EX(demo_drops) const float* demo_drops() {
+    static std::vector<float> out;
+    out.clear();
+    for (const SprayDrop& q : demo->sim.water().drops()) { const float v[] = {float(q.position.x), float(q.position.y), float(q.position.z), q.radius}; out.insert(out.end(), v, v + 4); }
+    info[27] = float(out.size() / 4);
+    return out.data();
+}
+// Triangles of the cloths: 7 floats per corner (place, normal, 0 or 1: a pattern of squares). info[26] = corners.
+EX(demo_cloth) const float* demo_cloth() {
+    static std::vector<float> out;
+    out.clear();
+    for (size_t k = 0; k < demo->cloths.size(); ++k) {
+        const SoftView v = demo->sim.soft().view(demo->cloths[k]);
+        const float ox = float(v.origin.x), oy = float(v.origin.y), oz = float(v.origin.z);
+        for (int t = 0; t + 2 < v.indexCount; t += 3) for (int c = 0; c < 3; ++c) {
+            const int i = int(v.indices[t + c]), square = t / 6, across = k == 0 ? 16 : 24;
+            const float o[] = {ox + v.x[i], oy + v.y[i], oz + v.z[i], v.nx[i], v.ny[i], v.nz[i], float((square % across / 2 + square / across / 2) % 2)};
+            out.insert(out.end(), o, o + 7);
+        }
+    }
+    info[26] = float(out.size() / 7);
+    return out.data();
 }
 EX(demo_buffer) float* demo_buffer() { static float b[64]; return b; }
 
@@ -283,6 +370,8 @@ EX(demo_blast) void demo_blast() {
     Demo& d = *demo;
     const Vec3 at = d.w.position(d.car.body()) + rotate(d.w.rotation(d.car.body()), {0, 0, 11}) + Vec3{0, 0.4f, 0};
     d.f->blast(at, 8, 30000, 900);
+    d.sim.soft().explode(at, 8, 300);
+    d.sim.water().pressure(at.x, at.z, 4, 20000);
     const float v[] = {at.x, at.y, at.z, 0, 2, 0, 40};
     sparks.insert(sparks.end(), v, v + 7);
 }
