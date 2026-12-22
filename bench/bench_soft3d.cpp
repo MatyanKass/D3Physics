@@ -1,5 +1,7 @@
-// What soft things cost per 60 Hz step. bench_soft3d [threads] [passes]
-// Every scene runs awake; "median" is what a frame costs, "best" the least disturbed one.
+// What soft things cost per 60 Hz step. bench_soft3d [threads] [passes] [row]
+// Every scene runs awake; "median" is what a frame costs, "worst" the dearest one. All passes do exactly the same,
+// so the least of every step is taken: with 5 passes or more "worst" belongs to the scene, not to the machine.
+// With a row (from 0) also its steps: step, sub-steps, contacts, ms.
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -16,7 +18,7 @@ using namespace d3::phys::dim3;
 static constexpr float kDt = 1.0f / 60.0f;
 
 int main(int argc, char** argv) {
-    const int threads = argc > 1 ? std::max(1, std::atoi(argv[1])) : 1, passes = argc > 2 ? std::max(1, std::atoi(argv[2])) : 1;
+    const int threads = argc > 1 ? std::max(1, std::atoi(argv[1])) : 1, passes = argc > 2 ? std::max(1, std::atoi(argv[2])) : 1, only = argc > 3 ? std::atoi(argv[3]) : -1;
     const Quat flat = axisAngle({1, 0, 0}, -1.5707963f);
     struct Row { const char* name; std::function<void(World&, SoftWorld&)> make; };
     const auto floorAndBall = [](World& w) { w.params.groundPlane = true; BodyDef b; b.type = BodyType::Static; b.position = {0, 0.5, 0}; w.addSphere(b, 0.5f); };
@@ -47,17 +49,26 @@ int main(int argc, char** argv) {
     std::printf("%d thread(s), 4 sub-steps, ms per step\n%-42s %9s %8s %8s %8s %9s %8s\n", threads, "", "particles", "best", "median", "worst", "contacts", "kB");
     Jobs jobs(threads);
     for (const Row& r : rows) {
-        double best = 1e9, median = 1e9, worst = 1e9; int particles = 0, contacts = 0; size_t bytes = 0;
+        if (only >= 0 && &r != &rows[only]) continue;
+        std::vector<double> ms;
+        std::vector<int> fine, touch;
+        int particles = 0, contacts = 0; size_t bytes = 0;
         for (int pass = 0; pass < passes; ++pass) {
             World w; SoftWorld s; s.setJobs(&jobs); s.params.enableSleep = false;
             r.make(w, s);
-            std::vector<double> ms;
-            for (int i = 0; i < 360; ++i) { s.step(w, kDt); if (i >= 60) { ms.push_back(double(s.stats().msTotal)); contacts = std::max(contacts, s.stats().contacts); } }
-            std::sort(ms.begin(), ms.end());
-            best = std::min(best, ms[0]); median = std::min(median, ms[ms.size() / 2]); worst = std::min(worst, ms.back());
+            for (int i = 0; i < 360; ++i) {
+                s.step(w, kDt);
+                if (i < 60) continue;
+                const SoftStats& t = s.stats();
+                if (pass == 0) { ms.push_back(double(t.msTotal)); fine.push_back(t.substeps); touch.push_back(t.contacts); }
+                else ms[size_t(i - 60)] = std::min(ms[size_t(i - 60)], double(t.msTotal));
+                contacts = std::max(contacts, t.contacts);
+            }
             particles = s.stats().particles; bytes = s.memoryBytes();
         }
-        std::printf("%-42s %9d %8.3f %8.3f %8.3f %9d %8zu\n", r.name, particles, best, median, worst, contacts, bytes / 1024);
+        if (only >= 0) for (size_t i = 0; i < ms.size(); ++i) std::printf("%zu %d %d %.3f\n", i + 60, fine[i], touch[i], ms[i]);
+        std::sort(ms.begin(), ms.end());
+        std::printf("%-42s %9d %8.3f %8.3f %8.3f %9d %8zu\n", r.name, particles, ms[0], ms[ms.size() / 2], ms.back(), contacts, bytes / 1024);
     }
     return 0;
 }

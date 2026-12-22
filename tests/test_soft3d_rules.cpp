@@ -127,7 +127,7 @@ int main() {
         CHECK(one == golden, "hash differs from golden");
     }
     {
-        const uint64_t one = otherScene(1), golden = 0xc40b367128b96a49ULL;
+        const uint64_t one = otherScene(1), golden = 0xcce7e881102e31f3ULL;
         std::printf("other scene hash: 0x%016" PRIx64 "\n", one);
         CHECK(one == otherScene(2) && one == otherScene(4), "other scene: other bits with threads");
         CHECK(one == golden, "other scene: hash differs from golden");
@@ -244,6 +244,46 @@ int main() {
         const Vec3 up{0, w.mass(b) * 9.81f, 0};
         w.step(kDt); w.setLinearVelocity(b, {}); w.applyForce(b, up); w.sleep(b); w.step(kDt); w.applyForce(b, up); w.step(kDt);
         CHECK(length(w.linearVelocity(b)) < 1e-3f, "%g m/s out of the sleep", double(w.linearVelocity(b).y));
+    }
+    // 8. Put into the ground: it comes out at `pushout`, what is above falls (from 0.5 m: 3.13 m/s), and it lies still.
+    for (bool rope : {true, false}) {
+        World w; w.params.groundPlane = true; SoftWorld s; s.params.enableSleep = false;
+        int o[3];
+        for (int k = 0; k < 3; ++k) {
+            if (rope) o[k] = s.addRope({}, {-5, 0.3, double(k)}, {5, 0.5, double(k)}, 1000, 11);  // sags to 1.6 m below it
+            else { ClothDef c; o[k] = s.addCloth(c, {0, -0.5, k * 2.0}, axisAngle({0, 0, 1}, 0.5f) * kFlat, 17, 17, 1, 1); }
+        }
+        const int n = s.view(o[0]).vertices;
+        float fast = 0, late = 0, low = 0;
+        for (int i = 0; i < 240; ++i) {
+            s.step(w, kDt);
+            for (int k = 0; k < 3; ++k) for (int j = 0; j < n; ++j) {
+                const float v = length(s.velocity(o[k], j));
+                fast = std::isfinite(v) ? std::fmax(fast, v) : 1e30f;
+                if (i > 200) { late = std::fmax(late, v); low = std::fmin(low, float(s.vertex(o[k], j).y)); }
+            }
+        }
+        std::printf("%s put into the ground: %.2f m/s at most, %.4f in the end\n", rope ? "ropes" : "cloths", double(fast), double(late));
+        CHECK(fast < (rope ? 3.2f : 3.0f) && late < 0.05f && low > -1e-3f, "%s: %g m/s, in the end %g, lowest %g m", rope ? "ropes" : "cloths", double(fast), double(late), double(low));
+    }
+    // 9. A rope pinned over a post and pulled a few percent tighter than the way over it is long: nothing it could do is
+    // right, but it keeps still.
+    for (float tight : {-0.02f, 0.01f, 0.03f, 0.1f}) {
+        World w; SoftWorld s; s.params.enableSleep = false; RopeDef d; const float R = 0.4f + d.thickness;
+        BodyDef b; b.type = BodyType::Static; b.friction = 0.3f; b.rotation = axisAngle({1, 0, 0}, kPi / 2); w.addCapsule(b, 0.5f, 0.4f);
+        const int r = s.addRope(d, {-1, 0.55, 0}, {1, 0.55, 0}, 60), end = s.ropeEnd(r); s.pin(r, 0); s.pin(r, end);
+        double lo = -1.5, hi = 0.4;  // the height of the pins: two tangents and the arc between them
+        for (int k = 0; k < 40; ++k) {
+            const double y = 0.5 * (lo + hi), D = std::sqrt(1 + y * y), way = 2 * (std::sqrt(D * D - double(R * R)) + double(R) * (std::atan2(1.0, y) - std::acos(double(R) / D)));
+            (way > 2 * (1 + double(tight)) ? lo : hi) = y;
+        }
+        float late = 0;
+        for (int i = 0; i < 180; ++i) {
+            const double y = 0.55 + (lo - 0.55) * std::fmin(1.0, i / 60.0);
+            s.movePin(r, 0, {-1, y, 0}); s.movePin(r, end, {1, y, 0}); s.step(w, kDt);
+            if (i > 120) for (int j = 0; j <= 60; ++j) { const float v = length(s.velocity(r, j)); late = std::isfinite(v) ? std::fmax(late, v) : 1e30f; }
+        }
+        CHECK(late < 0.05f, "a rope %g too tight shakes at %g m/s", double(tight), double(late));
     }
     return finish("soft3d_rules");
 }

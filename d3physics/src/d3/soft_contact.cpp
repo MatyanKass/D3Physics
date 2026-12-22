@@ -467,6 +467,7 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
     const float raise = s.params->pushout * h * float(sub + 1);
     const int none = int(o.x.size()) - 1;
     const F4 zero4 = zero(), one = splat(1), tiny = splat(1e-20f), H = splat(h), ih = splat(1.0f / h), up = splat(raise);
+    const F4 lift = splat(s.params->pushout * h), most = splat(s.params->pushout * o.dt);  // m, in a sub-step and a step
     for (auto& p : o.pressed) p.clear();
     const bool carries = !o.chains.empty() && o.kind != SoftKind::Strands;  // only lines need to know their load; the rest would stick
     // What lies on the ground by its own weight is no load; what is pressed hard is, and so is a taut
@@ -551,12 +552,16 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
                     part = w / max(w + im.x * n.x * n.x + im.y * n.y * n.y + im.z * n.z * n.z + dot(a, Ia), tiny);
                 }
                 const F4 d = maskz(hit, depth);
+                // Lifting it out of an overlap that was there before the step is no pressure: friction from that, some 25
+                // times the weight, glued a rope to the ground it had been put into, point by point, until it flew apart.
+                const M4 deep = load(q.slack) > most;
+                const F4 real = select(deep, max(d - lift, zero4), d);
                 V3x4 move = n * (d * part);
                 // friction: undo the sliding of this sub-step as far as the pressure allows
                 const V3x4 old = row ? V3x4{loadu(&o.px[size_t(q.p[0])]), loadu(&o.py[size_t(q.p[0])]), loadu(&o.pz[size_t(q.p[0])])} : V3x4{pick(o.px.data(), q.p), pick(o.py.data(), q.p), pick(o.pz.data(), q.p)};
                 const V3x4 slip = x - old - (V + cross(W, lever)) * H;
                 const V3x4 t = slip - n * dot(slip, n);
-                const F4 len = sqrt(dot(t, t)), limit = load(q.mu) * (d + press);
+                const F4 len = sqrt(dot(t, t)), limit = load(q.mu) * (real + press);
                 move = move - t * (part * min(one, limit / max(len, tiny)));
                 x = x + move;
                 if (row) { storeu(&o.x[size_t(q.p[0])], x.x); storeu(&o.y[size_t(q.p[0])], x.y); storeu(&o.z[size_t(q.p[0])], x.z); }
@@ -576,6 +581,7 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
                     for (const ChainSet& t : o.chains) if (t.anyTaut) pull += pick(t.across.data(), q.p);
                     load |= bits(hit & (pull * w > splat(1)));
                 }
+                load &= ~bits(deep);
                 if (load) for (int l = 0; l < 4; ++l) if (((load >> l) & 1) && q.p[l] != none && o.into[size_t(q.p[l])] >= 0) o.pressed[size_t(k)].push_back({q.p[l], c.proxy, {lane(n.x, l), lane(n.y, l), lane(n.z, l)}, 0, q.mu[l], -1, c.round, round ? o.near[size_t(c.round)].shape : -1, {q.nx[l], q.ny[l], q.nz[l]}, q.offset[l]});
             }
             auto sum = [](V3x4 v) { alignas(16) float t[3][4]; store(t[0], v.x); store(t[1], v.y); store(t[2], v.z); return Vec3{t[0][0] + t[0][1] + t[0][2] + t[0][3], t[1][0] + t[1][1] + t[1][2] + t[1][3], t[2][0] + t[2][1] + t[2][2] + t[2][3]}; };

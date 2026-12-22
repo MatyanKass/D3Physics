@@ -71,7 +71,7 @@ void respond(const Object& o, const ChainSet& s, const ChainGroup& g, int body, 
     const int a = std::max(lo - 1, 0), b = std::min(hi, m - 1);  // the edges within reach; points a to b + 1
 
     // ---- how the pulls change: of the edges that do pull, and no others
-    const auto pivot = [&](int k, F4 dia) { return maskz(bay[k].lam[0] > O, one / max(dia, tiny)); };
+    const auto pivot = [&](int k, F4 left) { return maskz(bay[k].lam[0] > O, one / max(left, tiny)); };
     for (int k = 0; k < a; ++k) {
         Bay<R>& A = bay[k];
         A.q = k > 0 ? A.off * bay[k - 1].inv : O;
@@ -328,9 +328,10 @@ void solveLines(Object& o, ChainSet& s, const ChainGroup& g, bool crossed, float
         const auto goes = [&](const Bay<R>& p, int j) { return p.u[j] - across(p.n, p.u[j]) * (p.wt * p.m); };
         const F4 sum = along(A, A.e, A.e) + along(B, A.e, A.e), off = k > 0 ? along(A, bay[k - 1].e, A.e) : O;
         A.q = k > 0 ? off * bay[k - 1].inv : O;
-        A.inv = maskz((A.cut <= O) & on & (sum + soft > O), one / max(sum + soft * k0 + A.late - off * A.q, tiny));
+        A.dia = sum + soft * k0 + A.late;
+        A.inv = maskz((A.cut <= O) & on & (sum + soft > O), one / max(A.dia - off * A.q, tiny));
         const F4 c = maskz(on, len - rest - keep * load(longer + 4 * k));
-        A.off = off; A.dia = sum + soft * k0 + A.late;
+        A.off = off;
         A.c = c + dot(A.e, goes(B, 0) - goes(A, 0));
         A.r[0] = A.c + (k > 0 ? A.q * bay[k - 1].r[0] : O);
         if (pass > 0 && k > 0) A.r[0] = A.r[0] + off * maskz(bay[k - 1].cut > O, bay[k - 1].low);
@@ -788,6 +789,9 @@ static void weld(Object& o, const std::vector<Proxy>& proxies) {
 void takeLoads(Object& o, const Step& s, float h) {
     std::vector<Proxy>& proxies = *s.proxies;
     o.bound.clear();
+    // On what does not give way solveLine takes the pull along and across a line apart, which is three times as fast. A rope
+    // pulled some percent tighter than its way over a post is long shakes with that; it is only one line and can afford both.
+    const bool quick = o.kind != SoftKind::Rope;
     const auto add = [&](int particle, int proxy, Vec3 n, float part, float mu, int pin) {
         Bound b;
         b.particle = particle;
@@ -832,7 +836,7 @@ void takeLoads(Object& o, const Step& s, float h) {
         o.boundOf[i] = int32_t(o.bound.size());
         o.carries[i] = 1;
         o.bound.push_back(b);
-        for (ChainSet& set : o.chains) if (set.groupOf[i] >= 0) { uint8_t& heavy = set.heavy[size_t(set.groupOf[i])]; heavy = std::max(heavy, uint8_t(b.fixed ? 1 : 2)); }
+        for (ChainSet& set : o.chains) if (set.groupOf[i] >= 0) { uint8_t& heavy = set.heavy[size_t(set.groupOf[i])]; heavy = std::max(heavy, uint8_t(quick && b.fixed ? 1 : 2)); }
     };
     for (const Loaded& l : o.loaded) {
         const Proxy& body = proxies[size_t(l.proxy)];

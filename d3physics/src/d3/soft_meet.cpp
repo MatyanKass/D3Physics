@@ -207,6 +207,7 @@ void lookAround(const Room& r, bool pieces) {
         Vec3 nn = cross(b - a, c - a);
         const float len2 = lengthSq(nn);
         if (!pieces && !(len2 > 1e-20f)) continue;
+        if (!finite(low) || !finite(high)) continue;
         const float inv = pieces ? 0.0f : 1.0f / std::sqrt(len2);
         nn = nn * inv;
         const Vec3 vt = line ? (speed(T, j[0]) + speed(T, j[1])) * 0.5f : (speed(T, j[0]) + speed(T, j[1]) + speed(T, j[2])) * (1.0f / 3);
