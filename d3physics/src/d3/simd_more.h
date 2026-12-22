@@ -47,9 +47,17 @@ D3_INLINE float hmax(F4 a) {
     return x > y ? x : y;
 }
 D3_INLINE float hsum(F4 a) {  // (0 + 1) + (2 + 3)
+#if D3_SIMD_SSE2
+    const __m128 p = _mm_add_ps(a.v, _mm_shuffle_ps(a.v, a.v, 0xB1));  // 0+1 . 2+3 .
+    return _mm_cvtss_f32(_mm_add_ss(p, _mm_movehl_ps(p, p)));
+#elif D3_SIMD_NEON
+    const float32x4_t p = vpaddq_f32(a.v, a.v);  // no way through memory: slow on small cores
+    return vgetq_lane_f32(p, 0) + vgetq_lane_f32(p, 1);
+#else
     alignas(16) float t[4];
     store(t, a);
     return (t[0] + t[1]) + (t[2] + t[3]);
+#endif
 }
 
 }  // namespace d3::simd

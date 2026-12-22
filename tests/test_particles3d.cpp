@@ -264,7 +264,7 @@ static uint64_t scene(int threads, int steps) {
 static void determinism() {
     const uint64_t one = scene(1, 60);
     std::printf("particles hash 0x%016llx\n", (unsigned long long)one);
-    CHECK(one == 0xc450e581653df6feULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
+    CHECK(one == 0x714ee487fd3e2fe9ULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
     CHECK(one == scene(2, 60) && one == scene(4, 60), "threads change the result");
     // a snapshot goes on like the original
     World w; tank(w, 0.4f, 0.4f, 1);
@@ -307,8 +307,34 @@ static void misuse() {
     CHECK(p.count() == 0, "cleared");
 }
 
+// Deep water at 60 Hz: the pressure alone asks for short steps, at every quality. Shallow water gets along with one.
+static void deep() {
+    for (float quality : {0.0f, 0.3f, 1.0f}) for (float high : {0.2f, 0.8f, 1.4f}) {
+        World w; tank(w, 0.25f, 0.25f, 3);
+        ParticleDesc d; d.spacing = 0.05f;
+        ParticleMatter p(d);
+        p.params.sleeping = false;
+        p.params.quality = quality;
+        p.addBox({-0.25, 0, -0.25}, {0.25, high, 0.25}, p.addMatter(Matter::water()));
+        run(p, w, 120);
+        double crowd = 0, middle = 0, press = 0, need = 0; int m = 0;
+        for (int k = 0; k < 30; ++k) {
+            run(p, w, 1);
+            for (int i = 0; i < p.count(); ++i) {
+                const double y = p.position(i).y;
+                crowd += double(p.crowd(i)) / p.count() / 30; middle += y / p.count() / 30;
+                if (y < 0.1) { press += double(p.pressure(i)); need += 9810 * (double(high) - y); ++m; }
+            }
+        }
+        CHECK(crowd > 0.88 && crowd < 1.06, "quality %.1f, %.1f m deep: density %.3f", quality, high, crowd);
+        CHECK(middle > 0.45 * double(high) && middle < 0.53 * double(high), "quality %.1f, %.1f m deep: centre of mass at %.3f m", quality, high, middle);
+        CHECK(press / need > 0.8 && press / need < 1.15, "quality %.1f, %.1f m deep: %.2f of the weight at the bottom", quality, high, press / need);
+        if (high < 0.3f) CHECK(p.stats().substeps == 1, "%d sub-steps for shallow water", p.stats().substeps);
+    }
+}
+
 int main(int argc, char** argv) {
-    struct { const char* name; void (*f)(); } all[] = {{"pressure", pressure}, {"floating", floating}, {"tight", tight},
+    struct { const char* name; void (*f)(); } all[] = {{"pressure", pressure}, {"deep", deep}, {"floating", floating}, {"tight", tight},
                                                          {"momentum", momentum}, {"dam", dam}, {"vessels", vessels}, {"mixed", mixed}, {"balance", balance}, {"determinism", determinism}, {"misuse", misuse}};
     for (auto& t : all) if (argc < 2 || !std::strcmp(argv[1], t.name)) t.f();
     return finish("particles3d");

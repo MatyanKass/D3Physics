@@ -179,6 +179,20 @@ void ParticleMatter::Data::readBodies(World::Data& wd, float dt) {
     fastBodies.clear();
     bodyReach = 0;
     if (partnerOf.size() < wd.bodies.size()) partnerOf.resize(wd.bodies.size(), -1);
+    heldOf.assign(wd.bodies.size(), -1);
+    for (size_t k = 0; k < held.size(); ++k) {
+        Held& q = held[k];
+        if (size_t(q.slot) >= wd.bodies.size() || wd.bodyId(q.slot) != q.body) continue;
+        heldOf[size_t(q.slot)] = int32_t(k);
+        if (sinceStep > 0) continue;
+        // What the world did to it since. A body on the floor does not fall: predicted so, it would knead the water under
+        // it for ever. A blow is not repeated: at most g more or less than free fall.
+        const Body& body = wd.bodies[size_t(q.slot)];
+        const Vec3 fall = wd.params->gravity * body.gravityScale + body.force * body.invMass;
+        const Vec3 other = (body.v - q.left) * (1 / stepDt) - fall;
+        const float size = length(other), most = length(wd.params->gravity);
+        q.pull = fall + (size > most ? other * (most / size) : other);
+    }
     for (int b : wd.awakeBodies) {
         const Body& body = wd.bodies[size_t(b)];
         const float way = (length(body.v) + length(body.w) * body.outer) * (dt + sinceStep);
@@ -195,6 +209,7 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
     if (chunks.size() < count) chunks.resize(count);
     if (!wd) {
         for (size_t c = 0; c < count; ++c) { chunks[c].touches.clear(); chunks[c].sums.clear(); }
+        touches.clear();
         std::fill(touchCount.begin(), touchCount.begin() + n, uint8_t(0));
         std::fill(lost.begin(), lost.begin() + n, 0.0f);
         return;
@@ -206,14 +221,15 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
         ch.touches.clear(); ch.sums.clear();
         for (int c = b; c < e; ++c) {
             const int i0 = cells[size_t(c)].start, i1 = cells[size_t(c) + 1].start;
+            const bool rests = asleep[size_t(i0)];
             Aabb box{{1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}};
             for (int i = i0; i < i1; ++i) {
                 const size_t p = size_t(i);
-                touchFirst[p] = 0; touchCount[p] = 0; lost[p] = 0;
+                touchFirst[p] = 0; touchCount[p] = 0;
+                if (!rests) lost[p] = 0;  // who sleeps goes on pushing the others as before
                 const Vec3 a{x[p], y[p], z[p]}, o{ox[p], oy[p], oz[p]};
                 box.lo = vmin(box.lo, vmin(a, o)); box.hi = vmax(box.hi, vmax(a, o));
             }
-            const bool rests = asleep[size_t(i0)];
             const Vec3 corner = toVec3(desc.origin), more{h + bodyReach, h + bodyReach, h + bodyReach};
             box.lo = box.lo + corner - more; box.hi = box.hi + corner + more;
             ch.shapes.clear();
@@ -245,6 +261,26 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
             const bool floor = wp.groundPlane && double(wp.groundHeight) > double(box.lo.y) - 1;
             if (ch.shapes.empty() && !floor) continue;
             const float floorY = float(double(wp.groundHeight) - desc.origin.y);
+            ch.placed.clear();
+            for (int si : ch.shapes) {  // where they are, for all particles of the cell
+                const Shape& s = wd->shapes[size_t(si)];
+                const Body& body = wd->bodies[size_t(s.body)];
+                const bool moves = body.type != BodyType::Static && body.awake >= 0;
+                Placed at;
+                at.shape = si; at.outer = body.outer;
+                at.dynamic = body.type == BodyType::Dynamic;
+                // the body at the end of this sub-step and at its start
+                at.v = moves ? body.v : Vec3{}; at.w = moves ? body.w : Vec3{};
+                const Vec3 centre0 = between(desc.origin, body.x) + at.v * sinceStep;
+                if (at.dynamic && moves) at.v += (heldOf[size_t(s.body)] >= 0 ? held[size_t(heldOf[size_t(s.body)])].pull : wp.gravity * body.gravityScale + body.force * body.invMass) * (sinceStep + dt);
+                at.centre = between(desc.origin, body.x) + at.v * (sinceStep + dt);
+                at.way = length(at.centre - centre0);
+                const Quat q0 = moves ? turned(body.q, at.w * sinceStep) : body.q, q1 = moves ? turned(body.q, at.w * (sinceStep + dt)) : body.q;
+                at.turn0 = s.centred ? q0 : q0 * s.local.q; at.turn = s.centred ? q1 : q1 * s.local.q;
+                at.origin0 = s.centred ? centre0 : centre0 + rotate(q0, s.local.p); at.origin = s.centred ? at.centre : at.centre + rotate(q1, s.local.p);
+                at.belt = rotate(body.q * conj(body.axes), s.surfaceVelocity);
+                ch.placed.push_back(at);
+            }
             // found per particle: at most kMaxPlanes, the nearest ones
             for (int i = i0; i < i1; ++i) {
                 const size_t p = size_t(i);
@@ -269,37 +305,26 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
                     t.share = wallAmount * wallShare(maxf(0, t.gap) / h); t.press = t.n * (wallAmount * wallSlope(maxf(0, t.gap) / h) / h);
                     keep(t);
                 }
-                for (int si : ch.shapes) {
-                    const Shape& s = wd->shapes[size_t(si)];
-                    const Body& body = wd->bodies[size_t(s.body)];
-                    const bool moves = body.type != BodyType::Static && body.awake >= 0;
-                    const bool dynamic = body.type == BodyType::Dynamic;
-                    // the body at the end of this sub-step and at its start
-                    Vec3 v0 = moves ? body.v : Vec3{}, w0 = moves ? body.w : Vec3{};
-                    const Vec3 centre0 = between(desc.origin, body.x) + v0 * sinceStep;
-                    if (dynamic && moves) v0 += (wp.gravity * body.gravityScale + body.force * body.invMass) * (sinceStep + dt);
-                    const Vec3 centre = between(desc.origin, body.x) + v0 * (sinceStep + dt);
-                    const float around = body.outer + h + length(to - from) + length(centre - centre0);
-                    if (s.c.type != ShapeType::Plane && lengthSq(to - centre) > around * around) continue;
-                    const Quat q0 = moves ? turned(body.q, w0 * sinceStep) : body.q, q1 = moves ? turned(body.q, w0 * (sinceStep + dt)) : body.q;
-                    const Quat s0 = s.centred ? q0 : q0 * s.local.q, s1 = s.centred ? q1 : q1 * s.local.q;
-                    const Vec3 c0b = s.centred ? centre0 : centre0 + rotate(q0, s.local.p), c1b = s.centred ? centre : centre + rotate(q1, s.local.p);
-                    const Vec3 lf = invRotate(s0, from - c0b), lt = invRotate(s1, to - c1b);
+                for (const Placed& at : ch.placed) {
+                    const Shape& s = wd->shapes[size_t(at.shape)];
+                    const float around = at.outer + h + length(to - from) + at.way;
+                    if (s.c.type != ShapeType::Plane && lengthSq(to - at.centre) > around * around) continue;
+                    const Vec3 lf = invRotate(at.turn0, from - at.origin0), lt = invRotate(at.turn, to - at.origin);
                     auto put = [&](const Plane& pl) {
                         Touch t;
-                        t.n = rotate(s1, pl.n); t.gap = pl.gap;
-                        t.share = wallAmount * pl.share; t.press = rotate(s1, pl.press * wallAmount);
-                        t.arm = c1b + rotate(s1, pl.on) - centre;
+                        t.n = rotate(at.turn, pl.n); t.gap = pl.gap;
+                        t.share = wallAmount * pl.share; t.press = rotate(at.turn, pl.press * wallAmount);
+                        t.arm = at.origin + rotate(at.turn, pl.on) - at.centre;
                         t.mu = minf(hold, s.friction); t.rough = minf(1, s.friction);
-                        t.slide = (v0 + cross(w0, t.arm) + rotate(body.q * conj(body.axes), s.surfaceVelocity)) * dt;
-                        t.body = dynamic && params->pushBodies ? s.body : -1;
+                        t.slide = (at.v + cross(at.w, t.arm) + at.belt) * dt;
+                        t.body = at.dynamic && params->pushBodies ? s.body : -1;
                         keep(t);
                     };
                     Plane one;
                     if (!s.concave()) {
                         HullView view;
                         if (s.c.type == ShapeType::Hull) view = viewOf(*s.hull);
-                        if (againstConvex(s, &view, lf, lt, h, dynamic ? standOff * desc.spacing : 0, one)) put(one);
+                        if (againstConvex(s, &view, lf, lt, h, at.dynamic ? standOff * desc.spacing : 0, one)) put(one);
                         continue;
                     }
                     const Vec3 r{h, h, h};
@@ -396,9 +421,11 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
             }
         }
     });
-    int touches = 0;
+    touches.clear();
     for (size_t c = 0; c < count; ++c) {
-        touches += int(chunks[c].touches.size());
+        const int32_t before = int32_t(touches.size());
+        if (before) for (int i = cells[c * 24].start; i < cells[std::min((c + 1) * 24, size_t(m))].start; ++i) touchFirst[size_t(i)] += before;
+        touches.insert(touches.end(), chunks[c].touches.begin(), chunks[c].touches.end());
         for (const Push& s : chunks[c].sums) {
             if (partnerOf[size_t(s.body)] >= 0) continue;
             partnerOf[size_t(s.body)] = int32_t(partners.size());
@@ -406,12 +433,12 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
             Partner q;
             q.slot = s.body; q.invMass = body.invMass; q.invI = turnedDiagonal(body.R, body.invI);
             for (const Held& old : held) if (old.body == wd->bodyId(s.body)) {  // start from the last push
-                q.dv = old.force * (body.invMass * dt); q.dw = mul(q.invI, old.torque * dt);
+                q.dv = old.push * (body.invMass * dt); q.dw = mul(q.invI, old.spin * dt);
             }
             partners.push_back(q);
         }
     }
-    stats.contacts = touches; stats.bodies = int(partners.size());
+    stats.contacts = int(touches.size()); stats.bodies = int(partners.size());
 }
 
 // The pushes become impulses. A sleeping body only wakes when they no longer hold it still.
@@ -423,11 +450,13 @@ void ParticleMatter::Data::giveBack(World& world, float dt, float share) {
         const Vec3 force = q.push * (1 / dt), torque = q.spin * (1 / dt);
         Held* mine = nullptr;
         for (Held& old : held) if (old.body == id) mine = &old;
-        if (!mine) { held.push_back({id, {}, {}, false}); mine = &held.back(); }
+        if (!mine) { held.push_back({id, q.slot, {}, {}, {}, {}, {}, wd.params->gravity * body->gravityScale, false}); mine = &held.back(); }
         if (!mine->now) { mine->force = mine->torque = {}; mine->now = true; }
+        mine->push = force; mine->spin = torque;
         mine->force += force * share; mine->torque += torque * share;
         if (body->awake < 0) {
             const Vec3 change = q.push * q.invMass + wd.params->gravity * (body->gravityScale * dt);
+            mine->left = body->v;
             if (lengthSq(change) < 0.03f * 0.03f && lengthSq(mul(q.invI, q.spin)) * body->outer * body->outer < 0.03f * 0.03f) continue;
             wd.wakeBody(q.slot);
             body = &wd.bodies[size_t(q.slot)];
@@ -435,6 +464,7 @@ void ParticleMatter::Data::giveBack(World& world, float dt, float share) {
         Vec3 dv = q.push * q.invMass, dw = mul(q.invI, q.spin);
         for (int k = 0; k < 3; ++k) { if (body->lockLinear >> k & 1) setAt(dv, k, 0); if (body->lockAngular >> k & 1) setAt(dw, k, 0); }
         body->v += dv; body->w += dw;
+        mine->left = body->v;
         if (lengthSq(dv * (1 / dt) + wd.params->gravity) > 1.0f) body->sleepTime = 0;  // it is being carried off or lifted
     }
 }
