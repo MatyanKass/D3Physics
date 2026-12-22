@@ -484,12 +484,13 @@ void handOver(Object& o, const Step& st, float h, bool turn) {
         Proxy& body = proxies[size_t(b.proxy)];
         const Vec3 J = b.P * ih;
         b.J += J;
+        if (!body.moves()) continue;
         body.dJ += J;
         body.dL += cross(b.r, J);
     }
     for (const Bound& b : o.bound) {
         Proxy& body = proxies[size_t(b.proxy)];
-        if (body.dJ.x == 0 && body.dJ.y == 0 && body.dJ.z == 0) continue;
+        if (!body.moves() || (body.dJ.x == 0 && body.dJ.y == 0 && body.dJ.z == 0)) continue;
         push(body, body.dJ, body.dL, h);
         body.dJ = body.dL = {};
     }
@@ -659,8 +660,7 @@ void passLoads(Object& o, const Step& s, float h) {
             Pin& p = o.pins[size_t(b.pin)];
             p.sum = b.J;
             p.total += b.J;
-            body.loadNext += length(b.J);
-            ++body.loadsNext;
+            body.carry(length(b.J));
             setAt(o, b.particle, between(o.origin, body.x) + mul(body.R, p.local));
             continue;
         }

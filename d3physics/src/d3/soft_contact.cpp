@@ -632,8 +632,7 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
         o.loaded.push_back(l);
         o.loaded.back().body = s.world->bodyId((*s.proxies)[size_t(l.proxy)].body);
         o.loaded.back().part = o.into[i];
-        (*s.proxies)[size_t(l.proxy)].loadNext += o.into[i];
-        ++(*s.proxies)[size_t(l.proxy)].loadsNext;
+        (*s.proxies)[size_t(l.proxy)].carry(o.into[i]);
     };
     for (const auto& p : o.pressed) for (const Loaded& l : p) add(l);
     for (const Loaded& l : o.keep) { add(l); }

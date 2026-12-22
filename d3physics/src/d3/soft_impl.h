@@ -144,6 +144,9 @@ struct Proxy {
     // of them move as far as the body itself. Sum of that, N*s, and how many there are.
     float load = 0, loadNext = 0;
     int32_t loads = 0, loadsNext = 0;
+    // Everything that touches such a body is solved by one thread. The others are shared by many: read only.
+    bool moves() const { return dynamic || asleep; }
+    void carry(float part) { if (moves()) { loadNext += part; ++loadsNext; } }
 };
 struct NearShape {
     int32_t shape = -1, proxy = -1;
@@ -382,6 +385,7 @@ inline Sym3 spinResponse(const Proxy& b) {
     return I;
 }
 inline void push(Proxy& b, Vec3 J, Vec3 L, float h) {
+    if (!b.moves()) return;
     b.J += J;
     b.L += L;
     if (!b.dynamic) return;

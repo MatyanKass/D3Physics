@@ -511,14 +511,13 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
             }
             if (l.proxy < 0 || o.held[i] || !(o.w[i] > 0)) continue;
             o.loaded[left++] = l;
-            proxies[size_t(l.proxy)].loadNext += l.part;
-            ++proxies[size_t(l.proxy)].loadsNext;
+            proxies[size_t(l.proxy)].carry(l.part);
         }
         o.loaded.resize(left);
         for (Pin& p : o.pins) {
             p.sum = p.force * (dt / float(n));
             p.total = {};
-            if (p.proxy >= 0) { proxies[size_t(p.proxy)].loadNext += length(p.sum); ++proxies[size_t(p.proxy)].loadsNext; }
+            if (p.proxy >= 0) proxies[size_t(p.proxy)].carry(length(p.sum));
         }
         for (ChainSet& c : o.chains) std::fill(c.pull.begin(), c.pull.end(), 0.0f);
         for (Object& c : o.coarse) for (ChainSet& q : c.chains) std::fill(q.pull.begin(), q.pull.end(), 0.0f);
