@@ -24,9 +24,10 @@
 // Archimedes; plates only about 3 spacings thick were seen to ride up to 0.5 spacings high. Particles are large (a
 // cup needs spacing 1 cm, not 10), so surface tension, thin films and foam are not simulated; Spray draws them.
 // Water loses energy faster than the real one. Walls thinner than 2 spacings let the two sides feel each other
-// (nothing leaks). A body smaller than 3 spacings feels too much lift. A body that lies flat on the floor is not
-// lifted, for no particle gets under it. Below quality 0.4 water with a spacing of 5 cm or less keeps trembling
-// (about 0.05 m/s) and part of it never sleeps. Sleeping matter carries load like ground. The space is +-1000 cells
+// (nothing leaks). A body smaller than 3 spacings feels too much lift. Under a body that lies on something no particle
+// fits, so there the pressure of the water around its edge acts (light bodies float up; the push on round ones was
+// within 10% of pressure * footprint). A heavy body that comes down onto particles stays on a layer of them, about
+// 0.8 spacings thick. Sleeping matter carries load like ground. The space is +-1000 cells
 // of 2 spacings around the origin (+-500 upwards); what leaves it is removed and counted.
 //
 // Units: SI. Same input, same bits, on every CPU and with any number of threads.
@@ -73,9 +74,9 @@ struct ParticleDesc {
 
 struct ParticleParams {
     Vec3 gravity{0, -9.81f, 0};
-    float quality = 1.0f;      // 0..1: iterations 2..4, sub-steps 1..2 at rest and up to 4 when something moves fast
+    float quality = 1.0f;      // 0..1: iterations 1..2 (solids 2..4); up to 4 sub-steps when something moves fast
     int iterations = 0;        // 0: from quality
-    int maxSubsteps = 0;       // 0: from quality
+    int maxSubsteps = 0;       // 0: as many as the pressure needs, at any quality (5 cm water: 1 up to 0.3 m deep, 2 at 0.5 m), at most 8
     float travel = 1.0f;       // spacings a particle may move per sub-step
     float smoothing = 0.05f;   // share of the velocity differences taken away per sub-step: calms the noise
     bool recycle = true;       // over budget: the oldest particles make room; off: nothing more is added

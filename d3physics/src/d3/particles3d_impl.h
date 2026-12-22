@@ -35,14 +35,26 @@ struct Touch {                     // a particle near a wall: a plane
     int32_t partner = -1;          // index in the sums of the chunk, later of the slab
 };
 struct Bond { int32_t to = -1; float rest = 0; float pull = 0; };  // to: slot id; pull: accumulated, solver units
+constexpr int kSeepGrid = 12;      // samples along one side of the footprint of a body; finds the area of a circle to 1%
 struct Partner {                   // a dynamic body
     int32_t slot = -1;
+    uint8_t lockLinear = 0, lockAngular = 0;  // bits x, y, z: does not move that way
     float invMass = 0;
     Sym3 invI;
     Vec3 dv, dw;                   // what the matter changed so far
     Vec3 push, spin;               // impulses of the current iteration, N*s
     float weight = 0;              // mass of the particles that press on it
+    // of seep(): impulse of the water in gaps too thin for particles, N*s, N*m*s
+    Vec3 lift, liftSpin;
+    struct Rim { float pressure = 0, count = 0, weight = 0; } rim[8];
+    float low = 0, half[2] = {}, middle[2] = {};
+    float closed[kSeepGrid * kSeepGrid] = {};  // 0..1: share of this column under the body that particles can not reach
+    float covered = 0;             // m^2 of these that particles do push on, from the side
+    float footprint = 0, carried = 0;  // m^2: the whole underside; what particles push up on anywhere
+    int32_t samples = 0, sampleEnd = 0;
 };
+inline Vec3 unlocked(Vec3 v, uint8_t lock) { return {lock & 1 ? 0 : v.x, lock & 2 ? 0 : v.y, lock & 4 ? 0 : v.z}; }
+struct Seep { Vec3 at; float area = 0, push = 0; int32_t under = -1; };  // at: from the centre of the body; m^2; N*s; body below
 struct Push { int32_t body = -1; Vec3 p, l; float weight = 0; };
 struct Cell { uint32_t key; int32_t start; };
 struct Slab {                      // a fixed run of particles, the unit of work of the solver
@@ -153,11 +165,14 @@ struct ParticleMatter::Data {
     struct Held {                  // a body: what the matter did to it
         int32_t body, slot;
         Vec3 force, torque;        // mean over the step, N, N*m
-        Vec3 push, spin;           // the same of the last sub-step
+        Vec3 push, spin;           // smoothed over the last sub-steps
         Vec3 left;                 // velocity it was left with
+        Vec3 lift, liftSpin;       // of seep(), N, N*m, smoothed
         Vec3 pull;                 // m/s^2, what everything else does to it: gravity, but also the floor it lies on
         bool now;
     };
+    std::vector<Seep> seeps;
+    std::vector<int32_t> below;    // scratch of seep()
     std::vector<int32_t> heldOf;   // by slot of the body, -1
     std::vector<Held> held;        // bodies touched in the last step
     float h = 0, bodyReach = 0;
@@ -187,6 +202,8 @@ struct ParticleMatter::Data {
     void findWalls(World::Data* world, float dt);
     void readBodies(World::Data& world, float dt);
     void giveBack(World& world, float dt, float share);
+    void seep(World::Data& world, float dt);
+    void pressDown(World::Data& world);
     void spread(float dt, bool shearToo);     // displacements from the stresses
     void correct(bool firstTime, bool shearToo, float omega, float beta, float dt);  // stresses from the displacements
 };

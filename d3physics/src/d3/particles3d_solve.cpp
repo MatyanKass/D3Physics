@@ -475,8 +475,8 @@ void ParticleMatter::Data::spread(float dt, bool shearToo) {
     for (const Slab& t : slabs) for (const Push& s : t.sums) { Partner& q = partners[size_t(partnerOf[size_t(s.body)])]; q.push += s.p; q.spin += s.l; q.weight += s.weight; }
     for (Partner& q : partners) {
         const float share = 1 / (1 + 1.5f * q.weight * q.invMass);  // light bodies follow slowly, or they would overshoot
-        q.dv += (q.push * q.invMass - q.dv) * share;
-        q.dw += (mul(q.invI, q.spin) - q.dw) * share;
+        q.dv += (unlocked((q.push + q.lift) * q.invMass, q.lockLinear) - q.dv) * share;
+        q.dw += (unlocked(mul(q.invI, q.spin + q.liftSpin), q.lockAngular) - q.dw) * share;
     }
 }
 

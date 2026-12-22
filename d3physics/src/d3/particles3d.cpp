@@ -427,7 +427,7 @@ void ParticleMatter::step(float dt, World* world) {
         // Everything sleeps: just look for bodies that disturb it. What they touch moves from the next step on.
         d.sinceStep = 0;
         d.findWalls(world ? &world->data() : nullptr, dt);
-        d.held.clear();
+
         ++d.steps;
         st.particles = d.n; st.substeps = 0; st.iterations = 0; st.maxSpeed = 0;
         st.msWalls = st.msTotal = msSince(t0);
@@ -491,6 +491,7 @@ void ParticleMatter::step(float dt, World* world) {
         }
         st.msSort += msSince(t); t = Clock::now();
         d.findWalls(wd, h);
+        if (wd && params.pushBodies) d.seep(*wd, h);
         st.msWalls += msSince(t); t = Clock::now();
         d.buildLists(g, h, k + 1 == sub);
         st.msLists += msSince(t); t = Clock::now();
@@ -572,7 +573,7 @@ size_t ParticleMatter::memoryBytes() const {
     add(d.touchCount); add(d.asleep); add(d.keys); add(d.keys2); add(d.order); add(d.order2); add(d.cells); add(d.rows); add(d.cellFlags); add(d.partnerOf); add(d.tmpI);
     for (const Chunk& c : d.chunks) { b += sizeof c; add(c.touches); add(c.sums); add(c.shapes); add(c.placed); }
     for (const Slab& q : d.slabs) { b += sizeof q; add(q.near); add(q.c); add(q.out); add(q.sums); add(q.scan); add(q.candidates); }
-    add(d.touches); add(d.heavy); add(d.held); add(d.heldOf);
+    add(d.touches); add(d.heavy); add(d.held); add(d.heldOf); add(d.seeps); add(d.below);
     return b;
 }
 uint64_t ParticleMatter::stateHash() const {

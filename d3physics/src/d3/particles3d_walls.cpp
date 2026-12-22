@@ -188,6 +188,7 @@ void ParticleMatter::Data::readBodies(World::Data& wd, float dt) {
         // What the world did to it since. A body on the floor does not fall: predicted so, it would knead the water under
         // it for ever. A blow is not repeated: at most g more or less than free fall.
         const Body& body = wd.bodies[size_t(q.slot)];
+        if (body.awake < 0) continue;  // asleep: still held as it was when it fell asleep
         const Vec3 fall = wd.params->gravity * body.gravityScale + body.force * body.invMass;
         const Vec3 other = (body.v - q.left) * (1 / stepDt) - fall;
         const float size = length(other), most = length(wd.params->gravity);
@@ -431,9 +432,13 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
             partnerOf[size_t(s.body)] = int32_t(partners.size());
             const Body& body = wd->bodies[size_t(s.body)];
             Partner q;
-            q.slot = s.body; q.invMass = body.invMass; q.invI = turnedDiagonal(body.R, body.invI);
+            q.slot = s.body; q.lockLinear = body.lockLinear; q.lockAngular = body.lockAngular;
+            // Asleep on something: a wall. Asleep and afloat: it still answers, so the push stays at its weight.
+            const int32_t known = heldOf[size_t(s.body)];
+            const bool lies = body.awake < 0 && known >= 0 && lengthSq(held[size_t(known)].pull - wd->params->gravity * body.gravityScale) > 1;
+            if (!lies) { q.invMass = body.invMass; q.invI = turnedDiagonal(body.R, body.invI); }
             for (const Held& old : held) if (old.body == wd->bodyId(s.body)) {  // start from the last push
-                q.dv = old.push * (body.invMass * dt); q.dw = mul(q.invI, old.spin * dt);
+                q.dv = unlocked(old.push * (q.invMass * dt), q.lockLinear); q.dw = unlocked(mul(q.invI, old.spin * dt), q.lockAngular);
             }
             partners.push_back(q);
         }
@@ -444,29 +449,32 @@ void ParticleMatter::Data::findWalls(World::Data* wd, float dt) {
 // The pushes become impulses. A sleeping body only wakes when they no longer hold it still.
 void ParticleMatter::Data::giveBack(World& world, float dt, float share) {
     World::Data& wd = world.data();
-    for (const Partner& q : partners) {
+    for (Partner& q : partners) {
+        q.push += q.lift; q.spin += q.liftSpin;
         const int id = wd.bodyId(q.slot);
         Body* body = &wd.bodies[size_t(q.slot)];
         const Vec3 force = q.push * (1 / dt), torque = q.spin * (1 / dt);
         Held* mine = nullptr;
         for (Held& old : held) if (old.body == id) mine = &old;
-        if (!mine) { held.push_back({id, q.slot, {}, {}, {}, {}, {}, wd.params->gravity * body->gravityScale, false}); mine = &held.back(); }
+        if (!mine) { held.push_back({id, q.slot, {}, {}, force, torque, {}, {}, {}, wd.params->gravity * body->gravityScale, false}); mine = &held.back(); }
         if (!mine->now) { mine->force = mine->torque = {}; mine->now = true; }
-        mine->push = force; mine->spin = torque;
+        mine->push = (mine->push + force) * 0.5f; mine->spin = (mine->spin + torque) * 0.5f;  // or sub-steps take turns pushing too much and too little
+        mine->lift = q.lift * (1 / dt); mine->liftSpin = q.liftSpin * (1 / dt);
         mine->force += force * share; mine->torque += torque * share;
+        const Sym3 invI = turnedDiagonal(body->R, body->invI);
         if (body->awake < 0) {
-            const Vec3 change = q.push * q.invMass + wd.params->gravity * (body->gravityScale * dt);
+            const Vec3 change = (mine->push * body->invMass + mine->pull) * dt;
             mine->left = body->v;
-            if (lengthSq(change) < 0.03f * 0.03f && lengthSq(mul(q.invI, q.spin)) * body->outer * body->outer < 0.03f * 0.03f) continue;
+            if (lengthSq(change) < 0.03f * 0.03f && lengthSq(mul(invI, mine->spin * dt)) * body->outer * body->outer < 0.03f * 0.03f) continue;
             wd.wakeBody(q.slot);
             body = &wd.bodies[size_t(q.slot)];
         }
-        Vec3 dv = q.push * q.invMass, dw = mul(q.invI, q.spin);
-        for (int k = 0; k < 3; ++k) { if (body->lockLinear >> k & 1) setAt(dv, k, 0); if (body->lockAngular >> k & 1) setAt(dw, k, 0); }
-        body->v += dv; body->w += dw;
+        const Vec3 dv = q.push * body->invMass, dw = mul(invI, q.spin);
+        body->v += unlocked(dv, body->lockLinear); body->w += unlocked(dw, body->lockAngular);
         mine->left = body->v;
-        if (lengthSq(dv * (1 / dt) + wd.params->gravity) > 1.0f) body->sleepTime = 0;  // it is being carried off or lifted
+        if (lengthSq(mine->push * body->invMass + mine->pull) > 1.0f) body->sleepTime = 0;  // it is being carried off or lifted
     }
+    if (!seeps.empty()) pressDown(wd);
 }
 
 }  // namespace d3::phys::dim3
