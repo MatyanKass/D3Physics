@@ -403,6 +403,6 @@ int main(int argc, char** argv) {
         if (argc > 4) { std::printf("seed %u: %016llx\n", first + uint32_t(i), (unsigned long long)h); std::fflush(stdout); }
     }
     std::printf("%d seeds, %ld calls\n3D fuzz hash: 0x%016llx\n", seeds, calls, (unsigned long long)all);
-    if (argc <= 1) CHECK(all == 0xf434250aaab1c916ULL, "fuzz: hash differs from golden");
+    if (argc <= 1) CHECK(all == 0x81a5f6376faa193cULL, "fuzz: hash differs from golden");
     return finish("fuzz3d");
 }

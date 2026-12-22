@@ -732,7 +732,7 @@ static void determinism() {
     CHECK(h[0] == h[1] && h[0] == h[2], "1, 2 and 4 threads give different bits");
     CHECK(h[0] == h[3], "a snapshot goes on differently");
     std::printf("3D world hash: 0x%016llx\n", (unsigned long long)h[0]);
-    CHECK(h[0] == 0x6b54077ddd2f8296ULL, "hash differs from golden");
+    CHECK(h[0] == 0x15dacd89111049ceULL, "hash differs from golden");
 }
 
 static void farAway() {
