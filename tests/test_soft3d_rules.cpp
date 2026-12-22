@@ -165,6 +165,18 @@ int main() {
         bool woke = false; for (int i = 0; i < 60; ++i) { s.step(w, kDt); woke = woke || s.isAwake(g); }
         CHECK(woke, "a falling ball does not wake the cloth");
     }
+    // The same for soft objects that lie on each other.
+    {
+        World w; w.params.groundPlane = true; SoftWorld s; s.params.enableSleep = false;
+        s.addSoftBox({}, {0, 0.2, 0}, {}, {0.15f, 0.15f, 0.15f}, 4, 4, 4);
+        s.addCloth({}, {0, 0.4, 0}, kFlat, 17, 17, 0.6f, 0.6f);
+        s.addRope({}, DVec3{-0.1, 0.5, 0}, DVec3{0.1, 0.5, 0.01}, 10);
+        for (int i = 0; i < 600; ++i) s.step(w, kDt);
+        int64_t most = 0, with = 0;
+        for (int i = 0; i < 200; ++i) { const int64_t n = g_news; s.step(w, kDt); const int64_t d = g_news - n; most = std::max(most, d); with += d > 0; }
+        std::printf("soft things on each other: %d contacts, allocations in %lld of 200 steps, at most %lld\n", s.stats().contacts, static_cast<long long>(with), static_cast<long long>(most));
+        CHECK(with <= 4, "%lld steps with allocations", static_cast<long long>(with));
+    }
     // 4. Quality: less work, frozen at 0.
     {
         double ms[2];

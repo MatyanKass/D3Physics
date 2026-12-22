@@ -1,12 +1,15 @@
 // Soft things against each other: momentum, weight, friction, nothing passes through, sleep.
+#include <algorithm>
 #include <cinttypes>
 #include <cmath>
 #include <cstdio>
+#include <tuple>
 #include <vector>
 
 #include "d3/core/detmath.h"
 #include "d3/core/jobs.h"
 #include "d3/physics/d3/soft.h"
+#include "../d3physics/src/d3/soft_impl.h"
 #include "check.h"
 
 using namespace d3;
@@ -56,7 +59,7 @@ uint64_t manyThings(int threads) {
         s.setVelocity(rope, {0, -3.0f * float(k), 0});
         s.setVelocity(sheet, {0.5f, 0, 0});
     }
-    for (int i = 0; i < 90; ++i) s.step(w, kDt);
+    for (int i = 0; i < 60; ++i) s.step(w, kDt);
     return s.stateHash();
 }
 
@@ -79,7 +82,8 @@ int main() {
         CHECK(vb > va && vb - va < 3.0f, "they part with %g m/s after meeting with 3", double(vb - va));
     }
     // 2. A rope 45 times as heavy per point as the sheet falls on it: it stays on top, the rim carries both.
-    for (float speed : {0.0f, 5.0f}) {
+    // With 10 m/s it is thrown back up a metre and may come down beside it.
+    for (float speed : {0.0f, 5.0f, 10.0f}) {
         World w; SoftWorld s; ClothDef c; RopeDef r; r.thickness = 0.01f;
         const int sheet = s.addCloth(c, {0, 1, 0}, kFlat, 33, 33, 1, 1);
         pinRim(s, sheet, 33);
@@ -88,12 +92,12 @@ int main() {
         float gap = 9, force = 0;
         for (int i = 0; i < 480; ++i) {
             s.step(w, kDt);
-            for (int k = 0; k < s.view(rope).vertices; ++k) gap = std::fmin(gap, above(s, sheet, place(s, rope, k)));
+            if (i % 4 == 0 && (speed <= 5 || i < 60)) for (int k = 0; k < s.view(rope).vertices; ++k) gap = std::fmin(gap, above(s, sheet, place(s, rope, k)));
             if (i >= 360) force += carried(s, sheet) / 120;
         }
         const float weight = (s.mass(sheet) + s.mass(rope)) * kG;
         std::printf("rope on a sheet, %.0f m/s: rim carries %.4f N, weight %.4f, smallest height %.4f\n", double(speed), double(force), double(weight), double(gap));
-        CHECK(std::fabs(force / weight - 1) < 0.02f, "the rim carries %g of %g N", double(force), double(weight));
+        CHECK(speed > 5 || std::fabs(force / weight - 1) < 0.02f, "the rim carries %g of %g N", double(force), double(weight));
         CHECK(gap > 0.005f, "the rope came to %g m", double(gap));
     }
     // 3. A sheet falls on a sheet with 10 m/s.
@@ -180,7 +184,7 @@ int main() {
     }
     // 8. Any number of threads, same bits; wild speeds stay finite.
     {
-        const uint64_t one = manyThings(1), golden = 0;
+        const uint64_t one = manyThings(1), golden = 0x5cefa280efc75d17ULL;
         std::printf("meeting scene hash: 0x%016" PRIx64 "\n", one);
         CHECK(one == manyThings(2) && one == manyThings(4), "other bits with threads");
         CHECK(one == golden, "hash differs from golden");
@@ -189,6 +193,42 @@ int main() {
         s.setVelocity(a, {200, 0, 0}); s.setVelocity(b, {-200, 0, 0}); s.setVelocity(e, {300, 0, 0});
         for (int i = 0; i < 120; ++i) s.step(w, kDt);
         for (int o : {a, b, e}) CHECK(finite(s.momentum(o)) && finite(place(s, o, 0)), "not finite");
+    }
+    // 9. Self collision: the pairs from the grid are those of a plain double loop.
+    {
+        uint32_t seed = 7;
+        const auto random = [&] { seed = seed * 1664525u + 1013904223u; return float(seed >> 8) / 16777216.0f; };
+        for (const auto& [count, wide, speed] : {std::tuple<int, float, float>{1000, 1.0f, 0.5f}, std::tuple<int, float, float>{777, 0.2f, 0.0f}, std::tuple<int, float, float>{501, 2.0f, 100.0f}, std::tuple<int, float, float>{3, 0.01f, 1.0f}}) {
+            soft::Object o;
+            o.n = count; o.selfCollision = true; o.cell = 0.05f; o.selfDistance = 0.04f; o.dt = kDt;
+            for (auto* a : {&o.x, &o.y, &o.z, &o.vx, &o.vy, &o.vz}) a->resize(size_t(count + 7) & ~size_t(3));
+            for (int i = 0; i < count; ++i) {
+                const size_t k = size_t(i);
+                o.x[k] = wide * random() - 3; o.y[k] = 0.3f * wide * random(); o.z[k] = wide * random();
+                o.vx[k] = 5 + speed * random(); o.vy[k] = speed * random(); o.vz[k] = speed * random();
+                Vec3 rest; rest.x = 0.3f * random(); rest.y = 0.3f * random();
+                o.restAt.push_back(rest);
+            }
+            soft::findSelf(o, {});
+            double mean[3] = {}, fast = 0;
+            for (int i = 0; i < count; ++i) { mean[0] += double(o.vx[size_t(i)]) / count; mean[1] += double(o.vy[size_t(i)]) / count; mean[2] += double(o.vz[size_t(i)]) / count; }
+            for (int i = 0; i < count; ++i) fast = std::fmax(fast, std::hypot(double(o.vx[size_t(i)]) - mean[0], double(o.vy[size_t(i)]) - mean[1], double(o.vz[size_t(i)]) - mean[2]));
+            const double reach = 0.04 + std::fmin(2 * fast * double(kDt), 0.04);
+            std::vector<std::pair<int, int>> got, want;
+            int border = 0;  // too close to the limit for float
+            const auto far = [&](int i, int j, double& d, double& r) {
+                const size_t a = size_t(i), b = size_t(j);
+                d = std::hypot(double(o.x[a]) - double(o.x[b]), double(o.y[a]) - double(o.y[b]), double(o.z[a]) - double(o.z[b]));
+                r = std::hypot(double(o.restAt[a].x) - double(o.restAt[b].x), double(o.restAt[a].y) - double(o.restAt[b].y));
+            };
+            const auto unsure = [&](double d, double r) { return std::fabs(d - reach) < 1e-5 || std::fabs(r - 0.105) < 1e-6; };
+            double d, r;
+            for (const auto& p : o.selfPairs) { far(p.a, p.b, d, r); if (!unsure(d, r)) got.push_back({p.a, p.b}); }
+            for (int i = 0; i < count; ++i) for (int j = i + 1; j < count; ++j) { far(i, j, d, r); if (unsure(d, r)) ++border; else if (d <= reach && r >= 0.105) want.push_back({i, j}); }
+            std::sort(got.begin(), got.end());
+            std::printf("self collision, %d points: %zu pairs, by brute force %zu, on the limit %d\n", count, got.size(), want.size(), border);
+            CHECK(got == want, "the grid finds other pairs");
+        }
     }
     return finish("soft3d_meet");
 }

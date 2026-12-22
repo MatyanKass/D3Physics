@@ -159,7 +159,7 @@ void lookAround(const Room& r, bool pieces) {
         o.known[size_t(m.i[0])] = int32_t(q);
     }
     if (pieces) o.latest.assign(size_t(P.n), -1);
-    o.nearest.assign(n, 1e30f);
+    o.nearest.assign(stride, 1e15f);
     o.best.resize(n);
     // ---- every triangle against the points around it; every point keeps the first one it meets
     const bool closed = T.kind == SoftKind::Body;           // it has an inside, and its triangles look out of it
@@ -212,6 +212,19 @@ void lookAround(const Room& r, bool pieces) {
         const Vec3 vt = line ? (speed(T, j[0]) + speed(T, j[1])) * 0.5f : (speed(T, j[0]) + speed(T, j[1]) + speed(T, j[2])) * (1.0f / 3);
         const int x0 = cellOf(low.x, lo.x, cx), x1 = cellOf(high.x, lo.x, cx), y0 = cellOf(low.y, lo.y, cy), y1 = cellOf(high.y, lo.y, cy), z0 = cellOf(low.z, lo.z, cz), z1 = cellOf(high.z, lo.z, cz);
         const V3x4 L = splat3(low.x, low.y, low.z), H = splat3(high.x, high.y, high.z);
+        const float most = maxf(around + length(vt - mean) * r.dt, inner);  // inner: from behind
+        // For four points at once: how far they are from the plane, and beyond which edge.
+        V3x4 up, side[3];
+        F4 level = zero(), rim[3] = {level, level, level};
+        if (!pieces) {
+            up = splat3(nn.x, nn.y, nn.z); level = splat(dot(nn, a));
+            const Vec3 corner[3] = {a, b, c};
+            for (int e = 0; e < 3; ++e) {
+                const Vec3 along = corner[(e + 1) % 3] - corner[e], in = cross(along, nn) * (1.0f / maxf(length(along), 1e-20f));
+                side[e] = splat3(in.x, in.y, in.z);
+                rim[e] = splat(dot(in, corner[e]));
+            }
+        }
         for (int z = z0; z <= z1; ++z) for (int y = y0; y <= y1; ++y) {
             const size_t row = size_t(cx) * (size_t(y) + size_t(cy) * size_t(z));
             const int from = o.cellStart[row + size_t(x0)], to = o.cellStart[row + size_t(x1) + 1];
@@ -220,6 +233,12 @@ void lookAround(const Room& r, bool pieces) {
                 int in = bits((px >= L.x) & (px <= H.x) & (py >= L.y) & (py <= H.y) & (pz >= L.z) & (pz <= H.z));
                 if (!in) continue;
                 if (q + 4 > to) in &= (1 << (to - q)) - 1;
+                if (!pieces) {  // what follows finds nothing nearer than this
+                    const V3x4 x{px, py, pz};
+                    const F4 h = dot(up, x) - level, out = max(zero(), max(dot(side[0], x) - rim[0], max(dot(side[1], x) - rim[1], dot(side[2], x) - rim[2])));
+                    const F4 far = min(loadu(&o.nearest[size_t(q)]), splat(most)) * splat(1.0001f);
+                    in &= bits(h * h + out * out <= far * far);
+                }
                 for (int l = 0; l < 4; ++l) {
                     if (!((in >> l) & 1)) continue;
                     const size_t me = size_t(q + l);
@@ -263,10 +282,23 @@ void lookAround(const Room& r, bool pieces) {
             }
         }
     }
-    if (!pieces) for (size_t q = 0; q < n; ++q) if (o.nearest[q] < 1e29f) o.meetings.push_back(o.best[q]);
+    if (!pieces) for (size_t q = 0; q < n; ++q) if (o.nearest[q] < 1e14f) o.meetings.push_back(o.best[q]);
 }
 
 }  // namespace
+
+// Boxes of torn or folded things are mostly empty.
+bool reaches(const Object& a, const Object& b) {
+    const Vec3 way = between(a.origin, b.origin);
+    const Aabb box = grown({b.box.lo + way, b.box.hi + way}, 1.6f * maxf(a.cell, b.cell) + a.way);
+    const V3x4 lo = splat3(box.lo.x, box.lo.y, box.lo.z), hi = splat3(box.hi.x, box.hi.y, box.hi.z);
+    for (int i = 0; i < a.n; i += 4) {
+        const V3x4 x{load(&a.x[size_t(i)]), load(&a.y[size_t(i)]), load(&a.z[size_t(i)])};
+        const int in = bits((x.x >= lo.x) & (x.x <= hi.x) & (x.y >= lo.y) & (x.y <= hi.y) & (x.z >= lo.z) & (x.z <= hi.z));
+        if (in & (a.n - i >= 4 ? 15 : (1 << (a.n - i)) - 1)) return true;
+    }
+    return false;
+}
 
 bool canMeet(const Object& a, const Object& b) {
     const auto fits = [](const Object& o) { return o.alive && o.def.collide && o.kind != SoftKind::Strands && !o.shown.empty(); };

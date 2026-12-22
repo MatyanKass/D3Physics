@@ -426,6 +426,7 @@ void solveSelf(Object& o, float h);
 // ---------------------------------------------------------------- soft_meet.cpp
 
 bool canMeet(const Object& a, const Object& b);
+bool reaches(const Object& a, const Object& b);  // a has particles where b may get to
 void findMeetings(Object& o, int self, const Step& s, float dt);  // self: its number in Step::objects; dt: how far ahead
 void solveMeetings(Object& o, const Step& s, float h, int sub, int since);  // since: sub-steps after the search
 

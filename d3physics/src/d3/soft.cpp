@@ -275,7 +275,7 @@ void SoftWorld::Data::findCompany(float dt) {
         Object &a = objects[size_t(first)], &b = objects[size_t(second)];
         if (!a.active && !b.active) continue;
         const Vec3 way = between(a.origin, b.origin);
-        if (!overlap(a.box, {b.box.lo + way, b.box.hi + way}) || !canMeet(a, b)) continue;
+        if (!overlap(a.box, {b.box.lo + way, b.box.hi + way}) || !canMeet(a, b) || !reaches(a, b) || !reaches(b, a)) continue;
         a.together = b.together = true;
         if (a.active) a.dt = dt;
         if (b.active) b.dt = dt;
@@ -1194,7 +1194,8 @@ uint64_t SoftWorld::stateHash() const {
         h.u64(o.shown.size());
         for (float v : o.plastic) h.f32(v);
         for (const TetBlock& t : o.tets.blocks) for (const auto& q : t.q) for (float v : q) h.f32(v);
-        h.f32(o.still); h.f32(o.settle); h.f32(float(o.freeVolume)); h.f32(o.debt); h.f32(o.twist); h.f32(o.crowd);
+        h.f32(o.still); h.f32(o.settle); h.f32(float(o.freeVolume)); h.f32(o.debt); h.f32(o.twist);
+        if (o.crowd != 1) h.f32(o.crowd);  // only what met another soft object
         for (const Pin& p : o.pins) { h.i32(p.particle); h.i32(p.body); h.f32(p.force.x); h.f32(p.force.y); h.f32(p.force.z); }
     }
     for (const BodyMemory& m : d_->memory) { h.i32(m.body); for (Vec3 v : {m.v, m.dv}) { h.f32(v.x); h.f32(v.y); h.f32(v.z); } }

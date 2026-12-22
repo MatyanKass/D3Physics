@@ -22,7 +22,14 @@
 // Honest limits
 //   * Particles have a thickness; edges against edges are not tested, so a sharp rim smaller than a
 //     cell of the cloth can poke through. Corners, small balls and capsules against cloth are tested.
-//   * Soft objects do not collide with each other; one cloth may collide with itself.
+//   * Soft objects against each other: points against triangles both ways, ropes also against edges and
+//     other ropes. Two sheets do not test edges against edges: where both have cells much wider than
+//     they are thick, a corner may poke through. A cloth may collide with itself; a rope and a solid
+//     do not. Strands touch no other soft thing, and objects tied to the same body ignore each other.
+//     Two of them keep the greater thickness of the two, two ropes the sum of their radii.
+//   * Soft against soft holds at 10 m/s, for a rope 45 times as heavy as the sheet per point and 1 cm
+//     thick; faster than that, or thinner, it may go through. Where they press hard or come fast the
+//     sub-steps get finer for all that touch, up to 2 * loadSubsteps times: such a pile is dear.
 //   * The rigid bodies feel the soft ones as a force spread over the next step.
 //   * A tear opens a gap one cell wide.
 //   * Energy is slowly lost (implicit integration).
@@ -60,7 +67,7 @@ enum class SoftKind : uint8_t { Cloth, Rope, Strands, Body };
 
 struct SoftParams {
     int substeps = 4;              // per step at quality 1
-    int loadSubsteps = 4;          // up to so many times more for cloth that carries bodies much heavier than itself, lines between two moving bodies (twice), stiff solids; 1: never
+    int loadSubsteps = 4;          // up to so many times more for cloth that carries bodies much heavier than itself, lines between two moving bodies (twice), soft things that press each other (twice), stiff solids; 1: never
     float quality = 1.0f;          // 0..1 for everything; each object has its own on top (they multiply)
     Vec3 wind;                     // m/s
     float airDensity = 1.2f;       // kg/m^3; 0: no air at all
