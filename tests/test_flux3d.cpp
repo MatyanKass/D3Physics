@@ -446,7 +446,7 @@ int main() {
             CHECK(g_allocations - before <= 8, "%ld allocations in 200 updates", g_allocations - before);
         }
         CHECK(hash[0] == hash[1] && hash[0] == hash[2], "threads: %016" PRIx64 " %016" PRIx64 " %016" PRIx64, hash[0], hash[1], hash[2]);
-        constexpr uint64_t kGolden = 0xc00fecc48d133f5full;
+        constexpr uint64_t kGolden = 0xa32221f78e390d1cull;
         CHECK(hash[0] == kGolden, "golden hash: %016" PRIx64, hash[0]);
     }
     // 17. The bridge for other engines: geometry, light and sound through the interfaces alone.
@@ -474,7 +474,80 @@ int main() {
         CHECK(std::fabs(a.direct[2] - 0.5f) < 1e-3f && std::fabs(a.delay - 2 / 343.2f) < 1e-4f && a.direction[2] == 1 && a.occlusion[2] == 0, "sound through the bridge: %g after %g s", a.direct[2], a.delay);
         CHECK(c.occlusion[5] > 0.8f && c.delay > 5 / 343.2f && c.direct[0] > c.direct[5], "behind the box: %g of the low, %g of the high bands", c.direct[0], c.direct[5]);
     }
-    // 18. Wrong input does no harm.
+    // 18. Memory comes with need: a night with four fires on the smallest levels, then sun, glass and a listener.
+    {
+        World w; Flux f;
+        w.params.groundPlane = true;
+        f.params.cells = 32; f.params.levels = 2;
+        for (int i = 0; i < 12; ++i) block(w, {float(i % 4) * 4 - 6, 1, float(i / 4) * 5 - 5}, {0.6f, 1, 0.3f}, 1, axisAngle({0, 1, 0}, 0.4f * float(i)));
+        FluxSky k; k.zenith = k.horizon = k.ground = {10, 10, 10, 0};
+        f.setSky(k);
+        for (int i = 0; i < 4; ++i) { LampDef l; l.position = {i * 4.0 - 5, 0.8, 1}; l.intensity = {60, 30, 8, 0}; l.range = 3 + 12 * float(i); f.addLamp(l); }
+        for (int i = 0; i < 300; ++i) f.update(w, {0, 1.7, 0});
+        const size_t night = f.memoryBytes();
+        CHECK(night < 8000000 && !f.sunShadow(0).depth, "four fires at night take %zu bytes", night);
+        FluxSun s; s.direction = {0.5f, -0.8f, 0.4f}; s.irradiance = {150, 150, 150, 0};
+        f.setSun(s);
+        f.update(w, {0, 1.7, 0});
+        const size_t day = f.memoryBytes();
+        CHECK(f.sunShadow(0).depth && !f.sunShadow(0).tint && day >= night + 2 * 512 * 512 * 4, "with the sun %zu bytes", day);
+        f.setSun({});
+        f.update(w, {0, 1.7, 0});
+        CHECK(f.memoryBytes() < day - 2 * 512 * 512 * 4 + 100000, "after sunset %zu bytes", f.memoryBytes());
+        const size_t quiet = f.memoryBytes();
+        f.setListener({0, 1.7, 0});
+        for (int i = 0; i < 60; ++i) f.update(w, {0, 1.7, 0});
+        const size_t heard = f.memoryBytes();
+        f.clearListener();
+        CHECK(heard > quiet + 1000000 && f.memoryBytes() < quiet + 200000, "listener: %zu, %zu, %zu bytes", quiet, heard, f.memoryBytes());
+    }
+    // 19. Shadow tables on a budget: one face per update, right at every moment; trembling fires keep their tables.
+    {
+        World w; Flux f;
+        w.params.groundPlane = true;
+        f.params.cells = 32; f.params.levels = 1; f.params.tableBudget = 1;
+        block(w, {2, 1, 0}, {0.1f, 1, 2}, 1);
+        block(w, {-1, 0.5f, 2}, {0.5f, 0.5f, 0.5f}, 1);
+        f.settle(w, {0, 0, 0}, 1);
+        LampDef l; l.position = {0, 1.5, 0}; l.intensity = {10, 10, 10, 0}; l.range = 20; l.drift = 0.2f; l.table = 48;
+        const auto wrong = [&](const DVec3& at) {  // against the shapes and I cos / r^2
+            int bad = 0;
+            for (int i = 0; i < 400; ++i) {
+                const float x = rnd(), z = rnd();
+                const DVec3 p{double(x * 8 - 3), 0, double(z * 8 - 4)}, up = moved(p, {0, 1e-3f, 0});
+                if (std::fabs(p.x - 2) < 0.15 && std::fabs(p.z) < 2.05) continue;  // under the wall
+                if (std::fabs(p.x + 1) < 0.55 && std::fabs(p.z - 2) < 0.55) continue;
+                const Vec3 d = between(p, at);
+                const float r = length(d), want = 10 * d.y / (r * r * r) * f.transmission(up, at).g, got = f.direct(p, {0, 1, 0}).g;
+                bad += std::fabs(got - want) > 0.01f * (got + want) + 1e-4f;
+            }
+            return bad;
+        };
+        const int lamp = f.addLamp(l);
+        CHECK(wrong(l.position) == 0, "a new lamp casts shadows before its tables are drawn");
+        for (int i = 0; i < 6; ++i) {
+            f.update(w, {0, 0, 0});
+            CHECK(f.stats().tables == 1, "update %d drew %d faces", i, f.stats().tables);
+            const int bad = wrong(l.position);
+            CHECK(bad == 0, "after %d faces %d of 400 points are wrong", i + 1, bad);
+        }
+        f.update(w, {0, 0, 0});
+        CHECK(f.stats().tables == 0, "all faces are drawn");
+        int drawn = 0;
+        for (int i = 0; i < 20; ++i) {
+            l.position = {0.1 * (i % 3 - 1), 1.5 + 0.1 * (i % 2), 0}; l.range = 20 + float(i % 4);
+            f.setLamp(lamp, l);
+            f.update(w, {0, 0, 0});
+            drawn += f.stats().tables;
+        }
+        const float lit = f.direct({0, 0, 0}, {0, 1, 0}).g, h = float(l.position.y), r = std::sqrt(h * h + float(l.position.x * l.position.x));
+        const int near = wrong(l.position);
+        CHECK(drawn == 0 && std::fabs(lit * r * r * r / (10 * h) - 1) < 1e-3f && near < 40, "a trembling fire drew %d faces, its light is off by %g, %d of 400 points in a shadow of before", drawn, lit * r * r * r / (10 * h) - 1, near);
+        l.position = {0, 1.5, 1}; f.setLamp(lamp, l);
+        for (int i = 0; i < 6; ++i) { f.update(w, {0, 0, 0}); drawn += f.stats().tables; }
+        CHECK(drawn == 6 && wrong(l.position) == 0, "after a real move all is right again (%d faces)", drawn);
+    }
+    // 20. Wrong input does no harm.
     {
         const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
         Town t(nullptr, true);

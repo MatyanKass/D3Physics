@@ -10,7 +10,7 @@
 //      voxels: every shape is drawn into a small table of depths seen from the light, in closed
 //      form. Edges are as sharp as a table cell, 1/r^2 and the cosine law are exact, coloured
 //      glass tints by its true thickness. Moving bodies are redrawn every step in the sun table next
-//      to the viewer, every second to fourth step in the far ones, and lamps take turns.
+//      to the viewer, every second to fourth step in the far ones; lamps take turns, face by face.
 //   3. Lattice sweeps. Light from surfaces and the sky moves through the voxels layer by layer.
 //      A layer is shifted by whole cells only, so nothing is smeared (no "false scattering") and
 //      energy is neither made nor lost on the way. Empty space costs nothing: only faces with a
@@ -34,6 +34,9 @@
 // resolution of a cell; openings are rounded to whole cells. Indirect light lags by some tenths of
 // a second; shadows of lamps lag by a step or more if many lamps are near moving bodies. Glass does not bend the light that travels in the sweeps.
 // Sound: diffraction by a closed formula, no room modes. Not a tool for radiation protection.
+//
+// Memory comes with need: no sun, no glass, no listener - no tables for them. 32 cells and 2 levels take 4 to 9 MB
+// by the number of surfaces, 64 and 3 some 50 to 130 MB (tests, bench/bench_flux3d.cpp). Fires: LampDef::drift.
 //
 // Units: SI. Light in W/m^2 per channel (red, green, blue, radiant heat); lux() converts.
 #pragma once
@@ -100,6 +103,10 @@ struct LampDef {
     bool shadows = true;
     bool on = true;
     int body = -1;                 // rides on this body: position and direction in its frame
+    // For fires and other lamps that tremble all the time:
+    int table = 0;                 // cells per side and face of its shadow tables, 0: params.lampTable. 32..64 will do for a fire
+    float drift = 0;               // m: its shadows stay as they are until it is this far from where they were drawn.
+                                   // Its light always comes from where it is
 };
 
 struct GammaSource {
@@ -122,6 +129,8 @@ struct FluxParams {
     // live
     int budget = 700;              // work per update() for the sweeps, about 2 us per unit on one core of a shared 2 GHz server
     int soundBudget = 250;         // the same for reverberation, used only if a listener is set
+    int tableBudget = 300;         // work per update() for shadow tables of lamps, in the same units. Face by face: what is
+                                   // left over is drawn next time; faces never drawn yet are asked by the true shapes meanwhile
     int lampsPerUpdate = 2;        // lamps whose shadows are drawn again per update, in turn. Until its turn a lamp that moved
                                    // keeps shadows seen from where it was: right on the ground, a little late
     float airAbsorption = 1;       // factor on the absorption of sound by air at 20 degC, 70 % humidity
@@ -136,7 +145,7 @@ struct FluxStats {
     int surfels = 0, probes = 0;   // of all levels
     int cycles = 0;                // finished ones, all levels
     int sleeping = 0;              // levels with nothing to do
-    int tables = 0;                // shadow tables drawn in this update
+    int tables = 0;                // shadow tables drawn in this update; a point lamp has six
     int work = 0;                  // units used in this update
     float msTables = 0, msSweeps = 0, msSound = 0, msTotal = 0;
 };

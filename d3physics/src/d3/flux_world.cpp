@@ -51,7 +51,7 @@ static bool same(const DVec3& a, const DVec3& b) { return a.x == b.x && a.y == b
 static bool same(Quat a, Quat b) { return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w; }
 
 static bool reaches(const Lamp& l, const Solid& s) {
-    const double r = double(l.def.range);
+    const double r = double(maxf(l.reach, l.def.range) + l.def.drift);
     return s.lo.x < l.at.x + r && s.hi.x > l.at.x - r && s.lo.y < l.at.y + r && s.hi.y > l.at.y - r && s.lo.z < l.at.z + r && s.hi.z > l.at.z - r;
 }
 
