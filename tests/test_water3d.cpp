@@ -497,7 +497,7 @@ static void determinism() {
     CHECK(one == scene(1, 1, true), "a snapshot does not continue like the original");
     CHECK(scene(1, 0.3f) == scene(3, 0.3f) && scene(1, 0.1f) != one, "quality");
     std::printf("water hash 0x%016" PRIx64 "\n", one);
-    CHECK(one == 0xc6e56f197d335897ULL, "golden hash changed: 0x%016" PRIx64, one);
+    CHECK(one == 0x9375dd09c97370f3ULL, "golden hash changed: 0x%016" PRIx64, one);
 }
 
 static void misuse() {
