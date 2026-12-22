@@ -131,6 +131,9 @@ void Environment::Data::burn(float dt) {
         }
     }
     if (list.empty()) return;
+    // Kinetic: a step of four cells costs about 0.2 units. If all of them ignite at once, they share
+    // half of the work of a step().
+    const int kMost = std::clamp(int(0.5f * workLimit / 0.2f / (128.0f * float(list.size()))), 2, 64);
     const float gravity = maxf(0.1f, length(use.gravity)), mixTime = std::sqrt(2 * h / gravity);
     const float share = clampf(use.radiantShare, 0, 0.9f), tc = use.criticalFlame - float(kT0);
     std::vector<double>& lost = norms;
@@ -212,7 +215,6 @@ void Environment::Data::burn(float dt) {
                     auto used1 = [](F4 x) { return splat(1) - splat(1) / (splat(1) + x * (splat(1) + splat(0.5f) * x)); };
                     F4 w[kMaxReactions], lim[kMaxReactions], v[kMaxChannels], cv;
                     const F4 pilot = maskz(before > splat(0.999f), splat(kPilot));
-                    constexpr int kMost = 64;
                     for (int step = 0; step < kMost && m > 0; ++step) {
                         const F4 tt = max(heatNow(s, en, cv), pilot);
                         rates(s, tt, w, lim);
@@ -224,7 +226,7 @@ void Environment::Data::burn(float dt) {
                             hurry = max(hurry, maskz(matters, w[j] / max(lim[j], splat(kQuantum)) * splat(4.0f)));
                         }
                         F4 hh = left;
-                        if (step < kMost - 1) hh = min(left, max(splat(1) / max(hurry, splat(1e-20f)), left * splat(1.0f / 512.0f)));
+                        if (step < kMost - 1) hh = min(left, max(splat(1) / max(hurry, splat(1e-20f)), left * splat(1.0f / float(8 * (kMost - step)))));
                         // to the middle
                         const F4 half = hh * splat(0.5f);
                         F4 em = en;

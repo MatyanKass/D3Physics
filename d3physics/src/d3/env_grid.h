@@ -99,6 +99,11 @@ struct alignas(16) Pressure {
 struct alignas(16) CoarseLinks { float c1[6][16][4], c2[6][8], c3[6]; };
 struct alignas(16) FineLinks { float a[6][2][kRows][4]; CoarseLinks coarse; };  // -x +x -y +y -z +z, open share
 
+// A brick as the solver sees it. side: null where there is no air.
+struct Around { Pressure* side[6]; float *rhs, *inv; const CoarseLinks* links; const FineLinks* walls; };
+// The coarsest level: one number per brick. nb: places in the same list; the last one stays zero.
+struct TopCell { float p, r, inv, c[6]; int32_t nb[6]; };
+
 struct Material {
     EnvMaterial def;
     double C = 1e6;                 // J/(m^3 K), solid
@@ -145,6 +150,7 @@ struct Brick {
     int32_t cur[kFields], nxt[kDouble + kMaxChannels];
     int32_t solid = -1, links = -1;
     int32_t last = 0;               // the last place in `active` that reads this brick
+    int32_t order = 0;              // place in `active`
     int32_t inv = -1;               // page of the solver, only while it runs
     uint8_t border = 63;            // bit d: no air behind side d
     bool waiting = false;           // its new pages are not in use yet
@@ -166,6 +172,7 @@ struct Brick {
     uint64_t fed = 0;               // tick + 1 in which a source last gave it gas or heat
     float radiant = 0;              // W, left the brick as radiation
     bool read = false;              // the World was asked about walls here
+    float top[kMaxChannels] = {};   // the largest amount by channel
     double out[kMaxChannels] = {}, outE = 0;  // left through missing neighbours in this pass, per m^3 of a cell
 };
 inline int& nxtOf(Brick& b, int field) { return b.nxt[field < kDouble ? field : field - kFixed + kDouble]; }
@@ -283,7 +290,8 @@ struct Environment::Data {
     int cycles = 1, substepLimit = 3, heatSplit = 1, brickBudget = 512;
     bool secondOrder = true;
     float workLimit = 10000;            // of one step(), see plan()
-    int movedBudget = 250, wakeLimit = 100;  // bricks
+    int movedBudget = 250, wakeLimit = 50, crowd = 512, woken = 0;  // bricks
+    uint32_t minorMask = 0;             // channels with little in them, carried at first order when work is short
     int heatTurn = 0;
 
     // things
@@ -310,6 +318,8 @@ struct Environment::Data {
     double ventedEnergy = 0, addedEnergy = 0, radiatedEnergy = 0;  // J, thermal
     std::vector<int> scratch, scratch2;
     std::vector<double> norms;
+    std::vector<Around> arounds;        // by brick slot, valid while the pressure is solved
+    std::vector<TopCell> tops;          // by place in `active`
     struct Wish { float value; int x, y, z; };
     std::vector<Wish> wishList;
 

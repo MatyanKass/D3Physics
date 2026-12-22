@@ -127,7 +127,7 @@ void Environment::Data::rebuildLists() {
     std::sort(active.begin(), active.end(), before);
     std::sort(solidList.begin(), solidList.end(), before);
     for (int i : active) ((at(i).cx + at(i).cy + at(i).cz) & 1 ? odd : even).push_back(i);
-    for (size_t k = 0; k < active.size(); ++k) at(active[k]).last = int(k);
+    for (size_t k = 0; k < active.size(); ++k) at(active[k]).order = at(active[k]).last = int(k);
     scratch2.clear();
     for (int i : active) { int last = at(i).last; for (int n : at(i).nb) if (airAt(n)) last = std::max(last, at(n).last); scratch2.push_back(last); }
     for (size_t k = 0; k < active.size(); ++k) at(active[k]).last = scratch2[k];
@@ -424,7 +424,10 @@ void Environment::Data::life(float dt, World* world) {
         return a.value != b.value ? a.value > b.value : (a.z != b.z ? a.z < b.z : (a.y != b.y ? a.y < b.y : a.x < b.x));
     });
     int left = wakeLimit;
-    for (const Wish& w : wishes) if (!airAt(find(w.x, w.y, w.z))) { if (left-- <= 0) break; wakeAir(w.x, w.y, w.z, world, w.value); }
+    woken = 0;
+    std::swap(brickBudget, crowd);
+    for (const Wish& w : wishes) if (!airAt(find(w.x, w.y, w.z))) { if (left-- <= 0) break; woken += wakeAir(w.x, w.y, w.z, world, w.value); }
+    std::swap(brickBudget, crowd);
     for (int i : solidList) {  // walls that have cooled down where no air is left
         const Brick& b = at(i);
         if (!b.used || b.air || solids[size_t(b.solid)].warm || solids[size_t(b.solid)].authored) continue;
@@ -482,7 +485,7 @@ void Environment::Data::tune() {
 // microsecond on a 2 GHz core. Within the limit the plan that lets air move fastest wins; ties go to
 // the shorter tick. Too much of everything: the tick is spread over 4 calls with one substep.
 void Environment::Data::plan(float dt) {
-    constexpr float kFlow = 12, kLife = 4, kSolve = 5, kCycle = 5, kCarry = 3, kField = 1.8f, kBurn = 4;
+    constexpr float kFlow = 12, kLife = 4, kWake = 25, kSolve = 5, kCycle = 5, kCarry = 3, kField = 1.9f, kBurn = 5, kStep = 0.25f;
     workLimit = use.workPerStep > 0 ? maxf(100, use.workPerStep) : maxf(1500, 10000 * quality);
     float fastest = 0, fields = 0, burning = 0;
     for (int i : active) {
@@ -491,26 +494,41 @@ void Environment::Data::plan(float dt) {
         fields += float(bitCount(b.channels)) + 1;
         burning += b.cur[kFlame] >= 0;
     }
-    const float n = float(active.size()), air = kFlow * n, carry = kCarry * n + kField * fields;
+    if (fastest * dt > 1) woken = wakeLimit;  // a blast is about to wake its surroundings
+    const float now = float(active.size()), n = now + float(woken), grown = now > 0 ? n / now : 1;  // it goes on growing as it did
+    const float air = kFlow * n, carry = (kCarry * now + kField * fields) * grown;
+    burning = maxf(kBurn * burning, use.kinetic ? kStep * float(stats.chemistrySteps) : 0.0f) * grown;
     auto price = [&](int s, int sub) {
-        const float a = kLife * n + air * float(sub), p = (kSolve + kCycle * float(cycles)) * n, c = carry * float(sub), r = kBurn * burning;
+        const float a = kLife * n + kWake * float(woken) + air * float(sub), p = (kSolve + kCycle * float(cycles)) * n, c = carry * float(sub), r = burning;
         return s == 1 ? a + p + c + r : (s == 2 ? maxf(a + p, c + r) : maxf(maxf(a, p), maxf(c, r)));
     };
     int bestStages = 4, bestSub = 1;
+    // short of work: what there is little of is carried at first order
+    minorMask = 0;
+    if (price(stages, 1) > workLimit) {
+        float top[kMaxChannels] = {};
+        for (int i : active) for (int c = 0; c < int(channels.size()); ++c) if (at(i).present >> c & 1u) top[c] = maxf(top[c], at(i).top[c]);
+        for (int c = 0; c < int(channels.size()); ++c) if (c != cN2 && c != cO2 && top[c] < 0.02f * (channels[size_t(cN2)].ambient + channels[size_t(cO2)].ambient)) minorMask |= 1u << c;
+    }
     float best = 0;
     for (int s = stages; s <= 4; s *= 2) {
         const int need = std::clamp(int(std::ceil(minf(fastest * dt * float(s) / 0.7f, 1000.0f))), 1, substepLimit);
         for (int sub = need; sub >= 1; --sub) {
             if (price(s, sub) > workLimit) continue;
             const float reach = sub == need && need < substepLimit ? 1e9f : float(sub) / float(s);
-            if (reach > best) { best = reach; bestStages = s; bestSub = sub == need ? substepLimit : sub; }
+            if (reach > best) {
+                best = reach;
+                bestStages = s;
+                for (bestSub = sub; bestSub < substepLimit && price(s, bestSub + 1) <= workLimit;) ++bestSub;  // in case it gets faster within the tick
+            }
             break;
         }
     }
-    if (best == 0 && n > 0) cycles = 1;
+    crowd = brickBudget;
+    if (best == 0 && now > 0) { cycles = 1; crowd = std::min(crowd, int(active.size())); }  // no more bricks, but for livelier ones
     const float each = n > 0 ? price(stages, 1) / n : 40;
     movedBudget = int(workLimit / maxf(each, 20));  // beyond this many, air that merely moves gets no bricks
-    wakeLimit = std::max(8, int(workLimit / 100));
+    wakeLimit = std::max(8, int(workLimit / 200));
     stages = n > 0 ? bestStages : stages;
     if (n > 0) substepLimit = bestSub;
 }
