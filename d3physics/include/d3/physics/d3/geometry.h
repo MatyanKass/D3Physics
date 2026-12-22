@@ -129,7 +129,8 @@ template <class F> void forTriangles(const HeightField& h, const Aabb& box, F&& 
 template <class F> void forTriangles(const VoxelGrid& g, const Aabb& box, F&& fn);
 
 struct RayCastOut { float fraction = 1; Vec3 normal; int triangle = -1; uint8_t material = 0; };
-bool rayTriangle(Vec3 o, Vec3 d, const Triangle& t, float maxFraction, RayCastOut& out);
+// A ray that misses by less than the rounding error, or by `slack` (m), hits: no ray slips between two triangles.
+bool rayTriangle(Vec3 o, Vec3 d, const Triangle& t, float maxFraction, RayCastOut& out, float slack = 0);
 bool rayCast(const TriMesh& m, Vec3 o, Vec3 d, float maxFraction, RayCastOut& out);
 bool rayCast(const HeightField& h, Vec3 o, Vec3 d, float maxFraction, RayCastOut& out);
 bool rayCast(const VoxelGrid& g, Vec3 o, Vec3 d, float maxFraction, RayCastOut& out);

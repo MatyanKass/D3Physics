@@ -51,13 +51,15 @@ D3_INLINE void scatterVel(BodyState* s, const int32_t* i, const Vel& o) {
     if (i[3]) { store(s[i[3]].v, d); store(s[i[3]].w, h); }
 }
 
+D3_INLINE V3x4 each(V3x4 a, V3x4 b) { return {a.x * b.x, a.y * b.y, a.z * b.z}; }
+
 // Everything the contact pushes with, applied once.
 template <class Block>
 D3_INLINE void push(const Block& c, V3x4 P, V3x4 L, Vel& A, Vel& B) {
-    A.v -= P * c.mA;
+    A.v -= each(P, c.mA);
     A.w -= mul(c.IA, L);
     if constexpr (Block::kTwo) {
-        B.v += P * c.mB;
+        B.v += each(P, c.mB);
         B.w += mul(c.IB, L + cross(c.d, P));
     } else (void)B;
 }
@@ -257,13 +259,13 @@ void ContactSolver::fill(World::Data& d, Block& c, const int32_t* lanes, int32_t
     struct alignas(16) Temp {
         float RA[9][4], RB[9][4], IA[6][4], n[3][4], f[3][4], now[3][4], rest[3][4], q[4][4], g[3][4];
         float pA[N][3][4], pB[N][3][4], j[N][4], has[N][4];
-        float mA[4], mu[4], roll[4], bounce[4], jt[4], sign[4];
-        float IB[two ? 6 : 1][4], mB[4];
+        float mA[3][4], mu[4], roll[4], bounce[4], jt[4], sign[4];
+        float IB[two ? 6 : 1][4], mB[3][4];
     } t = {};
     auto vec = [](float (*to)[4], int k, Vec3 v) { to[0][k] = v.x; to[1][k] = v.y; to[2][k] = v.z; };
     auto mat = [&](float (*to)[4], int k, const Mat3& m) { vec(to, k, m.cx); vec(to + 3, k, m.cy); vec(to + 6, k, m.cz); };
     auto sym = [&](float (*to)[4], int k, const Sym3& m) { to[0][k] = m.xx; to[1][k] = m.yy; to[2][k] = m.zz; to[3][k] = m.xy; to[4][k] = m.xz; to[5][k] = m.yz; };
-    bool belts = false;
+    bool belts = false, locks = false;
     for (int k = 0; k < 4; ++k) {
         c.a[k] = 0;
         if constexpr (two) c.b[k] = c.write[k] = 0;
@@ -280,12 +282,16 @@ void ContactSolver::fill(World::Data& d, Block& c, const int32_t* lanes, int32_t
         mat(t.RB, k, B.R);
         const BodyFixed& fa = d.fixed[size_t(it.a)];
         sym(t.IA, k, fa.I);
-        t.mA[k] = fa.invMass;
+        const Body& first = it.flip ? B : A;
+        locks |= first.lockLinear != 0;
+        vec(t.mA, k, massAlong(fa.invMass, first.lockLinear));
         if constexpr (two) {
             c.b[k] = it.b; c.write[k] = it.write;
             const BodyFixed& fb = d.fixed[size_t(it.b)];
             sym(t.IB, k, fb.I);
-            t.mB[k] = fb.invMass;
+            const Body& second = it.flip ? A : B;
+            locks |= second.lockLinear != 0;
+            vec(t.mB, k, massAlong(fb.invMass, second.lockLinear));
         }
         const float sign = t.sign[k] = it.flip ? -1.0f : 1.0f;
         vec(t.n, k, m.n);
@@ -337,16 +343,22 @@ void ContactSolver::fill(World::Data& d, Block& c, const int32_t* lanes, int32_t
         c.t1 = {one + sign * c.n.x * c.n.x * a, sign * b, -sign * c.n.x};
     }
     const V3x4 t2 = cross(c.n, c.t1);
-    c.mA = load(t.mA);
+    c.mA = v3(t.mA);
     c.IA = {load(t.IA[0]), load(t.IA[1]), load(t.IA[2]), load(t.IA[3]), load(t.IA[4]), load(t.IA[5])};
-    F4 mass = c.mA;
+    V3x4 both = c.mA;                                         // of the two bodies along the world axes
     V3x4 k0{zero(), zero(), zero()};
     if constexpr (two) {
-        c.mB = load(t.mB);
+        c.mB = v3(t.mB);
         c.IB = {load(t.IB[0]), load(t.IB[1]), load(t.IB[2]), load(t.IB[3]), load(t.IB[4]), load(t.IB[5])};
         c.d = dd;
         k0 = c.k0 = cross(dd, c.n);
-        mass += c.mB;
+        both += c.mB;
+    }
+    // along the normal and the tangents; without locks all are the same number
+    F4 mass = both.x, mass1 = mass, mass2 = mass, mass12 = zero();
+    if (locks) {
+        const V3x4 m1 = each(c.t1, both);
+        mass = dot(c.n, each(c.n, both)); mass1 = dot(c.t1, m1); mass2 = dot(t2, each(t2, both)); mass12 = dot(t2, m1);
     }
     V3x4 lever[N], ia[N], ib[N];
     F4 weight = zero();
@@ -391,7 +403,7 @@ void ContactSolver::fill(World::Data& d, Block& c, const int32_t* lanes, int32_t
         F4 points = zero();
         for (int i = 0; i < N; ++i) points += load(t.has[i]);
         const V3x4 a1 = cross(c.r, c.t1), a2 = cross(c.r, t2), i1 = mul(c.IA, a1), i2 = mul(c.IA, a2);
-        F4 k11 = mass + dot(a1, i1), k22 = mass + dot(a2, i2), k12 = dot(a1, i2), kt = dot(c.n, mul(c.IA, c.n));
+        F4 k11 = mass1 + dot(a1, i1), k22 = mass2 + dot(a2, i2), k12 = mass12 + dot(a1, i2), kt = dot(c.n, mul(c.IA, c.n));
         if constexpr (two) {
             const V3x4 b1 = a1 + cross(dd, c.t1), b2 = a2 + cross(dd, t2), j1 = mul(c.IB, b1), j2 = mul(c.IB, b2);
             k11 += dot(b1, j1); k22 += dot(b2, j2); k12 += dot(b1, j2);

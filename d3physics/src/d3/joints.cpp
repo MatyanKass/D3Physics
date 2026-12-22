@@ -19,14 +19,17 @@ inline void write(const JointWork& j, BodyState* s, const Velo& v) {
     if (movable(j.mA, j.IA)) { put(s[j.a].v, v.va); put(s[j.a].w, v.wa); }
     if (movable(j.mB, j.IB)) { put(s[j.b].v, v.vb); put(s[j.b].w, v.wb); }
 }
+inline Vec3 each(Vec3 a, Vec3 b) { return {a.x * b.x, a.y * b.y, a.z * b.z}; }
+// How fast the anchors part along a when pushed with 1 N*s along b.
+inline float yield(const JointWork& j, Vec3 a, Vec3 b) { return j.locks ? dot(a, each(b, j.alongA + j.alongB)) : (j.mA + j.mB) * dot(a, b); }
 inline float speed(const Velo& v, const JointRow& r) { return dot(r.n, v.vb - v.va) + dot(r.b, v.wb) - dot(r.a, v.wa); }
 inline void push(const JointWork& j, Velo& v, Vec3 P, Vec3 TA, Vec3 TB) {
-    v.va -= P * j.mA; v.wa -= mul(j.IA, TA);
-    v.vb += P * j.mB; v.wb += mul(j.IB, TB);
+    v.va -= each(P, j.alongA); v.wa -= mul(j.IA, TA);
+    v.vb += each(P, j.alongB); v.wb += mul(j.IB, TB);
 }
 inline void push(const JointWork& j, Velo& v, const JointRow& r, float x) { push(j, v, r.n * x, r.a * x, r.b * x); }
 inline float massOfRow(const JointWork& j, const JointRow& r) {
-    const float k = (j.mA + j.mB) * lengthSq(r.n) + dot(r.a, mul(j.IA, r.a)) + dot(r.b, mul(j.IB, r.b));
+    const float k = yield(j, r.n, r.n) + dot(r.a, mul(j.IA, r.a)) + dot(r.b, mul(j.IB, r.b));
     return k > 0 ? 1.0f / k : 0.0f;
 }
 inline JointRow slideRow(const JointWork& j, Vec3 n) { return {n, cross(j.rA, n), cross(j.rB, n)}; }
@@ -38,11 +41,10 @@ void factorize(JointWork& j) {
     const int n = j.rows;
     Vec3 ia[6], ib[6];
     for (int i = 0; i < n; ++i) { ia[i] = mul(j.IA, j.row[i].a); ib[i] = mul(j.IB, j.row[i].b); }
-    const float m = j.mA + j.mB;
     float* L = j.factor;
     float diag[6];
     for (int i = 0; i < n; ++i)
-        for (int k = 0; k <= i; ++k) L[at(i, k)] = m * dot(j.row[i].n, j.row[k].n) + dot(j.row[i].a, ia[k]) + dot(j.row[i].b, ib[k]);
+        for (int k = 0; k <= i; ++k) L[at(i, k)] = yield(j, j.row[i].n, j.row[k].n) + dot(j.row[i].a, ia[k]) + dot(j.row[i].b, ib[k]);
     for (int i = 0; i < n; ++i) {
         const float whole = L[at(i, i)];
         float w[6];
@@ -76,9 +78,8 @@ void solveBlock(const JointWork& j, float* x) {
 constexpr float kCarried = 2;
 float massOfSpring(const JointWork& j, const JointRow& r, float bare) {
     const Vec3 ia = mul(j.IA, r.a), ib = mul(j.IB, r.b);
-    const float m = j.mA + j.mB;
-    float c[6], x[6], k = m * lengthSq(r.n) + dot(r.a, ia) + dot(r.b, ib);
-    for (int i = 0; i < j.rows; ++i) x[i] = c[i] = m * dot(j.row[i].n, r.n) + dot(j.row[i].a, ia) + dot(j.row[i].b, ib);
+    float c[6], x[6], k = yield(j, r.n, r.n) + dot(r.a, ia) + dot(r.b, ib);
+    for (int i = 0; i < j.rows; ++i) x[i] = c[i] = yield(j, j.row[i].n, r.n) + dot(j.row[i].a, ia) + dot(j.row[i].b, ib);
     solveBlock(j, x);
     const float whole = k;
     for (int i = 0; i < j.rows; ++i) k -= c[i] * x[i];
@@ -215,10 +216,30 @@ void place(JointWork& j, const BodyState* s) {
     else if (def.springHertz > 0 && (def.type == JointType::Ball || def.type == JointType::Weld)) j.turnMass = turnMassOfSpring(j);
 }
 
-struct Numbers { Soft joint, spring; float h, invH; };
+// Errors larger than `most` count as if they were no larger. False: there are none.
+bool curb(JointWork& j, const JointReach& most) {
+    const JointDef& def = *j.def;
+    if (def.type == JointType::Motor) return false;  // that one has a limited force instead
+    float way = 0, turn = 0;
+    for (int i = 0; i < j.rows; ++i) (lengthSq(j.row[i].n) > 0 ? way : turn) += j.error[i] * j.error[i];
+    way = std::sqrt(way); turn = std::sqrt(turn);
+    bool beyond = way > most.way || turn > most.turn;
+    if (beyond) for (int i = 0; i < j.rows; ++i) j.error[i] *= lengthSq(j.row[i].n) > 0 ? minf(1.0f, most.way / maxf(way, 1e-30f)) : minf(1.0f, most.turn / maxf(turn, 1e-30f));
+    if (def.type == JointType::Ball) {
+        beyond = beyond || (def.coneAngle >= 0 && j.coneAngle - def.coneAngle > most.turn);
+        beyond = beyond || (def.twistLimit && (def.twistLower - j.twistAngle > most.turn || j.twistAngle - def.twistUpper > most.turn));
+    } else if (def.type != JointType::Weld) {
+        const float room = lengthSq(j.axis.n) > 0 ? most.way : most.turn;
+        beyond = beyond || (def.limit && (def.lower - j.value > room || j.value - def.upper > room)) || (def.type == JointType::Distance && def.rope && j.value - def.length > room);
+    }
+    return beyond;
+}
+
+struct Numbers { Soft joint, spring; float h, invH; JointReach most; };
 
 // C >= 0 must hold; C grows with sign * speed.
 inline void oneSided(const JointWork& j, Velo& v, const JointRow& r, float mass, float sign, float C, float& sum, bool bias, const Numbers& q) {
+    if (j.closing) C = maxf(C, lengthSq(r.n) > 0 ? -q.most.way : -q.most.turn);
     float b = 0, ms = 1, is = 0;
     if (C > 0) b = C * q.invH;  // still free: may use up the gap within this sub-step, no more
     else if (bias) { b = q.joint.biasRate * C; ms = q.joint.massScale; is = q.joint.impulseScale; }
@@ -289,7 +310,8 @@ void solveOne(JointWork& j, BodyState* s, bool bias, const Numbers& q) {
             oneSided(j, v, j.axis, j.axisMass, 1, j.value - def.lower, m.lower, bias, q);
             if (!rope) oneSided(j, v, j.axis, j.axisMass, -1, def.upper - j.value, m.upper, bias, q);
         } else if (def.limit) {  // no room at all: locked
-            const float x = -j.axisMass * ms * (speed(v, j.axis) + rate * (j.value - def.lower)) - is * m.lower;
+            const float most = !j.closing ? 1e30f : (lengthSq(j.axis.n) > 0 ? q.most.way : q.most.turn);
+            const float x = -j.axisMass * ms * (speed(v, j.axis) + rate * clampf(j.value - def.lower, -most, most)) - is * m.lower;
             m.lower += x;
             push(j, v, j.axis, x);
         }
@@ -323,6 +345,15 @@ void World::Data::eachJoint(F&& f) {
     }
 }
 
+// The fastest a joint closes that was made, moved or limited anew far from where it should be, or that was
+// torn open because a wall stopped one of its bodies and not the other. It used to jump there within two
+// steps, at 50 to 160 m/s; and as the levers turn meanwhile, not all of that speed was taken back again: light
+// parts got more than their whole energy as a present. Joints that a load pulls open keep their full
+// strength: they need it.
+constexpr float kCloseIn = 3, kTurnIn = 10;  // m/s, rad/s
+
+Soft World::Data::jointSoft(float h) const { return makeSoft(minf(params->jointHertz, 0.25f / h), params->jointDampingRatio, h); }
+
 void World::Data::prepareJoints(float h) {
     jointWork.clear();
     jointColor.assign(65, 0);
@@ -339,11 +370,14 @@ void World::Data::prepareJoints(float h) {
         const int ia = A.awake + 1, ib = B ? B->awake + 1 : 0;
         const bool da = ia && A.type == BodyType::Dynamic, db = ib && B->type == BodyType::Dynamic;
         if (!da && !db) continue;
+        if (A.share != (B ? B->share : 1.0f)) jt.closing = true;  // one was stopped on its way, the other not
         JointWork j;
         j.joint = int32_t(i); j.a = ia; j.b = ib; j.def = &jt.def;
         const BodyFixed& fa = fixed[size_t(ia)];
         const BodyFixed& fb = fixed[size_t(ib)];
         j.mA = fa.invMass; j.mB = fb.invMass; j.IA = fa.I; j.IB = fb.I;
+        j.alongA = massAlong(j.mA, A.lockLinear); j.alongB = massAlong(j.mB, B ? B->lockLinear : uint8_t(0));
+        j.locks = A.lockLinear || (B && B->lockLinear);
         j.rA0 = mul(A.R, jt.localA);
         j.qA0 = A.q * jt.frameA;
         if (jt.def.type == JointType::Wheel && jt.steer != 0) j.qA0 = j.qA0 * axisAngle({1, 0, 0}, jt.steer);
@@ -372,7 +406,13 @@ void World::Data::prepareJoints(float h) {
     for (size_t i = 0; i < jointWork.size(); ++i) jointSorted[size_t(list2[size_t(list[i])]++)] = jointWork[i];
     jointWork.swap(jointSorted);
     stats.joints = int(jointWork.size());
-    eachJoint([&](JointWork& j) { place(j, state.data()); });
+    const float rate = jointSoft(h).biasRate;
+    jointReach = {kCloseIn / maxf(rate, 1e-3f), kTurnIn / maxf(rate, 1e-3f)};
+    eachJoint([&](JointWork& j) {
+        place(j, state.data());
+        Joint& jt = joints[size_t(j.joint)];
+        if (jt.closing) jt.closing = j.closing = curb(j, jointReach);
+    });
 }
 
 void World::Data::warmJoints(bool first) {
@@ -393,6 +433,7 @@ void World::Data::moveJoints() {
     eachJoint([&](JointWork& j) {
         const JointPush old = total(j);
         place(j, s);
+        if (j.closing) curb(j, jointReach);
         const JointPush now = total(j);
         j.late = {now.P - old.P, now.T - old.T, now.A - old.A, now.B - old.B};
     });
@@ -403,7 +444,8 @@ void World::Data::solveJoints(float h, bool bias) {
     Numbers base;
     base.h = h;
     base.invH = 1.0f / h;
-    base.joint = makeSoft(minf(params->jointHertz, 0.25f * base.invH), params->jointDampingRatio, h);
+    base.joint = jointSoft(h);
+    base.most = jointReach;
     base.spring = {};
     BodyState* s = state.data();
     eachJoint([&](JointWork& j) {
@@ -635,6 +677,7 @@ void World::setJointLimit(int joint, bool on, float lower, float upper) {
     j.def.limit = on; j.def.lower = lower; j.def.upper = upper;
     tame(j.def);
     j.mem.lower = j.mem.upper = 0;
+    j.closing = true;
     d_->wakeBody(j.a);
     d_->wakeBody(j.b);
 }

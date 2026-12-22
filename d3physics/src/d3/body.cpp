@@ -288,8 +288,18 @@ void World::Data::freeBody(int slot) {
     if (bodies[size_t(slot)].type == BodyType::Static) wakeTouching(slot); else wakeBody(slot);
     while (bodies[size_t(slot)].joints >= 0) unlinkJoint(bodies[size_t(slot)].joints >> 1);
     while (bodies[size_t(slot)].shape >= 0) freeShape(bodies[size_t(slot)].shape);
+    if (bodies[size_t(slot)].crew == slot) {  // the crew needs another head: this slot may soon belong to a stranger
+        int32_t head = -1;
+        for (size_t i = 0; i < bodies.size(); ++i) {
+            Body& m = bodies[i];
+            if (!m.alive || m.crew != slot || int(i) == slot) continue;
+            if (head < 0) head = int32_t(i);
+            m.crew = head;
+        }
+    }
     Body& b = bodies[size_t(slot)];
     b.alive = false;
+    b.crew = -1;
     ++b.gen;
     b.awake = -1;
     --bodyCount;

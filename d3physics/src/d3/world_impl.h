@@ -185,10 +185,14 @@ struct Joint {
     DVec3 worldPoint;               // b = -1: where the anchor is
     float length = 0;
     float steer = 0;                // Wheel: turned about the suspension axis
+    bool closing = true;            // made, moved or limited anew and not in place yet: it closes at a bounded speed
     JointMemory mem;
     float force = 0, torque = 0;    // of the last step
     Vec3 onB, turnA, turnB;         // mean force on B, mean torques about the centres of mass
 };
+
+// Inverse mass by world axis; bits 0, 1, 2 of locked: no motion along x, y, z.
+inline Vec3 massAlong(float inv, uint8_t locked) { return {(locked & 1) ? 0 : inv, (locked & 2) ? 0 : inv, (locked & 4) ? 0 : inv}; }
 
 // A joint while it is being solved. World axes; levers and axes follow the bodies.
 //
@@ -197,11 +201,15 @@ struct Joint {
 // one body and a hinge has no soft corner.
 struct JointRow { Vec3 n, a, b; };
 struct JointPush { Vec3 P, T, A, B; };  // force on B, pure torque on B, torques about both centres
+struct JointReach { float way = 0, turn = 0; };  // m, rad
 struct JointWork {
     int32_t joint = -1, a = 0, b = 0;  // a, b: indices into the state
     int32_t rows = 0;
     const JointDef* def = nullptr;
-    float mA = 0, mB = 0;
+    bool closing = false;
+    float mA = 0, mB = 0;           // inverse masses
+    bool locks = false;             // some of these are 0:
+    Vec3 alongA, alongB;            // the same by world axis
     Sym3 IA, IB;
     Vec3 rA0, rB0, d0;              // levers and the gap between the anchors at the start of the step
     Quat qA0, qB0;                  // joint frames at the start of the step
@@ -292,6 +300,7 @@ struct World::Data {
     struct ContactChunk { std::vector<int32_t> gone, wake, live; int full = 0; };
     std::vector<ContactChunk> contactChunks;
     std::vector<JointWork> jointWork, jointSorted;    // by colour
+    JointReach jointReach;                            // the largest errors that count in this step
     std::vector<int32_t> jointColor;                  // where each colour starts
 
     Jobs& runner() const;
@@ -304,6 +313,7 @@ struct World::Data {
     void freeShape(int shape);
     void freeBody(int body);
     void updateMass(int body);
+    void resizeCapsule(int shape, float half, float radius);  // slot; the caller moves the body or refreshes its boxes
     void refreshBoxes(int body, int32_t from = -1);  // recomputes the fat boxes now (teleport, new shape); from: this shape and the later ones
     void syncGround();
     bool valid(int id) const { const int s = slotOf(id); return id >= 0 && s != groundBody && size_t(s) < bodies.size() && bodies[size_t(s)].alive && makeId(s, bodies[size_t(s)].gen) == id; }
@@ -341,6 +351,7 @@ struct World::Data {
 
     // ---- joints (joints.cpp)
     int newJoint(const JointDef& def);
+    Soft jointSoft(float h) const;
     void prepareJoints(float h);
     void warmJoints(bool first);
     void moveJoints();                    // the bodies moved: new levers

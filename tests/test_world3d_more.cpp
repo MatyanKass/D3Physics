@@ -372,8 +372,7 @@ static void seams() {
         const Vec3 want = slide(0, shape);
         for (int floor = 1; floor < 4; ++floor) {
             const Vec3 got = slide(floor, shape);
-            // a cylinder rests on up to four of its corners per triangle, which is not quite even: it drifts by 2 degrees
-            const float far = shape == 1 ? 0.35f : 0.05f;
+            const float far = shape == 1 ? 0.01f : 0.05f;  // a cylinder rests on the same corners whatever the floor is made of
             CHECK(std::fabs(got.x - want.x) < far && std::fabs(got.z - want.z) < far && got.y < 0.301f, "seams, floor %d, shape %d: ends at %g %g instead of %g %g, highest %g", floor, shape, got.x, got.z, want.x, want.z, got.y);
         }
     }
@@ -733,7 +732,7 @@ static void determinism() {
     CHECK(h[0] == h[1] && h[0] == h[2], "1, 2 and 4 threads give different bits");
     CHECK(h[0] == h[3], "a snapshot goes on differently");
     std::printf("3D world hash: 0x%016llx\n", (unsigned long long)h[0]);
-    CHECK(h[0] == 0x6b54077ddd2f8296ULL, "hash differs from golden");
+    CHECK(h[0] == 0x15dacd89111049ceULL, "hash differs from golden");
 }
 
 static void farAway() {

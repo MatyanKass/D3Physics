@@ -63,9 +63,7 @@ struct BodyDef {
     float angularDamping = 0.0f;     // 1/s
     bool allowSleep = true;
     bool bullet = false;             // continuous collision against moving bodies too
-    // bit 0, 1, 2: no motion along world x, y, z. All three: carries any load. One or two: the solver
-    // still counts on the body giving way there, so what lies on it much heavier than itself sinks in
-    // by centimetres.
+    // bit 0, 1, 2: no motion along world x, y, z, whatever presses on it
     uint8_t lockLinear = 0;
     uint8_t lockAngular = 0;         // bit 0, 1, 2: no rotation about world x, y, z
     uint8_t material = 0;            // your own table; travels with contacts, rays and events
@@ -108,7 +106,9 @@ struct WorldParams {
     float timeToSleep = 0.5f;          // s of stillness before an island falls asleep
     bool continuous = true;            // fast bodies are swept so that they cannot pass through walls
     float fastFraction = 0.5f;         // "fast": moves more than this share of its smallest size per step
-    bool gyroscopic = true;            // a spinning box wobbles the way a real one does
+    bool gyroscopic = true;            // a spinning box wobbles the way a real one does. A body that tumbles by more than
+                                       // half a radian per step keeps its spin instead: no energy from nowhere, but its
+                                       // angular momentum turns; one that spins about its own axis is right at any speed
     float hitSpeed = 1.0f;             // m/s: touching faster than this makes a hit event
     float maxLinearSpeed = 1000.0f;    // m/s
 };

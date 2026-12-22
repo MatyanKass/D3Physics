@@ -237,7 +237,7 @@ uint8_t detail::heightEdgeFlags(const HeightField& h, int x, int z, int half) {
 
 // ---------------------------------------------------------------- rays
 
-bool rayTriangle(Vec3 o, Vec3 d, const Triangle& t, float maxFraction, RayCastOut& out) {
+bool rayTriangle(Vec3 o, Vec3 d, const Triangle& t, float maxFraction, RayCastOut& out, float slack) {
     const Vec3 e1 = t.v[1] - t.v[0], e2 = t.v[2] - t.v[0], n = cross(e1, e2);
     const float den = -dot(d, n);
     if (!(den > 0)) return false;  // one-sided: only the outside is solid
@@ -246,7 +246,13 @@ bool rayTriangle(Vec3 o, Vec3 d, const Triangle& t, float maxFraction, RayCastOu
     if (f < 0 || f > maxFraction * den) return false;
     const Vec3 q = cross(s, d);  // Moeller-Trumbore, scaled by den
     const float u = dot(e2, q), v = -dot(e1, q);
-    if (u < 0 || v < 0 || u + v > den) return false;
+    const float outside = maxf(maxf(-u, -v), u + v - den);
+    if (outside > 0) {
+        // On an edge both neighbours may round to "beside me", and the ray falls through the seam. So what
+        // misses by no more than the rounding error (some 1e-7 of the distance) or `slack` counts as met.
+        const float off = slack * slack + 2.5e-13f * lengthSq(s);
+        if (!(outside * outside <= off * lengthSq(d) * (lengthSq(e1) + lengthSq(e2)))) return false;
+    }
     out.fraction = f / den;
     out.normal = normalize(n);
     out.triangle = t.index;
@@ -281,7 +287,7 @@ bool rayCast(const TriMesh& m, Vec3 o, Vec3 d, float maxFraction, RayCastOut& ou
         const F4 z0 = (load(n.loz) - org.z) * id.z, z1 = (load(n.hiz) - org.z) * id.z;
         const F4 in = max(max(min(x0, x1), min(y0, y1)), max(min(z0, z1), zero()));
         const F4 go = min(min(max(x0, x1), max(y0, y1)), min(max(z0, z1), splat(best)));
-        int hits = bits(in <= go);
+        int hits = bits(in <= go * splat(1.000001f));  // a flat box met exactly at its side must not be lost
         // unused children: inside-out boxes can pass the slab test, so check the box itself
         hits &= bits(load(n.lox) <= load(n.hix));
         alignas(16) float t[4];
@@ -309,6 +315,7 @@ bool rayCast(const HeightField& h, Vec3 o, Vec3 d, float maxFraction, RayCastOut
     if (!slab(ox, dx, 0, float(h.nx - 1)) || !slab(oz, dz, 0, float(h.nz - 1)) || !slab(o.y, d.y, h.lo - 1e-3f, h.hi + 1e-3f)) return false;
     int x = std::clamp(detail::cellFloor(ox + dx * t0), 0, h.nx - 2), z = std::clamp(detail::cellFloor(oz + dz * t0), 0, h.nz - 2);
     const int sx = dx > 0 ? 1 : -1, sz = dz > 0 ? 1 : -1;
+    const float slack = 2.5e-7f * h.cell * float(h.nx + h.nz);  // m: which cell a ray on a grid line is in is a matter of rounding
     for (int guard = 0; guard < 2 * (h.nx + h.nz) + 4; ++guard) {
         const int cell = z * (h.nx - 1) + x;
         const uint8_t mat = h.materials.empty() ? uint8_t(0) : h.materials[size_t(cell)];
@@ -318,9 +325,9 @@ bool rayCast(const HeightField& h, Vec3 o, Vec3 d, float maxFraction, RayCastOut
             bool hit = false;
             t.v[0] = h.vertex(x, z); t.v[1] = h.vertex(x, z + 1); t.v[2] = h.vertex(x + 1, z); t.index = cell * 2;
             float best = maxFraction;
-            if (rayTriangle(o, d, t, best, out)) { hit = true; best = out.fraction; }
+            if (rayTriangle(o, d, t, best, out, slack)) { hit = true; best = out.fraction; }
             t.v[0] = h.vertex(x + 1, z + 1); t.v[1] = h.vertex(x + 1, z); t.v[2] = h.vertex(x, z + 1); t.index = cell * 2 + 1;
-            if (rayTriangle(o, d, t, best, out)) hit = true;
+            if (rayTriangle(o, d, t, best, out, slack)) hit = true;
             if (hit) return true;
         }
         const float tx = dx != 0 ? (float(x + (sx > 0)) - ox) / dx : 1e30f, tz = dz != 0 ? (float(z + (sz > 0)) - oz) / dz : 1e30f;

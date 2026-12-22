@@ -68,7 +68,7 @@ struct alignas(16) BlockOne {
     simd::F4 mu, arm;     // friction coefficient; lever of the twist friction
     simd::F4 g1, g2;      // surface speed of a conveyor
     simd::F4 total;       // normal impulse of the whole step
-    simd::F4 mA;
+    simd::V3x4 mA;        // inverse mass, 0 along a locked world axis
     S3x4 IA;
     int32_t extra;        // bounce and rolling, -1: none
     int32_t pad[3];
@@ -78,7 +78,7 @@ struct alignas(16) BlockTwo : BlockOne<N> {
     static constexpr bool kTwo = true;
     int32_t b[4], write[4];  // write: 0 for a kinematic body, which is read by many and changed by none
     simd::V3x4 k0, d;     // k and cA - cB of the formula above
-    simd::F4 mB;
+    simd::V3x4 mB;
     S3x4 IB;
 };
 struct alignas(16) BlockExtra {

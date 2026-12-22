@@ -49,7 +49,7 @@ struct CharacterDef {
     float pushForce = 500;               // N, the most it pushes loose bodies with
     float knockback = 1;                 // 0: hits do not move it
     float walkStride = 0.75f, runStride = 1.3f;               // m between two steps at `speed` / 3 and at sprintSpeed
-    bool proxy = true;                   // a kinematic body that others can see
+    bool proxy = true;                   // a kinematic body that others can see, as tall as the character is now
     // Bodies do not bump into the proxy (the character handles that itself). It is found by rays
     // and characters, and by sensors whose filter category contains this bit.
     Filter proxyFilter{2u, 0x80000000u, 0};
@@ -160,7 +160,7 @@ private:
     Quat turn_;               // of the capsule: Y to up
     Vec3 v_;                  // on the ground: along it, relative to it; else in the world
     CharacterState state_;
-    int proxy_ = -1;
+    int proxy_ = -1, proxyShape_ = -1;
     float sinceGround_ = 1e9f, sinceJump_ = 1e9f, sinceWish_ = 1e9f, wedged_ = 0;  // s
     float walked_ = 0;        // m since the last step
     int foot_ = 0, events_ = 0, pushes_ = 0;
