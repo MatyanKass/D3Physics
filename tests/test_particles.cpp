@@ -3,7 +3,9 @@
 #include <cmath>
 
 #include "check.h"
+#include <vector>
 #include "d3/core/hash.h"
+#include "d3/core/math.h"
 #include "d3/physics/d2/particles.h"
 
 using namespace d3;
@@ -193,8 +195,72 @@ int main() {
         uint64_t a = run(), b = run();
         std::printf("particles hash: 0x%016" PRIx64 "\n", a);
         CHECK(a == b, "two runs differ");
-        const uint64_t golden = 0x3d006015640b4e0dULL;
+        const uint64_t golden = 0x59499602a6bb79d0ULL;
         CHECK(a == golden, "hash differs from golden");
+    }
+    // 8. Links are solved four at a time; the bits must be those of one link after another in the
+    // order they were added. The reference below is that plain loop, on random tangles of links.
+    for (uint64_t seed = 1; seed <= 12; ++seed) {
+        d3::Rng r(seed);
+        Particles s;
+        s.params.damping = 0.3f;
+        const int n = 3 + int(r.next() % 60), links = int(r.next() % 300);
+        std::vector<Vec2> p, v;
+        std::vector<float> w;
+        struct L { int a, b; float rest, soft; };
+        std::vector<L> l;
+        for (int i = 0; i < n; ++i) {
+            const float x = r.range(-1, 1), y = r.range(-1, 1), m = i % 7 == 0 ? 0.0f : r.range(0.1f, 2.0f);
+            s.addParticle({x, y}, m);
+            p.push_back({x, y}); v.push_back({}); w.push_back(m > 0 ? 1.0f / m : 0.0f);
+        }
+        for (int step = 0; step < 30; ++step) {
+            if (step % 10 == 0)  // links may also come later
+                for (int k = 0; k < links; ++k) {
+                    const int a = int(r.next() % uint64_t(n)), b = int(r.next() % uint64_t(n));
+                    const float rest = r.range(0.1f, 1.0f), soft = k % 3 ? r.range(0.0f, 1e-3f) : 0.0f;
+                    s.addDistance(a, b, rest, soft);
+                    l.push_back({a, b, rest, soft});
+                }
+            s.step(kDt);
+            const float h = kDt / 10.0f, invH = 1.0f / h, damp = 1.0f / (1.0f + h * 0.3f);
+            for (int sub = 0; sub < 10; ++sub) {
+                const std::vector<Vec2> before = p;
+                for (size_t i = 0; i < p.size(); ++i)
+                    if (w[i] > 0) { v[i] = (v[i] + s.params.gravity * h) * damp; p[i] += v[i] * h; }
+                for (const L& c : l) {
+                    const size_t a = size_t(c.a), b = size_t(c.b);
+                    const float sum = w[a] + w[b], len = length(p[b] - p[a]);
+                    if (sum == 0 || len < 1e-9f) continue;
+                    const Vec2 push = (p[b] - p[a]) * (-(len - c.rest) / (sum + c.soft * (invH * invH)) / len);
+                    p[a] -= push * w[a];
+                    p[b] += push * w[b];
+                }
+                for (size_t i = 0; i < p.size(); ++i) if (w[i] > 0) v[i] = (p[i] - before[i]) * invH;
+            }
+        }
+        int differ = 0;
+        for (int i = 0; i < n; ++i) differ += s.position(i).x != p[size_t(i)].x || s.position(i).y != p[size_t(i)].y;
+        CHECK(differ == 0, "seed %d: %d of %d particles differ from the plain loop", int(seed), differ, n);
+    }
+    // 9. Wrong input is refused or harmless.
+    {
+        World w;
+        Particles s;
+        s.step(kDt, &w);
+        const int a = s.addParticle({0, 0}, 1), b = s.addParticle({0, 0}, 1);
+        CHECK(s.addDistance(a, 7) == -1 && s.addDistance(-1, b) == -1 && s.addArea({a, b, 9}) == -1, "links to particles that do not exist are refused");
+        s.addDistance(a, a, 1); s.addDistance(a, b, 0);
+        s.addArea({}); s.addArea({a}); s.addArea({a, b});
+        BodyDef bd; bd.position = {3, 3};
+        const int body = w.createBody(bd);
+        w.addBox(body, 0.2f, 0.2f);
+        s.attach(b, body, {0, 0});
+        s.step(kDt, &w);
+        w.destroyBody(body);  // the glue holds nothing now
+        for (int i = 0; i < 60; ++i) { w.step(kDt); s.step(kDt, &w); }
+        s.step(0, &w); s.step(-1, &w); s.step(NAN, &w);
+        CHECK(std::isfinite(s.position(a).y) && s.position(a).y < -1.0f, "free particle fell to %g m", s.position(a).y);
     }
     return finish("particles");
 }

@@ -47,6 +47,7 @@ struct Jobs::Impl {
     alignas(64) std::atomic<int> remaining{0};
     alignas(64) std::atomic<int> sleepers{0};
     std::atomic<bool> quit{false};
+    std::atomic<bool> busy{false};
     void (*fn)(void*, int, int) = nullptr;
     void* ctx = nullptr;
     uint64_t batch = 0;
@@ -100,9 +101,10 @@ Jobs::~Jobs() {
 void Jobs::dispatch(int count, void (*fn)(void*, int, int), void* ctx) {
     if (external_.run) { external_.run(external_.user, count, fn, ctx); return; }
     Impl& s = *impl_;
-    // more chunks than the word can hold (never in practice): run them in several batches
+    // more chunks than the word can hold (never in practice): run them here
     constexpr int kMax = int(Impl::kField) - 1;
-    if (count > kMax) { for (int i = 0; i < count; ++i) fn(ctx, i, 0); return; }
+    // called from inside a chunk, or by a second thread that shares this object: the workers are taken
+    if (count > kMax || s.busy.exchange(true, std::memory_order_acquire)) { for (int i = 0; i < count; ++i) fn(ctx, i, 0); return; }
     s.fn = fn; s.ctx = ctx;
     s.remaining.store(count, std::memory_order_relaxed);
     s.batch = (s.batch + 1) & 0xFFFFFF;
@@ -116,6 +118,7 @@ void Jobs::dispatch(int count, void (*fn)(void*, int, int), void* ctx) {
     while (s.remaining.load(std::memory_order_acquire) != 0) {
         if (++spins < 2000) pause(); else std::this_thread::yield();
     }
+    s.busy.store(false, std::memory_order_release);
 }
 
 #endif

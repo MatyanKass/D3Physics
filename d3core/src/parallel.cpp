@@ -47,6 +47,7 @@ public:
         std::unique_lock<std::mutex> l(m_);
         done_.wait(l, [this] { return pending_ == 0 && busy_ == 0; });
         job_ = nullptr;
+        allowed_ = 0;  // a worker that wakes only now must not join: it would read the next batch while it is being set up
     }
 
 private:
