@@ -47,9 +47,10 @@ public:
     void query(const Aabb& box, F&& fn) const {
         using namespace simd;
         if (count_ == 0) return;
-        const F4 qx = set(box.hi.x, box.hi.x, -box.lo.x, -box.lo.x);
-        const F4 qy = set(box.hi.y, box.hi.y, -box.lo.y, -box.lo.y);
-        const F4 qz = set(box.hi.z, box.hi.z, -box.lo.z, -box.lo.z);
+        const F4 most = splat(1e29f);  // the box of an empty child lies at 1e30
+        const F4 qx = min(set(box.hi.x, box.hi.x, -box.lo.x, -box.lo.x), most);
+        const F4 qy = min(set(box.hi.y, box.hi.y, -box.lo.y, -box.lo.y), most);
+        const F4 qz = min(set(box.hi.z, box.hi.z, -box.lo.z, -box.lo.z), most);
         int32_t stack[kStack];
         int top = 0;
         int32_t at = 0;

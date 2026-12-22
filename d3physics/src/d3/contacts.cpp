@@ -107,7 +107,7 @@ bool World::Data::shouldCollide(int i, int j) const {
     if (a.sensor || b.sensor) {
         if (a.sensor && b.sensor) return false;
         if ((a.sensor ? B : A).type == BodyType::Static) return false;  // a trigger looks for things that move
-        if (a.concave() && b.concave()) return false;
+        if (a.c.type > ShapeType::Hull && b.c.type > ShapeType::Hull) return false;  // two surfaces have no inside to meet in
     } else if (A.type != BodyType::Dynamic && B.type != BodyType::Dynamic) return false;
     if (!passes(a.filter, b.filter)) return false;
     // joined bodies ignore each other unless the joint says otherwise
@@ -170,8 +170,13 @@ void World::Data::updatePairs() {
         c.shapeA = a; c.shapeB = b; c.bodyA = sa.body; c.bodyB = sb.body;
         c.friction = std::sqrt(sa.friction * sb.friction);
         c.restitution = maxf(sa.restitution, sb.restitution);
-        auto lever = [&](const Shape& s) { return s.rolling > 0 ? s.rolling * (s.c.radius > 0 ? s.c.radius : bodies[size_t(s.body)].inner) : 0.0f; };
-        c.rolling = maxf(lever(sa), lever(sb));
+        if (const float share = maxf(sa.rolling, sb.rolling); share > 0) {
+            // of the radius of what rolls, whichever of the two it was given to: a ball or capsule, else the smaller solid
+            const float ra = sa.c.radius, rb = sb.c.radius;
+            const float ia = sa.c.type <= ShapeType::Hull ? bodies[size_t(sa.body)].inner : 1e30f, ib = sb.c.type <= ShapeType::Hull ? bodies[size_t(sb.body)].inner : 1e30f;
+            const float r = ra > 0 && rb > 0 ? minf(ra, rb) : (ra > 0 || rb > 0 ? maxf(ra, rb) : minf(ia, ib));
+            c.rolling = share * (r < 1e30f ? r : 0.0f);
+        }
         if (sa.sensor || sb.sensor) c.flags |= kSensor;
         if (sb.c.type == ShapeType::Plane) c.flags |= kPlane;
         if (sb.concave()) {
@@ -473,9 +478,9 @@ void World::Data::contactEvents() {
         bool pressed = false;
         float total = c.m.total;
         if (c.flags & kTouching) {
-            ++touching;
             if (c.flags & kSensor) pressed = true;
             else {
+                ++touching;
                 if (c.more >= 0) for (int i = 0; i < more[size_t(c.more)].count; ++i) total += more[size_t(c.more)].m[i].total;
                 pressed = total > 0;
             }

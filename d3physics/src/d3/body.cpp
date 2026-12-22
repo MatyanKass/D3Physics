@@ -92,9 +92,16 @@ void World::Data::updateMass(int slot) {
     Body& b = bodies[size_t(slot)];
     const Quat ru = userRotation(b);
     const DVec3 pu = userPosition(b);
+    const Vec3 oldCenter = b.center;
+    const Quat oldAxes = b.axes;
     double m = 0;
     double cx = 0, cy = 0, cz = 0;
     if (b.type == BodyType::Dynamic) {
+        // Solid shapes without any weight: nothing could hold such a body up, it would fall through the
+        // floor. It gets the density of air instead.
+        bool solid = false, weighs = false;
+        for (int32_t s = b.shape; s >= 0; s = shapes[size_t(s)].next) { const Shape& sh = shapes[size_t(s)]; solid = solid || !sh.sensor; weighs = weighs || (!sh.sensor && sh.density > 0); }
+        if (solid && !weighs) for (int32_t s = b.shape; s >= 0; s = shapes[size_t(s)].next) shapes[size_t(s)].density = 1.2f;
         for (int32_t s = b.shape; s >= 0; s = shapes[size_t(s)].next) {
             const Shape& sh = shapes[size_t(s)];
             if (sh.sensor || sh.density <= 0 || sh.c.type > ShapeType::Hull) continue;
@@ -150,11 +157,23 @@ void World::Data::updateMass(int slot) {
         if (!sh.sensor) b.inner = minf(b.inner, innerRadius(sh));
         b.outer = maxf(b.outer, length(sh.local.p) + outerRadius(sh));
     }
+    // and the joints: their anchors stay where they are on the body
+    if (b.joints < 0 || (lengthSq(b.center - oldCenter) == 0 && b.axes.x == oldAxes.x && b.axes.y == oldAxes.y && b.axes.z == oldAxes.z && b.axes.w == oldAxes.w)) return;
+    const Quat turn = conj(b.axes) * oldAxes;
+    for (int32_t e = b.joints; e >= 0;) {
+        Joint& j = joints[size_t(e >> 1)];
+        Vec3& p = (e & 1) ? j.localB : j.localA;
+        Quat& f = (e & 1) ? j.frameB : j.frameA;
+        p = invRotate(b.axes, oldCenter + rotate(oldAxes, p) - b.center);
+        f = normalize(turn * f);
+        e = (e & 1) ? j.nextB : j.nextA;
+    }
 }
 
 // ---------------------------------------------------------------- making and removing
 
 int World::Data::newBody(const BodyDef& def) {
+    if (!sound(def.position) || def.type > BodyType::Kinematic) return -1;
     int slot;
     if (!freeBodies.empty()) { slot = freeBodies.back(); freeBodies.pop_back(); }
     else {
@@ -168,11 +187,11 @@ int World::Data::newBody(const BodyDef& def) {
     b.gen = gen;
     b.alive = true;
     b.type = def.type;
-    setCore(b, def.position, normalize(def.rotation));
-    if (def.type != BodyType::Static) { b.v = def.linearVelocity; b.w = def.angularVelocity; }
-    b.gravityScale = def.gravityScale;
-    b.linearDamping = def.linearDamping;
-    b.angularDamping = def.angularDamping;
+    setCore(b, def.position, sane(def.rotation));
+    if (def.type != BodyType::Static) { b.v = sound(def.linearVelocity) ? def.linearVelocity : Vec3{}; b.w = sound(def.angularVelocity) ? def.angularVelocity : Vec3{}; }
+    b.gravityScale = std::isfinite(def.gravityScale) ? def.gravityScale : 1;
+    b.linearDamping = notNegative(def.linearDamping);
+    b.angularDamping = notNegative(def.angularDamping);
     b.allowSleep = def.allowSleep;
     b.bullet = def.bullet;
     b.lockLinear = def.lockLinear & 7;
@@ -189,7 +208,9 @@ int World::Data::newBody(const BodyDef& def) {
 }
 
 int World::Data::newShape(int body, const ShapeDef& def, Shape&& made) {
+    if (!soundOffset(def.position) || (freeShapes.empty() && shapes.size() > size_t(kSlotMask))) return -1;
     int slot;
+    wakeBody(body);  // its weight and balance change
     if (!freeShapes.empty()) { slot = freeShapes.back(); freeShapes.pop_back(); }
     else { slot = int(shapes.size()); shapes.push_back({}); }
     const uint32_t gen = shapes[size_t(slot)].gen;
@@ -198,9 +219,9 @@ int World::Data::newShape(int body, const ShapeDef& def, Shape&& made) {
     s.gen = gen;
     s.body = body;
     s.c.hull = s.hull.get();
-    s.density = def.density; s.friction = maxf(def.friction, 0); s.restitution = def.restitution; s.rolling = def.rollingResistance;
-    s.surfaceVelocity = def.surfaceVelocity;
-    s.userPosition = def.position; s.userRotation = normalize(def.rotation);
+    s.density = notNegative(def.density); s.friction = notNegative(def.friction); s.restitution = notNegative(def.restitution); s.rolling = notNegative(def.rollingResistance);
+    s.surfaceVelocity = sound(def.surfaceVelocity) ? def.surfaceVelocity : Vec3{};
+    s.userPosition = def.position; s.userRotation = sane(def.rotation);
     s.filter = def.filter; s.userData = def.userData; s.material = def.material; s.sensor = def.sensor;
     const float in = innerRadius(s), out = outerRadius(s);
     s.speculative = 0.5f * in;
@@ -230,10 +251,9 @@ void World::Data::refreshBoxes(int slot) {
         if (s.leaf < 0) s.leaf = tree.insert(s.fat, i); else tree.move(s.leaf, s.fat);
         queueShape(i);
         if (b.awake < 0) {  // something new appeared among the sleepers
-            list2.clear();
-            still.query(s.fat, [&](int32_t o) { const int32_t ob = shapes[size_t(o)].body; if (ob != slot && bodies[size_t(ob)].type == BodyType::Dynamic) list2.push_back(ob); });
-            std::vector<int32_t> hit(list2);
-            if (!s.sensor) for (int32_t o : hit) wakeBody(o);
+            std::vector<int32_t> hit;
+            still.query(s.fat, [&](int32_t o) { const int32_t ob = shapes[size_t(o)].body; if (ob != slot && bodies[size_t(ob)].type == BodyType::Dynamic) hit.push_back(ob); });
+            for (int32_t o : hit) wakeBody(o);
         }
     }
 }
@@ -273,6 +293,7 @@ void World::Data::freeBody(int slot) {
 
 // The infinite floor of WorldParams is an ordinary static body that nobody sees.
 void World::Data::syncGround() {
+    auto wakeAll = [&] { for (size_t i = 0; i < bodies.size(); ++i) if (bodies[i].alive && bodies[i].type == BodyType::Dynamic && bodies[i].awake < 0) wakeBody(int(i)); };
     if (!params->groundPlane) {
         if (groundBody >= 0) { freeBody(groundBody); groundBody = groundShape = -1; ++bodyCount; }
         return;
@@ -288,8 +309,7 @@ void World::Data::syncGround() {
         Shape s; s.c.type = ShapeType::Plane; s.planeNormal = {0, 1, 0};
         groundShape = newShape(groundBody, sd, std::move(s));
         --bodyCount;
-        // sleepers that hang in the new ground wake up
-        for (size_t i = 0; i < bodies.size(); ++i) if (bodies[i].alive && bodies[i].type == BodyType::Dynamic && bodies[i].awake < 0) wakeBody(int(i));
+        wakeAll();  // some may hang in the new ground
     }
     Body& g = bodies[size_t(groundBody)];
     Shape& s = shapes[size_t(groundShape)];
@@ -298,7 +318,7 @@ void World::Data::syncGround() {
     g.x.y = double(params->groundHeight);
     s.friction = params->groundFriction;
     s.restitution = params->groundRestitution;
-    wakeTouching(groundBody);
+    if (movedNow) wakeAll(); else wakeTouching(groundBody);
     for (int32_t e = g.contacts; e >= 0;) {
         Contact& c = contacts[size_t(e >> 1)];
         c.friction = std::sqrt(shapes[size_t(c.shapeA)].friction * s.friction);
@@ -339,6 +359,13 @@ void World::Data::wakeBody(int slot) {
             }
             e = (e & 1) ? c.nextB : c.nextA;
         }
+        // what hangs on a lift must follow it; dynamic partners are in the ring already
+        if (b.type == BodyType::Kinematic)
+            for (int32_t e = b.joints; e >= 0;) {
+                const Joint& j = joints[size_t(e >> 1)];
+                wakeBody((e & 1) ? j.a : j.b);
+                e = (e & 1) ? j.nextB : j.nextA;
+            }
         at = next;
     } while (at >= 0 && at != slot);
 }
@@ -347,8 +374,13 @@ void World::Data::wakeTouching(int slot) {
     std::vector<int32_t> hit;
     for (int32_t e = bodies[size_t(slot)].contacts; e >= 0;) {
         const Contact& c = contacts[size_t(e >> 1)];
-        if ((c.flags & kTouching) && !(c.flags & kSensor)) hit.push_back((e & 1) ? c.bodyA : c.bodyB);
+        if (c.flags & kTouching) hit.push_back((e & 1) ? c.bodyA : c.bodyB);
         e = (e & 1) ? c.nextB : c.nextA;
+    }
+    for (int32_t e = bodies[size_t(slot)].joints; e >= 0;) {
+        const Joint& j = joints[size_t(e >> 1)];
+        hit.push_back((e & 1) ? j.a : j.b);
+        e = (e & 1) ? j.nextB : j.nextA;
     }
     for (int32_t b : hit) wakeBody(b);
 }

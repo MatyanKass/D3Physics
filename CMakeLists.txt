@@ -59,14 +59,13 @@ if(NOT TARGET d3physics)
   # every file of the 3D part belongs to the library: a new module needs no edit here
   file(GLOB D3P_3D_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/d3physics/src/d3/*.cpp)
   list(SORT D3P_3D_SOURCES)
+  file(GLOB D3P_2D_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/d3physics/src/d2/*.cpp)
+  list(SORT D3P_2D_SOURCES)
   add_library(d3physics STATIC
     d3core/src/parallel.cpp
     d3core/src/jobs.cpp
     d3physics/src/water.cpp
-    d3physics/src/d2/world.cpp
-    d3physics/src/d2/light.cpp
-    d3physics/src/d2/particles.cpp
-    d3physics/src/d2/wind.cpp
+    ${D3P_2D_SOURCES}
     ${D3P_3D_SOURCES}
     d3physics/src/sound.cpp
     d3physics/src/chem.cpp
@@ -91,12 +90,12 @@ if(D3PHYSICS_BUILD_TESTS)
   # tests/test_*3d*.cpp are found by themselves
   file(GLOB D3P_3D_TESTS CONFIGURE_DEPENDS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_*3d*.cpp)
   list(TRANSFORM D3P_3D_TESTS REPLACE "^test_(.*)\\.cpp$" "\\1")
-  foreach(T ${D3P_3D_TESTS} detmath registry water determinism world2d world2d_more particles wind light sound chem elec controller cells cell_bodies cell_io view c_api integration)
+  foreach(T ${D3P_3D_TESTS} detmath registry water determinism world2d world2d_more world2d_solver joints2d particles wind light sound chem elec controller cells cell_bodies cell_io view c_api integration)
     add_executable(d3p_test_${T} tests/test_${T}.cpp)
     target_link_libraries(d3p_test_${T} PRIVATE d3physics)
     d3_warnings(d3p_test_${T})
     if(T STREQUAL "water")  # the slow one: its parts run side by side
-      foreach(PART RANGE 1 8)
+      foreach(PART RANGE 1 9)
         add_test(NAME water_${PART} COMMAND d3p_test_water ${PART})
       endforeach()
     else()
