@@ -162,6 +162,7 @@ void commonCloth(Object& o, const ClothDef& d) {
     o.selfCollision = d.selfCollision;
     o.selfDistance = d.selfDistance;
     o.gauge = d.pressure;
+    o.density = d.density;
     o.perStretch = inverse(d.stretch);
 }
 

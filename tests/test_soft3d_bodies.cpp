@@ -112,10 +112,10 @@ int main() {
         // Laplace: p = 2 T / R, T = stretch * strain (threads along both directions)
         const float grown = std::cbrt(s.volume(o) / v0) - 1, inside = (101325 + 2000) * v0 / s.volume(o) - 101325, skin = 2 * 2e4f * grown / (0.5f * (1 + grown));
         std::printf("balloon: grown by %.4f, pressure left %.0f Pa, skin balances %.0f Pa\n", double(grown), double(inside), double(skin));
-        // (air + p0) / (1 + g)^3 - air = 2 E g / R for small g. The skin gives way more than that with few sub-steps, see soft.h.
+        // (air + p0) / (1 + g)^3 - air = 2 E g / R for small g.
         const float should = 2000 / (2 * 2e4f / 0.5f + 3 * (101325 + 2000));
         std::printf("balloon: formula %.4f\n", double(should));
-        CHECK(grown > 0.9f * should && grown < 1.35f * should, "grown by %g, formula %g", double(grown), double(should));
+        CHECK(grown > 0.9f * should && grown < 1.25f * should, "grown by %g, formula %g", double(grown), double(should));
         CHECK(length(s.momentum(o)) < 1e-3f, "a balloon must not fly off by itself");
 
         World g; g.params.groundPlane = true; SoftWorld q; q.params.enableSleep = false;
@@ -132,7 +132,9 @@ int main() {
             flat += double(0.5f * length(cross(B - A, C - A)) * float(on) / 3);
         }
         std::printf("plate on it: gas %.0f Pa, flat %.4f m^2 (%.4f), plate at %.3f, speed %.4f\n", double(p), flat, double(want), double(plate), double(g.linearVelocity(b).y));
-        CHECK(std::fabs(flat / double(want) - 1) < 0.3, "flat %g, formula %g", flat, double(want));
+        // its rim cannot be known better than half the distance of the rings, 0.5 * pi / 16
+        const float rim = std::sqrt(float(flat) / 3.14159265f), wanted = std::sqrt(want / 3.14159265f);
+        CHECK(std::fabs(rim - wanted) < 0.049f, "radius of the flat %g, formula %g", double(rim), double(wanted));
         CHECK(std::fabs(g.linearVelocity(b).y) < 0.02f, "the plate does not come to rest");
     }
     // 6. Wire: a clamped one bends by w L^4 / 8 EI, a twisted one swings with 2 pi sqrt(I L / GJ).

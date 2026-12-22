@@ -204,7 +204,10 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
             links = links || (first >= 0 && first != i.body);
             first = i.body;
         }
-        const float finer = std::max(o.strain, links ? 2.0f : 0.0f);
+        float finer = std::max(o.strain, links ? 2.0f : 0.0f);
+        // Gas throws a light skin outwards and the threads pull it back: the pressure that is left for
+        // others is right only if a throw is a small part of a cell.
+        if (o.closed && o.gauge > 0) finer = std::max(finer, o.dt / (float(std::max(1, p.substeps)) * q) * std::sqrt(o.gauge * 8 / (o.density * o.cell)));
         o.steps = std::clamp(int(std::ceil(float(std::max(1, p.substeps)) * q)) * std::clamp(int(std::ceil(finer)), 1, std::max(1, p.loadSubsteps)), 1, 64);
         o.active = true;
         o.moved = o.spread = 0;
