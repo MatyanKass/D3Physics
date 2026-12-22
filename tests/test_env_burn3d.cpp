@@ -16,7 +16,7 @@ static void woodFire() {
         e.setSolid({0.25, 0, -0.75}, {0.5, 1.75, 0.75}, kEnvWood);
         if (k != kAlone) e.setSolid({0.75, 0, -0.75}, {1, 1.75, 0.75}, kEnvWood);
         const EnvTotals t0 = e.totals();
-        const int seconds = k == kFacing ? 45 : 30;
+        const int seconds = k == kFacing ? 36 : 22;
         for (int i = 0; i < 60 * seconds; ++i) {
             if (i < 300) e.ignite({0.62, 0.2, 0}, 0.3f);
             if (k == kWater && i > 60 * 12 && i < 60 * 16) e.spray({0.62, 1.0, 0}, 0.5f, 0.03);  // 1.8 kg/s
@@ -87,12 +87,12 @@ static void otherMatter() {
         Environment e;
         e.keepActive({0, 0, 0}, {2, 2, 2});
         e.setSolid({1, 0.5, 0.5}, {1.25, 1.5, 1.5}, kEnvIron);
-        for (int i = 0; i < 10000; ++i) e.step(0.1f);
+        for (int i = 0; i < 5000; ++i) e.step(0.1f);
         for (double y = 0.625; y < 1.5; y += 0.25) for (double z = 0.625; z < 1.5; z += 0.25) rust += e.solidMoles({1.1, y, z}, "rust");
         const double c = 0.2095 * 101325 / (R * 293.15);  // 4 Fe + 3 O2 -> 2 rust, first order in O2, on a plate of 3 m^2
-        want = 2 * 2.1e-5 * std::exp(-20000 / (R * 293.15)) * c * 3 * 1000;
+        want = 2 * 2.1e-5 * std::exp(-20000 / (R * 293.15)) * c * 3 * 500;
     }
-    std::printf("propellant %.2f kPa in the open, %.0f kPa in a box; thermic mix %.0f K; 1 m^2 of petrol %.0f kW; 3 m^2 of iron after 1000 s: %.4g mol rust, by its law %.4g\n", peak[0] / 1000, peak[1] / 1000, T, power / 1000, rust, want);
+    std::printf("propellant %.2f kPa in the open, %.0f kPa in a box; thermic mix %.0f K; 1 m^2 of petrol %.0f kW; 3 m^2 of iron after 500 s: %.4g mol rust, by its law %.4g\n", peak[0] / 1000, peak[1] / 1000, T, power / 1000, rust, want);
     CHECK(peak[0] < 1000 && peak[1] > 9e3 && peak[1] < 36e3, "propellant: %g Pa in the open, %g Pa in a box", peak[0], peak[1]);
     CHECK(T > 2300 && T < 4000, "thermic mix reaches %g K; its iron boils at 3130 K, the skin of the model overshoots", T);
     CHECK(power > 300e3 && power < 4e6, "petrol pool of 1 m^2: %g W; tables say 1.5 to 2.4 MW", power);

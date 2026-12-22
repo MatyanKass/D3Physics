@@ -117,11 +117,12 @@ double Environment::Data::meltedShare(const Material& m, double H) const {
 
 int Environment::Data::newSolid(Brick& b) {
     if (b.solid >= 0) return b.solid;
-    if (freeSolids.empty()) { freeSolids.push_back(int(solids.size())); solids.emplace_back(); }
+    if (freeSolids.empty()) { freeSolids.push_back(int(solids.size())); addOne(solids); }
     b.solid = freeSolids.back();
     freeSolids.pop_back();
     Solid& s = solids[size_t(b.solid)];
     s = Solid();
+    s.done = clock;
     std::memset(s.mat, 0, sizeof s.mat);
     std::memset(s.face, 255, sizeof s.face);
     std::memset(s.faceHi, 255, sizeof s.faceHi);
@@ -490,11 +491,11 @@ void Environment::Data::heatSolids(float tickDt) {
         }
         const uint64_t slot = ticks + uint64_t(uint32_t(b.cx * 7 + b.cy * 3 + b.cz));
         const bool rests = !busy && s.restless > 0 && b.air;  // rust and drying at ordinary temperature
-        if (!busy && !rests) { s.done = ticks + 1; continue; }
+        if (!busy && !rests) { s.done = clock + double(tickDt); continue; }
         const int every = rests ? kRest * heatSplit : (s.lively ? heatSplit : 2 * heatSplit);
         if (slot % uint64_t(every) != 0) continue;
-        const float dt = tickDt * float(std::min<uint64_t>(ticks + 1 - s.done, uint64_t(every)));
-        s.done = ticks + 1;
+        const float dt = float(clock + double(tickDt) - s.done);
+        s.done = clock + double(tickDt);
         if (!(dt > 0)) continue;
         s.lively = false;
         // conduction through the lower faces, from the temperatures of now
@@ -601,6 +602,7 @@ void Environment::bindBody(int body, const EnvBody& e) {
     BodyHeat b;
     b.body = body;
     b.mat = e.material;
+    b.done = d.clock;
     b.T = clampf(good(e.temperature, 293.15f), 1, 6000);
     b.thickness = maxf(0, good(e.thickness, 0));
     const Material& m = d.materials[e.material];

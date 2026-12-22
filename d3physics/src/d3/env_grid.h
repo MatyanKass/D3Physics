@@ -9,6 +9,7 @@
 // to its upper neighbour; where that is missing they are kept in the page kEdge.
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -45,6 +46,12 @@ constexpr int kFields = kFixed + kMaxChannels;
 inline int channelField(int c) { return kFixed + c; }
 
 struct alignas(64) Page { float f[kCells]; };
+
+// These lists hold big things: growing by a quarter instead of doubling saves a phone half a megabyte.
+template<class T> void addOne(std::vector<T>& v) {
+    if (v.size() == v.capacity()) v.reserve(v.size() + std::max<size_t>(8, v.size() / 4));
+    v.emplace_back();
+}
 
 class PagePool {
 public:
@@ -140,7 +147,7 @@ struct Solid {                      // of one brick
     bool authored = false, world = false;  // world: was read from the World
     bool warm = false;
     bool lively = false;            // something reacted, dried or glowed at the last look
-    uint64_t done = 0;              // tick up to which its heat has been worked out
+    double done = 0;                // s of `clock` up to which its heat has been worked out
 };
 
 struct Brick {
@@ -150,6 +157,9 @@ struct Brick {
     int32_t cur[kFields], nxt[kDouble + kMaxChannels];
     int32_t solid = -1, links = -1;
     int32_t last = 0;               // the last place in `active` that reads this brick
+    // Air at rest among air at rest costs nothing: a frozen brick is left alone, its sides are shut
+    // for the transport, for both neighbours alike.
+    bool quiet = false, frozen = false, stirred = false;
     int32_t order = 0;              // place in `active`
     int32_t inv = -1;               // page of the solver, only while it runs
     uint8_t border = 63;            // bit d: no air behind side d
@@ -160,7 +170,7 @@ struct Brick {
     float outflow = 0;              // largest sum of outgoing Courant numbers per second
     uint8_t sideOpen = 63;          // bit d: at least one face of that side is not shut
     float speed = 0, sideSpeed[6] = {}, side[6] = {}, dev = 0;  // disturbance in units of the wake limits
-    float smooth = 1, throttle = 1; // of the transport
+    float smooth = 1;               // of the transport
     float heat = 0, peak = 0;       // W; largest overpressure of the last tick
     float hottest = 0;              // K
     uint64_t rows = 0;              // rows whose derived fields must be made again
@@ -220,6 +230,7 @@ struct BodyHeat {
     float area = 0, volume = 0, extent = 0;
     double H = 0, skin = 0;         // J/m^3 of the layer and of its skin
     float T = 293.15f, thickness = 0;
+    double done = 0;                // s of `clock`
     double wet = 0;
     bool burning = false, melted = false, burnedOut = false;
     std::vector<double> amount;     // mol/m^3 of the layer
@@ -270,6 +281,7 @@ struct Environment::Data {
     std::vector<int> active;            // with air, sorted by place
     std::vector<int> solidList;         // with solids, sorted by place
     std::vector<int> even, odd;         // colours of `active`
+    std::vector<int> movers;            // those of `active` that are not frozen
     struct Slot { uint64_t key; int32_t brick; int32_t used; };
     std::vector<Slot> table;            // place -> brick
     int tableCount = 0;
@@ -284,6 +296,8 @@ struct Environment::Data {
     // the tick
     int stage = 0, stages = 1;
     float tickDt = 0;
+    float pace = 1;                     // below 1: the grid runs in slow motion, see plan()
+    double clock = 0;                   // s that have passed in the grid
     double time = 0;
     uint64_t ticks = 0, calls = 0;
     float quality = 1;
@@ -333,15 +347,16 @@ struct Environment::Data {
     // ones, which happens as soon as all neighbours have read those: so few second pages are in use.
     template <class T, class F, class C> void rolling(T&& take, F&& fn, C&& commit) {
         constexpr int kBatch = 32;
-        const int n = int(active.size());
+        const int n = int(movers.size());
         int open = 0;
         for (int s = 0; s < n; s += kBatch) {
             const int e = std::min(n, s + kBatch);
-            for (int i = s; i < e; ++i) { Brick& b = at(active[size_t(i)]); take(b); b.waiting = true; }
-            auto body = [&](int, int from, int to, int) { for (int i = from; i < to; ++i) fn(active[size_t(s + i)]); };
+            for (int i = s; i < e; ++i) { Brick& b = at(movers[size_t(i)]); take(b); b.waiting = true; }
+            auto body = [&](int, int from, int to, int) { for (int i = from; i < to; ++i) fn(movers[size_t(s + i)]); };
             if (jobs && jobs->threads() > 1) jobs->chunks(e - s, 1, body); else body(0, 0, e - s, 0);
-            for (int i = open; i < e; ++i) { Brick& b = at(active[size_t(i)]); if (b.waiting && b.last < e) { commit(b); b.waiting = false; } }
-            while (open < e && !at(active[size_t(open)]).waiting) ++open;
+            const int done = e < n ? at(movers[size_t(e)]).order : int(active.size());  // all movers before this place
+            for (int i = open; i < e; ++i) { Brick& b = at(movers[size_t(i)]); if (b.waiting && b.last < done) { commit(b); b.waiting = false; } }
+            while (open < e && !at(movers[size_t(open)]).waiting) ++open;
         }
     }
     void renew(Brick& b, int f) { int& n = nxtOf(b, f); pool.give(b.cur[f]); b.cur[f] = n; n = -1; }
@@ -373,6 +388,7 @@ struct Environment::Data {
     // ---- env_core.cpp: bricks and their life
     void setup(const EnvParams& p);
     void makeAmbient();
+    void freeze();                              // who is at rest
     int makeBrick(int cx, int cy, int cz);      // finds or makes
     void dropBrick(int i);
     // false: no room. With a full budget the quietest brick makes way for something four times as lively.
@@ -402,6 +418,7 @@ struct Environment::Data {
     void carry(float dt);                       // transport of gases and energy
     void makeLinks();                           // open shares and coarse operators
     void measureSpeed(float dt);
+    void calmDown(float dt);                    // slows all the air down to what the transport can carry
     // The overpressure found by the solver, Pa.
     float pressureAt(int brick, int c) const { const int y = (c >> 3) & 7, z = c >> 6; return pressure[size_t(brick)].p[(c + y + z) & 1][c >> 3][1 + ((c & 7) >> 1)]; }
     void pressures(int brick, float* P) const;  // all of them, as a page

@@ -133,7 +133,7 @@ void Environment::Data::burn(float dt) {
     if (list.empty()) return;
     // Kinetic: a step of four cells costs about 0.2 units. If all of them ignite at once, they share
     // half of the work of a step().
-    const int kMost = std::clamp(int(0.5f * workLimit / 0.2f / (128.0f * float(list.size()))), 2, 64);
+    const int kMost = std::clamp(int(0.5f * workLimit / 0.2f / (128.0f * float(list.size()))), 1, 64);
     const float gravity = maxf(0.1f, length(use.gravity)), mixTime = std::sqrt(2 * h / gravity);
     const float share = clampf(use.radiantShare, 0, 0.9f), tc = use.criticalFlame - float(kT0);
     std::vector<double>& lost = norms;
@@ -175,13 +175,16 @@ void Environment::Data::burn(float dt) {
                 for (int k = 0; k < n; ++k) if ((fuelMask >> k & 1u) && page[k]) fuel = max(fuel, load(page[k] + i));
                 const F4 before = load(f0 + i);
                 if (!any(fuel > zero())) { store(f1 + i, max(before - splat(dt * 3), zero())); store(heat + i, zero()); continue; }
-                F4 q[kMaxChannels], A = splat(1e-6f), B = zero(), N = zero();
-                for (int k = 0; k < n; ++k) if (page[k]) { q[k] = load(page[k] + i); A += a[k] * q[k]; B += c[k] * q[k]; N += gas[k] * q[k]; }
+                F4 q[kMaxChannels], A = splat(1e-6f), B = zero(), N = zero(), most = zero();
+                for (int k = 0; k < n; ++k) if (page[k]) { q[k] = load(page[k] + i); A += a[k] * q[k]; B += c[k] * q[k]; N += gas[k] * q[k]; most = max(most, q[k]); }
+                const M4 dense = most > splat(250.0f);  // no longer room for odd quanta in a float: steps of 8
+                const bool anyDense = any(dense);
                 const F4 temp = load(T + i), e0 = load(E + i);
                 F4 e = e0, Q = zero();
                 M4 did = zero() > zero();
                 auto limitOf = [&](const GasReaction& g) { F4 l = splat(1e30f); for (const auto& p : g.in) l = min(l, q[p.first] * splat(1.0f / float(p.second))); return max(l, zero()); };
                 auto run = [&](const GasReaction& g, F4 xi) {  // whole quanta
+                    if (anyDense) xi = select(dense, downToQuanta(xi * splat(0.125f)) * splat(8.0f), xi);
                     for (const auto& p : g.in) q[p.first] -= xi * splat(float(p.second));
                     for (const auto& p : g.out) { q[p.first] += xi * splat(float(p.second)); }
                     Q -= xi * splat(g.du);

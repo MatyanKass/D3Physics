@@ -41,6 +41,11 @@ D3_INLINE F4 flux(F4 qm, F4 q0, F4 q1, F4 q2, F4 c, F4 corr, F4 mix) {
     const F4 slope = maskz(up * d > zero(), min(max(mean, -most), most));
     return c * (q + corr * slope) - mix * d;
 }
+// Whole quanta: x + 1.5 * 2^8 has the quantum as its last bit while |x| < 128; above that 8 quanta.
+D3_INLINE F4 toQuanta(F4 x) {
+    const F4 round = select(abs(x) < splat(127.0f), splat(384.0f), splat(3072.0f));
+    return (x + round) - round;
+}
 D3_INLINE F4 flux1(F4 q0, F4 q1, F4 c, F4 mix) { return c * select(c > zero(), q0, q1) - mix * (q1 - q0); }
 D3_INLINE F4 slopeWeight(F4 c, F4 smooth) { return (select(c > zero(), splat(0.5f), splat(-0.5f)) - splat(0.5f) * c) * smooth; }
 
@@ -273,13 +278,14 @@ void Environment::Data::refreshRows() {
 // ---------------------------------------------------------------- velocity
 
 void Environment::Data::moveAir(float dt) {
+    if (movers.empty()) return;
     const bool fine = secondOrder;
     int steps = 1;
     float fastest = 0;
     for (int i : active) fastest = maxf(fastest, at(i).outflow);
     steps = std::max(1, std::min(substepLimit, int(std::ceil(fastest * dt / 0.7f))));
     const float sub = dt / float(steps), k = sub / h;
-    for (int i : active) { Brick& b = at(i); const float s = b.outflow * sub; b.throttle = s > 0.95f ? 0.95f / s : 1.0f; }
+    const float throttle = fastest * sub > 0.95f ? 0.95f / (fastest * sub) : 1.0f;  // the same for all: what flows in must flow out
     const Vec3 g = use.gravity;
     const float mix = minf(use.mixing * sub / (h * h), 0.12f);
     for (int s = 0; s < steps; ++s) {
@@ -289,7 +295,7 @@ void Environment::Data::moveAir(float dt) {
             Local q[3], lift;
             for (int c = 0; c < 3; ++c) gatherVelocity(*this, b, c, q[c].f);
             gather(*this, b, kLift, lift.f);
-            const Wind wind{0.5f * k * b.throttle, mix, 0.04f * k};
+            const Wind wind{0.5f * k * throttle, mix, 0.04f * k};
             float* edge = pool.at(b.nxt[kEdge]);
             for (int c = 0; c < 3; ++c) {
                 const bool more = !airAt(b.nb[c == 0 ? 14 : (c == 1 ? 16 : 22)]);  // the upper faces are ours
@@ -345,22 +351,61 @@ void Environment::Data::measureSpeed(float) {
     }, 4);
 }
 
+// The same factor everywhere: then what flows into a cell still flows out of it. A limit for each
+// face would pile up gas where it bites.
+void Environment::Data::calmDown(float dt) {
+    float fastest = 0;
+    for (int i : active) fastest = maxf(fastest, at(i).outflow);
+    const float can = 0.94f * float(substepLimit);
+    stats.throttled = 1;
+    if (!(fastest * dt > can)) return;
+    const float share = can / (fastest * dt);
+    stats.throttled = share;
+    each(active, [&](int i) {
+        Brick& b = at(i);
+        for (int f : {kU, kV, kW, kEdge}) { float* v = cur(b, f); for (int c = 0; c < kCells; c += 4) store(v + c, load(v + c) * splat(share)); }
+        b.outflow *= share;
+        b.speed *= share;
+        for (float& s : b.sideSpeed) s *= share;
+    }, 4);
+}
+
 // ---------------------------------------------------------------- transport
+// A float counts single quanta up to 512 mol/m^3 only, some 12 atmospheres. Where a cell holds more, the
+// sums are made again in doubles and what the rounding dropped goes to the emptiest cell of the brick.
+// Returns what found no place there.
+template<class Faces> static double keepQuanta(const Faces& F, const float* now, float* next) {
+    double rest = 0;
+    int least = 0;
+    for (int c = 0; c < kCells; ++c) {
+        const int r = c >> 3, x = c & 7, ry = (r & 7) + 9 * (r >> 3);
+        const double n = double(now[c]) + (double(F.x[r][x]) - double(F.x[r][x + 1])) + (double(F.y[ry][x]) - double(F.y[ry + 1][x])) + (double(F.z[r][x]) - double(F.z[r + 8][x]));
+        next[c] = float(n);
+        rest += n - double(next[c]);
+        if (next[c] < next[least]) least = c;
+    }
+    const double sum = double(next[least]) + rest;
+    if (sum < 0 || double(float(sum)) != sum) return rest;
+    next[least] = float(sum);
+    return 0;
+}
+
 
 void Environment::Data::carry(float dt) {
+    stats.substeps = 0;
+    if (movers.empty()) return;
     float fastest = 0;
     for (int i : active) fastest = maxf(fastest, at(i).outflow);
     const int steps = std::max(1, std::min(substepLimit, int(std::ceil(fastest * dt / 0.7f))));
-    const float sub = dt / float(steps), k = sub / h, mix = minf(use.mixing * sub / (h * h), 0.12f);
+    const float sub = dt / float(steps), mix = minf(use.mixing * sub / (h * h), 0.12f);
+    const float throttle = fastest * sub > 0.95f ? 0.95f / (fastest * sub) : 1.0f, k = sub * throttle / h;
     stats.substeps = steps;
-    stats.throttled = 1;
+    stats.throttled = minf(stats.throttled, throttle);
     for (int i : active) {
         Brick& b = at(i);
-        const float s = b.outflow * sub;
-        b.throttle = s > 0.95f ? 0.95f / s : 1.0f;
+        const float s = b.outflow * sub * throttle;
         // the limited value may be up to 1 + smooth times that of the cell: the cell must not run dry
         b.smooth = s > 0.5f ? minf(1.0f, 1.0f / minf(s, 0.95f) - 1.0f) : 1.0f;
-        stats.throttled = minf(stats.throttled, b.throttle);
     }
     const int channelCount = int(channels.size());
     for (int s = 0; s < steps; ++s) {
@@ -382,11 +427,11 @@ void Environment::Data::carry(float dt) {
                 for (int d = 0; d < 6; ++d) {
                     const int n = b.nb[kSideNb[d]];
                     smooth[d] = airAt(n) ? minf(b.smooth, at(n).smooth) : b.smooth;
-                    slow[d] = airAt(n) ? minf(b.throttle, at(n).throttle) : b.throttle;
+                    slow[d] = airAt(n) && at(n).frozen ? 0.0f : 1.0f;
                 }
-                const F4 kk = splat(k * b.throttle), sm = splat(b.smooth);
+                const F4 kk = splat(k), sm = splat(b.smooth);
                 auto prepare = [&](float* cc, float* ww, F4 kh, F4 sh) { const F4 v = load(cc) * kh; store(cc, v); store(ww, slopeWeight(v, sh)); };
-                const F4 kx0 = set(k * slow[0], k * b.throttle, k * b.throttle, k * b.throttle), sx0 = set(smooth[0], b.smooth, b.smooth, b.smooth);
+                const F4 kx0 = set(k * slow[0], k, k, k), sx0 = set(smooth[0], b.smooth, b.smooth, b.smooth);
                 for (int r = 0; r < kRows; ++r) {
                     prepare(c.x[r], w.x[r], kx0, sx0);
                     prepare(c.x[r] + 4, w.x[r] + 4, kk, sm);
@@ -403,8 +448,15 @@ void Environment::Data::carry(float dt) {
                 }
             }
             Faces mx;
-            const bool walls = b.cur[kOpenX] >= 0;
-            if (walls) {  // no mixing through walls
+            bool walls = b.cur[kOpenX] >= 0;
+            if (!walls) {
+                for (int d = 0; d < 6; ++d) walls = walls || (airAt(b.nb[kSideNb[d]]) && at(b.nb[kSideNb[d]]).frozen);
+                if (walls) {
+                    float* to = &mx.x[0][0];
+                    static_assert(sizeof mx == (kRows * 12 + 2 * 9 * 8 * 8) * sizeof(float));
+                    for (size_t i = 0; i < sizeof mx / sizeof(float); i += 4) store(to + i, splat(mix));
+                }
+            } else {  // no mixing through walls
                 const float *ox = pool.at(b.cur[kOpenX]), *oy = pool.at(b.cur[kOpenY]), *oz = pool.at(b.cur[kOpenZ]), *oh = pool.at(b.cur[kOpenHi]);
                 const F4 m4 = splat(mix);
                 auto share8 = [&](float* a, const float* o) { store(a, m4 * load(o)); store(a + 4, m4 * load(o + 4)); };
@@ -414,6 +466,11 @@ void Environment::Data::carry(float dt) {
                     share8(mx.y[8 + 9 * z], oh + 64 + 8 * z);
                     share8(mx.z[64 + z], oh + 128 + 8 * z);
                 }
+            }
+            if (walls) for (int d = 0; d < 6; ++d) if (airAt(b.nb[kSideNb[d]]) && at(b.nb[kSideNb[d]]).frozen) for (int i = 0; i < 64; ++i) {
+                if (d < 2) mx.x[i][8 * d] = 0;
+                else if (d < 4) mx.y[9 * (i >> 3) + 8 * (d - 2)][i & 7] = 0;
+                else mx.z[64 * (d - 4) + (i >> 3)][i & 7] = 0;
             }
             auto fluxes = [&](bool simple, auto&& keep) {
                 const F4 m0 = splat(mix);
@@ -459,25 +516,27 @@ void Environment::Data::carry(float dt) {
             for (int ch = 0; ch < channelCount; ++ch) {
                 if (!(b.channels >> ch & 1u)) continue;
                 gather(*this, b, channelField(ch), q.f);
-                const F4 round = splat(384.0f), e = splat(-float(kT0) * channels[size_t(ch)].a);
+                const F4 e = splat(-float(kT0) * channels[size_t(ch)].a);
                 const bool simple = minorMask >> ch & 1u;
-                if (first) fluxes(simple, [&](float* f, float* fe, F4 v) { const F4 n = (v + round) - round; store(f, n); store(fe, n * e); });
-                else fluxes(simple, [&](float* f, float* fe, F4 v) { const F4 n = (v + round) - round; store(f, n); store(fe, load(fe) + n * e); });
+                if (first) fluxes(simple, [&](float* f, float* fe, F4 v) { const F4 n = toQuanta(v); store(f, n); store(fe, n * e); });
+                else fluxes(simple, [&](float* f, float* fe, F4 v) { const F4 n = toQuanta(v); store(f, n); store(fe, load(fe) + n * e); });
                 first = false;
                 const float* now = pool.at(b.cur[channelField(ch)]);
                 float* next = pool.at(nxtOf(b, channelField(ch)));
-                F4 most = zero();
+                F4 most = zero(), sums = zero();
                 for (int z = 0; z < 8; ++z)
                     for (int y = 0; y < 8; ++y) {
                         const int r = y + 8 * z, ry = y + 9 * z;
                         for (int x = 0; x < 8; x += 4) {
-                            const F4 dF = (load(F.x[r] + x) - loadu(F.x[r] + x + 1)) + (load(F.y[ry] + x) - load(F.y[ry + 1] + x)) + (load(F.z[r] + x) - load(F.z[r + 8] + x));
-                            const F4 n = load(now + 8 * r + x) + dF;
+                            const F4 dx = load(F.x[r] + x) - loadu(F.x[r] + x + 1), dy = load(F.y[ry] + x) - load(F.y[ry + 1] + x), dz = load(F.z[r] + x) - load(F.z[r + 8] + x);
+                            const F4 dF = dx + dy + dz, n = load(now + 8 * r + x) + dF;
                             most = max(most, abs(n));
+                            sums = max(sums, max(max(abs(dx), abs(dy)), max(abs(dx + dy), abs(dF))));
                             store(next + 8 * r + x, n);
                         }
                     }
                 const float m = hmax(most);
+                if (maxf(m, hmax(sums)) > 500) b.out[ch] += keepQuanta(F, now, next);
                 b.top[ch] = m;
                 if (m > 0) present |= 1u << ch;
                 if (m > 16 * kQuantum) strong |= 1u << ch;
@@ -511,6 +570,7 @@ void Environment::Data::carry(float dt) {
             b.outE = 0;
         }
     }
+    if (movers.size() < active.size()) each(active, [&](int i) { if (at(i).frozen) derive(at(i), ~uint64_t(0), false); }, 4);  // their pages were borrowed
 }
 
 // ---------------------------------------------------------------- pressure
@@ -683,8 +743,8 @@ void smooth2(Pressure& me, const Around& a, int times) {
 }  // namespace
 
 void Environment::Data::solvePressure(float dt) {
-    if (active.empty()) return;
     if (linksDirty) makeLinks();
+    if (movers.empty()) return;
     const float k = h * ambientRho / dt, s0 = h * h * ambientRho / (dt * dt * 1.4f * ambientP);
     arounds.resize(bricks.size());
     auto around = [&](int i) -> const Around& { return arounds[size_t(i)]; };
@@ -841,8 +901,8 @@ void Environment::Data::solvePressure(float dt) {
     for (int i : all) pool.give(at(i).inv);
 
     const F4 g = splat(dt / (ambientRho * h));
-    // What the transport cannot carry must not pile up as speed: a cell per substep is the most.
-    const float fastest = float(substepLimit) * h / dt;
+    // A guard against nonsense, far above what the plan of a tick lets happen.
+    const float fastest = 16 * float(substepLimit) * h / dt;
     const F4 top = splat(fastest);
     each(all, [&](int index) {
         Brick& b = at(index);
@@ -932,7 +992,7 @@ void Environment::Data::makeLinks() {
             for (int f = kOpenX; f <= kOpenHi; ++f) pool.give(b.cur[f]);
             if (b.links >= 0) { freeLinks.push_back(b.links); b.links = -1; }
         } else if (b.links < 0) {
-            if (freeLinks.empty()) { freeLinks.push_back(int(fineLinks.size())); fineLinks.emplace_back(); }
+            if (freeLinks.empty()) { freeLinks.push_back(int(fineLinks.size())); addOne(fineLinks); }
             b.links = freeLinks.back();
             freeLinks.pop_back();
         }

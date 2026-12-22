@@ -66,7 +66,7 @@ int Environment::Data::makeBrick(int x, int y, int z) {
     }
     int id;
     if (!freeBricks.empty()) { id = freeBricks.back(); freeBricks.pop_back(); }
-    else { id = int(bricks.size()); bricks.emplace_back(); pressure.emplace_back(); }
+    else { id = int(bricks.size()); addOne(bricks); addOne(pressure); }
     Brick& b = at(id);
     b = Brick();
     b.cx = x; b.cy = y; b.cz = z; b.used = true;
@@ -112,7 +112,7 @@ void Environment::Data::rebuildLists() {
     if (!listsDirty) return;
     listsDirty = false;
     linksDirty = true;
-    active.clear(); solidList.clear(); even.clear(); odd.clear();
+    active.clear(); solidList.clear(); even.clear(); odd.clear(); movers.clear();
     for (int i = 0; i < int(bricks.size()); ++i) {
         Brick& b = at(i);
         if (!b.used) continue;
@@ -127,6 +127,7 @@ void Environment::Data::rebuildLists() {
     std::sort(active.begin(), active.end(), before);
     std::sort(solidList.begin(), solidList.end(), before);
     for (int i : active) ((at(i).cx + at(i).cy + at(i).cz) & 1 ? odd : even).push_back(i);
+    for (int i : active) if (!at(i).frozen) movers.push_back(i);
     for (size_t k = 0; k < active.size(); ++k) at(active[k]).order = at(active[k]).last = int(k);
     scratch2.clear();
     for (int i : active) { int last = at(i).last; for (int n : at(i).nb) if (airAt(n)) last = std::max(last, at(n).last); scratch2.push_back(last); }
@@ -473,7 +474,7 @@ void Environment::Data::tune() {
     if (s <= 0) s = q >= 0.95f ? 1 : (q >= 0.35f ? 2 : 4);
     stages = s >= 3 ? 4 : (s == 2 ? 2 : 1);
     cycles = use.pressureCycles > 0 ? std::min(use.pressureCycles, 50) : (q >= 0.7f ? 2 : 1);
-    substepLimit = use.maxSubsteps > 0 ? std::min(use.maxSubsteps, 32) : (q >= 0.7f ? 4 : 2);
+    substepLimit = use.maxSubsteps > 0 ? std::min(use.maxSubsteps, 32) : (q >= 0.7f ? 16 : 8);  // plan() allows what fits
     secondOrder = q >= 0.3f;
     heatSplit = q >= 0.7f ? 2 : 4;
     brickBudget = std::max(1, int(float(std::max(1, use.maxBricks)) * (0.25f + 0.75f * q)));
@@ -481,21 +482,44 @@ void Environment::Data::tune() {
 
 // ---------------------------------------------------------------- the step
 
+// At rest: a centimetre per second, a twentieth of a degree, 10 Pa, no fire, no source.
+void Environment::Data::freeze() {
+    for (int i : active) {
+        Brick& b = at(i);
+        b.quiet = b.dev < 0.02f && b.speed < 0.01f && !(b.heat > 0) && !b.stirred && b.fed != ticks + 1 && b.fresh != ticks + 1;
+        b.stirred = false;
+    }
+    movers.clear();
+    for (int i : active) {
+        Brick& b = at(i);
+        b.frozen = b.quiet;
+        for (int n : b.nb) if (airAt(n)) b.frozen = b.frozen && at(n).quiet;
+        if (!b.frozen) movers.push_back(i);
+    }
+}
+
 // Bounds the work of one step() by counting, never by the clock. Prices in units of about a
 // microsecond on a 2 GHz core. Within the limit the plan that lets air move fastest wins; ties go to
-// the shorter tick. Too much of everything: the tick is spread over 4 calls with one substep.
+// the shorter tick, and if the air is faster still the clock of the grid slows down. Too much of everything: the tick is spread over 4 calls with one substep.
 void Environment::Data::plan(float dt) {
     constexpr float kFlow = 12, kLife = 4, kWake = 25, kSolve = 5, kCycle = 5, kCarry = 3, kField = 1.9f, kBurn = 5, kStep = 0.25f;
-    workLimit = use.workPerStep > 0 ? maxf(100, use.workPerStep) : maxf(1500, 10000 * quality);
+    workLimit = use.workPerStep > 0 ? maxf(100, use.workPerStep) : maxf(1500, 9000 * quality);
     float fastest = 0, fields = 0, burning = 0;
-    for (int i : active) {
+    for (int i : movers) {
         const Brick& b = at(i);
         fastest = maxf(fastest, b.outflow);
         fields += float(bitCount(b.channels)) + 1;
         burning += b.cur[kFlame] >= 0;
     }
-    if (fastest * dt > 1) woken = wakeLimit;  // a blast is about to wake its surroundings
-    const float now = float(active.size()), n = now + float(woken), grown = now > 0 ? n / now : 1;  // it goes on growing as it did
+    const float now = float(movers.size());
+    // Where the grid may still grow by itself: as many as even the longest tick can pay for, with room
+    // for two more gases in each, or for all that a fire makes.
+    const float gases = now > 0 ? fields / now : 3, later = burning > 0 ? maxf(gases + 1, 8) : gases + 2;
+    const float dearest = maxf(maxf(kLife + kFlow, kSolve + kCycle), kCarry + kField * later);
+    crowd = std::min(brickBudget, std::max(8, int(workLimit / dearest)));
+    if (fastest * dt > 1) woken = std::max(8, int(workLimit / 200));  // a blast is about to wake its surroundings
+    woken = std::clamp(crowd - int(active.size()), 0, woken);
+    const float n = now + float(woken), grown = now > 0 ? n / now : 1;  // it goes on growing as it did
     const float air = kFlow * n, carry = (kCarry * now + kField * fields) * grown;
     burning = maxf(kBurn * burning, use.kinetic ? kStep * float(stats.chemistrySteps) : 0.0f) * grown;
     auto price = [&](int s, int sub) {
@@ -524,13 +548,18 @@ void Environment::Data::plan(float dt) {
             break;
         }
     }
-    crowd = brickBudget;
-    if (best == 0 && now > 0) { cycles = 1; crowd = std::min(crowd, int(active.size())); }  // no more bricks, but for livelier ones
+    if (best == 0 && now > 0) cycles = 1;
     const float each = n > 0 ? price(stages, 1) / n : 40;
     movedBudget = int(workLimit / maxf(each, 20));  // beyond this many, air that merely moves gets no bricks
     wakeLimit = std::max(8, int(workLimit / 200));
     stages = n > 0 ? bestStages : stages;
     if (n > 0) substepLimit = bestSub;
+    // Air too fast for that many substeps: the tick covers less time, down to a quarter. Shorter ticks
+    // damp less and make the air faster still, so what is left is done by calmDown().
+    const float way = fastest * dt * float(stages), can = 0.9f * float(substepLimit);
+    pace = way > can ? maxf(can / way, 0.25f) : 1.0f;
+    stats.pace = pace;
+    stats.work = now > 0 ? price(stages, bestSub) : 0;
 }
 
 void Environment::Data::runStage(int s, float dt, World* world) {
@@ -547,6 +576,7 @@ void Environment::Data::runStage(int s, float dt, World* world) {
             life(dt, world);
             if (world) bodiesToAir(*world, dt);
             if (linksDirty) makeLinks();
+            freeze();
             refreshRows();
             moveAir(dt);
             stats.msFlow = since(t0);
@@ -555,6 +585,7 @@ void Environment::Data::runStage(int s, float dt, World* world) {
             refreshRows();
             solvePressure(dt);
             measureSpeed(dt);
+            calmDown(dt);
             stats.msPressure = since(t0);
             break;
         case 2:
@@ -582,7 +613,7 @@ void Environment::step(float dt, World* world) {
     if (!(dt > 0) || !std::isfinite(dt)) return;
     d.params = &params;
     d.events.clear();
-    if (d.stage == 0) { d.tune(); d.rebuildLists(); d.plan(dt); d.tickDt = dt * float(d.stages); }
+    if (d.stage == 0) { d.tune(); d.rebuildLists(); d.plan(dt); d.tickDt = dt * float(d.stages) * d.pace; }
     ++d.calls;
     d.time += double(dt);
     auto t0 = Clock::now();
@@ -594,7 +625,7 @@ void Environment::step(float dt, World* world) {
     const float msWorld = since(t0);
     const int per = 4 / d.stages;
     for (int k = 0; k < per; ++k) { d.rebuildLists(); d.runStage(d.stage * per + k, d.tickDt, world); }
-    if (++d.stage >= d.stages) { d.stage = 0; ++d.ticks; }
+    if (++d.stage >= d.stages) { d.stage = 0; ++d.ticks; d.clock += double(d.tickDt); }
     EnvStats& s = d.stats;
     s.msWorld = msWorld;
     s.msTotal = s.msFlow + s.msPressure + s.msTransport + s.msChemistry + s.msSolids + s.msWorld;
@@ -1044,7 +1075,8 @@ void Environment::registerProperties(PropertyRegistry& reg, const std::string& p
     whole("stepsPerTick", &params.stepsPerTick, 0, 4, "Steps over which the work of one tick is spread; 0 = by quality");
     whole("pressureCycles", &params.pressureCycles, 0, 50, "Multigrid cycles per tick; 0 = by quality");
     whole("maxSubsteps", &params.maxSubsteps, 0, 32, "Transport sub-steps for fast air; 0 = by quality");
-    whole("maxBricks", &params.maxBricks, 1, 1e6, "Most bricks with moving air, about 50 KB each");
+    number("workPerStep", &params.workPerStep, "1", 0, 1e9, "Most work of one step, about microseconds on a 2 GHz core; 0 = 9000 * quality", O::Tuned);
+    whole("maxBricks", &params.maxBricks, 1, 1e6, "Most bricks with moving air, about 30 KB each");
     number("ambientTemperature", &params.ambientTemperature, "K", 100, 1000, "Of ordinary air", O::Exact);
     number("ambientPressure", &params.ambientPressure, "Pa", 1000, 1e6, "Of ordinary air", O::Exact);
     number("ambientOxygen", &params.ambientOxygen, "1", 0, 1, "Share of the molecules", O::Measured);
