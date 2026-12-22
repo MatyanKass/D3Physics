@@ -495,7 +495,23 @@ static void determinism() {
     CHECK(one == scene(1, 1, true), "a snapshot does not continue like the original");
     CHECK(scene(1, 0.3f) == scene(3, 0.3f) && scene(1, 0.1f) != one, "quality");
     std::printf("water hash 0x%016" PRIx64 "\n", one);
-    CHECK(one == 0xb97069db875b4c40ULL, "golden hash changed: 0x%016" PRIx64, one);
+    CHECK(one == 0x5c5803d644b5eafbULL, "golden hash changed: 0x%016" PRIx64, one);
+}
+
+// The surface keeps the bed in metres beside the exact one. A bed that changes under running waves has to reach both:
+// a copy that is told once more what one cell is, takes everything anew, and must go the same way.
+static void bedUnderWaves() {
+    WaterDesc d; d.nx = d.nz = 32; d.cell = 0.25f;
+    WaterSurface s(d);
+    s.setGround([](double x, double z) { return -1.5 + 0.02 * x + 0.03 * z; });
+    s.fill(0);
+    for (int i = 0; i < 240; ++i) { if (i % 30 == 0) s.push(std::sin(double(i)) * 3, std::cos(double(i)) * 3, 1.5f, {1, 0, 0.5f}); s.step(kDt); }
+    s.setGround([](double x, double z) { return -1.0 + 0.05 * x - 0.03 * z; });
+    WaterSurface t(s);
+    t.setGround(5, 5, t.ground(5, 5));
+    CHECK(s.stateHash() == t.stateHash(), "the same bed is another state");
+    for (int i = 0; i < 60; ++i) { s.step(kDt); t.step(kDt); }
+    CHECK(s.stateHash() == t.stateHash(), "water runs over the bed of before");
 }
 
 static void misuse() {
@@ -537,7 +553,7 @@ static void misuse() {
 
 int main(int argc, char** argv) {
     struct { const char* name; void (*run)(); } all[] = {{"still", stillWater}, {"waves", waves}, {"dam", damBreak}, {"rivers", riversAndVessels}, {"energy", energyAndMass}, {"volumes", submergedVolumes},
-        {"archimedes", archimedes}, {"moored", moored}, {"stability", stability}, {"drag", dragAndMomentum}, {"splash", splash}, {"sea", sea}, {"boat", boat}, {"determinism", determinism}, {"misuse", misuse}};
+        {"archimedes", archimedes}, {"moored", moored}, {"stability", stability}, {"drag", dragAndMomentum}, {"splash", splash}, {"sea", sea}, {"boat", boat}, {"determinism", determinism}, {"bed", bedUnderWaves}, {"misuse", misuse}};
     for (auto& t : all) if (argc < 2 || std::strcmp(argv[1], t.name) == 0) t.run();
     return finish("water3d");
 }

@@ -1036,7 +1036,7 @@ void WaterSurface::setGround(std::function<double(double, double)> height) {
                 d.inflow += d.h[c] - was;
             }
             fit(d, c);
-            if (wavy) { d.rest[c] += move; d.rest1[c] += move; } else settle(d, c);
+            if (wavy) { d.rest[c] += move; d.rest1[c] += move; d.stale = true; } else settle(d, c);
         }
     if (!changed) return;
     d.coarseWeights(0, 1);
