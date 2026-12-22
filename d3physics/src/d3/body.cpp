@@ -212,7 +212,7 @@ int World::Data::newBody(const BodyDef& def) {
     return slot;
 }
 
-int World::Data::newShape(int body, const ShapeDef& def, Shape&& made) {
+int World::Data::newShape(int body, const ShapeDef& def, Shape&& made, int32_t* tail) {
     if (!soundOffset(def.position) || (freeShapes.empty() && shapes.size() > size_t(kSlotMask))) return -1;
     int slot;
     wakeBody(body);  // its weight and balance change
@@ -234,7 +234,8 @@ int World::Data::newShape(int body, const ShapeDef& def, Shape&& made) {
     Body& b = bodies[size_t(body)];
     // keep the order of creation: the first shape is the one users ask about
     if (b.shape < 0) b.shape = slot;
-    else { int32_t at = b.shape; while (shapes[size_t(at)].next >= 0) at = shapes[size_t(at)].next; shapes[size_t(at)].next = slot; }
+    else { int32_t at = tail && *tail >= 0 ? *tail : b.shape; while (shapes[size_t(at)].next >= 0) at = shapes[size_t(at)].next; shapes[size_t(at)].next = slot; }
+    if (tail) { *tail = slot; return slot; }
     updateMass(body);
     if (s.c.type == ShapeType::Plane) {
         s.fat = shapeLocalBox(s);
@@ -246,9 +247,9 @@ int World::Data::newShape(int body, const ShapeDef& def, Shape&& made) {
     return slot;
 }
 
-void World::Data::refreshBoxes(int slot) {
+void World::Data::refreshBoxes(int slot, int32_t from) {
     Body& b = bodies[size_t(slot)];
-    for (int32_t i = b.shape; i >= 0; i = shapes[size_t(i)].next) {
+    for (int32_t i = from >= 0 ? from : b.shape; i >= 0; i = shapes[size_t(i)].next) {
         Shape& s = shapes[size_t(i)];
         if (s.c.type == ShapeType::Plane) continue;
         s.fat = grown(shapeBox(s, b), s.margin);

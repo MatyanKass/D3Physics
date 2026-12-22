@@ -305,6 +305,7 @@ private:
     float cellHeat(int m) const { return mats_[size_t(m)].density * mats_[size_t(m)].heatCapacity; }  // J/(m^3*K)
     void become(size_t i, int material);
     void swapCells(size_t a, size_t b);
+    void swapCells(size_t a, int xa, int ya, size_t b, int xb, int yb);
     void move();
     void levelLiquids();
     void flowPressure();
@@ -317,11 +318,21 @@ private:
 
     int w_, h_;
     std::vector<CellMaterial> mats_;
+    struct Hot { float density, cap, conductivity, porosity, hotAt, coldAt; int flow; State state; uint8_t flags; uint8_t unused[2]; };  // cap: J/(m^3*K)
+    enum : uint8_t { kElectric = 1, kMachine = 2, kSignal = 4, kConducts = 8, kWets = 16, kPorous = 32, kBurns = 64 };
+    std::vector<Hot> hot_, hotNew_;
+    std::vector<uint8_t> reacts_, ruled_;    // per pair of materials: a rule in either order; per material: any rule
+    std::vector<float> pairs_;               // conduct(): J/(m^3*K) per tick over a link, per pair of materials
+    float pairsFor_ = -1;                    // the base value pairs_ was made for
+    bool inTick_ = false, rulesKnown_ = false, electricListed_ = false, loadsSeen_ = false, signalsSeen_ = false, blockedSeen_ = false;
+    void refreshHot();
+    void refreshRules();
     std::vector<ContactRule> rules_;
     std::vector<int> ruleOf_;  // materialCount x materialCount -> rule index, -1 = none
     std::vector<uint8_t> mat_;
     std::vector<float> temp_, amount_, cur_, scratch_, acc_, vflow_, zeroRow_, moist_;
     std::vector<int8_t> motion_;
+    std::vector<uint8_t> movedRows_;         // rows of motion_ that are not all zero
     std::vector<uint8_t> blocked_;
     std::vector<float> rad_;
     void radiate();
@@ -362,8 +373,8 @@ private:
     std::vector<uint8_t> awake_, restless_, changedTile_, snapMat_, snapBlk_;
     std::vector<float> snapTemp_, snapAmt_, porosityOf_;
     std::vector<uint8_t> zeroRowBytes_, wetsOf_;
-    void wakeAround(size_t i) {
-        const int y = int(i / size_t(w_)), x = int(i - size_t(y) * size_t(w_));
+    std::vector<uint8_t> lookAt_;            // tiles written without touch()
+    void wakeAround(int x, int y) {
         const int tx = x / kTile, ty = y / kTile;
         for (int b = std::max(ty - 1, 0); b <= std::min(ty + 1, tilesY_ - 1); ++b)
             for (int a = std::max(tx - 1, 0); a <= std::min(tx + 1, tilesX_ - 1); ++a) awake_[size_t(b * tilesX_ + a)] = 1;
@@ -376,7 +387,11 @@ private:
     void phaseMasks(const std::vector<uint8_t>& hitPrev);  // maskA_: compute, maskB_: apply
     void touch(size_t i) {
         if (touchedNow_.empty()) return;
-        const int y = int(i / size_t(w_)), x = int(i - size_t(y) * size_t(w_));
+        const int y = int(i / size_t(w_));
+        touch(int(i - size_t(y) * size_t(w_)), y);
+    }
+    void touch(int x, int y) {
+        if (touchedNow_.empty()) return;
         const int tx = x / kTile, ty = y / kTile;
         touchedNow_[size_t(ty * tilesX_ + tx)] = 1;
         if (inMatter_)  // a write during matter(): cells after it in the scan may react to it this tick
@@ -400,15 +415,35 @@ private:
     std::vector<Beam> beams_;
     std::vector<uint16_t> life_;
     std::vector<uint32_t> stamp_;
-    std::vector<int> nodes_, queue_;
+    std::vector<int> nodes_;
     std::vector<uint32_t> label_;
     std::vector<std::pair<int, int>> tops_;
-    uint32_t labelNow_ = 0;
+    struct Body { int seed, firstRef; bool valid; };             // connected cells of one liquid; seed: the first in scan order
+    struct Ref { int body, tile, nextInTile, nextOfBody; };      // a body lies in or touches a tile
+    struct Run { int y, a, b; };                                 // cells a <= x < b of a row
+    std::vector<Body> bodies_;
+    std::vector<Ref> refs_;
+    std::vector<Run> runs_;
+    std::vector<int> tileRefs_, conductors_, batteries_;
+    std::vector<uint32_t> tileSeen_;
+    std::vector<uint8_t> levelScan_;
+    uint32_t labelBase_ = 1;                                     // label of a cell = this + number of its body
+    int levelMovesUsed_ = 0;
+    bool voltsSeen_ = true;
+    void dropBodies(int tile, int after);
+    bool levelKnown_ = false;
+    std::vector<uint8_t> levelDirty_;        // tiles changed since the last levelLiquids()
+    struct Span { int a, b; };               // cells a <= x < b of a row
+    std::vector<Span> need_, was_, hitSpan_; // flowPressure(): links that may be out of balance, that hold values, that carried gas
+    bool gasKnown_ = false;
     std::vector<double> cgX_, cgR_, cgP_, cgAp_, cgB_, cgDiag_;
     bool circuitDirty_ = true;
     int dx0_ = 1 << 30, dy0_ = 1 << 30, dx1_ = -1, dy1_ = -1;  // changed-material rectangle
     void dirty(size_t i) {
-        int y = int(i / size_t(w_)), x = int(i - size_t(y) * size_t(w_));
+        const int y = int(i / size_t(w_));
+        dirty(int(i - size_t(y) * size_t(w_)), y);
+    }
+    void dirty(int x, int y) {
         if (x < dx0_) dx0_ = x;
         if (x > dx1_) dx1_ = x;
         if (y < dy0_) dy0_ = y;

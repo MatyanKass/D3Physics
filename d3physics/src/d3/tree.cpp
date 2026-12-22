@@ -173,11 +173,6 @@ struct Box4 {
         return d[0] * d[1] + d[1] * d[2] + d[2] * d[0];
     }
 };
-D3_INLINE Aabb toAabb(const Box4& b) {
-    alignas(16) float l[4], h[4];
-    store(l, b.lo); store(h, b.hi);
-    return {{l[0], l[1], l[2]}, {h[0], h[1], h[2]}};
-}
 }  // namespace
 
 // Splits the items of a range into two parts, writes them to `out` and returns the size of the

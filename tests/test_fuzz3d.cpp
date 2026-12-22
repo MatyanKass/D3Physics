@@ -113,8 +113,11 @@ struct Fuzz {
             hull.push_back(buildHull(p.data(), n, whole(-1, 70)));
             if (hull.back() && chance(50)) { const Vec3 at = vec(1); hull.push_back(clipHull(*hull.back(), at, num(-0.3f, 0.3f))); }
         }
-        hull.push_back(makeCylinderHull(num(0.1f, 0.5f), num(0.1f, 0.5f), whole(-3, 80)));
-        hull.push_back(makeConeHull(num(0.1f, 0.5f), num(0.1f, 0.9f), whole(-3, 80)));
+        for (const bool cone : {false, true}) {  // one draw per statement: compilers order arguments differently
+            const float a = num(0.1f, 0.5f), b = num(0.1f, cone ? 0.9f : 0.5f);
+            const int sides = whole(-3, 80);
+            hull.push_back(cone ? makeConeHull(a, b, sides) : makeCylinderHull(a, b, sides));
+        }
         hull.push_back(nullptr);
         for (int i = 0; i < 2; ++i) {
             const int n = whole(1, 12);
@@ -398,6 +401,6 @@ int main(int argc, char** argv) {
         if (argc > 4) { std::printf("seed %u: %016llx\n", first + uint32_t(i), (unsigned long long)h); std::fflush(stdout); }
     }
     std::printf("%d seeds, %ld calls\n3D fuzz hash: 0x%016llx\n", seeds, calls, (unsigned long long)all);
-    if (argc <= 1) CHECK(all == 0x9c74eef332190137ULL, "fuzz: hash differs from golden");
+    if (argc <= 1) CHECK(all == 0xb9acd5364d15c91aULL, "fuzz: hash differs from golden");
     return finish("fuzz3d");
 }

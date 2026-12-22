@@ -44,6 +44,7 @@ public:
 
     // mass 0 = pinned in place
     int addParticle(Vec2 p, float mass, float radius = 0.02f);
+    // -1 if a particle does not exist, also for addArea
     int addDistance(int a, int b, float restLength = -1.0f, float compliance = 0.0f);  // m/N
     // Closed loop of particles in counter-clockwise order; pressure scales the rest area.
     int addArea(const std::vector<int>& loop, float pressure = 1.0f, float compliance = 0.0f);
@@ -95,7 +96,21 @@ private:
     std::vector<Attach> attach_;
     struct Tether { int first, last, joint; };
     std::vector<Tether> tethers_;
-    std::vector<Vec2> scratch_;
+    // Links in groups of four that share no particle. A link goes into a later group than every
+    // earlier link of its two particles, so the result has the same bits as one link after another.
+    struct alignas(16) Links { int32_t a[4], b[4], id[4]; float rest[4], compliance[4]; int32_t count = 0; };
+    struct alignas(16) Point { float x, y, w, pad; };  // w: inverse mass as the solver sees it
+    struct Free { Vec2 lo, hi; int state; };           // 1: no shape in this box, 2: something is near
+    void groupLinks();
+    std::vector<Links> links_;
+    std::vector<int32_t> lastGroup_, nextGroup_;       // per particle; per group: where to look when it is full
+    size_t grouped_ = 0;
+    // valid during step()
+    std::vector<Point> at_;
+    std::vector<int32_t> bodyOf_;                      // the body it is glued to, or -1
+    std::vector<int32_t> pulled_;                      // links with a glued end
+    std::vector<Free> free_;
+    std::vector<Vec2> scratch_, pull_;
 };
 
 }  // namespace d3::phys::d2

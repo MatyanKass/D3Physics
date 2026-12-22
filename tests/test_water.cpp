@@ -118,5 +118,33 @@ int main(int argc, char** argv) {
         CHECK(t.timeLag() > 0.1f && t.timeLag() < 1.0f, "expected a visible lag, got %g s", t.timeLag());
         CHECK(t.lastSubsteps() == 2, "sub-steps %d, cap 2", t.lastSubsteps());
     }
+    // 9. Grids that do not divide by four behave the same: volume, rest, mirror symmetry; and wrong
+    //    input (broken numbers, zero sizes) changes nothing.
+    if (on(9)) {
+        for (int nx : {2, 5, 30, 63}) {
+            WaterTankDesc o; o.nx = nx; o.nz = nx / 2 + 1;
+            WaterTank t, m; t.init(o); m.init(o);
+            t.params().joltGain = m.params().joltGain = 0;  // the only noise
+            t.params().sprayRate = m.params().sprayRate = 0;
+            const float v0 = t.volume();
+            float apart = 0;
+            for (int i = 0; i < 600; ++i) {
+                const float a = 4 * det::sin(float(i) * 0.05f);
+                t.step(1 / 60.0f, vec3(a, -9.81f, 0.5f * a), 0.4f);
+                m.step(1 / 60.0f, vec3(-a, -9.81f, 0.5f * a), -0.4f);
+                for (int j = 0; j < o.nz; ++j)
+                    for (int k = 0; k < nx; ++k) apart = std::fmax(apart, std::fabs(t.depth()[size_t(j * nx + k)] - m.depth()[size_t(j * nx + nx - 1 - k)]));
+            }
+            CHECK(apart < 1e-3f, "grid %d: the mirrored tank differs by %g m", nx, apart);
+            CHECK(std::fabs(t.volume() - v0) / v0 < 1e-5f, "grid %d: volume changed by %g", nx, (t.volume() - v0) / v0);
+        }
+        const float nan = std::nanf("");
+        WaterTankDesc bad; bad.nx = 0; bad.nz = -3; bad.sizeX = nan; bad.restDepth = -1;
+        WaterTank b; b.init(bad);
+        b.step(1 / 60.0f, vec3(1, -9.81f, 0));
+        b.step(1 / 60.0f, vec3(nan, -9.81f, 0), nan); b.step(nan, vec3(0, -9.81f, 0)); b.step(-1, vec3()); b.step(1 / 60.0f, vec3(0, INFINITY, 0));
+        b.poke(nan, 0, 1, 1); b.poke(0, 0, 0, 1);
+        CHECK(std::isfinite(b.volume()) && b.volume() > 0 && std::isfinite(b.kineticEnergy()), "broken input got in: volume %g", b.volume());
+    }
     return finish("water");
 }

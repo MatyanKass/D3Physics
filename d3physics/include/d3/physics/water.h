@@ -115,9 +115,12 @@ private:
     WaterTankDesc d_;
     WaterTankParams p_;
     float dx_ = 0, dz_ = 0;
+    static constexpr int kPad = 4;       // floats in front of each row
+    size_t stride_ = 0;                  // floats from row to row in all fields but shown_
     std::vector<float> h_, u_, w_;       // depth (cells), x-velocity (nx+1 faces), z-velocity (nz+1 faces)
-    std::vector<float> fx_, fz_, un_, wn_;
+    std::vector<float> su_, sw_, fu_, fw_;  // per face: acceleration but for the pressure, damping factor of a sub-step
     std::vector<float> r_, rv_, dh_;     // ripple height, its rate, last dh/dt
+    std::vector<float> src_, nextR_, flux_, rowMin_;
     std::vector<float> shown_;
     vec3 prevG_{0, -9.81f, 0};
     float prevYaw_ = 0;
@@ -132,12 +135,16 @@ private:
     void spray(float dt, vec3 gravity);
     void emit(int i, int j, float volume, vec3 vel);
     float takeWater(int i, int j, float want);
-    void substep(float dt, float g, float ax, float az, float yawRate, float yawAccel);
+    void friction(float dt);
+    void advection(float ax, float az, float yawRate, float yawAccel);
+    void waveStep(float dt, float g, bool last);
+    void rippleSource();
     void rippleStep(float dt, float jolt);
     void publish();
-    float& H(int i, int j) { return h_[size_t(j) * d_.nx + i]; }
-    float& U(int i, int j) { return u_[size_t(j) * (d_.nx + 1) + i]; }
-    float& W(int i, int j) { return w_[size_t(j) * d_.nx + i]; }
+    size_t at(int i, int j) const { return size_t(j) * stride_ + size_t(i + kPad); }
+    float& H(int i, int j) { return h_[at(i, j)]; }
+    float& U(int i, int j) { return u_[at(i, j)]; }
+    float& W(int i, int j) { return w_[at(i, j)]; }
 };
 
 }  // namespace d3::phys
