@@ -266,11 +266,13 @@ struct World::Data {
 
     // ---- bodies and shapes (body.cpp)
     int newBody(const BodyDef& def);
-    int newShape(int body, const ShapeDef& def, Shape&& s);
+    // `tail`: for many shapes at once. The mass and the boxes are left to the caller, who ends with
+    // updateMass(body) and refreshBoxes(body, first new shape). Holds the last shape of the body, -1 at first.
+    int newShape(int body, const ShapeDef& def, Shape&& s, int32_t* tail = nullptr);
     void freeShape(int shape);
     void freeBody(int body);
     void updateMass(int body);
-    void refreshBoxes(int body);          // recomputes the fat boxes now (teleport, new shape)
+    void refreshBoxes(int body, int32_t from = -1);  // recomputes the fat boxes now (teleport, new shape); from: this shape and the later ones
     void syncGround();
     bool valid(int id) const { const int s = slotOf(id); return id >= 0 && size_t(s) < bodies.size() && bodies[size_t(s)].alive && makeId(s, bodies[size_t(s)].gen) == id; }
     bool validShape(int id) const { const int s = slotOf(id); return id >= 0 && size_t(s) < shapes.size() && shapes[size_t(s)].body >= 0 && makeId(s, shapes[size_t(s)].gen) == id; }
