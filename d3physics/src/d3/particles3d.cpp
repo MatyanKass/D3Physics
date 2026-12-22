@@ -174,8 +174,8 @@ void ParticleMatter::Data::sort() {
     }
     if (lost) {
         const int before = n;
-        std::vector<uint8_t> flags(dead.begin(), dead.begin() + n);
-        erase(flags);
+        doomed.assign(dead.begin(), dead.begin() + n);
+        erase(doomed);
         stats.lost += before - n;
         for (int i = 0; i < n; ++i) cellOf(x[size_t(i)], y[size_t(i)], z[size_t(i)], k, keys[size_t(i)]);
     }
@@ -253,10 +253,10 @@ void ParticleMatter::Data::flow(float dt) {
                 for (int i = 0; i < n; ++i) tmpI[size_t(i)] = int32_t(born[size_t(i)] - oldest);
                 std::nth_element(tmpI.begin(), tmpI.begin() + need - 1, tmpI.end());
                 const uint32_t last = uint32_t(tmpI[size_t(need - 1)]);
-                std::vector<uint8_t> dead(size_t(n), 0);
-                for (int i = 0; i < n; ++i) dead[size_t(i)] = born[size_t(i)] - oldest <= last;
+                doomed.resize(size_t(n));
+                for (int i = 0; i < n; ++i) doomed[size_t(i)] = born[size_t(i)] - oldest <= last;
                 const int before = n;
-                erase(dead);
+                erase(doomed);
                 stats.recycled += before - n;
             } else if (!room) { s.way = 0; break; }
             const Vec3 c = between(desc.origin, s.centre);
@@ -408,6 +408,7 @@ void ParticleMatter::step(float dt, World* world) {
     const auto t0 = Clock::now();
     const float quality = unit(params.quality);
     ParticleStats& st = d.stats;
+    if (!d.solids) for (const Matter& m : d.matters) if (m.solid()) d.solids = true;  // changed through a property
     d.flow(dt);
     st.msSort = st.msLists = st.msWalls = st.msSolve = 0;
     st.contacts = 0;

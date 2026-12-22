@@ -2,8 +2,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <new>
 #include <vector>
 
 #include "check.h"
@@ -11,6 +13,12 @@
 #include "d3/core/jobs.h"
 #include "d3/physics/d3/particles3d.h"
 #include "d3/physics/d3/world.h"
+
+// counts what a step allocates
+static long g_allocations = 0;
+void* operator new(size_t n) { ++g_allocations; if (void* p = std::malloc(n ? n : 1)) return p; std::abort(); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, size_t) noexcept { std::free(p); }
 
 using namespace d3;
 using namespace d3::phys::dim3;
@@ -307,6 +315,10 @@ static void balance() {
     CHECK(p.indexOf(first) >= 0 && p.idOf(p.indexOf(first)) == first, "id lost");
     run(p, w, 120);
     CHECK(p.count() <= 1500 && p.stats().recycled > 0 && p.indexOf(first) < 0, "budget: %d particles, %d recycled", p.count(), int(p.stats().recycled));
+    run(p, w, 200);  // everything has its size now
+    const long before = g_allocations;
+    for (int i = 0; i < 60; ++i) p.step(kDt, &w);
+    CHECK(g_allocations - before <= 2, "%ld allocations in 60 steps with a running tap", g_allocations - before);
     p.setSourceSpeed(tap, 0);
     const int gone = p.removeBox({-1, 0, -1}, {0, 2, 1});
     const ParticleStats& s = p.stats();
@@ -337,7 +349,7 @@ static uint64_t scene(int threads, int steps) {
 static void determinism() {
     const uint64_t one = scene(1, 60);
     std::printf("particles hash 0x%016llx\n", (unsigned long long)one);
-    CHECK(one == 0x0ULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
+    CHECK(one == 0x37ae433a9d90a296ULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
     CHECK(one == scene(2, 60) && one == scene(4, 60), "threads change the result");
     // a snapshot goes on like the original
     World w; tank(w, 0.4f, 0.4f, 1);

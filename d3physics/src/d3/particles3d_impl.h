@@ -61,6 +61,7 @@ struct Source { DVec3 centre; Vec3 dir, a, b; float radius = 0, speed = 0, way =
 struct ParticleMatter::Data {
     ParticleDesc desc;
     ParticleParams* params = nullptr;
+    std::vector<uint8_t> doomed;   // scratch of flow() and sort()
     Jobs* jobs = nullptr;
     ParticleStats stats;
     std::vector<Matter> matters;
