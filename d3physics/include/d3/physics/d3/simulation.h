@@ -1,0 +1,104 @@
+// D3 Physics 3D: everything in one object. A Simulation owns a World and whatever else a game asks
+// for, steps it in the right order, lets the parts act on each other, and can trade quality for speed.
+//
+//     Simulation sim;
+//     sim.world.params.groundPlane = true;
+//     sim.fracture().makeBreakable(wall, kFractureBrick);   // a part is made when it is first asked for
+//     sim.beforeStep = [&](Simulation& s, float dt) { ... vehicles, characters ... };
+//     each frame:  sim.update(secondsSinceLastFrame);   draw with sim.alpha()
+//
+// What the parts do to each other beyond what they do by themselves:
+//   * fire shines: the strongest flames are lamps of the light, and light heats what the air module holds
+//   * a wall that breaks opens the way for air and smoke
+//   * explode() reaches bodies, cloth, walls, water and air
+//
+// A part that was never asked for costs nothing. Without `adaptive` the same input gives the same bits
+// on every device; with it, see governor.h.
+//
+// Units: SI.
+#pragma once
+#include "d3/core/jobs.h"
+#include "d3/core/registry.h"
+#include "d3/physics/d3/environment.h"
+#include "d3/physics/d3/flux.h"
+#include "d3/physics/d3/fracture.h"
+#include "d3/physics/d3/governor.h"
+#include "d3/physics/d3/particles3d.h"
+#include "d3/physics/d3/soft.h"
+#include "d3/physics/d3/spray3d.h"
+#include "d3/physics/d3/water3d.h"
+#include "d3/physics/d3/world.h"
+#include <functional>
+#include <memory>
+#include <string>
+
+namespace d3::phys::dim3 {
+
+struct SimulationDef {
+    int threads = 1;           ///< counts the calling one; 0: all cores. Does not change results
+    float dt = 1.0f / 60;      ///< s, the fixed step of update()
+    int maxStepsPerUpdate = 4; ///< a frame that took longer than this many steps slows the game down instead
+    bool adaptive = false;     ///< the governor may lower the quality on slow devices
+};
+
+struct SimulationStats {
+    int steps = 0;                                  ///< since the start
+    std::array<float, std::size_t(kParts)> ms{};    ///< of the last step, per Part
+    float msTotal = 0;
+};
+
+class Simulation {
+public:
+    World world;
+    Governor governor;
+    DVec3 viewer;                                   ///< where the player looks from: the light is best around it
+    std::function<void(Simulation&, float dt)> beforeStep;   ///< drive vehicles, characters, ragdolls here
+
+    explicit Simulation(const SimulationDef& def = {});
+    ~Simulation();
+    Simulation(const Simulation&) = delete;
+    Simulation& operator=(const Simulation&) = delete;
+
+    // ---- the parts. The first call makes one (with `desc` where there is one), later calls return it.
+    Fracture& fracture();
+    SoftWorld& soft();
+    WaterSurface& water(const WaterDesc& desc = {});
+    ParticleMatter& particles(const ParticleDesc& desc = {});
+    Spray& spray(int maxPoints = 4000);
+    Environment& air(const EnvParams& params = {});
+    Flux& light();
+    bool has(Part part) const;
+    void remove(Part part);                         ///< frees its memory
+
+    // ---- time
+    void step(float dt);
+    /// Runs as many fixed steps as `seconds` of real time ask for; returns how many.
+    int update(float seconds);
+    float alpha() const { return alpha_; }          ///< 0..1: how far the picture is between the last two steps
+
+    /// A charge of so many joules (4.6e6: 1 kg of TNT) goes off in open air. Pushes, cracks, blows, burns.
+    /// With air() the push follows the Sadovsky formulas; without it, a simpler one of about that size.
+    void explode(const DVec3& center, double joules);
+
+    /// A copy that goes its own way: for rollback, saves, or asking "what if". Without light (it keeps no
+    /// history that matters) and without beforeStep.
+    std::unique_ptr<Simulation> clone() const;
+
+    const SimulationStats& stats() const { return stats_; }
+    std::size_t memoryBytes() const;
+    uint64_t stateHash() const;                     ///< world and parts, not the light
+    void registerProperties(PropertyRegistry& reg, const std::string& prefix);
+
+private:
+    struct Parts;
+    void makeRadiant();
+    void applyQuality();
+    void shineFires();
+    SimulationDef def_;
+    std::unique_ptr<Jobs> jobs_;
+    std::unique_ptr<Parts> p_;
+    SimulationStats stats_;
+    float debt_ = 0, alpha_ = 0;
+};
+
+}  // namespace d3::phys::dim3
