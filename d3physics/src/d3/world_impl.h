@@ -88,6 +88,7 @@ struct Body {
     bool alive = false;
     bool allowSleep = true, bullet = false;
     bool fast = false;              // moved far in this step: must be swept
+    bool blocked = false;           // the sweep stopped it almost at once in the last step
     bool spins = false;             // the gyroscopic term matters in this step
     uint8_t lockLinear = 0, lockAngular = 0;
     float inner = 0, outer = 0;     // radii around the centre: fits inside, contains everything
@@ -109,6 +110,11 @@ struct Body {
     int32_t contactCount = 0;
     int32_t joints = -1;            // list: joint * 2 + side
     int32_t ring = -1;              // next body of the same sleeping island
+    // Parts of one jointed thing name the same body here (its slot). If the sweep stops one of them, all
+    // stop at that moment of the step (see stopCrews), so the joints open less. For ragdolls; a long rope would crawl.
+    int32_t crew = -1;
+    float share = 1, least = 1;     // of the last step that was moved; the same for the whole crew
+    float lost = 0;                 // steps it did not get because of the others, lately
     uint32_t gen = 0;
     uint64_t userData = 0;
 };
@@ -330,7 +336,8 @@ struct World::Data {
     void addVelocities(bool first);
     void addPositions(float h);
     void finishBodies(float dt);
-    float sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, bool amongMoving, Vec3* along = nullptr) const;
+    void stopCrews();
+    float sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, bool amongMoving, Vec3* along = nullptr, Vec3* normal = nullptr) const;
 
     // ---- joints (joints.cpp)
     int newJoint(const JointDef& def);
@@ -376,6 +383,8 @@ inline Sym3 turnedDiagonal(const Mat3& R, Vec3 d) {
 
 inline Quat userRotation(const Body& b) { return b.q * conj(b.axes); }
 inline DVec3 userPosition(const Body& b) { return moved(b.x, -rotate(userRotation(b), b.center)); }
+// how the belt of a shape runs, world axes; b.R belongs to the axes of inertia, not to the frame of the body
+inline Vec3 beltOf(const Body& b, const Shape& s) { return mul(b.R, invRotate(b.axes, s.surfaceVelocity)); }
 inline void setCore(Body& b, const DVec3& position, Quat rotation) {  // from the body frame
     b.x = moved(position, rotate(rotation, b.center));
     b.q = normalize(rotation * b.axes);

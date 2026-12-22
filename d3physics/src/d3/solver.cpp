@@ -300,7 +300,7 @@ void ContactSolver::fill(World::Data& d, Block& c, const int32_t* lanes, int32_t
         if (ct.flags & kBelt) {
             const Shape& sa = d.shapes[size_t(ct.shapeA)];
             const Shape& sb = d.shapes[size_t(ct.shapeB)];
-            const Vec3 va = dim3::mul(A.R, sa.surfaceVelocity), vb = dim3::mul(B.R, sb.surfaceVelocity);
+            const Vec3 va = beltOf(A, sa), vb = beltOf(B, sb);
             vec(t.g, k, (va - vb) * sign);
             belts = true;
         }

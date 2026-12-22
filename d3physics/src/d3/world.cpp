@@ -165,7 +165,7 @@ void World::Data::addPositions(float h) {
 
 // Which share of `move` can the body go before it hits something? 1: all of it. `along`: how the
 // obstacle moves in this step.
-float World::Data::sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, bool amongMoving, Vec3* along) const {
+float World::Data::sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, bool amongMoving, Vec3* along, Vec3* normal) const {
     const Body& b = bodies[size_t(slot)];
     float best = 1;
     for (int32_t i = b.shape; i >= 0; i = shapes[size_t(i)].next) {
@@ -200,6 +200,7 @@ float World::Data::sweepBody(int slot, const DVec3& from, Quat q, Vec3 move, boo
                 if (!last && (r.fraction <= 0 || (size == 1 && r.fraction * into <= params->speculativeDistance))) continue;
                 best = minf(best, r.fraction);
                 if (along) *along = d;
+                if (normal) *normal = r.normal;
                 break;
             }
             return maxf(best, 1e-30f);
@@ -226,6 +227,7 @@ void World::Data::finishBodies(float dt) {
     const float steps = maxf(p.timeToSleep, dt) / dt, window = steps * steps;
     constexpr float kRattle = 25;  // 5 times the threshold speed, squared
     auto place = [&](Body& b, const DVec3& from, Quat q, Vec3 dp, Vec3 dr, float share) {
+        b.share = share;
         b.x = moved(from, share < 1 ? dp * share : dp);
         if (!sound(b.x)) b.x = from;  // the end of the world
         b.q = turned(q, share < 1 ? dr * share : dr);
@@ -276,10 +278,22 @@ void World::Data::finishBodies(float dt) {
             if (p.continuous) {
                 const float limit = p.fastFraction * b.inner;
                 if (lengthSq(dp) > limit * limit) {
-                    share = sweepBody(slot, from, q, dp, false);
+                    Vec3 normal;
+                    share = sweepBody(slot, from, q, dp, false, nullptr, &normal);
                     ++sweptIn[size_t(chunk)];
+                    // A thin body can turn into an edge until its middle is about to enter. Stopped there, it
+                    // would neither turn out again nor be pushed out by the solver, for many steps. So the
+                    // second time in a row it slides along the surface and turns as it wants to.
+                    const bool again = b.blocked;
+                    b.blocked = share < 0.1f;
+                    if (b.blocked && again) {
+                        dp = dp - normal * minf(dot(dp, normal), 0.0f);
+                        dp = dp * sweepBody(slot, from, q, dp, false);
+                        put(s.dp, dp);
+                        share = 1;
+                    }
                     if (b.bullet || kinematics > 0) { s.dp[3] = share; later.push_back(k); }
-                }
+                } else b.blocked = false;
             }
             place(b, from, q, dp, dr, share);
             b.v = without(capped(v, p.maxLinearSpeed), b.lockLinear);
@@ -342,6 +356,7 @@ void World::Data::finishBodies(float dt) {
             const float share = sweepBody(slot, from, q, dp, true, &along);
             if (share >= 1) continue;
             place(b, from, q, dp, dr, share);
+            b.share = gone * share;  // of the whole step, for its crew
             // the obstacle has already gone on to its place at the end of the step and takes the body along
             along = along * (1 - share);
             b.x = moved(b.x, along * sweepBody(slot, b.x, b.q, along, false));
@@ -349,6 +364,41 @@ void World::Data::finishBodies(float dt) {
             boxes(b, list);
             for (int32_t i : list) { moving.move(shapes[size_t(i)].leaf, shapes[size_t(i)].fat); queueShape(i); }
         }
+}
+
+// One part of a crew was stopped on the way: the others stop at the same moment. Limbs that land one
+// after the other may cost it some time, but next to an edge one limb can be stopped again and again;
+// the whole thing would hang in the air, where gravity goes on making it faster. So only so much time
+// may be lost: one step, and 0.4 of every further one.
+void World::Data::stopCrews() {
+    bool any = false;
+    for (int32_t k : awakeBodies) { const Body& b = bodies[size_t(k)]; if (b.crew >= 0) { bodies[size_t(b.crew)].least = 1; any = true; } }
+    if (!any) return;
+    auto in = [](const Body& b) { return b.crew >= 0 && b.type == BodyType::Dynamic; };
+    for (int32_t k : awakeBodies) { const Body& b = bodies[size_t(k)]; if (in(b)) { float& least = bodies[size_t(b.crew)].least; least = minf(least, b.share); } }
+    for (size_t k = 0; k < awakeBodies.size(); ++k) {
+        Body& b = bodies[size_t(awakeBodies[k])];
+        if (!in(b)) continue;
+        const float least = bodies[size_t(b.crew)].least;
+        b.lost = maxf(b.lost - 0.4f, 0.0f);
+        const float stop = maxf(least, minf(b.lost, 1.0f));
+        b.lost += 1 - stop;
+        const float back = stop - b.share;
+        if (back >= 0) continue;
+        b.x = moved(b.x, v3(state[k + 1].dp) * back);
+        b.q = turned(b.q, v3(state[k + 1].dr) * back);
+        b.R = toMat3(b.q);
+        b.share += back;
+        for (int32_t i = b.shape; i >= 0; i = shapes[size_t(i)].next) {
+            Shape& s = shapes[size_t(i)];
+            if (s.leaf < 0) continue;
+            const Aabb box = shapeBox(s, b);
+            if (contains(s.fat, box)) continue;
+            s.fat = grown(box, s.margin);
+            moving.move(s.leaf, s.fat);
+            queueShape(i);
+        }
+    }
 }
 
 void World::Data::step(float dt) {
@@ -400,6 +450,7 @@ void World::Data::step(float dt) {
     const auto t3 = Clock::now();
 
     finishBodies(dt);
+    stopCrews();
     for (const JointBreakEvent& e : breaks) unlinkJoint(slotOf(e.joint));  // only now: it may wake a body that has no state in this step
     contactEvents();
     updateSleep(dt);
