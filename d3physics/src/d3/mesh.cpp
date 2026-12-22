@@ -245,7 +245,7 @@ bool rayTriangle(Vec3 o, Vec3 d, const Triangle& t, float maxFraction, RayCastOu
     const float f = dot(s, n);
     if (f < 0 || f > maxFraction * den) return false;
     const Vec3 q = cross(s, d);  // Moeller-Trumbore, scaled by den
-    const float u = -dot(e2, q), v = dot(e1, q);
+    const float u = dot(e2, q), v = -dot(e1, q);
     if (u < 0 || v < 0 || u + v > den) return false;
     out.fraction = f / den;
     out.normal = normalize(n);
