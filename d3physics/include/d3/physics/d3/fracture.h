@@ -10,11 +10,13 @@
 //  1. Hits. Every hit the World reports on a breakable shape carries an energy. The energy decides:
 //     nothing, a local hole, or the whole piece in Voronoi cells, small ones near the hit. What the
 //     new surfaces cost is taken from the motion; the rest is given back to the two bodies, so a car
-//     goes on through a wall instead of stopping dead at it.
+//     goes on through a wall instead of stopping dead at it. For the same reason heavy things that are
+//     about to run into a structure are looked at one step ahead: what they will hit comes loose first.
 //  2. Bonds. A structure is ONE body with many pieces that are glued together along their faces. It
 //     costs nothing until something touches it. Hits break bonds near by; gravity and the bodies that
 //     stand on it load the rest, and what is overloaded breaks, a few bonds per step, until the
 //     remains stand or everything lies on the ground. What has lost its support falls as one body.
+//     Pieces of debris do not fight for ever over a hair's breadth: what lies still is put to sleep.
 //  3. Limits. Pieces per hit, pieces per step, debris in the world, smallest piece. Each can be
 //     switched off with -1 (no limit). Work that does not fit in a step waits in a queue; it is
 //     counted in pieces and bonds, never in milliseconds, so the result is the same on every device.
@@ -26,8 +28,9 @@
 // Cracks appear at once, they do not grow. The load on bonds comes from linear beams between the
 // centres of the pieces: exact for a cantilever or a column, an estimate where the load can choose
 // between ways. Pieces are convex: meshes, height fields and planes do not break, a sphere or a
-// capsule becomes a many-sided hull of the same volume when it is cut. Joints on a body that is cut to pieces are lost;
-// joints on a structure stay with its largest part.
+// capsule becomes a many-sided hull of the same volume when it is cut. Joints on a body that is cut
+// to pieces are lost; joints on a structure stay with its largest part. A dent in metal moves the
+// centre of mass by a hair, which changes the angular momentum about far points by as much.
 // Pieces around a hole stay glued: later hits make more of them (params.maxShapes stops that).
 #pragma once
 
@@ -76,13 +79,13 @@ struct FractureParams {
     bool enabled = true;
     int maxPiecesPerHit = 32;      // -1: as many as the energy pays for (at most 4096)
     int maxPiecesPerStep = 64;     // cells made in one step, the rest waits; -1: no limit
-    int maxDebris = 400;           // moving bodies made by breaking; the oldest sleeping, then the smallest go first; -1: no limit
+    int maxDebris = 400;           // bodies made by breaking; the oldest sleeping, then the smallest go first; -1: no limit
     int maxShapes = 256;           // of one body; a structure with more is not cut any finer, only its bonds break; -1: no limit
     int maxGeneration = 4;         // a piece of a piece of a piece ...; -1: no limit
     float minPiece = 0.02f;        // m, cube root of the volume; what is smaller becomes dust
     float debrisLifetime = 0;      // s, then the piece fades away; 0: stays
     float fadeTime = 1;            // s, the last part of the lifetime, see fade()
-    float maxSpin = 60.0f;         // rad/s, of debris: a splinter that turns further than about 1 rad per step gains energy from nowhere
+    float maxSpin = 60.0f;         // rad/s, of debris; -1: no limit. Beyond about 1 rad per step contacts add energy
     float waste = 0.5f;            // J lost as heat and noise for every joule that goes into cracks; the rest stays motion
     float fatigue = 0.3f;          // how fast hits that are too weak add up; 0: never
     float strength = 1;            // multiplies everything a material can bear: difficulty

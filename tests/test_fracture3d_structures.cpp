@@ -166,7 +166,28 @@ int main() {
         run(300);
         if (f.debrisCount() < f.params.maxDebris) CHECK(std::fabs((totalMass(w) - double(ballMass) - 1500 + pieceMass(w, f, wall, 1900) + dust) / mass - 1) < 1e-4, "mass of the wall: %g now, %g before", totalMass(w) - double(ballMass) - 1500 + pieceMass(w, f, wall, 1900) + dust, mass);
     }
-    // 7. A hit on a thick slab cuts out only a crater, on a thin one a hole; the rest is few convex parts.
+    // 7. The same slabs glued with plain concrete and with reinforced concrete, the same ball: tough
+    //    bonds hold what brittle ones do not.
+    {
+        size_t lost[2] = {0, 0};
+        for (int tough = 0; tough < 2; ++tough) {
+            World w; w.params.groundPlane = true;
+            Fracture f(w);
+            BodyDef bd; bd.type = BodyType::Static; bd.density = 2400;
+            BreakableDef how; how.material = how.bond = tough ? kFractureReinforced : kFractureConcrete;
+            const int wall = f.addBrickWall(bd, 6, 3, {0.25f, 0.25f, 0.15f}, how);
+            const size_t before = w.shapes(wall).size();
+            BodyDef ball; ball.position = {0, 1.6f, 2}; ball.linearVelocity = {0, 0, -30}; ball.density = 7800;
+            w.addSphere(ball, 0.2f);
+            for (int i = 0; i < 120; ++i) { w.step(kDt); f.step(kDt); }
+            int whole = 0;
+            for (int s : w.shapes(wall)) { PieceInfo p; if (f.piece(s, p)) whole += p.generation == 0 && length(p.origin) == 0; }
+            lost[tough] = before - size_t(whole);
+        }
+        CHECK(lost[0] >= 3 && lost[1] < lost[0], "blocks lost: %zu of plain, %zu of reinforced concrete", lost[0], lost[1]);
+        std::printf("a ball of 260 kg at 30 m/s breaks %zu blocks out of plain, %zu out of reinforced concrete\n", lost[0], lost[1]);
+    }
+    // 8. A hit on a thick slab cuts out only a crater, on a thin one a hole; the rest is few convex parts.
     for (float thick : {0.5f, 0.06f}) {
         World w; w.params.gravity = {};
         Fracture f(w); f.params.minPiece = 0;
@@ -186,7 +207,7 @@ int main() {
         const RayHit look = w.raycast(DVec3{Vec3{0.3f, 0.2f, 3}}, {0, 0, -6});
         CHECK(look.hit == (thick > 0.1f), "slab of %g m: %s", double(thick), look.hit ? "no hole" : "a hole right through");
     }
-    // 8. Blast: more bricks go near the charge; the queue works through it with a limit per step.
+    // 9. Blast: more bricks go near the charge; the queue works through it with a limit per step.
     {
         World w; w.params.groundPlane = true;
         Fracture f(w); f.params.maxPiecesPerStep = 50;
@@ -200,7 +221,7 @@ int main() {
         CHECK(f.stats().waiting == 0, "%d hits still wait after 2 s", f.stats().waiting);
         CHECK(std::isfinite(w.kineticEnergy()), "energy is not a number");
     }
-    // 9. Voxels: a tower with a balcony. Cut the neck and the top falls as one body; its mass and place
+    // 10. Voxels: a tower with a balcony. Cut the neck and the top falls as one body; its mass and place
     //    are those of the cells.
     {
         World w;
@@ -284,7 +305,7 @@ int main() {
             CHECK(cut2.removed == removed && wrong == 0 && std::fabs(fell / 1000 - air) < 1e-3 * air + 1e-6, "round %d: %d removed (%d), %g cells fell (%d), %d cells wrong", round, cut2.removed, removed, fell / 1000, air, wrong);
         }
     }
-    // 10. The core's way of adding many shapes at once gives the same body as adding them one by one.
+    // 11. The core's way of adding many shapes at once gives the same body as adding them one by one.
     {
         World one, all;
         int ids[2];
@@ -318,7 +339,7 @@ int main() {
         }
         CHECK(apart <= 1 && hits > 50, "%d of 500 rays see a difference, %d hits", apart, hits);
     }
-    // 11. The same collapse with 1, 2 and 4 threads and on every machine.
+    // 12. The same collapse with 1, 2 and 4 threads and on every machine.
     {
         auto run = [](int threads) {
             Jobs jobs(threads);
