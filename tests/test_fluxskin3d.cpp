@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "check.h"
+#include "d3/core/jobs.h"
 #include "d3/physics/d3/flux.h"
 
 using namespace d3;
@@ -171,6 +172,60 @@ int main() {
         CHECK(std::fabs(loss[0][0] / want - 1) < 1e-3f && std::fabs(loss[1][0] / want - 1) < 1e-3f, "gamma through box and mesh: %g %g, formula %g", loss[0][0], loss[1][0], want);
         CHECK(loss[0][1] > 0 && std::fabs(loss[1][1] / loss[0][1] - 1) < 1e-3f, "sound straight through box and mesh: %g %g", loss[0][1], loss[1][1]);
         CHECK(std::fabs(loss[1][2] - loss[0][2]) <= 0.1f * loss[0][2], "reverberation behind box and mesh: %g %g", loss[0][2], loss[1][2]);
+    }
+    // 5. The places of surfaces in the texture against rays between the middles of cells, on both levels, one and four threads:
+    //    a turned box, thin walls as box, mesh and skin, a clear pane, a ball. Rays see a mesh from one side: cast both ways.
+    {
+        World w; Flux f; Jobs jobs(4);
+        f.params.levels = 2; f.params.ratio = 2; f.params.cells = 32; f.params.cellSize = 0.25f;
+        FluxMaterial glass; glass.clear = true; f.setMaterial(2, glass);
+        BodyDef b = still(1); b.position = {1.03, 0.4, -0.7}; b.rotation = axisAngle(normalize(Vec3{0.3f, 1, 0.2f}), 0.5f);
+        w.addBox(b, {0.9f, 0.6f, 0.45f});
+        const BodyDef box = b;
+        b = still(1); b.position = {-1.1, 1.2, 1.3}; w.addSphere(b, 0.8f);
+        slab(w, {-2.61f, -2, -2}, {-2.6f, 2, 2}, kBox, 1); slab(w, {2.53f, -2, -2}, {2.54f, 2, 2}, kMesh, 1);
+        skin(w, {-2, -1.47f, -2}, {4, 0.3f, 0.1f}, {0.2f, 0.2f, 4}, false, 1); skin(w, {-2, 2.2f, -2}, {4, 0.3f, 0.1f}, {0.2f, 0.2f, 4}, true, 1);
+        slab(w, {-2, -1.2f, 2.3f}, {2, 1.5f, 2.31f}, kBox, 2);
+        f.settle(w, {0, 0, 0}, 1);
+        const FluxTextureInfo i = f.textureInfo(true), plain = f.textureInfo();
+        CHECK(i.walls && !plain.walls && i.depth == 32 * 3 && plain.depth == 32 * 2 && i.width == 96 && i.height == 64, "size %d x %d x %d", i.width, i.height, i.depth);
+        std::vector<uint32_t> px(size_t(i.width) * size_t(i.height) * size_t(i.depth), 7u), four = px, light = px;
+        for (int l = 0; l < 2; ++l) { f.fillTexture(l, px.data(), true); f.fillTexture(l, light.data()); }
+        f.setJobs(&jobs);
+        for (int l = 0; l < 2; ++l) f.fillTexture(l, four.data(), true);
+        f.setJobs(nullptr);
+        const size_t slices = size_t(i.width) * size_t(i.height) * 64;
+        CHECK(px == four && std::equal(px.begin(), px.begin() + std::ptrdiff_t(slices), light.begin()) && light[slices] == 7u, "threads or the light itself changed");
+        int walls = 0, none = 0, within = 0, wrong = 0;
+        float worst = 0;
+        for (int l = 0; l < 2; ++l) for (int q = 0; q < 32 * 32 * 32; ++q) {
+            const int c[3] = {q % 32, q / 32 % 32, q / 1024};
+            const uint32_t v = px[size_t(l * 32 + c[0]) + size_t(i.width) * (size_t(c[1]) + size_t(i.height) * size_t(64 + c[2]))];
+            const float h = i.level[l].cell;
+            const DVec3 o = f.origin(), p{o.x + double(i.level[l].corner[0] + (float(c[0]) + 0.5f) * h), o.y + double(i.level[l].corner[1] + (float(c[1]) + 0.5f) * h), o.z + double(i.level[l].corner[2] + (float(c[2]) + 0.5f) * h)};
+            wrong += v >> 27 != 20;
+            const Vec3 in = invRotate(box.rotation, between(box.position, p)), ball{float(p.x + 1.1), float(p.y - 1.2), float(p.z - 1.3)};
+            const bool inside = (std::fabs(in.x) < 0.9f && std::fabs(in.y) < 0.6f && std::fabs(in.z) < 0.45f) || dot(ball, ball) < 0.64f;
+            for (int s = 0; s < 6; ++s) {
+                const int a = s >> 1, m = int(v >> (9 * a)) & 511, got = s & 1 ? m / 22 : m % 22, to = c[a] + (s & 1 ? -1 : 1);
+                if (to < 0 || to > 31) { wrong += got != 21; continue; }
+                Vec3 d;
+                setAt(d, a, s & 1 ? -h : h);
+                const RayHit there = w.raycast(p, d);
+                const std::vector<RayHit> back = w.raycastAll({p.x + double(d.x), p.y + double(d.y), p.z + double(d.z)}, -d);
+                float way = there.hit ? there.fraction : 2;
+                if (inside) { way = back.empty() ? 1 : 1 - back[0].fraction; ++within; }  // the way out
+                else for (const RayHit& r : back) if (r.fraction > 0) way = std::fmin(way, 1 - r.fraction);
+                if (way > 1) { none += got == 21; wrong += got != 21; continue; }
+                ++walls;
+                if (got == 21) { ++wrong; continue; }
+                worst = std::fmax(worst, std::fabs(float(got) * 0.05f - way));
+            }
+        }
+        CHECK(wrong == 0 && worst < 0.03f && walls > 5000 && none > 50000 && within > 1000, "places of surfaces: %d wrong, off by at most %.3f of a cell; %d surfaces, %d from inside, %d without", wrong, worst, walls, within, none);
+        Flux empty;
+        std::vector<uint32_t> small(size_t(3 * 64) * size_t(2 * 64) * size_t(4 * 64), 7u);
+        empty.fillTexture(0, small.data(), true); empty.fillTexture(-1, small.data(), true); empty.fillTexture(9, small.data(), true); empty.fillTexture(0, nullptr, true);
     }
     return finish("flux skins 3D");
 }

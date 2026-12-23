@@ -187,6 +187,7 @@ struct RoomSound {
 struct FluxTextureInfo {
     int width = 0, height = 0, depth = 0;  // RGB9_E5, all levels in one 3D texture
     int cells = 0, levels = 0;
+    bool walls = false;                    // the last `cells` slices say where surfaces are
     // per level: corner (m, relative to `origin`) and cell size
     struct Level { float corner[3]; float cell; } level[5];
 };
@@ -249,10 +250,16 @@ public:
     float temperatureC = 20;             // of the air: speed of sound
 
     // ---- for a graphics engine
-    FluxTextureInfo textureInfo() const;
-    // Writes one level: `out` points to the texel (0,0,0) of the whole texture (width * height * depth).
-    void fillTexture(int level, uint32_t* out) const;
-    uint32_t textureVersion(int level) const;    // changes when the level has new data
+    // `walls`: with the places of surfaces, so that a shader can read the cell right in front of a surface and never one behind
+    // a wall. They take `cells` slices more, after those of all levels: the block of level l starts at the texel
+    // (l % 3 * cells, l / 3 * cells, levels * cells). A texel holds one number per axis, 0..483, as 16 * value in r (x), g (y),
+    // b (z): a + 22 * b, where a is the way from the middle of the cell to the nearest surface towards the next cell and b the
+    // same towards the previous one, in twentieths of a cell. 21: no surface up to the middle of that neighbour, or the neighbour
+    // lies outside of the level. In a cell whose middle is inside of something: the way out of it, 20 if longer. Clear panes count as surfaces.
+    FluxTextureInfo textureInfo(bool walls = false) const;
+    // Writes one level: `out` points to the texel (0,0,0) of the whole texture (width * height * depth). Pass the same `walls`.
+    void fillTexture(int level, uint32_t* out, bool walls = false) const;
+    uint32_t textureVersion(int level) const;    // changes when the level has new data, light or walls
     DVec3 origin() const;                        // the texture coordinates are relative to this
     // Shadow table of the sun: depths along `direction` in metres, row by row, and the transform.
     // Depths of solids lie in their middle. Those of meshes and height fields lie on the surface itself and have the last

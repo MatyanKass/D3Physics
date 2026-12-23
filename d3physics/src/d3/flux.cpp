@@ -1136,10 +1136,11 @@ DVec3 Flux::origin() const {
     if (d_->levels.empty() || !d_->levels[0]->light.field.valid) return {};
     return fieldCorner(d_->levels[0]->light.field);
 }
-FluxTextureInfo Flux::textureInfo() const {
+FluxTextureInfo Flux::textureInfo(bool walls) const {
     FluxTextureInfo t;
     t.cells = d_->built.cells; t.levels = int(d_->levels.size());
-    t.width = 3 * t.cells; t.height = 2 * t.cells; t.depth = t.cells * t.levels;
+    t.walls = walls;
+    t.width = 3 * t.cells; t.height = 2 * t.cells; t.depth = t.cells * (t.levels + (walls ? 1 : 0));
     const DVec3 o = origin();
     for (int i = 0; i < t.levels; ++i) {
         const Field& f = d_->levels[size_t(i)]->light.field;
@@ -1151,14 +1152,45 @@ FluxTextureInfo Flux::textureInfo() const {
 }
 uint32_t Flux::textureVersion(int level) const { return level >= 0 && size_t(level) < d_->levels.size() ? d_->levels[size_t(level)]->version : 0; }
 
-void Flux::fillTexture(int level, uint32_t* out) const {
+// Way from the middle of cell c to the nearest surface before the middle of its neighbour o, in twentieths; 21: none.
+// lower: the one of the two that knows whether the face between them is open.
+static uint32_t wayToSurface(const Field& f, size_t c, size_t o, size_t lower, int side) {
+    if (f.open[lower] >> (side >> 1) & 1) return 21;
+    const auto way = [&](size_t cell, int s) { const int32_t p = f.probe[cell]; return p < 0 ? 255u : uint32_t(f.cut[size_t(p) * 6 + size_t(s)]); };
+    const uint32_t mine = way(c, side), other = way(o, side ^ 1);
+    if (mine < 255) return (mine * 20 + 127) / 255;
+    return 20 - (other < 255 ? (other * 20 + 127) / 255 : 0);
+}
+
+void Flux::fillTexture(int level, uint32_t* out, bool walls) const {
     if (level < 0 || size_t(level) >= d_->levels.size() || !out) return;
     const Field& f = d_->levels[size_t(level)]->light.field;
     const int n = d_->built.cells;
     const size_t W = size_t(3 * n), H = size_t(2 * n);
     auto texel = [&](int side, int x, int y, int z) -> uint32_t& { return out[size_t(side / 2 * n + x) + W * (size_t((side & 1) * n + y) + H * size_t(level * n + z))]; };
-    if (!f.valid) { for (int z = 0; z < n; ++z) for (int y = 0; y < 2 * n; ++y) std::memset(&out[W * (size_t(y) + H * size_t(level * n + z))], 0, W * 4); return; }
+    uint32_t* block = out + size_t(level % 3 * n) + W * (size_t(level / 3 * n) + H * (size_t(n) * d_->levels.size()));  // of walls
+    constexpr uint32_t kSixteenth = 20u << 27, kNone = 21 + 22 * 21;  // exponent with steps of 1/16
+    if (!f.valid) {
+        for (int z = 0; z < n; ++z) for (int y = 0; y < 2 * n; ++y) std::memset(&out[W * (size_t(y) + H * size_t(level * n + z))], 0, W * 4);
+        if (walls) for (int z = 0; z < n; ++z) for (int y = 0; y < n; ++y) std::fill_n(block + W * (size_t(y) + H * size_t(z)), n, kSixteenth | kNone | kNone << 9 | kNone << 18);
+        return;
+    }
+    auto wallRow = [&](int y, int z) {
+        const int step[3] = {1, n, n * n};
+        uint32_t* to = block + W * (size_t(y) + H * size_t(z));
+        for (int x = 0; x < n; ++x) {
+            const int c = f.cellOf(x, y, z), at[3] = {x, y, z};
+            uint32_t v = kSixteenth;
+            for (int a = 0; a < 3; ++a) {
+                const uint32_t plus = at[a] + 1 < n ? wayToSurface(f, size_t(c), size_t(c + step[a]), size_t(c), 2 * a) : 21;
+                const uint32_t minus = at[a] > 0 ? wayToSurface(f, size_t(c), size_t(c - step[a]), size_t(c - step[a]), 2 * a + 1) : 21;
+                v |= (plus + 22 * minus) << (9 * a);
+            }
+            to[x] = v;
+        }
+    };
     auto row = [&](int z, int, int) {
+        if (walls) for (int y = 0; y < n; ++y) wallRow(y, z);
         for (int y = 0; y < n; ++y) for (int x = 0; x < n; ++x) {
             const size_t c = size_t(f.cellOf(x, y, z));
             F4 six[6];
