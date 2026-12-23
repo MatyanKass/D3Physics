@@ -400,8 +400,13 @@ struct CoarseInflow : Transport::Inflow {
     const Transport *coarse = nullptr, *fine = nullptr;
     const SkyInflow* sky = nullptr;
     int ratio = 4;
+    // From Flux::Data, `scene`: the shapes in a box, and whether light passes between two points in it.
+    const void* scene = nullptr;
+    void (*collect)(const void* scene, const DVec3& lo, const DVec3& hi, std::vector<uint32_t>& shapes) = nullptr;
+    bool (*clear)(const void* scene, const std::vector<uint32_t>& shapes, const DVec3& a, const DVec3& b) = nullptr;
+    mutable std::vector<uint32_t> shapes;
     // For the six sides of the finer level, 2 * axis + (1: the high one), and each of its cells there, i + n * j along the
-    // next two axes: the place in the record of a coarse cell on the same side of every wall, 65535: none. A coarse cell
+    // next two axes: a cell of the record, i + 256 * j along the same axes, on the same side of every wall, 65535: none. A coarse cell
     // cut by a wall has its centre on one side only. Made for these corners and this cycle of the coarser level:
     mutable std::vector<uint16_t> map;
     mutable int64_t from[7] = {INT64_MIN, 0, 0, 0, 0, 0, 0};

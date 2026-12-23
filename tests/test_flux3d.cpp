@@ -446,7 +446,7 @@ int main() {
             CHECK(g_allocations - before <= 8, "%ld allocations in 200 updates", g_allocations - before);
         }
         CHECK(hash[0] == hash[1] && hash[0] == hash[2], "threads: %016" PRIx64 " %016" PRIx64 " %016" PRIx64, hash[0], hash[1], hash[2]);
-        constexpr uint64_t kGolden = 0xc6ea62f7a1b192f0ull;
+        constexpr uint64_t kGolden = 0xff274dfe31cf3159ull;
         CHECK(hash[0] == kGolden, "golden hash: %016" PRIx64, hash[0]);
     }
     // 17. The bridge for other engines: geometry, light and sound through the interfaces alone.

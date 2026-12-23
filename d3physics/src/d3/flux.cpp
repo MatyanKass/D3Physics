@@ -53,6 +53,7 @@ void SkyInflow::at(const Sweeper& s, int k, int, int, int, F4* out) const {
     const F4 r = radiance(s.d[k]);
     for (int i = 0; i < fineCells; ++i) out[i] = r;
 }
+static constexpr uint16_t kNoCell = 65535;
 void CoarseInflow::prepare() const {
     const Transport::Record& rec = coarse->record;
     const int64_t* c = fine->grid->corner;
@@ -67,45 +68,91 @@ void CoarseInflow::prepare() const {
     const double k = 1 / double(ratio), first[3] = {(o.x - q.x) / double(f.h) + 0.5 * k, (o.y - q.y) / double(f.h) + 0.5 * k, (o.z - q.z) / double(f.h) + 0.5 * k};
     int low[3];  // first cell of the record in the coarser field
     for (int a = 0; a < 3; ++a) low[a] = int(std::clamp<int64_t>(rec.corner[a] - f.corner[a], -4096, 4096));
-    // May one go straight from the centre of the coarse cell x, along the axes one by one, as far as e?
-    const auto reaches = [&](const int x[3], const float e[3]) {
-        for (int a = 0; a < 3; ++a) if (x[a] < 0 || x[a] >= f.n) return true;  // nothing known
-        const size_t cell = size_t(f.cellOf(x[0], x[1], x[2]));
-        if (f.open[cell] & 8) return false;
-        const int32_t p = f.probe[cell];
-        if (p < 0) return true;
-        for (int a = 0; a < 3; ++a) if (float(f.cut[size_t(p) * 6 + size_t(2 * a + (e[a] < 0))]) < std::fabs(e[a]) * 255 + 0.5f) {
-            int y[3] = {x[0], x[1], x[2]};
-            if (e[a] < 0) --y[a];
-            if (y[a] < 0 || !(f.open[size_t(f.cellOf(y[0], y[1], y[2]))] >> a & 1)) return false;
+    bool collected = false;  // the shapes around the coarse cell at hand
+    int home[3] = {0, 0, 0};
+    // What the faces say about the eight coarse centres around: where whole flat walls cross (cells / 255 from x along each axis)
+    // and whether that is all there is.
+    struct Around { bool made, blocked, sure; float wall[3]; };
+    const auto look = [&](const int x[3], const float e[3]) {
+        Around r{true, false, true, {1e9f, 1e9f, 1e9f}};
+        if (x[0] < 0 || x[1] < 0 || x[2] < 0 || x[0] >= f.n || x[1] >= f.n || x[2] >= f.n) return r;  // nothing known
+        const int step[3] = {e[0] < 0 ? -1 : 1, e[1] < 0 ? -f.n : f.n, e[2] < 0 ? -f.n * f.n : f.n * f.n}, cell = f.cellOf(x[0], x[1], x[2]);
+        r.blocked = f.open[size_t(cell)] & 8;
+        for (int a = 0; a < 3; ++a) r.sure = r.sure && (e[a] < 0 ? x[a] > 0 : x[a] + 1 < f.n);
+        if (r.blocked || !r.sure) return r;
+        for (int a = 0; a < 3; ++a) {
+            const int side = 2 * a + (e[a] < 0), o1 = step[(a + 1) % 3], o2 = step[(a + 2) % 3];
+            int closed = 0;
+            float least = 1e9f, most = -1;
+            for (int k = 0; k < 4; ++k) {
+                const int from = cell + (k & 1 ? o1 : 0) + (k & 2 ? o2 : 0), to = from + step[a];
+                if (f.open[size_t(e[a] < 0 ? to : from)] >> a & 1) continue;
+                ++closed;
+                const int32_t p = f.probe[size_t(from)], q = f.probe[size_t(to)];
+                const int t = p >= 0 && f.cut[size_t(p) * 6 + size_t(side)] < 255 ? f.cut[size_t(p) * 6 + size_t(side)] : (q >= 0 ? 255 - f.cut[size_t(q) * 6 + size_t(side ^ 1)] : 0);
+                least = std::min(least, float(t)); most = std::max(most, float(t));
+            }
+            if (closed == 4 && most - least <= 6) r.wall[a] = least; else r.sure = r.sure && closed == 0;
         }
-        return true;
+        return r;
     };
+    // Is nothing between the centre of the coarse cell x and the place e cells from it? At the ends of walls and beside slanted
+    // ones the true shapes decide.
+    const auto reaches = [&](const Around& r, const int x[3], const float e[3]) {
+        if (r.blocked) return false;
+        bool sure = r.sure;
+        for (int a = 0; a < 3; ++a) {
+            const float over = std::fabs(e[a]) * 255 - r.wall[a];
+            if (over > 8) return false;
+            sure = sure && over < -8;
+        }
+        if (sure) return true;
+        const auto at = [&](int a, double k) { return (a == 0 ? q.x : (a == 1 ? q.y : q.z)) + (double(x[a]) + 0.5 + k * double(e[a])) * double(f.h); };
+        if (!collected) {
+            const double h = double(f.h);  // centres of the cells around
+            const DVec3 c0{q.x + (double(home[0]) + 0.5) * h, q.y + (double(home[1]) + 0.5) * h, q.z + (double(home[2]) + 0.5) * h};
+            collect(scene, {c0.x - h, c0.y - h, c0.z - h}, {c0.x + h, c0.y + h, c0.z + h}, shapes);
+            collected = true;
+        }
+        return clear(scene, shapes, {at(0, 1), at(1, 1), at(2, 1)}, {at(0, 0), at(1, 0), at(2, 0)});
+    };
+    // per axis and cell of ours: the coarse cell we are in and the way from its centre
+    int in[3][128];
+    float off[3][128];
+    for (int a = 0; a < 3; ++a) for (int i = 0; i < n; ++i) {
+        in[a][i] = low[a] + std::clamp(int(std::floor((double(i) + 0.5) * k + double(c[a]) * k - double(rec.corner[a]))), 0, nc - 1);
+        off[a][i] = float(clampf(float(first[a] + k * double(i) - double(in[a][i]) - 0.5), -1, 1));
+    }
+    const int half = ratio / 2;
     for (int side = 0; side < 6; ++side) {
-        const int w = side >> 1, u = (w + 1) % 3, v = (w + 2) % 3;
-        for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) {
-            int at[3], x[3];
-            at[w] = side & 1 ? n - 1 : 0; at[u] = i; at[v] = j;
-            float e[3];
-            for (int a = 0; a < 3; ++a) {
-                const double y = first[a] + k * double(at[a]);
-                x[a] = low[a] + std::clamp(int(std::floor((double(at[a]) + 0.5) * k + double(c[a]) * k - double(rec.corner[a]))), 0, nc - 1);
-                e[a] = float(clampf(float(y - double(x[a]) - 0.5), -1, 1));
+        const int w = side >> 1, u = (w + 1) % 3, v = (w + 2) % 3, edge = side & 1 ? n - 1 : 0;
+        Around around[4];
+        // coarse cell by coarse cell, quarter by quarter
+        for (int bj = 0; bj < n; bj += ratio) for (int bi = 0; bi < n; bi += ratio) {
+            home[w] = in[w][edge]; home[u] = in[u][bi]; home[v] = in[v][bj];
+            collected = false;
+            for (int quarter = 0; quarter < 4; ++quarter) {
+                for (Around& r : around) r.made = false;
+                const int i0 = bi + (quarter & 1) * half, j0 = bj + (quarter >> 1) * half;
+                const int su = off[u][i0] < 0 ? -1 : 1, sv = off[v][j0] < 0 ? -1 : 1;
+                for (int j = j0; j < j0 + half; ++j) for (int i = i0; i < i0 + half; ++i) {
+                    uint16_t found = kNoCell;
+                    const bool uFirst = std::fabs(off[u][i]) >= std::fabs(off[v][j]);
+                    for (int t = 0; t < 4 && found == kNoCell; ++t) {  // the cell itself, then its neighbours on the side where we are
+                        const bool stepU = t == 3 || t == (uFirst ? 1 : 2), stepV = t == 3 || t == (uFirst ? 2 : 1);
+                        int y[3];
+                        float d[3];
+                        y[w] = home[w]; y[u] = home[u] + (stepU ? su : 0); y[v] = home[v] + (stepV ? sv : 0);
+                        const int ru = y[u] - low[u], rv = y[v] - low[v];
+                        if (ru < 0 || rv < 0 || ru >= nc || rv >= nc) continue;
+                        d[w] = off[w][edge]; d[u] = off[u][i] - float(stepU ? su : 0); d[v] = off[v][j] - float(stepV ? sv : 0);
+                        Around& r = around[stepU + 2 * stepV];
+                        if (!r.made) r = look(y, d);
+                        if (reaches(r, y, d)) found = uint16_t(ru | rv << 8);
+                    }
+                    map[size_t((side * n + j) * n + i)] = found;
+                }
             }
-            uint16_t found = 65535;
-            const bool uFirst = std::fabs(e[u]) >= std::fabs(e[v]);
-            for (int t = 0; t < 4 && found == 65535; ++t) {  // the cell itself, then its neighbours on the side where we are
-                const bool stepU = t == 3 || t == (uFirst ? 1 : 2), stepV = t == 3 || t == (uFirst ? 2 : 1);
-                int y[3] = {x[0], x[1], x[2]};
-                float d[3] = {e[0], e[1], e[2]};
-                if (stepU) { const int s = e[u] < 0 ? -1 : 1; y[u] += s; d[u] -= float(s); }
-                if (stepV) { const int s = e[v] < 0 ? -1 : 1; y[v] += s; d[v] -= float(s); }
-                const int ru = y[u] - low[u], rv = y[v] - low[v];
-                if (ru < 0 || rv < 0 || ru >= nc || rv >= nc || !reaches(y, d)) continue;
-                // the order of the record: see Transport::recordLayer
-                found = uint16_t(ru + nc * rv);
-            }
-            map[size_t((side * n + j) * n + i)] = found;
         }
     }
 }
@@ -121,9 +168,9 @@ void CoarseInflow::at(const Sweeper& s, int k, int face, int layer, int g, F4* o
     const int start = face == 0 ? layer * n : (face == 1 ? layer : layer * n), step = face == 1 ? n : 1;
     for (int i = 0; i < n; ++i) {
         const int q = m[start + i * step];
-        if (q == 65535) { out[i] = zero(); continue; }
-        // the record keeps faces 0 and 1 by layer, then along the line
-        const int a = q % nc, b = q / nc, place = face == 0 ? b * nc + a : (face == 1 ? a * nc + b : q);
+        if (q == kNoCell) { out[i] = zero(); continue; }
+        // the record keeps its three faces layer by layer or row by row: see Transport::recordLayer
+        const int a = q & 255, b = q >> 8, place = face == 1 ? a * nc + b : b * nc + a;
         out[i] = r[size_t(place) * size_t(G)];
     }
 }
@@ -162,6 +209,17 @@ void Flux::Data::build() {
         if (i + 1 < p.levels) {
             l.outer.coarse = &levels[size_t(i) + 1]->light; l.outer.fine = &l.light;
             l.outer.sky = &l.sky; l.outer.ratio = p.ratio;
+            l.outer.scene = this;
+            l.outer.collect = [](const void* d, const DVec3& lo, const DVec3& hi, std::vector<uint32_t>& out) {
+                const Data& s = *static_cast<const Data*>(d);
+                out.clear();
+                s.boxes.visit(lo, hi, [&](size_t k) { if (s.solids[k].alive) out.push_back(uint32_t(k)); });
+            };
+            l.outer.clear = [](const void* d, const std::vector<uint32_t>& shapes, const DVec3& a, const DVec3& b) {
+                const Data& s = *static_cast<const Data*>(d);
+                for (const uint32_t k : shapes) if (bits(s.through(s.solids[k], a, between(a, b), false) > zero()) == 0) return false;
+                return true;
+            };
             l.light.inflow = &l.outer;
         }
     }
@@ -541,10 +599,15 @@ void Flux::Data::shade(Level& l, int index, int b, int e) {
         const Vec3 normal = unpackNormal(s.normal);
         Vec3 at{(float(x) + 0.5f) * now.h, (float(y) + 0.5f) * now.h, (float(z) + 0.5f) * now.h};
         at += axisVec(s.axis, (s.side ? -1.0f : 1.0f) * float(s.t) * (1.0f / 255.0f) * now.h);
-        // Off a wall that passes the middle of the cell by a hair: the tables cannot tell its two sides apart there.
+        // Off a wall that passes the middle of the cell by a hair: the tables cannot tell its two sides apart there. Along the
+        // surface, and not if that leads through something: the near wall may be this very surface, slanted.
         const uint8_t* cut = &now.cut[size_t(now.probe[size_t(s.cell)]) * 6];
-        for (int a = 0; a < 3; ++a) if (a != s.axis && std::min(cut[2 * a], cut[2 * a + 1]) < kAside && std::max(cut[2 * a], cut[2 * a + 1]) > 2 * kAside)
-            at += axisVec(a, (cut[2 * a] < cut[2 * a + 1] ? -1.0f : 1.0f) * float(kAside) * (1.0f / 255.0f) * now.h);
+        for (int a = 0; a < 3; ++a) if (a != s.axis && std::min(cut[2 * a], cut[2 * a + 1]) < kAside && std::max(cut[2 * a], cut[2 * a + 1]) > 2 * kAside) {
+            Vec3 aside = axisVec(a, (cut[2 * a] < cut[2 * a + 1] ? -1.0f : 1.0f) * float(kAside) * (1.0f / 255.0f) * now.h);
+            aside = aside - normal * dot(aside, normal);
+            const DVec3 from = moved(corner, at + normal * (1e-3f + now.h * (1.0f / 510)));
+            if (bits(transmit(from, moved(from, aside), -2) > zero())) at += aside;
+        }
         const F4 direct = directAt(moved(corner, at), normal, now.h * (1.0f / 510));  // the way is kept in 255 steps
         F4 six[6];
         bool known = false;

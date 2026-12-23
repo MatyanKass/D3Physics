@@ -1,6 +1,7 @@
 // Flux and meshes: skins without an inside. No light through or around thin walls whatever they are made of and wherever
 // they stand between the cells; shadows of bent meshes against rays; clear skins against Beer-Lambert for the sun and,
 // integrated over the opening, for the sky; sound through a wall built as a mesh.
+#include <cinttypes>
 #include <cmath>
 #include <vector>
 
@@ -73,6 +74,33 @@ int main() {
             }
             CHECK(lit > 0.02 && cells < 0.01 * lit && asked < 0.01 * lit && direct == 0, "%s, cells of %g m: lit side %.4f W/m^2, dark side: cells up to %.6f, asked %.6f, direct %.6f", names[kind], h, lit, cells, asked, direct);
         }
+    }
+    // 1b. The same rooms turned any way: walls slanted to the cells, levels 2 and 4 times coarser that begin inside of the room.
+    for (const Kind kind : {kBox, kMesh, kSkin}) for (const float h : {0.0625f, 0.25f}) {
+        double lit = 1e30, dark = 0, direct = 0;
+        for (int k = 0; k < 6; ++k) {
+            const Quat turn = k < 3 ? axisAngle({0, 1, 0}, 0.2f + 0.31f * float(k)) : axisAngle(normalize(Vec3{0.4f, 1, 0.3f * float(k + 2)}), 0.5f * float(k + 2));
+            const auto at = [&](Vec3 p) { const Vec3 q = rotate(turn, p); return DVec3{double(q.x), double(q.y), double(q.z)}; };
+            World w; Flux f;
+            f.params.levels = 2; f.params.ratio = k & 1 ? 2 : 4; f.params.cells = 32; f.params.cellSize = h;
+            f.setMaterial(1, grey(0.7f));
+            const float x = 1.5f, t = 0.2f, X = 3, Y = 1.5f, Z = 1.5f;
+            const Vec3 parts[7][2] = {{{-t, -t, -t}, {X + t, 0, Z + t}}, {{-t, Y, -t}, {X + t, Y + t, Z + t}}, {{-t, 0, -t}, {0, Y, Z + t}}, {{X, 0, -t}, {X + t, Y, Z + t}}, {{0, 0, -t}, {X, Y, 0}}, {{0, 0, Z}, {X, Y, Z + t}}, {{x, 0, 0}, {x + 0.02f, Y, Z}}};
+            for (int i = 0; i < (kind == kSkin ? 6 : 7); ++i) slab(w, parts[i][0], parts[i][1], kind == kBox ? kBox : kMesh, 1);
+            if (kind == kSkin) skin(w, {x, 0, 0}, {0, Y, 0}, {0, 0, Z}, false, 1);
+            for (int i = 0; i < w.bodyCount(); ++i) w.setTransform(i, at(toVec3(w.worldPosition(i))), turn);
+            LampDef l; l.position = at({0.75f, 1.3f, 0.75f}); l.intensity = {0.5f, 0.5f, 0.5f, 0};
+            f.addLamp(l);
+            f.settle(w, at({1.5f, 0.7f, 0.75f}), 4);
+            lit = std::fmin(lit, double(f.irradiance(at({x - 0.3f, 0, 0.75f}), rotate(turn, {0, 1, 0})).g));
+            for (int i = 0; i < 1500; ++i) {
+                const float a = rnd(), y = 0.001f + 1.498f * rnd(), z = 0.001f + 1.498f * rnd(), d = 0.0205f + 0.5f * a * a * a;
+                const Vec3 p[4] = {{x + d, 0, z}, {x + d, y, 0}, {x + d, Y, z}, {x + 0.0205f, y, z}}, n[4] = {{0, 1, 0}, {0, 0, 1}, {0, -1, 0}, {1, 0, 0}};
+                direct = std::fmax(direct, double(f.direct(at(p[i & 3]), rotate(turn, n[i & 3])).g));
+                dark = std::fmax(dark, double(f.indirect(at(p[i & 3]), rotate(turn, n[i & 3])).g));
+            }
+        }
+        CHECK(lit > 0.5 && dark < 0.002 * lit && direct == 0, "turned rooms %d, cells of %g m: lit side %.3f W/m^2, dark side up to %.6f, direct %.6f", int(kind), h, lit, dark, direct);
     }
     // 2. A ball of triangles over a bumpy field, sun and lamp: every point against rays. Bent skins do not shade themselves.
     {
@@ -226,6 +254,40 @@ int main() {
         Flux empty;
         std::vector<uint32_t> small(size_t(3 * 64) * size_t(2 * 64) * size_t(4 * 64), 7u);
         empty.fillTexture(0, small.data(), true); empty.fillTexture(-1, small.data(), true); empty.fillTexture(9, small.data(), true); empty.fillTexture(0, nullptr, true);
+    }
+    // 6. The same bits on one, two and four threads and on every platform: skins, closed and clear, fixed and moving, while the
+    //    levels travel through walls.
+    {
+        uint64_t hash[3];
+        for (int k = 0; k < 3; ++k) {
+            World w; Flux f; Jobs jobs(1 << k);
+            f.setJobs(&jobs);
+            f.params.levels = 2; f.params.ratio = 2; f.params.cells = 32; f.params.cellSize = 0.25f; f.params.budget = 200;
+            f.setMaterial(1, grey(0.6f));
+            FluxMaterial cloth; cloth.clear = true; cloth.ior = 1; cloth.wallThickness = 0.005f; cloth.absorption = {200, 100, 50, 0}; f.setMaterial(2, cloth);
+            slab(w, {-6, -0.2f, -6}, {6, 0, 6}, kMesh, 1); slab(w, {-3, 0, 1.01f}, {3, 2.5f, 1.03f}, kMesh, 1);
+            skin(w, {1.13f, 0, -3}, {0, 2.5f, 0}, {0.3f, 0, 4}, false, 1); skin(w, {-3, 2.5f, -3}, {6, 0, 0}, {0, 0.1f, 4}, true, 2);
+            const Vec3 v[4] = {{-0.5f, 0, 0}, {0.5f, 0, 0}, {-0.5f, 1, 0.1f}, {0.5f, 1, 0.1f}};
+            const uint32_t t[6] = {0, 1, 2, 2, 1, 3};
+            BodyDef b; b.type = BodyType::Kinematic; b.material = 1;
+            const int door = w.addMesh(b, buildMesh(v, 4, t, 2));
+            FluxSun s; s.direction = normalize(Vec3{0.4f, -1, 0.3f}); s.irradiance = {100, 90, 80, 300}; f.setSun(s);
+            FluxSky y; y.zenith = {10, 15, 25, 0}; y.horizon = {15, 16, 18, 0}; y.ground = {5, 5, 5, 0}; f.setSky(y);
+            LampDef l; l.position = {-1, 2, -1}; l.intensity = {5, 4, 3, 1}; f.addLamp(l);
+            for (int i = 0; i < 80; ++i) {
+                w.setTransform(door, {-1.0 + 0.02 * i, 0.1, 0.02 * i}, axisAngle({0, 1, 0}, 0.04f * float(i)));
+                f.update(w, {-1.5 + 0.03 * i, 1, -1.0 + 0.02 * i});
+            }
+            uint64_t x = f.stateHash();
+            const FluxTextureInfo i = f.textureInfo(true);
+            std::vector<uint32_t> px(size_t(i.width) * size_t(i.height) * size_t(i.depth));
+            for (int q = 0; q < 2; ++q) f.fillTexture(q, px.data(), true);
+            for (const uint32_t p : px) x = (x ^ p) * 1099511628211ull;
+            hash[k] = x;
+        }
+        CHECK(hash[0] == hash[1] && hash[0] == hash[2], "threads: %016" PRIx64 " %016" PRIx64 " %016" PRIx64, hash[0], hash[1], hash[2]);
+        constexpr uint64_t kGolden = 0xabade6c523c36153ull;
+        CHECK(hash[0] == kGolden, "golden hash: %016" PRIx64, hash[0]);
     }
     return finish("flux skins 3D");
 }
