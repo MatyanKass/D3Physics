@@ -135,6 +135,7 @@ void shift(Object& o, Vec3 d) {
     }
 }
 constexpr float kCalm = 3;  // an object is calmed down when its particles move less than this many sleepDistances (rms)
+constexpr float kStuck = 30;  // the same for sheets that stick through each other
 constexpr float kPatience = -0.45f;  // settle starts here: three watches for things that come to rest by themselves
 void wakeUp(Object& o) {
     o.awake = true;
@@ -244,7 +245,7 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
             }
             if (!up) continue;
             wakeUp(o);
-        } else if (o.settle > 0 && (blown(o) || visited(o, 1e-6f))) wakeUp(o);
+        } else if (o.settle > 0 && (blown(o) || visited(o, o.tangled ? 1.0f : 1e-6f))) wakeUp(o);
         rouse(o.touching);  // a sleeping load would go on hanging in the air when its rope gives way
         o.leaning.clear();  // they look themselves whether this one is awake
         const float q = clampf(p.quality, 0, 1) * clampf(o.def.quality, 0, 1);
@@ -605,12 +606,13 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
     const int first = groupStart[size_t(g)], last = groupStart[size_t(g) + 1];
     int n = 1;
     for (int k = first; k < last; ++k) n = std::max(n, objects[size_t(groupOf[size_t(k)])].steps);
-    bool meet = false;
+    bool meet = false, tangled = false;
     for (int k = first; k < last; ++k) {
         Object& o = objects[size_t(groupOf[size_t(k)])];
         if (o.company.empty()) { o.meetings.clear(); continue; }
         findMeetings(o, groupOf[size_t(k)], s, o.dt);
         meet = meet || !o.meetings.empty();
+        tangled = tangled || tangledWith(o, groupOf[size_t(k)], s);
         // a hit must not carry one far into the other before the threads answer
         const int most = o.steps * std::max(1, 2 * s.params->loadSubsteps);
         n = std::max(n, int(minf(std::ceil(2 * o.hit), float(std::min(most, 64)))));
@@ -669,6 +671,14 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
         for (Object& c : o.coarse) for (ChainSet& q : c.chains) std::fill(q.pull.begin(), q.pull.end(), 0.0f);
         solveTwist(o, s);
     }
+    // What presses each other is calmed down together and alike, or one goes on pushing while the other holds still.
+    float calm = 1;
+    for (int k = first; k < last; ++k) {
+        Object& o = objects[size_t(groupOf[size_t(k)])];
+        o.tangled = tangled && o.together;
+        if (o.together) calm = minf(calm, !o.restless && o.still >= s.params->timeToSleep ? 0.9f : o.settle);
+    }
+    for (int k = first; k < last; ++k) { Object& o = objects[size_t(groupOf[size_t(k)])]; o.ease = o.together ? calm : o.settle; }
     int looked = 0;  // when they looked around for each other
     bool wild = false;
     for (int k = first; k < last; ++k) { const Object& o = objects[size_t(groupOf[size_t(k)])]; wild = wild || (!o.company.empty() && o.hit > 0.5f); }
@@ -694,13 +704,18 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
             b.q = integrate(b.q, b.w * h);
             b.R = toMat3(b.q);
             if (b.dynamic) b.invIw = spinResponse(b);
+            if (tangled && calm > 0 && b.dynamic && lengthSq(b.v) < 0.01f) {
+                // the trembling threads under a ball that lies on a tangle keep it spinning on the spot
+                const Vec3 spin = tmul(b.R, b.w);
+                push(b, {}, mul(b.R, Vec3{b.invI.x > 0 ? spin.x / b.invI.x : 0, b.invI.y > 0 ? spin.y / b.invI.y : 0, b.invI.z > 0 ? spin.z / b.invI.z : 0}) * -calm, h);
+            }
             b.load = b.loadNext;
             b.loads = b.loadsNext;
             b.loadNext = 0;
             b.loadsNext = 0;
         }
         const auto open = [&](Object& o) {
-            if (o.settle > 0 && o.together) slowDown(o, run);
+            if (o.ease > 0 && o.together) slowDown(o, run);
             moveFree(o, s, h, run);
             moveRoots(o, s, run);
             beginPins(o, s, h, float(sub + 1) / float(n));
@@ -718,7 +733,7 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
             passLoads(o, s, h);
             endPins(o, h);
             if (!o.selfPairs.empty()) solveSelf(o, h);
-            if (o.settle > 0 && !o.together) settleDown(o, run);  // before the contacts: they always get their way
+            if (o.ease > 0 && !o.together) settleDown(o, run);  // before the contacts: they always get their way
         };
         const auto each = [&](auto&& f) { for (int k = first; k < last; ++k) f(objects[size_t(groupOf[size_t(k)])]); };
         if (!meet) each([&](Object& o) { open(o); solve(o); solveContacts(o, s, h, sub, run); });
@@ -726,6 +741,7 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
             each([&](Object& o) { open(o); solve(o); });
             each([&](Object& o) { solveMeetings(o, s, h, sub, sub - looked); });
             each([&](Object& o) { solveContacts(o, s, h, sub, run); });
+            if (calm > 0) each([&](Object& o) { if (o.together) settleDown(o, run); });
         }
         for (int k = first; k < last; ++k) finishVelocities(objects[size_t(groupOf[size_t(k)])], s, h, run);
     }
@@ -830,12 +846,13 @@ void SoftWorld::Data::afterwards(World& world, const SoftParams& p, float dt) {
         // Three cases at the end of a watch: nothing moved, it sleeps; little moved, it is calmed
         // down; it is under way, nothing happens.
         const float reach = p.sleepDistance * p.sleepDistance;
-        const bool may = p.enableSleep && world.params.enableSleep && o.def.allowSleep, under = !(o.spread <= kCalm * kCalm * reach);
+        const bool may = p.enableSleep && world.params.enableSleep && o.def.allowSleep, under = !(o.spread <= (o.tangled ? kStuck * kStuck : kCalm * kCalm) * reach);
         o.still += o.dt;
-        o.restless = o.restless || !(o.moved <= reach);
+        // a tangle has points that never rest: when it has been calmed as far as it goes, its mean motion decides
+        o.restless = o.restless || !(o.tangled && o.settle >= 0.9f ? o.spread <= kCalm * kCalm * reach : o.moved <= reach);
         if (under || !may || (o.restless && o.still >= p.timeToSleep)) {
             bool light = may && !under;
-            for (const Loaded& l : o.loaded) light = light && w.bodies[size_t(proxies[size_t(l.proxy)].body)].type == BodyType::Static;
+            if (!o.tangled) for (const Loaded& l : o.loaded) light = light && w.bodies[size_t(proxies[size_t(l.proxy)].body)].type == BodyType::Static;
             for (const Pin& i : o.pins) light = light && i.body < 0;
             o.settle = light && o.follow < 0 ? minf(o.settle + 0.15f, 0.9f) : kPatience;
             o.sx = o.x; o.sy = o.y; o.sz = o.z;
@@ -1329,7 +1346,7 @@ size_t SoftWorld::memoryBytes() const {
         for (const ChainSet& c : o.chains) { add(c.groups); add(c.index); add(c.edges); add(c.pull); add(c.longer); add(c.slack); }
         add(o.pairs.blocks); add(o.bends.blocks); add(o.tets.blocks); add(o.plastic);
         add(o.tris); add(o.shown); add(o.triDead); add(o.triStart); add(o.triList); add(o.restAt); add(o.pins); add(o.tethers); add(o.held);
-        add(o.near); add(o.blocks); add(o.runs); add(o.loaded); add(o.keep); add(o.before); add(o.bound); add(o.boundOf); add(o.carries); add(o.lines); add(o.lineGroups); add(o.sums); add(o.movers); add(o.betweens); add(o.points3); add(o.clusters); add(o.selfPairs); add(o.company); add(o.felt); add(o.meetings); add(o.best); add(o.nearest); add(o.inside); add(o.order); add(o.known); add(o.latest); add(o.outward); add(o.trial); for (const Trial& t : o.trial) { add(t.x); add(t.y); add(t.z); add(t.ws); add(t.longer); add(t.slack); add(t.pull); add(t.across); add(t.seen); add(t.taut); add(t.lost); add(t.pins); add(t.bodies); add(t.which); } add(o.sorted); for (const auto& f : o.selfFound) add(f); add(o.cellStart); add(o.cellItem); add(o.cellKey);
+        add(o.near); add(o.blocks); add(o.runs); add(o.loaded); add(o.keep); add(o.before); add(o.bound); add(o.boundOf); add(o.carries); add(o.lines); add(o.lineGroups); add(o.sums); add(o.movers); add(o.betweens); add(o.points3); add(o.clusters); add(o.selfPairs); add(o.company); add(o.felt); add(o.meetings); add(o.best); add(o.nearest); add(o.inside); add(o.order); add(o.known); add(o.latest); add(o.sides); add(o.trial); for (const Trial& t : o.trial) { add(t.x); add(t.y); add(t.z); add(t.ws); add(t.longer); add(t.slack); add(t.pull); add(t.across); add(t.seen); add(t.taut); add(t.lost); add(t.pins); add(t.bodies); add(t.which); } add(o.sorted); for (const auto& f : o.selfFound) add(f); add(o.cellStart); add(o.cellItem); add(o.cellKey);
         for (const auto& f : o.found) for (const auto& v : f) add(v);
         for (const auto& v : o.pressed) add(v);
         for (const auto& v : o.triScratch) add(v);

@@ -27,27 +27,6 @@ struct Room {                      // what the search for one pair works with
 // Piece i of a rope lies between its points i and i + 1; triDead[i]: it has snapped, there is nothing.
 bool isRope(const Object& o) { return o.kind == SoftKind::Rope; }
 
-// The place on the triangle that is closest to p, as weights of its corners. True: straight above it.
-bool closest(Vec3 p, Vec3 a, Vec3 b, Vec3 c, Vec3 nn, float inv, float (&w)[3]) {
-    w[0] = dot(cross(c - b, p - b), nn) * inv;
-    w[1] = dot(cross(a - c, p - c), nn) * inv;
-    w[2] = 1 - w[0] - w[1];
-    if (w[0] >= 0 && w[1] >= 0 && w[2] >= 0) return true;
-    const Vec3 v[3] = {a, b, c};
-    float best = 1e30f;
-    float out[3] = {1, 0, 0};
-    for (int k = 0; k < 3; ++k) {
-        const int m = (k + 1) % 3;
-        const Vec3 e = v[m] - v[k];
-        const float t = clampf(dot(p - v[k], e) / maxf(lengthSq(e), 1e-20f), 0, 1), d = lengthSq(p - v[k] - e * t);
-        if (d >= best) continue;
-        best = d;
-        out[k] = 1 - t; out[m] = t; out[3 - k - m] = 0;
-    }
-    for (int k = 0; k < 3; ++k) w[k] = out[k];
-    return false;
-}
-
 // Nearest places of the pieces p, p + d1 and a, a + d2.
 void nearest(Vec3 p, Vec3 d1, Vec3 a, Vec3 d2, float& s, float& u) {
     const Vec3 g = p - a;
@@ -58,23 +37,27 @@ void nearest(Vec3 p, Vec3 d1, Vec3 a, Vec3 d2, float& s, float& u) {
     u = clampf((B * s + f) / E, 0, 1);
 }
 
+// Which side of a sheet something is on is told by the normals of the sheet, which turn with it: a trough
+// closes around a rope and the rope is still above it. 0: along the sheet, beside its rim.
+int sideOf(Vec3 n, Vec3 normal) { const float d = dot(n, normal); return d > 0.3f ? 1 : (d < -0.3f ? -1 : 0); }
+
 // A rope lies on one side of a sheet. Where a point of it was thrown through, its neighbours know better:
-// Object::outward, by vertex of the rope, zero where nothing is known.
+// Object::sides, by vertex of the rope, zero where nothing is known.
 void agree(const Room& r) {
     Object& o = r.own;
     const int n = r.points->n;
-    o.known.assign(size_t(n), -1);
-    o.outward.assign(size_t(n), {});
+    o.known.assign(size_t(n), 0);
+    o.sides.assign(size_t(n), 0);
     for (size_t q = 0; q < o.heldOver; ++q) {
         const Meeting& m = o.meetings[q];
-        if (m.near && !m.line && m.points == r.pointsAt && m.solid == r.solidAt) o.known[size_t(m.i[0])] = int32_t(q);
+        if (m.near && !m.line && m.points == r.pointsAt && m.solid == r.solidAt) o.known[size_t(m.i[0])] = m.face;
     }
     for (int i = 0; i < n; ++i) {
-        if (o.known[size_t(i)] < 0) continue;
-        const Vec3 own = o.meetings[size_t(o.known[size_t(i)])].n;
+        const int own = o.known[size_t(i)];
+        if (own == 0) continue;
         int votes = 0;
-        for (int k = std::max(0, i - 3); k <= std::min(n - 1, i + 3); ++k) if (o.known[size_t(k)] >= 0) votes += dot(own, o.meetings[size_t(o.known[size_t(k)])].n) >= 0 ? 1 : -1;
-        o.outward[size_t(i)] = votes < 0 ? -own : own;
+        for (int k = std::max(0, i - 3); k <= std::min(n - 1, i + 3); ++k) votes += own * o.known[size_t(k)];
+        o.sides[size_t(i)] = int8_t(votes < 0 ? -own : own);
     }
 }
 
@@ -178,14 +161,14 @@ void lookAround(const Room& r, bool pieces) {
         if (dist - r.reach > r.margin && dist - r.reach > r.margin + length(go)) return;
         Vec3 dir = dist > 1e-9f ? away * (1.0f / dist) : Vec3{0, 1, 0}, out;
         const bool sheet = !line && !closed;
-        if (sheet) out = o.outward[size_t(i)] + o.outward[size_t(i + 1)];
+        if (sheet) out = (Vec3{T.nx[size_t(from)], T.ny[size_t(from)], T.nz[size_t(from)]} * (1 - u) + Vec3{T.nx[size_t(to)], T.ny[size_t(to)], T.nz[size_t(to)]} * u) * float(o.sides[size_t(i)] + o.sides[size_t(i + 1)]);
         if (closed) out = Vec3{T.nx[size_t(from)], T.ny[size_t(from)], T.nz[size_t(from)]} + Vec3{T.nx[size_t(to)], T.ny[size_t(to)], T.nz[size_t(to)]};
         // Two sides of a loop pull in opposite ways: only what is known of these two. Around an end it may have gone.
-        else if (lengthSq(out) < 1 && s > 0 && s < 1 && u > 0 && u < 1) for (int32_t q = o.known[size_t(i)]; q >= 0; q = o.meetings[size_t(q)].next) {
+        else if (lengthSq(out) < 0.25f && s > 0 && s < 1 && u > 0 && u < 1) for (int32_t q = o.known[size_t(i)]; q >= 0; q = o.meetings[size_t(q)].next) {
             const Meeting& was = o.meetings[size_t(q)];
             if ((was.j[0] == from && was.j[1] == to) || (was.j[0] == to && was.j[1] == from)) out = was.n;
         }
-        if (dot(dir, out) < -0.3f && dist < inner) { dir = -dir; dist = -dist; }
+        if (dot(dir, out) < -0.3f * length(out) && dist < inner) { dir = -dir; dist = -dist; }
         const float gap = dist - r.reach, close = -dot(dir, go);
         if (gap > r.margin + maxf(0, close)) return;
         // an edge between two triangles comes twice
@@ -258,12 +241,12 @@ void lookAround(const Room& r, bool pieces) {
                         continue;
                     }
                     // what lies against a solid is outside of it; else what was known
-                    const Vec3 out = P.kind == SoftKind::Body ? Vec3{-P.nx[size_t(i)], -P.ny[size_t(i)], -P.nz[size_t(i)]} : (isRope(P) ? o.outward[size_t(i)] : o.known[size_t(i)] >= 0 ? o.meetings[size_t(o.known[size_t(i)])].n : Vec3{});
+                    const int was = P.kind == SoftKind::Body ? sideOf({-P.nx[size_t(i)], -P.ny[size_t(i)], -P.nz[size_t(i)]}, nn) : (isRope(P) ? o.sides[size_t(i)] : o.known[size_t(i)] >= 0 ? o.meetings[size_t(o.known[size_t(i)])].face : 0);
                     float key;
                     {
                         const Vec3 p{X[me], Y[me], Z[me]};
-                        const float h = dot(nn, p - a), facing = dot(nn, out);
-                        const float side = closed || (std::fabs(facing) > 0.3f && std::fabs(h) < inner ? facing > 0 : h >= 0) ? 1.0f : -1.0f, gap = side * h - r.reach, close = -side * dot(nn, v);
+                        const float h = dot(nn, p - a);
+                        const float side = closed || (was != 0 && std::fabs(h) < inner ? was > 0 : h >= 0) ? 1.0f : -1.0f, gap = side * h - r.reach, close = -side * dot(nn, v);
                         if (gap > r.margin + maxf(0, close) || side * h < -inner) continue;
                         const float when = gap > 0 && close > 1e-9f ? minf(gap / close, 1) : 0.0f;  // where it reaches the surface
                         const Vec3 at1 = p + v * when;
@@ -275,6 +258,9 @@ void lookAround(const Room& r, bool pieces) {
                         m.close = close;
                         m.side = above ? int8_t(side) : int8_t(0);
                         m.n = above || !(dist > 1e-9f) ? nn * side : away * (1.0f / dist);
+                        // straight beside an edge both sides look alike: it is still where it was
+                        const int seen = above ? int(side) : sideOf(m.n, nn);
+                        m.face = int8_t(seen != 0 ? seen : was);
                         m.slack = above ? maxf(0, -gap) : (when == 0 ? maxf(0, r.reach - dist) : 0.0f);
                         // a point just above an edge is outside, even if it is behind the other face there
                         key = when * length(v) + dist + (side * h < 0 ? 10 * inner : 0.0f);
@@ -345,6 +331,42 @@ void findMeetings(Object& o, int self, const Step& s, float dt) {
     for (const Meeting& m : o.meetings) o.hit = maxf(o.hit, m.close / m.reach);
 }
 
+// Only points are kept out of sheets, so a crumpled one can come to stick through another. Points beside each other
+// are held on two sides of it then, although its rim is not near: they pull at the threads between them for ever.
+bool tangledWith(Object& o, int self, const Step& s) {
+    const std::vector<Object>& all = *s.objects;
+    const auto atRim = [](const Object& t, int32_t v) {
+        for (int32_t q = t.triStart[size_t(v)]; q < t.triStart[size_t(v) + 1]; ++q) {
+            const size_t f = size_t(t.triList[size_t(q)]);
+            if (t.triDead[f]) continue;
+            const int32_t j[3] = {int32_t(t.tris[f * 3]), int32_t(t.tris[f * 3 + 1]), int32_t(t.tris[f * 3 + 2])};
+            int32_t to[3];
+            for (int k = 0; k < 3; ++k) if (j[k] != v && !beyond(t, j, k, to)) return true;
+        }
+        return false;
+    };
+    for (const int32_t other : o.company) for (int turn = 0; turn < 2; ++turn) {
+        const int32_t a = turn ? other : self, b = turn ? self : other;
+        const Object &P = all[size_t(a)], &T = all[size_t(b)];
+        if (P.kind != SoftKind::Cloth || T.kind != SoftKind::Cloth) continue;
+        int sides = 0;
+        for (const Meeting& m : o.meetings) if (!m.line && m.points == a && m.solid == b) sides |= m.face > 0 ? 1 : (m.face < 0 ? 2 : 0);
+        if (sides != 3) continue;
+        o.known.assign(size_t(P.n), -1);
+        for (size_t q = 0; q < o.meetings.size(); ++q) if (const Meeting& m = o.meetings[q]; !m.line && m.points == a && m.solid == b && m.face != 0) o.known[size_t(m.i[0])] = int32_t(q);
+        for (size_t t = 0; t + 2 < P.shown.size(); t += 3) for (size_t k = 0; k < 3; ++k) {
+            const int32_t u = o.known[P.shown[t + k]], v = o.known[P.shown[t + (k + 1) % 3]];
+            if (u < 0 || v < 0) continue;
+            const Meeting &x = o.meetings[size_t(u)], &y = o.meetings[size_t(v)];
+            if (x.face * y.face > 0) continue;
+            bool rim = false;
+            for (int e = 0; e < 3 && !rim; ++e) rim = atRim(T, x.j[e]) || atRim(T, y.j[e]);
+            if (!rim) return true;
+        }
+    }
+    return false;
+}
+
 namespace {
 
 // What does not take part in this step (it sleeps) is as firm as the world.
@@ -367,19 +389,23 @@ struct Facing {
         }
         wp[0] = 1 - m.u; wp[1] = m.u;
         for (int e = 0; e < 2; ++e) { a[e] = wp[e] * inverse(P, m.i[e]); wP += wp[e] * a[e]; }
-        for (int e = 0; e < 3; ++e) { b[e] = m.w[e] * inverse(T, m.j[e]); wT += m.w[e] * b[e]; }
-        const Vec3 away = way + p[0] * wp[0] + p[1] * wp[1] - t[0] * m.w[0] - t[1] * m.w[1] - t[2] * m.w[2];
+        weigh(m);
+        Vec3 away = way + p[0] * wp[0] + p[1] * wp[1] - t[0] * m.w[0] - t[1] * m.w[1] - t[2] * m.w[2];
         if (m.side != 0) {
-            const Vec3 c = cross(t[1] - t[0], t[2] - t[0]);
-            const float l = length(c);
-            if (!(l > 1e-12f)) return;
-            n = c * (float(m.side) / l);
+            if (!lean(T, p[0] + way, m.j, float(m.side), m.reach, raise, m.slack, m.w, n)) return;
+            for (int e = 0; e < 3; ++e) t[e] = at(T, m.j[e]);
+            weigh(m);
+            away = way + p[0] - t[0] * m.w[0] - t[1] * m.w[1] - t[2] * m.w[2];
         } else {
             const float l = length(away);
             if (dot(away, n) > 0.1f * l) n = away * (1.0f / l);
             m.n = n;
         }
         depth = m.reach - dot(n, away) - maxf(0, m.slack - raise);
+    }
+    void weigh(const Meeting& m) {
+        wT = 0;
+        for (int e = 0; e < 3; ++e) { b[e] = m.w[e] * inverse(T, m.j[e]); wT += m.w[e] * b[e]; }
     }
     void pushPoint(const Meeting& m, Vec3 v) {
         for (int e = 0; e < 2; ++e) if (a[e] > 0) setAt(P, m.i[e], at(P, m.i[e]) + v * a[e]);

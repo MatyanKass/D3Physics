@@ -729,7 +729,7 @@ void moveFree(Object& o, const Step& s, float h, const Runner& run) {
 // whole object hardly gets anywhere, a growing part of every move is taken back. What is in
 // balance stays in balance; the rest fades until the object can sleep.
 void settleDown(Object& o, const Runner& run) {
-    const F4 back = splat(o.settle);
+    const F4 back = splat(o.ease);
     run.chunks((o.n + 3) & ~3, kFree, [&](int, int b, int e, int) {
         for (size_t i = size_t(b); i < size_t(e); i += 4) {
             const M4 on = load(&o.ws[i]) > zero();
@@ -740,7 +740,7 @@ void settleDown(Object& o, const Runner& run) {
 }
 
 void slowDown(Object& o, const Runner& run) {
-    const F4 left = splat(1 - o.settle);
+    const F4 left = splat(1 - o.ease);
     run.chunks((o.n + 3) & ~3, kFree, [&](int, int b, int e, int) {
         for (size_t i = size_t(b); i < size_t(e); i += 4) { store(&o.vx[i], load(&o.vx[i]) * left); store(&o.vy[i], load(&o.vy[i]) * left); store(&o.vz[i], load(&o.vz[i]) * left); }
     });

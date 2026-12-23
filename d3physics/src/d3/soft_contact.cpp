@@ -594,18 +594,21 @@ void solveContacts(Object& o, const Step& s, float h, int sub, const Runner& run
         }
     }
     // points of bodies against triangles, one after another
-    for (const PointContact& c : o.points3) {
+    for (PointContact& c : o.points3) {
         bool own = false;  // next to where it is pinned to that very body
         for (int j : c.p) own = own || (o.held[size_t(j)] > 0 && o.pins[size_t(o.held[size_t(j)] - 1)].proxy == c.proxy);
         if (own) continue;
         Proxy& b = (*s.proxies)[size_t(c.proxy)];
         const Vec3 lever = mul(b.R, c.local), y = between(o.origin, b.x) + lever;
+        Vec3 n;
+        if (c.side != 0 && !lean(o, y, c.p, c.side, c.reach, raise, c.slack, c.w, n)) continue;
         const Vec3 p[3] = {at(o, c.p[0]), at(o, c.p[1]), at(o, c.p[2])};
         const Vec3 q = p[0] * c.w[0] + p[1] * c.w[1] + p[2] * c.w[2];
-        Vec3 n = c.side == 0 ? y - q : cross(p[1] - p[0], p[2] - p[0]);
-        const float len = length(n);
-        if (!(len > 1e-12f)) continue;
-        n = n * ((c.side == 0 ? 1.0f : c.side) / len);
+        if (c.side == 0) {
+            const float len = length(y - q);
+            if (!(len > 1e-12f)) continue;
+            n = (y - q) * (1.0f / len);
+        }
         const float depth = c.reach - dot(n, y - q) - maxf(0, c.slack - raise);
         if (!(depth > 0)) continue;
         float w[3], sum = 0, pushed = 0;

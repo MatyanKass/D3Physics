@@ -214,6 +214,7 @@ struct Meeting {
     Vec3 n;                       // from the surface to the point when it was found
     float reach, slack, mu;       // m: distance to keep; how much of it was missing already
     int8_t side = 0;              // +-1: along the normal of the triangle; 0: along the line between the two
+    int8_t face = 0;              // the side of the surface it was on when it was found, by its normals; 0: beside the rim
     bool near = false;            // in the last sub-step
     bool line = false;            // two pieces, not a point and a triangle
     int32_t next = -1;            // another one of the same point, in the search
@@ -302,6 +303,8 @@ struct Object {
     std::vector<int32_t> leaning;   // ids of the soft objects it fell asleep with
     float way = 0;                  // m: how far `box` reaches beyond the particles
     bool together = false;          // near another soft object: at full rate
+    bool tangled = false;           // it, or what it lies together with, is stuck through another sheet, see tangledWith
+    float ease = 0;                 // like settle; the same for all that lie together
     std::vector<Still> lying;       // static ones near it then
 
     // of this step
@@ -348,7 +351,7 @@ struct Object {
     std::vector<float> nearest;
     std::vector<uint8_t> inside;
     std::vector<int32_t> order, known, latest;
-    std::vector<Vec3> outward;
+    std::vector<int8_t> sides;
     size_t heldOver = 0;                          // so many of the meetings are from the last step
     bool solved = false;                          // already, see slides
     bool ready = false;                           // could fall asleep
@@ -452,6 +455,7 @@ void solveSelf(Object& o, float h);
 bool canMeet(const Object& a, const Object& b);
 bool reaches(const Object& a, const Object& b);  // a has particles where b may get to
 void findMeetings(Object& o, int self, const Step& s, float dt);  // self: its number in Step::objects; dt: how far ahead
+bool tangledWith(Object& o, int self, const Step& s);  // after findMeetings
 void solveMeetings(Object& o, const Step& s, float h, int sub, int since);  // since: sub-steps after the search
 
 // ---------------------------------------------------------------- small helpers
@@ -465,6 +469,83 @@ inline Vec3 before(const Object& o, int i) { return {o.px[size_t(i)], o.py[size_
 inline Vec3 speed(const Object& o, int i) { return {o.vx[size_t(i)], o.vy[size_t(i)], o.vz[size_t(i)]}; }
 inline void setAt(Object& o, int i, Vec3 p) { o.x[size_t(i)] = p.x; o.y[size_t(i)] = p.y; o.z[size_t(i)] = p.z; }
 inline void setSpeed(Object& o, int i, Vec3 v) { o.vx[size_t(i)] = v.x; o.vy[size_t(i)] = v.y; o.vz[size_t(i)] = v.z; }
+
+// The place on the triangle that is closest to p, as weights of its corners. True: straight above it.
+inline bool closest(Vec3 p, Vec3 a, Vec3 b, Vec3 c, Vec3 nn, float inv, float (&w)[3]) {
+    w[0] = dot(cross(c - b, p - b), nn) * inv;
+    w[1] = dot(cross(a - c, p - c), nn) * inv;
+    w[2] = 1 - w[0] - w[1];
+    if (w[0] >= 0 && w[1] >= 0 && w[2] >= 0) return true;
+    const Vec3 v[3] = {a, b, c};
+    float best = 1e30f;
+    float out[3] = {1, 0, 0};
+    for (int k = 0; k < 3; ++k) {
+        const int m = (k + 1) % 3;
+        const Vec3 e = v[m] - v[k];
+        const float t = clampf(dot(p - v[k], e) / maxf(lengthSq(e), 1e-20f), 0, 1), d = lengthSq(p - v[k] - e * t);
+        if (d >= best) continue;
+        best = d;
+        out[k] = 1 - t; out[m] = t; out[3 - k - m] = 0;
+    }
+    for (int k = 0; k < 3; ++k) w[k] = out[k];
+    return false;
+}
+
+// The triangle on the other side of the edge that does not touch corner k. False: there is none.
+inline bool beyond(const Object& o, const int32_t (&j)[3], int k, int32_t (&to)[3]) {
+    const int32_t a = j[(k + 1) % 3], b = j[(k + 2) % 3], c = j[k];
+    for (int32_t q = o.triStart[size_t(a)]; q < o.triStart[size_t(a) + 1]; ++q) {
+        const size_t t = size_t(o.triList[size_t(q)]);
+        if (o.triDead[t]) continue;
+        const int32_t v[3] = {int32_t(o.tris[t * 3]), int32_t(o.tris[t * 3 + 1]), int32_t(o.tris[t * 3 + 2])};
+        if ((v[0] != b && v[1] != b && v[2] != b) || v[0] == c || v[1] == c || v[2] == c) continue;
+        for (int e = 0; e < 3; ++e) to[e] = v[e];
+        return true;
+    }
+    return false;
+}
+
+// A point at p, relative to the origin of o, that belongs on one side of triangle j: where it touches it now, or the
+// next one if it left it over an edge, and the way out. False: it does not come within `reach`.
+// The place must not stay the old one: a triangle may weigh next to nothing and tip away under the push, the distance
+// to its plane there would shrink, and push it ever harder. Where the next triangle is tilted the point may be deep in
+// it at once: that is an overlap to be lifted out slowly, `slack`, of which `raise` is allowed by now.
+inline bool lean(const Object& o, Vec3 p, int32_t (&j)[3], float side, float reach, float raise, float& slack, float (&w)[3], Vec3& n) {
+    int32_t next[3];
+    float height = 0;
+    for (int turn = 0; turn < 2; ++turn) {
+        const int32_t (&t)[3] = turn ? next : j;
+        const Vec3 a = at(o, t[0]), b = at(o, t[1]), c = at(o, t[2]), m = cross(b - a, c - a);
+        const float l2 = lengthSq(m);
+        if (!(l2 > 1e-24f)) break;
+        const float inv = 1.0f / std::sqrt(l2);
+        const Vec3 nn = m * inv;
+        if (turn && !(dot(nn, n) * side > 0)) break;  // a sharp fold: the edge holds it
+        n = nn * side;
+        const float u = dot(cross(c - b, p - b), nn) * inv, v = dot(cross(a - c, p - c), nn) * inv, r = 1 - u - v;
+        if (u >= 0 && v >= 0 && r >= 0) {
+            w[0] = u; w[1] = v; w[2] = r;
+            if (turn) {
+                for (int e = 0; e < 3; ++e) j[e] = next[e];
+                if (const float jump = height - dot(n, p - a); jump > 0) slack = maxf(slack, raise) + jump;
+            }
+            return true;
+        }
+        height = dot(n, p - a);
+        if (turn == 0 && !beyond(o, j, u < v ? (u < r ? 0 : 2) : (v < r ? 1 : 2), next)) break;
+    }
+    const Vec3 a = at(o, j[0]), b = at(o, j[1]), c = at(o, j[2]), m = cross(b - a, c - a);
+    const float l2 = lengthSq(m);
+    if (!(l2 > 1e-24f)) return false;
+    const float inv = 1.0f / std::sqrt(l2);
+    n = m * (side * inv);
+    closest(p, a, b, c, m * inv, inv, w);
+    const Vec3 away = p - a * w[0] - b * w[1] - c * w[2];
+    const float d = length(away);
+    if (d >= reach) return false;
+    if (dot(away, n) > 0.1f * d) n = away * (1.0f / d);  // beside it; else it was pressed through there
+    return true;
+}
 
 // From the axis of a ball or a capsule to x, both relative to the origin of the object.
 inline Vec3 fromAxis(const NearShape& g, const Proxy& b, Vec3 X, Vec3 x) {
