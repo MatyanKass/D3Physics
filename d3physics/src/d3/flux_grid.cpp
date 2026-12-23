@@ -159,19 +159,24 @@ void Grid::beginMoving() {
 }
 void Grid::stampMoving(const Solid& s) { stamp(s, Region{{0, 0, 0}, {n, n, n}, true}); }
 
-void Grid::setSide(int x, int y, int z, int axis, bool b, float t, Vec3 normal, uint16_t surf, bool isMoving) {
+void Grid::setSide(int x, int y, int z, int axis, bool b, float t, Vec3 normal, uint16_t surf, bool isMoving, bool clearSkin) {
     Face& f = writable(x >> 3, y >> 3, z >> 3, isMoving).face[(x & 7) + 8 * ((y & 7) + 8 * (z & 7))][axis];
     const uint8_t q = uint8_t(clampf(t, 0, 1) * 255.0f + 0.5f), flag = b ? kHasB : kHasA;
     if ((f.flags & flag) && (b ? f.tB : f.tA) <= q) return;
     f.flags |= flag;
     if (b) { f.tB = q; f.nB = packNormal(normal); f.surfB = surf; }
-    else { f.tA = q; f.nA = packNormal(normal); f.surfA = surf; }
+    else { f.tA = q; f.nA = packNormal(normal); f.surfA = surf; f.flags = uint8_t(clearSkin ? f.flags | kSkinA : f.flags & ~kSkinA); }
 }
 void Grid::mark(int x, int y, int z, int axis, float thick, uint8_t flag, bool isMoving) {
     Face& f = writable(x >> 3, y >> 3, z >> 3, isMoving).face[(x & 7) + 8 * ((y & 7) + 8 * (z & 7))][axis];
     f.flags |= flag;
     const int t = int(f.thick) + std::max(1, int(clampf(thick, 0, 1) * 255.0f + 0.5f));
     f.thick = uint8_t(t > 255 ? 255 : t);
+}
+
+void Grid::markSkin(int x, int y, int z, int axis, int halves, bool isMoving) {
+    Face& f = writable(x >> 3, y >> 3, z >> 3, isMoving).face[(x & 7) + 8 * ((y & 7) + 8 * (z & 7))][axis];
+    f.flags = uint8_t((f.flags & 31) | kClear | std::min(7, (f.flags >> kSkinShift) + halves) << kSkinShift);
 }
 
 void Grid::stamp(const Solid& s, const Region& r) {
@@ -285,9 +290,10 @@ struct Stamper {
                 int q[3];
                 q[u] = i; q[v] = j; q[axis] = m;
                 const Vec3 toA = na < 0 ? n : -n;
-                g.setSide(q[0], q[1], q[2], axis, false, along - float(m), toA, surf, r.moving);
+                g.setSide(q[0], q[1], q[2], axis, false, along - float(m), toA, surf, r.moving, clear);
                 g.setSide(q[0], q[1], q[2], axis, true, 1 - (along - float(m)), -toA, surf, r.moving);
-                g.mark(q[0], q[1], q[2], axis, 0, clear ? kClear : kOpaque, r.moving);
+                if (clear) g.markSkin(q[0], q[1], q[2], axis, s.closed ? 1 : 2, r.moving);
+                else g.mark(q[0], q[1], q[2], axis, 0, kOpaque, r.moving);
             }
         }
     }

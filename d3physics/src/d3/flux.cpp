@@ -15,6 +15,7 @@ using Clock = std::chrono::steady_clock;
 
 static constexpr float kPiF = 3.14159265358979f;
 static constexpr double kStefan = 5.670374419e-8;  // W/m^2/K^4
+static constexpr int kAside = 24;                  // of 255: how far direct light is asked from a wall beside the middle of a cell
 static constexpr int kQuick = 4;                   // cycles after a big change that replace the old light at once
 
 static float ms(Clock::time_point t) { return std::chrono::duration<float, std::milli>(Clock::now() - t).count(); }
@@ -55,25 +56,76 @@ void SkyInflow::at(const Sweeper& s, int k, int, int, int, F4* out) const {
 void CoarseInflow::prepare() const {
     const Transport::Record& rec = coarse->record;
     const int64_t* c = fine->grid->corner;
-    if (!rec.valid || (from[0] == c[0] && from[1] == c[1] && from[2] == c[2] && from[3] == rec.corner[0] && from[4] == rec.corner[1] && from[5] == rec.corner[2])) return;
-    for (int a = 0; a < 3; ++a) {
-        from[a] = c[a]; from[a + 3] = rec.corner[a];
-        for (int i = 0; i < fine->n; ++i) {
-            const int64_t x = c[a] + i, q = (x >= 0 ? x / ratio : -((-x + ratio - 1) / ratio)) - rec.corner[a];
-            map[a][i] = uint8_t(q < 0 ? 0 : (q > rec.nc - 1 ? rec.nc - 1 : q));
+    const int64_t now[7] = {c[0], c[1], c[2], rec.corner[0], rec.corner[1], rec.corner[2], int64_t(coarse->cycle)};
+    if (!rec.valid || std::equal(now, now + 7, from)) return;
+    std::copy(now, now + 7, from);
+    const int n = fine->n, nc = rec.nc;
+    map.resize(size_t(6 * n * n));
+    const Field& f = coarse->field;
+    // centres of our cells in cells of the coarser level, from its corner
+    const DVec3 o = fine->grid->cornerPoint(), q = fieldCorner(f);
+    const double k = 1 / double(ratio), first[3] = {(o.x - q.x) / double(f.h) + 0.5 * k, (o.y - q.y) / double(f.h) + 0.5 * k, (o.z - q.z) / double(f.h) + 0.5 * k};
+    int low[3];  // first cell of the record in the coarser field
+    for (int a = 0; a < 3; ++a) low[a] = int(std::clamp<int64_t>(rec.corner[a] - f.corner[a], -4096, 4096));
+    // May one go straight from the centre of the coarse cell x, along the axes one by one, as far as e?
+    const auto reaches = [&](const int x[3], const float e[3]) {
+        for (int a = 0; a < 3; ++a) if (x[a] < 0 || x[a] >= f.n) return true;  // nothing known
+        const size_t cell = size_t(f.cellOf(x[0], x[1], x[2]));
+        if (f.open[cell] & 8) return false;
+        const int32_t p = f.probe[cell];
+        if (p < 0) return true;
+        for (int a = 0; a < 3; ++a) if (float(f.cut[size_t(p) * 6 + size_t(2 * a + (e[a] < 0))]) < std::fabs(e[a]) * 255 + 0.5f) {
+            int y[3] = {x[0], x[1], x[2]};
+            if (e[a] < 0) --y[a];
+            if (y[a] < 0 || !(f.open[size_t(f.cellOf(y[0], y[1], y[2]))] >> a & 1)) return false;
+        }
+        return true;
+    };
+    for (int side = 0; side < 6; ++side) {
+        const int w = side >> 1, u = (w + 1) % 3, v = (w + 2) % 3;
+        for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) {
+            int at[3], x[3];
+            at[w] = side & 1 ? n - 1 : 0; at[u] = i; at[v] = j;
+            float e[3];
+            for (int a = 0; a < 3; ++a) {
+                const double y = first[a] + k * double(at[a]);
+                x[a] = low[a] + std::clamp(int(std::floor((double(at[a]) + 0.5) * k + double(c[a]) * k - double(rec.corner[a]))), 0, nc - 1);
+                e[a] = float(clampf(float(y - double(x[a]) - 0.5), -1, 1));
+            }
+            uint16_t found = 65535;
+            const bool uFirst = std::fabs(e[u]) >= std::fabs(e[v]);
+            for (int t = 0; t < 4 && found == 65535; ++t) {  // the cell itself, then its neighbours on the side where we are
+                const bool stepU = t == 3 || t == (uFirst ? 1 : 2), stepV = t == 3 || t == (uFirst ? 2 : 1);
+                int y[3] = {x[0], x[1], x[2]};
+                float d[3] = {e[0], e[1], e[2]};
+                if (stepU) { const int s = e[u] < 0 ? -1 : 1; y[u] += s; d[u] -= float(s); }
+                if (stepV) { const int s = e[v] < 0 ? -1 : 1; y[v] += s; d[v] -= float(s); }
+                const int ru = y[u] - low[u], rv = y[v] - low[v];
+                if (ru < 0 || rv < 0 || ru >= nc || rv >= nc || !reaches(y, d)) continue;
+                // the order of the record: see Transport::recordLayer
+                found = uint16_t(ru + nc * rv);
+            }
+            map[size_t((side * n + j) * n + i)] = found;
         }
     }
 }
 void CoarseInflow::at(const Sweeper& s, int k, int face, int layer, int g, F4* out) const {
     const Transport::Record& rec = coarse->record;
     if (!rec.valid) { sky->at(s, k, face, layer, g, out); return; }
-    const int U = (s.main + 1) % 3, V = (s.main + 2) % 3, W = s.main, nc = rec.nc, G = coarse->groups;
+    const int nc = rec.nc, G = coarse->groups, n = fine->n, W = s.main;
     const size_t sq = size_t(nc) * size_t(nc) * size_t(G);
-    const F4* r = &rec.rays[size_t(Transport::slotOf(s.octant, s.main, k, coarse->perCycle)) * 3 * sq] + size_t(face) * sq + g;
-    // face 0: along v at layer w; 1: along u at layer w; 2: along u in row v
-    const F4* line = r + size_t((face == 2 ? map[V][layer] : map[W][layer]) * nc) * size_t(G);
-    const uint8_t* m = map[face == 0 ? V : U];
-    for (int i = 0; i < fine->n; ++i) out[i] = line[size_t(m[i]) * size_t(G)];
+    const F4* r = &rec.rays[size_t(Transport::slotOf(s.octant, W, k, coarse->perCycle)) * 3 * sq] + size_t(face) * sq + g;
+    // face 0: across U = W + 1, along V = U + 1 at layer w; 1: across V, along U = V + 2 at layer w; 2: across W, along U in row v
+    const int axis = (W + 1 + face) % 3;
+    const uint16_t* m = &map[size_t((2 * axis + ((s.octant >> axis) & 1)) * n * n)];
+    const int start = face == 0 ? layer * n : (face == 1 ? layer : layer * n), step = face == 1 ? n : 1;
+    for (int i = 0; i < n; ++i) {
+        const int q = m[start + i * step];
+        if (q == 65535) { out[i] = zero(); continue; }
+        // the record keeps faces 0 and 1 by layer, then along the line
+        const int a = q % nc, b = q / nc, place = face == 0 ? b * nc + a : (face == 1 ? a * nc + b : q);
+        out[i] = r[size_t(place) * size_t(G)];
+    }
 }
 
 // ---------------------------------------------------------------- structure
@@ -312,15 +364,18 @@ void Flux::Data::drawTables(bool all) {
     drawLamps(all, std::max(1, params->tableBudget));
 }
 
-F4 Flux::Data::directAt(const DVec3& p, Vec3 n) const {
+F4 Flux::Data::directAt(const DVec3& p, Vec3 n, float slack) const {
     F4 sum = zero();
+    const DVec3 off = moved(p, n * (1e-3f + slack));  // exact lines begin here
     if (sunOn) {
         const float c = -dot(n, sun.direction);
         if (c > 0) {
             F4 v = splat(1.0f);
-            bool inside = false, edge = false;
-            for (size_t i = 0; i < levels.size() && !inside; ++i) if (levels[i]->sunPlaced) v = levels[i]->sun.look(between(levels[i]->sun.origin, p), n, inside, edge);
-            if (edge) v = sees(moved(p, n * 1e-3f), -sun.direction, true, -2);
+            bool inside = false;
+            float check = 0;
+            for (size_t i = 0; i < levels.size() && !inside; ++i) if (levels[i]->sunPlaced) v = levels[i]->sun.look(between(levels[i]->sun.origin, p), n, slack, inside, check);
+            if (check == Table::kWholeWay) v = sees(off, -sun.direction, true, -2);
+            else if (check > 0 && skinBetween(off, sun.direction * -check, -2, false)) v = zero();
             sum += f4(sun.irradiance) * splat(c) * v;
         }
     }
@@ -348,9 +403,12 @@ F4 Flux::Data::directAt(const DVec3& p, Vec3 n) const {
                 f = a.x >= a.y && a.x >= a.z ? (d.x > 0 ? 0 : 1) : (a.y >= a.z ? (d.y > 0 ? 2 : 3) : (d.z > 0 ? 4 : 5));
             }
             // Not drawn yet, or beside the view of a lamp that has moved since: by the true shapes.
-            bool inside = false, edge = false;
-            if (l.drawn >> f & 1) v = l.face[f].look(between(l.face[f].origin, p), n, inside, edge);
-            if (edge || !inside) { const DVec3 q = moved(p, n * 1e-3f); v = sees(q, between(q, l.at), false, l.def.body); }
+            bool inside = false;
+            float check = 0;
+            const Vec3 from = between(l.face[f].origin, p);
+            if (l.drawn >> f & 1) v = l.face[f].look(from, n, slack, inside, check);
+            if (check == Table::kWholeWay || !inside) v = sees(off, between(off, l.at), false, l.def.body);
+            else if (check > 0 && skinBetween(off, from * -minf(check / length(from), 1), l.def.body, false)) v = zero();
         }
         sum += f4(l.def.intensity) * splat(k) * v;
     }
@@ -406,17 +464,24 @@ int32_t Flux::Data::homeCell(const Field& f, const DVec3& p) const {
     }
     return -1;
 }
+bool Flux::Data::skinBetween(const DVec3& p, Vec3 d, int ignoreBody, bool clearToo) const {
+    const DVec3 b = moved(p, d);
+    bool found = false;
+    boxes.visit({std::fmin(p.x, b.x), std::fmin(p.y, b.y), std::fmin(p.z, b.z)}, {std::fmax(p.x, b.x), std::fmax(p.y, b.y), std::fmax(p.z, b.z)}, [&](size_t k) {
+        const Solid& s = solids[k];
+        if (found || !s.alive || !s.sheet() || (s.body >= 0 && s.body == ignoreBody)) return;
+        alongSolid(s, p, d, length(d), [&](uint16_t surf, float, float, float, float) { found = found || clearToo || !rows[surf].clear; });
+    });
+    return found;
+}
 F4 Flux::Data::sees(const DVec3& p, Vec3 d, bool toSun, int ignoreBody) const {
     F4 t = splat(1.0f);
     bool dark = false;
     const auto one = [&](size_t k) {
         const Solid& s = solids[k];
         if (dark || !s.alive || (s.body >= 0 && s.body == ignoreBody)) return;
-        alongSolid(s, p, d, length(d), [&](uint16_t surf, float len, float cosine, float t0, float t1) {
-            if (t1 <= 0 || (!toSun && !s.sheet() && t0 > 0 && t1 > 1)) return;  // around the lamp: its housing
-            const SurfRow& r = rows[surf];
-            if (r.clear) t = t * paneTint(r, len, cosine); else dark = true;
-        });
+        t *= through(s, p, d, !toSun);
+        dark = bits(t > zero()) == 0;
     };
     if (toSun) {
         d = d * (8 * float(built.cells) * levels.back()->grid.h);
@@ -476,7 +541,11 @@ void Flux::Data::shade(Level& l, int index, int b, int e) {
         const Vec3 normal = unpackNormal(s.normal);
         Vec3 at{(float(x) + 0.5f) * now.h, (float(y) + 0.5f) * now.h, (float(z) + 0.5f) * now.h};
         at += axisVec(s.axis, (s.side ? -1.0f : 1.0f) * float(s.t) * (1.0f / 255.0f) * now.h);
-        const F4 direct = directAt(moved(corner, at), normal);
+        // Off a wall that passes the middle of the cell by a hair: the tables cannot tell its two sides apart there.
+        const uint8_t* cut = &now.cut[size_t(now.probe[size_t(s.cell)]) * 6];
+        for (int a = 0; a < 3; ++a) if (a != s.axis && std::min(cut[2 * a], cut[2 * a + 1]) < kAside && std::max(cut[2 * a], cut[2 * a + 1]) > 2 * kAside)
+            at += axisVec(a, (cut[2 * a] < cut[2 * a + 1] ? -1.0f : 1.0f) * float(kAside) * (1.0f / 255.0f) * now.h);
+        const F4 direct = directAt(moved(corner, at), normal, now.h * (1.0f / 510));  // the way is kept in 255 steps
         F4 six[6];
         bool known = false;
         if (near) {
@@ -983,11 +1052,30 @@ float Flux::bodyHeating(const World& w, int body, float t) const {
     return sum;
 }
 
+F4 Flux::Data::through(const Solid& s, const DVec3& a, Vec3 d, bool lampAtEnd) const {
+    F4 t = splat(1.0f);
+    if (s.sheet()) {
+        Crossing c[kCrossings];
+        const int n = crossings(s, tmul(s.R, between(s.at, a)), tmul(s.R, d), c);
+        for (int i = 0; i < n; ++i) {
+            const SurfRow& r = rows[c[i].surf];
+            if (!r.clear) return zero();
+            t *= skinTint(r, s.closed, c[i].cosine);
+        }
+        return t;
+    }
+    alongSolid(s, a, d, length(d), [&](uint16_t surf, float len, float cosine, float t0, float t1) {
+        if (lampAtEnd && t0 > 0 && t1 > 1) return;  // around the lamp: its housing
+        t = rows[surf].clear ? paneTint(rows[surf], len, cosine) : zero();
+    });
+    return t;
+}
 F4 Flux::Data::transmit(const DVec3& a, const DVec3& b, int ignoreBody) const {
     F4 t = splat(1.0f);
-    alongSegment(a, between(a, b), ignoreBody, [&](uint16_t surf, float len, float cosine) {
-        const SurfRow& r = rows[surf];
-        t = r.clear ? t * paneTint(r, len, cosine) : zero();
+    if (!(lengthSq(between(a, b)) > 1e-12f)) return t;
+    boxes.visit({std::fmin(a.x, b.x), std::fmin(a.y, b.y), std::fmin(a.z, b.z)}, {std::fmax(a.x, b.x), std::fmax(a.y, b.y), std::fmax(a.z, b.z)}, [&](size_t k) {
+        const Solid& s = solids[k];
+        if (s.alive && !(s.body >= 0 && s.body == ignoreBody)) t *= through(s, a, between(a, b), false);
     });
     return t;
 }

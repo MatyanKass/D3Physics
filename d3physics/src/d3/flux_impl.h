@@ -52,6 +52,7 @@ struct Solid {
     bool ownSurf = false;          // surf comes from the body, not from triangles
     bool fixed = false;
     bool alive = false;
+    bool closed = false;           // a mesh without borders, a block world: has an inside
     bool sheet() const { return type == ShapeType::Mesh || type == ShapeType::HeightField || type == ShapeType::Voxels; }
 };
 
@@ -119,16 +120,23 @@ M4 chord4(const Solid& s, const V3x4& o, const V3x4& d, F4& t0, F4& t1);
 bool chord(const Solid& s, const DVec3& origin, Vec3 d, float& t0, float& t1);
 Vec3 normalAt(const Solid& s, Vec3 local);  // of a point on the surface, shape frame -> world axes
 
+// Where a line goes through the skin of a mesh, height field or block world, in order, from either side.
+struct Crossing { float t, cosine; uint16_t surf; bool in; };  // t: share of the line; in: from the side the triangle looks to
+constexpr int kCrossings = 64;
+int crossings(const Solid& s, Vec3 o, Vec3 l, Crossing out[kCrossings]);  // o + l * t, 0 <= t < 1, shape frame
+bool isClosed(const TriMesh& m);            // every edge has a neighbour on the other side
+
 // ---------------------------------------------------------------- voxel levels
 
-enum FaceFlag : uint8_t { kOpaque = 1, kClear = 2, kHasA = 4, kHasB = 8 };
+enum FaceFlag : uint8_t { kOpaque = 1, kClear = 2, kHasA = 4, kHasB = 8, kSkinA = 16 };  // kSkinA: surfA is a clear skin
+constexpr int kSkinShift = 5;      // the three bits above: clear skins on the line, in halves of their nominal thickness, up to 7
 
 // What lies on the line from the centre of a cell (side A) to the next one along an axis (side B).
 struct Face {
     uint16_t surfA, surfB;         // rows of the material table
     uint16_t nA, nB;               // normals, see packNormal
     uint8_t tA, tB;                // way from the own centre to the surface, 255 = to the other centre
-    uint8_t thick;                 // solid part of the line, same scale
+    uint8_t thick;                 // solid part of the line, same scale; skins apart
     uint8_t flags;
 };
 constexpr int kBrick = 8, kBrickCells = 512;
@@ -180,8 +188,9 @@ private:
     void stamp(const Solid& s, const Region& r);
     void stampConvex(const Solid& s, const Region& r);
     void stampSheet(const Solid& s, const Region& r);
-    void setSide(int x, int y, int z, int axis, bool b, float t, Vec3 n, uint16_t surf, bool moving);
+    void setSide(int x, int y, int z, int axis, bool b, float t, Vec3 n, uint16_t surf, bool moving, bool clearSkin = false);
     void mark(int x, int y, int z, int axis, float thick, uint8_t flag, bool moving);
+    void markSkin(int x, int y, int z, int axis, int halves, bool moving);  // clear
     friend struct Stamper;
     const std::vector<uint8_t>* clearSurf = nullptr;
 public:
@@ -205,6 +214,8 @@ struct SurfRow {
 float fresnel(float cosine, float ior);
 float paneReflection(float cosine, float ior);  // both surfaces, incoherent
 F4 paneTint(const SurfRow& s, float length, float cosine);  // length: m of glass along the way
+// Light through the skin of a clear mesh, once: `wallThickness` of an open one; half of it, and one of the two surfaces, of a closed one.
+F4 skinTint(const SurfRow& s, bool closed, float cosine);
 
 // Room for n elements without the doubling of std::vector: an eighth to spare.
 template <class V> void makeRoom(V& v, size_t n) { if (v.capacity() < n) v.reserve(n + n / 8 + 4); }
@@ -225,9 +236,10 @@ struct Table {
     std::vector<float> glass, movingGlass;   // nearest clear thing
     std::vector<uint32_t> tint, movingTint;  // what all clear things on the way let through, RGBA8
     bool anyGlass = false, anyMovingGlass = false, anyMoving = false;
+    bool anySkin = false;                    // depths of meshes: odd numbers, see flux_table.cpp
     int movingRect[4] = {0, 0, 0, 0};        // x0 y0 x1 y1 touched by moving shapes
-    // Tables of lamps keep 16 bits per depth instead: (code / 65534)^2 of `reach`, 65535: nothing there. The rounding
-    // stays below the bias of look() for ranges up to 800 m. They are drawn in a common Table and then taken over.
+    // Tables of lamps keep 16 bits per depth instead: (code / 65534)^2 of `reach`, 65535: nothing there; the last bit says
+    // skin here too. The rounding stays below the margin of look() for ranges up to 800 m. They are drawn in a common Table and then taken over.
     bool packed = false;
     std::vector<uint16_t> depth16[2], glass16[2];  // fixed, moving
 
@@ -241,8 +253,11 @@ struct Table {
     bool window(const Solid& s, const int rect[4], int out[4], float& nearest) const;  // the cells its box may cover, its least depth
     // Share of light that arrives at the point `rel` (from origin) of a surface with this normal
     // (zero: a point in the air). `inside` is false outside of the window.
-    // `edge`: some of the four cells around see the light and some do not.
-    F4 look(Vec3 rel, Vec3 normal, bool& inside, bool& edge) const;
+    // `check`: how many metres of the line from the point to the light need an exact look. 0: none; kWholeWay: some of the
+    // four cells around see the light and some do not; in between: the answer holds unless a skin is that near.
+    // `slack`: how far the point may lie off its surface, m.
+    static constexpr float kWholeWay = 1e30f;
+    F4 look(Vec3 rel, Vec3 normal, float slack, bool& inside, float& check) const;
     size_t bytes() const;
 };
 
@@ -385,8 +400,11 @@ struct CoarseInflow : Transport::Inflow {
     const Transport *coarse = nullptr, *fine = nullptr;
     const SkyInflow* sky = nullptr;
     int ratio = 4;
-    mutable uint8_t map[3][128];       // cell of ours -> cell of the record, for these corners:
-    mutable int64_t from[6] = {INT64_MIN, 0, 0, 0, 0, 0};
+    // For the six sides of the finer level, 2 * axis + (1: the high one), and each of its cells there, i + n * j along the
+    // next two axes: the place in the record of a coarse cell on the same side of every wall, 65535: none. A coarse cell
+    // cut by a wall has its centre on one side only. Made for these corners and this cycle of the coarser level:
+    mutable std::vector<uint16_t> map;
+    mutable int64_t from[7] = {INT64_MIN, 0, 0, 0, 0, 0, 0};
     void prepare() const override;     // before the sweeps go on: `at` is called from several threads
     void at(const Sweeper& s, int k, int face, int layer, int g, F4* out) const override;
 };
@@ -508,6 +526,7 @@ struct Flux::Data {
     template <class F> void alongSolid(const flux::Solid& s, const DVec3& a, Vec3 d, float len, F&& fn) const;
     template <class F> void alongSegment(const DVec3& a, Vec3 d, int ignoreBody, F&& fn, int ignoreToo = -2) const;
     simd::F4 transmit(const DVec3& a, const DVec3& b, int ignoreBody) const;
+    simd::F4 through(const flux::Solid& s, const DVec3& a, Vec3 d, bool lampAtEnd) const;  // light on the way from a to a + d
 
     // flux.cpp
     void build();
@@ -517,7 +536,7 @@ struct Flux::Data {
     void drawLamps(bool all, int work);
     flux::Table brush;                          // where the tables of lamps are drawn before they are packed
     void inOrder(const flux::Table& t, int32_t slot);  // adds to `order`
-    simd::F4 directAt(const DVec3& p, Vec3 n) const;
+    simd::F4 directAt(const DVec3& p, Vec3 n, float slack = 0) const;  // slack: how far p may lie off its surface, m
     bool indirectAt(const DVec3& p, simd::F4 six[6], int from = 0) const;
     // Share of a + d * t, 0..1, before the line enters a shape. Shapes around `a` do not count.
     float freeUntil(const DVec3& a, Vec3 d) const;
@@ -525,6 +544,8 @@ struct Flux::Data {
     int32_t homeCell(const flux::Field& f, const DVec3& p) const;
     // Light on the way from p along d by the true shapes; d ends at the lamp, or is 1 m towards the sun.
     simd::F4 sees(const DVec3& p, Vec3 d, bool sun, int ignoreBody) const;
+    // Does a mesh, height field or block world stand between p and p + d? The others are right in the tables.
+    bool skinBetween(const DVec3& p, Vec3 d, int ignoreBody, bool clearToo) const;
     int64_t work(int level, int64_t budget);    // one level goes on; returns the work done
     void startCycle(flux::Level& l, int index);
     void shade(flux::Level& l, int index, int b, int e);
@@ -551,22 +572,22 @@ template <class F> void Flux::Data::alongSolid(const flux::Solid& s, const DVec3
         fn(s.surf, (f - e) * len, std::fabs(dot(normalAt(s, p), d)) / len, t0, t1);
         return;
     }
-    // a skin: an entry and the exit after it are one body, a lonely crossing is a wall of nominal thickness
-    const Vec3 o = tmul(s.R, between(s.at, a)), l = tmul(s.R, d);
-    float from = 0, entry = -1, cosine = 1;
-    uint16_t surf = s.surf;
-    for (int guard = 0; guard < 32 && from < 1; ++guard) {
-        RayCastOut hit;
-        const Vec3 start = o + l * from;
-        const bool any = s.mesh ? rayCast(*s.mesh, start, l, 1 - from, hit) : (s.field ? rayCast(*s.field, start, l, 1 - from, hit) : (s.voxels ? rayCast(*s.voxels, start, l, 1 - from, hit) : false));
-        if (!any) break;
-        const float t = from + hit.fraction, c = dot(hit.normal, l) / len;
-        if (!s.ownSurf && hit.material) surf = hit.material;
-        if (c < 0 && entry < 0) { entry = t; cosine = -c; }
-        else { fn(surf, entry >= 0 ? (t - entry) * len : rows[surf].refThickness, entry >= 0 ? cosine : std::fabs(c), entry >= 0 ? entry : t, t); entry = -1; }
-        from = t + 1e-4f / len;
+    Crossing c[kCrossings];
+    const int n = crossings(s, tmul(s.R, between(s.at, a)), tmul(s.R, d), c);
+    if (!s.closed) {  // every crossing is a wall of nominal thickness
+        for (int i = 0; i < n; ++i) fn(c[i].surf, rows[c[i].surf].refThickness, c[i].cosine, c[i].t, c[i].t);
+        return;
     }
-    if (entry >= 0) fn(surf, minf((1 - entry) * len, rows[surf].refThickness), cosine, entry, 1.0f);
+    int depth = 0, least = 0;
+    for (int i = 0; i < n; ++i) { depth += c[i].in ? 1 : -1; least = depth < least ? depth : least; }
+    depth = -least;  // a itself is so deep inside
+    float from = 0;
+    int first = 0;
+    for (int i = 0; i < n; ++i) {
+        if (c[i].in) { if (depth++ == 0) { from = c[i].t; first = i; } }
+        else if (--depth == 0) fn(c[first].surf, (c[i].t - from) * len, c[first].cosine, from, c[i].t);
+    }
+    if (depth > 0 && n > 0) fn(c[first].surf, (1 - from) * len, c[first].cosine, from, 1.0f);
 }
 
 // Everything solid on the way from a to a + d: fn(row of the material, metres inside, cosine at the

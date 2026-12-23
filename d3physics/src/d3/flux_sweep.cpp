@@ -145,6 +145,10 @@ void Transport::listPlane(const std::vector<SurfRow>& rows, int bz) {
                     const SurfRow& r = rows[(c.flags & kHasA) ? c.surfA : c.surfB];
                     if (clear && !sound) {
                         const float len = float(c.thick) * (1.0f / 255.0f) * g.h;
+                        // glass with an inside and skins on the same line, behind each other: which row is whose?
+                        const int halves = c.flags >> kSkinShift;
+                        const SurfRow& skinRow = rows[(c.flags & kSkinA) || !(c.flags & kHasB) ? c.surfA : c.surfB];
+                        const SurfRow& r = rows[(c.flags & kHasA) && !(halves && (c.flags & kSkinA) && (c.flags & kHasB)) ? c.surfA : c.surfB];
                         Pane pane;
                         const bool both = (c.flags & kHasA) && (c.flags & kHasB), inside = !(c.flags & (kHasA | kHasB));
                         pane.skin = !inside;
@@ -157,9 +161,13 @@ void Transport::listPlane(const std::vector<SurfRow>& rows, int bz) {
                         for (int j = 0; j < 4; ++j) {
                             const float x = float(j) * (1.0f / 3.0f);
                             float share, way;
-                            if (pane.skin) { share = j ? 1 - (both ? paneReflection(x, r.ior) : fresnel(x, r.ior)) : 0; way = 1 / std::sqrt(1 - (1 - x * x) / (r.ior * r.ior)); }
+                            if (pane.skin) { share = j ? 1 - (both ? paneReflection(x, r.ior) : fresnel(x, r.ior)) : 0; way = 1 / std::sqrt(maxf(1 - (1 - x * x) / (r.ior * r.ior), 1e-4f)); }
                             else { share = 1; way = paid ? 0 : kLeastShare + (1 - kLeastShare) * x; }
+                            if (!c.thick && halves) share = 1;  // nothing but skins
                             for (int i = 0; i < 4; ++i) pane.t[j][i] = share * det::exp(-r.absorb[i] * len * way);
+                            F4 t = load(pane.t[j]);
+                            for (int s = halves; s > 0 && !inside; s -= 2) t *= skinTint(skinRow, s == 1, x);
+                            store(pane.t[j], t);
                         }
                         if (panes.size() < 65534) { panes.push_back(pane); w.glass = uint16_t(panes.size()); }
                     }
@@ -177,7 +185,9 @@ void Transport::listPlane(const std::vector<SurfRow>& rows, int bz) {
                             return std::array<F4, 2>{load(t), load(t + 4)};
                         };
                         if (w.a >= 0 && w.b >= 0) {
-                            const auto t = let(r, c.thick <= 1 ? r.refThickness : float(c.thick) * (1.0f / 255.0f) * g.h);
+                            // meshes only count their skins in `thick`: then what lies between the two sides
+                            const int solid = c.thick > 8 ? c.thick : 255 - c.tA - c.tB;
+                            const auto t = let(r, solid <= 1 ? r.refThickness : float(solid) * (1.0f / 255.0f) * g.h);
                             for (size_t gg = 0; gg < size_t(groups); ++gg) pass[at + gg] = t[gg];
                             through.push_back({w.a, w.b, index});
                         } else if (sb) in = index;
