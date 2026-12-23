@@ -278,5 +278,36 @@ int main() {
         CHECK(events > 0 && front.damage() > 0.01f, "the crash left no dent");
         for (const Vec3& p : front.positions()) if (!(p.x <= 1.01f)) { CHECK(false, "a dent points outwards: %g", double(p.x)); break; }
     }
+    // 12. A rope lies on the lid it is pinned to: without gravity nothing moves. On a static lid it stays on top.
+    {
+        float spin = 0, speed = 0; int stopped = 0;
+        for (float half : {0.1f, 0.2f, 0.4f}) for (int pieces : {12, 24, 48}) for (int ends = 1; ends < 3; ++ends) {
+            World w; w.params.gravity = {}; SoftWorld s;
+            const int rope = s.addRope({}, DVec3{-0.6, 0, 0}, DVec3{0.6, 0, 0}, pieces);
+            int box[2];
+            for (int e = 0; e < ends; ++e) {
+                BodyDef d; d.density = 500; d.position = {e ? -0.6 : 0.6, -double(half), 0};
+                box[e] = w.addBox(d, {half, half, 0.1f});
+                s.pin(rope, e ? 0 : pieces, box[e]);
+            }
+            for (int i = 0; i < 120; ++i) {
+                s.step(w, kDt);
+                stopped += int(s.stats().stopped);
+                for (int e = 0; e < ends; ++e) { spin = std::fmax(spin, length(w.angularVelocity(box[e]))); speed = std::fmax(speed, length(w.linearVelocity(box[e]))); }
+            }
+        }
+        CHECK(spin < 0.1f && speed < 0.01f && stopped == 0, "a rope turns the box it is pinned to: %g 1/s, %g m/s, stopped %d", double(spin), double(speed), stopped);
+        std::printf("rope on its own lid: %g 1/s, %g m/s\n", double(spin), double(speed));
+        for (BodyType type : {BodyType::Static, BodyType::Kinematic}) {
+            World w; SoftWorld s;
+            BodyDef d; d.type = type; d.position = {0, -0.1, 0};
+            const int lid = w.addBox(d, {0.5f, 0.1f, 0.1f}), rope = s.addRope({}, DVec3{0, 0.02, 0}, DVec3{0.4, 0.02, 0}, 8);
+            s.pin(rope, 0, lid);
+            for (int i = 0; i < 120; ++i) s.step(w, kDt);
+            const double end = s.vertex(rope, 8).y;
+            if (type == BodyType::Static) CHECK(end > 0.01, "a rope fell through the static lid it is pinned to: %g", end);
+            else CHECK(end < -0.1, "a rope still touches the moving lid it is pinned to: %g", end);
+        }
+    }
     return finish("soft3d_bodies");
 }

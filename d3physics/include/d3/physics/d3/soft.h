@@ -30,8 +30,8 @@
 //     Crumpled sheets do come to stick through each other. Such a heap trembles (single points at 1 to 3 m/s) and is
 //     calmed down as a whole, with what lies on it, once its mean motion stays below 6 cm in half a second: it
 //     rests after some 5 to 10 s, still stuck. Something that slides slowly over such a heap is slowed down as well.
-//   * A rope pinned to a moving body and lying on that same body locks against its own pin: a light body starts to spin
-//     (box of 4 kg: 150 rad/s) and may be thrown. Tie it to an edge, leave a gap, or set collide = false for that rope.
+//   * A rope does not touch a dynamic or kinematic body it is pinned to and passes through it: wound around its own
+//     crate it does not hold. Static bodies, and bodies it is not pinned to, are touched as usual.
 //   * Soft against soft holds at 10 m/s, for a rope 45 times as heavy as the sheet per point and 1 cm
 //     thick; faster than that, or thinner, it may go through. Where they press hard or come fast the
 //     sub-steps get finer for all that touch, up to 2 * loadSubsteps times: such a pile is dear.
