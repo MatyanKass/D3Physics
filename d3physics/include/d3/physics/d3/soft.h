@@ -26,10 +26,10 @@
 //     other ropes. Two sheets do not test edges against edges: where both have cells much wider than
 //     they are thick, a corner may poke through. A cloth may collide with itself; a rope and a solid
 //     do not. Strands touch no other soft thing, and objects tied to the same body ignore each other.
+//     Two of them keep the greater thickness of the two, two ropes the sum of their radii.
 //     Crumpled sheets do come to stick through each other. Such a heap trembles (single points at 1 to 3 m/s) and is
 //     calmed down as a whole, with what lies on it, once its mean motion stays below 6 cm in half a second: it
 //     rests after some 5 to 10 s, still stuck. Something that slides slowly over such a heap is slowed down as well.
-//     Two of them keep the greater thickness of the two, two ropes the sum of their radii.
 //   * Soft against soft holds at 10 m/s, for a rope 45 times as heavy as the sheet per point and 1 cm
 //     thick; faster than that, or thinner, it may go through. Where they press hard or come fast the
 //     sub-steps get finer for all that touch, up to 2 * loadSubsteps times: such a pile is dear.
