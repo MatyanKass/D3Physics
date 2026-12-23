@@ -386,10 +386,12 @@ void SoftWorld::Data::broadphase(World& world, const SoftParams&, float dt) {
                 g.round = s.c.type == ShapeType::Sphere || s.c.type == ShapeType::Capsule;
                 if (s.c.type == ShapeType::Capsule) g.axis = tmul(b.R, g.R.cy) * s.c.half.y;
                 if (b.awake >= 0) { g.spin = b.w; g.move = b.v + cross(b.w, g.p - X); }
-                // a pin deep inside a shape: the thing grows out of it and must not be pushed out
+                // a pin deep inside a shape: the thing grows out of it and must not be pushed out. A rope that presses the
+                // moving body it is pinned to locks against its own pin and throws the body about.
                 bool inside = false;
+                const bool leads = o.kind == SoftKind::Rope && b.type != BodyType::Static;
                 for (const Pin& pin : o.pins)
-                    if (pin.body >= 0 && slotOf(pin.body) == s.body) inside = inside || depthIn(s, tmul(g.R, soft::at(o, pin.particle) - g.p)) > o.def.thickness;
+                    if (pin.body >= 0 && slotOf(pin.body) == s.body) inside = inside || leads || depthIn(s, tmul(g.R, soft::at(o, pin.particle) - g.p)) > o.def.thickness;
                 if (inside) continue;
                 if (s.c.type == ShapeType::Plane) {
                     const Vec3 n = mul(g.R, s.planeNormal);
