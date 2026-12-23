@@ -845,6 +845,26 @@ static void hashes() {
     }
 }
 
+// Lamps draw with one brush. After a wall in a small table its depths had no room for a pane in a large one: the
+// brush wrote behind them (a crash later on, or a report of the address sanitizer).
+static void twoTables() {
+    World w;
+    BodyDef b; b.type = BodyType::Static;
+    b.position = {0, 0, 0}; w.addBox(b, {0.5f, 0.5f, 0.5f});
+    b.position = {40, 0, 0}; b.material = 1; w.addBox(b, {3, 3, 0.05f});
+    Flux f;
+    FluxMaterial g; g.clear = true;
+    f.setMaterial(1, g);
+    LampDef l; l.intensity = {10, 10, 10, 0}; l.range = 10;
+    l.position = {0, 2, 0}; l.table = 16;
+    f.addLamp(l);
+    l.position = {40, 0, 1}; l.table = 512;
+    f.addLamp(l);
+    f.settle(w, {0, 0, 0}, 2);
+    const Radiant behind = f.direct({40, 0, -2}, {0, 0, 1});
+    CHECK(behind.g > 0 && behind.g < 10 / 9.0f, "%g behind the pane", double(behind.g));
+}
+
 int main() {
     air();
     water();
@@ -865,5 +885,6 @@ int main() {
     softOnSoft();
     otherGravity();
     hashes();
+    twoTables();
     return finish("review3d_modules");
 }

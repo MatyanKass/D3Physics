@@ -45,6 +45,10 @@ void Table::clearFixed(const int q[4]) {
 }
 void Table::aimAt(const Table& t) {
     n = t.n; persp = t.persp; origin = t.origin; r = t.r; u = t.u; f = t.f; cell = t.cell; half = t.half; reach = t.reach;
+    // the rest relies on it: a layer has room for the whole view or is empty
+    const size_t cells = size_t(n) * size_t(n);
+    if (moving.size() < cells) moving.clear();
+    if (movingGlass.size() < cells) { movingGlass.clear(); movingTint.clear(); }
 }
 void Table::take(Table& b, bool asMoving) {
     const size_t cells = size_t(n) * size_t(n), layer = asMoving;
