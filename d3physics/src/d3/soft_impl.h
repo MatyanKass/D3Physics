@@ -539,6 +539,7 @@ struct SoftWorld::Data {
     float owed = 0;               // s, of steps too short to be done alone
     std::vector<int32_t> orphans;  // World ids of bodies that slept on something destroyed since
     Vec3 wind;                             // a change wakes things
+    GravityWatch pull;
 
     // scratch
     std::vector<soft::Proxy> proxies;

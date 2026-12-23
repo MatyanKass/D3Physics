@@ -87,7 +87,7 @@ struct ShapeDef {
 };
 
 struct WorldParams {
-    Vec3 gravity{0, -9.81f, 0};
+    Vec3 gravity{0, -9.81f, 0};        // m/s^2; a change of more than 1 % wakes everything
     int substeps = 4;
     float contactHertz = 30.0f;
     float contactDampingRatio = 10.0f;

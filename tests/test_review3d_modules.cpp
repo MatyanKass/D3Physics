@@ -759,6 +759,41 @@ void softOnSoft() {
     }
 }
 
+// Another gravity: what slept on the old floor stayed there, asleep.
+static void otherGravity() {
+    struct Scene {
+        World w;
+        SoftWorld s;
+        ParticleMatter p{ParticleDesc{}};
+        int box = -1, sheet = -1, jelly = -1, count = 0;
+        void step() { p.step(dt, &w); s.step(w, dt); }
+        bool sleeps() const { return !w.isAwake(box) && !s.isAwake(sheet) && !s.isAwake(jelly) && p.stats().awake == 0; }
+        float sand() const { double y = 0; for (int i = 0; i < p.count(); ++i) y += p.position(i).y; return float(y / p.count()); }
+    };
+    Scene a;
+    a.w.params.groundPlane = true;
+    BodyDef b; b.position = {0, 0.1, 0};
+    a.box = a.w.addBox(b, {0.1f, 0.1f, 0.1f});
+    a.sheet = a.s.addCloth(ClothDef{}, {2, 0.02, 0}, normalize(Quat{0.70710678f, 0, 0, 0.70710678f}), 5, 5, 0.4f, 0.4f);
+    a.jelly = a.s.addSoftBox(SoftBodyDef{}, {4, 0.1, 0}, Quat{}, {0.1f, 0.1f, 0.1f}, 2, 2, 2);
+    a.p.addBox({-3.15, 0, -0.15}, {-2.85, 0.1, 0.15}, a.p.addMatter(Matter::sand()));
+    for (int i = 0; i < 1500 && !(i > 60 && a.sleeps()); ++i) a.step();
+    CHECK(a.sleeps(), "awake after 25 s: box %d, sheet %d, jelly %d, grains %d", a.w.isAwake(a.box), a.s.isAwake(a.sheet), a.s.isAwake(a.jelly), a.p.stats().awake);
+    // the noise of a tilt sensor
+    for (int i = 0; i < 60; ++i) {
+        a.w.params.gravity.x = a.p.params.gravity.x = i % 2 ? 0.04f : -0.04f;
+        a.step();
+        if (!a.sleeps()) break;
+    }
+    CHECK(a.sleeps(), "0.4 %% of gravity wakes them");
+    const double box = a.w.worldPosition(a.box).y, sheet = a.s.vertex(a.sheet, 0).y, jelly = a.s.vertex(a.jelly, 0).y;
+    const float sand = a.sand();
+    a.w.params.gravity = a.p.params.gravity = {0, 2, 0};
+    for (int i = 0; i < 30; ++i) a.step();  // 0.25 m
+    const double up[4] = {a.w.worldPosition(a.box).y - box, a.s.vertex(a.sheet, 0).y - sheet, a.s.vertex(a.jelly, 0).y - jelly, double(a.sand() - sand)};
+    for (int k = 0; k < 4; ++k) CHECK(up[k] > 0.1 && up[k] < 0.4, "number %d rises %.3f m in half a second under 2 m/s^2 upwards", k, up[k]);
+}
+
 int main() {
     air();
     water();
@@ -777,5 +812,6 @@ int main() {
     soft();
     gale();
     softOnSoft();
+    otherGravity();
     return finish("review3d_modules");
 }

@@ -470,6 +470,7 @@ void ParticleMatter::step(float dt, World* world) {
     ParticleStats& st = d.stats;
     if (!d.solids) for (const Matter& m : d.matters) if (m.solid() && !d.solids) { d.solids = true; d.resize(d.n); }  // changed through a property
     d.stepDt = dt;
+    if (d.pull.changed(params.gravity)) wake();
     d.flow(dt);
     st.msSort = st.msLists = st.msWalls = st.msSolve = 0;
     st.contacts = 0;

@@ -197,6 +197,7 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
     World::Data& w = world.data();
     const bool gust = wind.x != p.wind.x || wind.y != p.wind.y || wind.z != p.wind.z;
     wind = p.wind;
+    const bool turned = pull.changed(world.params.gravity);
     active.clear();
     const auto blown = [&](const Object& o) { return gust && p.airDensity > 0 && o.def.drag > 0; };
     const auto visited = [&](const Object& o, float v2) {  // by a body faster than that
@@ -233,7 +234,7 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
             wakeUp(o);
         }
         if (!o.awake) {
-            bool up = !p.enableSleep || blown(o) || visited(o, 0.01f);
+            bool up = turned || !p.enableSleep || blown(o) || visited(o, 0.01f);
             for (int32_t b : o.touching) up = up || !w.valid(b) || w.bodies[size_t(slotOf(b))].awake >= 0;
             for (int32_t b : o.leaning) up = up || !valid(b) || get(b)->awake;
             for (const Still& t : o.lying) {

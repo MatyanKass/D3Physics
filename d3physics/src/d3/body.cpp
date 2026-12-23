@@ -307,9 +307,10 @@ void World::Data::freeBody(int slot) {
     untidy = true;
 }
 
-// The infinite floor of WorldParams is an ordinary static body that nobody sees.
+// Follows the WorldParams. Their infinite floor is an ordinary static body that nobody sees.
 void World::Data::syncGround() {
     auto wakeAll = [&] { for (size_t i = 0; i < bodies.size(); ++i) if (bodies[i].alive && bodies[i].type == BodyType::Dynamic && bodies[i].awake < 0) wakeBody(int(i)); };
+    if (pull.changed(params->gravity)) wakeAll();
     if (!params->groundPlane) {
         if (groundBody >= 0) { freeBody(groundBody); groundBody = groundShape = -1; ++bodyCount; }
         return;

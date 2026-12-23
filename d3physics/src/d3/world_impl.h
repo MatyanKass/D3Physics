@@ -27,6 +27,19 @@ namespace d3::phys::dim3 {
 constexpr int kSlotBits = 20;
 constexpr int kSlotMask = (1 << kSlotBits) - 1;
 inline int slotOf(int id) { return id & kSlotMask; }
+
+// What sleeps lies still under one gravity only. Less than 1 % since the last call that said yes is the noise of a
+// tilt sensor; a slow turn adds up.
+struct GravityWatch {
+    Vec3 at;
+    bool known = false;
+    bool changed(Vec3 g) {
+        const bool yes = known && lengthSq(g - at) > 1e-4f * maxf(lengthSq(g), lengthSq(at));
+        if (yes || !known) at = g;
+        known = true;
+        return yes;
+    }
+};
 inline int makeId(int slot, uint32_t gen) { return int((gen & 0x7FFu) << kSlotBits) | slot; }
 
 // ---------------------------------------------------------------- what numbers make sense
@@ -276,6 +289,7 @@ struct World::Data {
     BoxTree moving, still;
     PairSet pairs;
     int groundBody = -1, groundShape = -1;            // the plane of WorldParams
+    GravityWatch pull;
     int bodyCount = 0, jointCount = 0, touching = 0;
     uint64_t steps = 0;
     float time = 0;

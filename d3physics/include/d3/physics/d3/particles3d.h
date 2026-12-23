@@ -73,7 +73,7 @@ struct ParticleDesc {
 };
 
 struct ParticleParams {
-    Vec3 gravity{0, -9.81f, 0};
+    Vec3 gravity{0, -9.81f, 0};  // m/s^2, its own, not that of the World; a change of more than 1 % wakes all
     // 0..1: up to 4 sub-steps when something moves fast; solids 2..4 iterations. Below 0.5 every second sub-step of
     // water only moves the forces along, at two thirds of the cost: in water that is not deep (5 cm: up to 0.6 m) and
     // while no free body that is awake touches it.
