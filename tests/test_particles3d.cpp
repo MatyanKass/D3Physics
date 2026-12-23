@@ -335,11 +335,11 @@ static uint64_t cheap(int threads) {  // a dam breaks, with light sub-steps
 static void determinism() {
     const uint64_t low = cheap(1);
     std::printf("cheap water hash 0x%016llx\n", (unsigned long long)low);
-    CHECK(low == 0xff8f7fe703ee1161ULL, "golden hash of cheap water changed: 0x%016llx", (unsigned long long)low);
+    CHECK(low == 0x61554aa12ff1e57fULL, "golden hash of cheap water changed: 0x%016llx", (unsigned long long)low);
     CHECK(low == cheap(2) && low == cheap(4), "threads change the cheap water");
     const uint64_t one = scene(1, 60);
     std::printf("particles hash 0x%016llx\n", (unsigned long long)one);
-    CHECK(one == 0xae35ae2a55aab4c7ULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
+    CHECK(one == 0x113483299bcc74dfULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
     CHECK(one == scene(2, 60) && one == scene(4, 60), "threads change the result");
     // a snapshot goes on like the original
     World w; tank(w, 0.4f, 0.4f, 1);

@@ -1368,6 +1368,11 @@ uint64_t SoftWorld::stateHash() const {
         for (const TetBlock& t : o.tets.blocks) for (const auto& q : t.q) for (float v : q) h.f32(v);
         h.f32(o.still); h.f32(o.settle); h.f32(float(o.freeVolume)); h.f32(o.debt); h.f32(o.twist);
         if (o.crowd != 1) h.f32(o.crowd);  // only what met another soft object
+        for (const Meeting& m : o.meetings) if (m.near) {  // the side it is on, remembered for the next step
+            for (int32_t v : {m.points, m.solid, m.i[0], m.i[1], m.j[0], m.j[1], m.j[2]}) h.i32(v);
+            for (float v : {m.n.x, m.n.y, m.n.z}) h.f32(v);
+            h.u8(m.line);
+        }
         for (const Pin& p : o.pins) { h.i32(p.particle); h.i32(p.body); h.f32(p.force.x); h.f32(p.force.y); h.f32(p.force.z); }
     }
     for (const BodyMemory& m : d_->memory) { h.i32(m.body); for (Vec3 v : {m.v, m.dv, m.ahead, m.whirl}) { h.f32(v.x); h.f32(v.y); h.f32(v.z); } }

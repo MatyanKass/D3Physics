@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 
 #include "d3/core/hash.h"
 
@@ -665,7 +666,20 @@ uint64_t ParticleMatter::stateHash() const {
         h.i32(d.id[i]); h.i32(d.mat[i]);
         for (float f : {d.x[i], d.y[i], d.z[i], d.vx[i], d.vy[i], d.vz[i], d.lam[i]}) h.f32(f);
         if (d.solids) for (const Floats& v : d.shear) h.f32(v[i]);
+        for (float f : {d.bears[i], d.stirred[i], d.dense[i]}) h.f32(f);
+        if (d.solids) { h.f32(d.calm[i]); h.f32(d.firm[i]); }
+        h.i32(d.still[i]);
+        h.u32(d.born[i]);
+        if (d.jelly) for (int b = 0; b < kBonds; ++b) { const Bond& q = d.bonds[size_t(d.id[i]) * kBonds + size_t(b)]; h.i32(q.to); h.f32(q.rest); h.f32(q.pull); }
     }
+    const auto vec = [&](Vec3 v) { h.f32(v.x); h.f32(v.y); h.f32(v.z); };
+    for (const Data::Held& q : d.held) { h.i32(q.body); for (Vec3 v : {q.force, q.torque, q.push, q.spin, q.left, q.lift, q.liftSpin, q.pull, q.drift}) vec(v); }
+    for (const Data::Support& s : d.supports) { h.i32(s.body); for (double v : {s.x.x, s.x.y, s.x.z}) { uint64_t b; std::memcpy(&b, &v, 8); h.u64(b); } for (float f : {s.q.x, s.q.y, s.q.z, s.q.w}) h.f32(f); }
+    for (const Source& s : d.sources) { h.f32(s.speed); h.f32(s.way); }
+    for (int32_t s : d.freeSlots) h.i32(s);  // the next ones get these
+    h.u32(d.births);
+    // not `steps`: what sleeps keeps its hash
+    h.f32(d.lastDt);
     return h.value();
 }
 

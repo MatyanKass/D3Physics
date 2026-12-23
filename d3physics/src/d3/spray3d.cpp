@@ -112,6 +112,7 @@ void Spray::step(float dt, const ParticleMatter* matter, const WaterSurface* wat
 uint64_t Spray::stateHash() const {
     StateHash h;
     for (const SprayPoint& s : points_) { for (float f : {s.position.x, s.position.y, s.position.z, s.velocity.x, s.velocity.y, s.velocity.z, s.life, s.size}) h.f32(f); h.u8(uint8_t(s.kind)); }
+    h.u64(made_);  // where the next ones come up
     return h.value();
 }
 void Spray::registerProperties(PropertyRegistry& reg, const std::string& prefix) {

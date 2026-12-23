@@ -91,7 +91,7 @@ int main() {
             d3p3_sim_destroy(s);
         }
         std::printf("c_api3d_sim hash: 0x%016" PRIx64 "\n", h[0]);
-        CHECK(h[0] == 0xa310c03ae7bb149dull, "golden hash");
+        CHECK(h[0] == 0xcd0f9060c04fa7f0ull, "golden hash");
         CHECK(h[0] == h[1], "threads"); CHECK(h[0] == h[2], "copy");
     }
     {   // light and sound
