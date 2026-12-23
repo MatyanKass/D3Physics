@@ -198,6 +198,7 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
     World::Data& w = world.data();
     const bool gust = wind.x != p.wind.x || wind.y != p.wind.y || wind.z != p.wind.z;
     wind = p.wind;
+    const bool turned = pull.changed(world.params.gravity);
     active.clear();
     const auto blown = [&](const Object& o) { return gust && p.airDensity > 0 && o.def.drag > 0; };
     const auto visited = [&](const Object& o, float v2) {  // by a body faster than that
@@ -234,7 +235,7 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
             wakeUp(o);
         }
         if (!o.awake) {
-            bool up = !p.enableSleep || blown(o) || visited(o, 0.01f);
+            bool up = turned || !p.enableSleep || blown(o) || visited(o, 0.01f);
             for (int32_t b : o.touching) up = up || !w.valid(b) || w.bodies[size_t(slotOf(b))].awake >= 0;
             for (int32_t b : o.leaning) up = up || !valid(b) || get(b)->awake;
             for (const Still& t : o.lying) {
@@ -1384,6 +1385,12 @@ uint64_t SoftWorld::stateHash() const {
         for (const TetBlock& t : o.tets.blocks) for (const auto& q : t.q) for (float v : q) h.f32(v);
         h.f32(o.still); h.f32(o.settle); h.f32(float(o.freeVolume)); h.f32(o.debt); h.f32(o.twist);
         if (o.crowd != 1) h.f32(o.crowd);  // only what met another soft object
+        if (o.tangled) h.u8(1);
+        for (const Meeting& m : o.meetings) if (m.near) {  // the side it is on, remembered for the next step
+            for (int32_t v : {m.points, m.solid, m.i[0], m.i[1], m.j[0], m.j[1], m.j[2]}) h.i32(v);
+            for (float v : {m.n.x, m.n.y, m.n.z}) h.f32(v);
+            h.u8(m.line); h.i32(m.face);
+        }
         for (const Pin& p : o.pins) { h.i32(p.particle); h.i32(p.body); h.f32(p.force.x); h.f32(p.force.y); h.f32(p.force.z); }
     }
     for (const BodyMemory& m : d_->memory) { h.i32(m.body); for (Vec3 v : {m.v, m.dv, m.ahead, m.whirl}) { h.f32(v.x); h.f32(v.y); h.f32(v.z); } }

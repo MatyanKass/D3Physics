@@ -96,6 +96,7 @@ struct ParticleMatter::Data {
     ParticleStats stats;
     std::vector<Matter> matters;
     std::vector<Source> sources;
+    GravityWatch pull;
 
     // ---- sorted by cell; padded with 4 far away
     int n = 0;

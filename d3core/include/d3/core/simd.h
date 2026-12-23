@@ -269,8 +269,13 @@ D3_INLINE F4 tofloat(I4 a) D3_LANES(float(a.v.i[k]))
 D3_INLINE F4& operator+=(F4& a, F4 b) { a = a + b; return a; }
 D3_INLINE F4& operator-=(F4& a, F4 b) { a = a - b; return a; }
 D3_INLINE F4& operator*=(F4& a, F4 b) { a = a * b; return a; }
+#if defined(D3_SIMD_NEON)  // one instruction; bits() takes four
+D3_INLINE bool any(M4 m) { return vmaxvq_u32(vreinterpretq_u32_f32(m.v)) != 0; }
+D3_INLINE bool all(M4 m) { return vminvq_u32(vreinterpretq_u32_f32(m.v)) != 0; }
+#else
 D3_INLINE bool any(M4 m) { return bits(m) != 0; }
 D3_INLINE bool all(M4 m) { return bits(m) == 15; }
+#endif
 D3_INLINE F4 clamp(F4 x, F4 lo, F4 hi) { return min(max(x, lo), hi); }
 
 // Largest whole number not above a, for |a| < 2^31.

@@ -190,7 +190,7 @@ int main() {
     }
     // 8. Any number of threads, same bits; wild speeds stay finite.
     {
-        const uint64_t one = manyThings(1), golden = 0xaa0e87ac3dfc617bULL;
+        const uint64_t one = manyThings(1), golden = 0x5cd1a7cdcf32ecf2ULL;
         std::printf("meeting scene hash: 0x%016" PRIx64 "\n", one);
         CHECK(one == manyThings(2) && one == manyThings(4), "other bits with threads");
         CHECK(one == golden, "hash differs from golden");
