@@ -4,8 +4,12 @@
 // for each cell of the window its box covers, entry and exit of the line of sight come from a closed
 // formula, four cells at a time. Stored is the middle between entry and exit (A. Woo's midpoint
 // shadow map): the lit side of a body lies clearly in front of it, so nothing shades itself.
+// Meshes have no inside: their cells hold the depth of the skin itself, and the last bit of the number says
+// so. Whether a surface close behind such a skin is the skin or something in its shadow cannot be told from
+// the table; look() then asks for a short exact line.
 // Glass has its own depth and a tint by the true length of the way through it (Beer-Lambert).
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -18,6 +22,13 @@ using namespace d3::simd;
 
 static constexpr float kFar = 1e30f;
 static constexpr float kDeepest = 2.0f;  // m: the middle of a very thick body is taken this deep
+
+static F4 whole(F4 v) {  // the last bit cleared: not a skin
+    constexpr float mask = std::bit_cast<float>(0xFFFFFFFEu);
+    return {(M4{v.v} & M4{splat(mask).v}).v};
+}
+static float skin(float v) { return std::bit_cast<float>(std::bit_cast<uint32_t>(v) | 1u); }
+static bool isSkin(float v) { return std::bit_cast<uint32_t>(v) & 1u; }
 
 static uint32_t packTint(F4 v) {
     alignas(16) float t[4];
@@ -34,7 +45,7 @@ void Table::init(int cells) {
     for (auto* v : {&tint, &movingTint}) std::vector<uint32_t>().swap(*v);
     for (auto& v : depth16) std::vector<uint16_t>().swap(v);
     for (auto& v : glass16) std::vector<uint16_t>().swap(v);
-    anyGlass = anyMovingGlass = anyMoving = false;
+    anyGlass = anyMovingGlass = anyMoving = anySkin = false;
 }
 void Table::clearFixed(const int q[4]) {
     for (int y = q[1]; y < q[3]; ++y) {
@@ -62,6 +73,8 @@ void Table::take(Table& b, bool asMoving) {
         if (any) { std::fill(glass16[layer].begin() + from, glass16[layer].begin() + to, uint16_t(65535)); std::fill(T.begin() + from, T.begin() + to, 0xFFFFFFFFu); }
     }
     any = b.anyMovingGlass;
+    anySkin = (asMoving && anySkin) || b.anySkin;
+    b.anySkin = false;
     if (asMoving) { anyMoving = b.anyMoving; std::copy(b.movingRect, b.movingRect + 4, movingRect); }
     if (!b.anyMoving) return;
     const float scale = 1 / reach;
@@ -69,7 +82,7 @@ void Table::take(Table& b, bool asMoving) {
         if (out.empty()) out.assign(cells, 65535);
         for (int y = b.movingRect[1]; y < b.movingRect[3]; ++y) for (int x = b.movingRect[0]; x < b.movingRect[2]; ++x) {
             const size_t k = size_t(y) * size_t(n) + size_t(x);
-            out[k] = uint16_t(int(std::sqrt(minf(in[k] * scale, 1.00002f)) * 65534.0f + 0.5f));  // 1.00002: 65535
+            out[k] = in[k] * scale > 1 ? uint16_t(65535) : uint16_t(2 * std::min(int(std::sqrt(maxf(in[k] * scale, 0)) * 32767.0f + 0.5f), 32766) + isSkin(in[k]));
         }
     };
     if (b.moving.size() >= cells) pack(b.moving, depth16[layer]);
@@ -177,7 +190,7 @@ int Table::draw(const Solid& s, const std::vector<SurfRow>& rows, bool intoMovin
     const float shift = persp ? -half : 0.0f;
 
     if (s.sheet()) {
-        // triangles: the depth itself plus a small bias that grows with the slope
+        // triangles: the depth itself
         const Vec3 cr{dot(s.R.cx, r), dot(s.R.cy, r), dot(s.R.cz, r)}, cu{dot(s.R.cx, u), dot(s.R.cy, u), dot(s.R.cz, u)}, cf{dot(s.R.cx, f), dot(s.R.cy, f), dot(s.R.cz, f)};
         const Vec3 o{dot(c, r), dot(c, u), dot(c, f)};
         auto put = [&](const Triangle& t) {
@@ -222,13 +235,12 @@ int Table::draw(const Solid& s, const std::vector<SurfRow>& rows, bool intoMovin
                 }
                 if (!((a >= 0 && b >= 0 && d >= 0) || (a <= 0 && b <= 0 && d <= 0))) continue;
                 const size_t k = size_t(j) * size_t(n) + size_t(i);
-                const float size = persp ? cell * z : cell, slope = minf(4.0f, std::sqrt(nt.x * nt.x + nt.y * nt.y) / maxf(1e-3f, std::fabs(nt.z)));
-                const float at = z + 0.01f + size * (0.5f + slope);
-                if (!clear) { needDepth(); if (at < D[k]) D[k] = at; continue; }
+                const float at = skin(z);
+                if (!clear) { needDepth(); anySkin = true; if (at < D[k]) D[k] = at; continue; }
                 needGlass();
                 const SurfRow& row = rows[surf];
                 if (at < G[k]) G[k] = at;
-                T[k] = packTint(unpackTint(T[k]) * paneTint(row, 0.5f * row.refThickness, std::fabs(nt.z)));
+                T[k] = packTint(unpackTint(T[k]) * skinTint(row, s.closed, persp ? std::fabs(nt.x * x + nt.y * y + nt.z) / std::sqrt(x * x + y * y + 1) : std::fabs(nt.z)));
                 (intoMoving ? anyMovingGlass : anyGlass) = true;
             }
         };
@@ -269,9 +281,9 @@ int Table::draw(const Solid& s, const std::vector<SurfRow>& rows, bool intoMovin
             if (!persp) { ix = inverse(splat(lf.x)); iy = inverse(splat(lf.y)); iz = inverse(splat(lf.z)); ex = abs(ix) * hx; ey = abs(iy) * hy; ez = abs(iz) * hz; }
             for (int i = xa; i < xb; i += 4) {
                 alignas(16) float part[4] = {-1e30f, -1e30f, -1e30f, -1e30f};  // cells beyond the window stay as they are
-                const bool whole = i + 4 <= xb;
-                if (!whole) for (int l = 0; l < xb - i; ++l) part[l] = line[i + l];
-                const F4 old = whole ? loadu(line + i) : load(part);
+                const bool all = i + 4 <= xb;
+                if (!all) for (int l = 0; l < xb - i; ++l) part[l] = line[i + l];
+                const F4 old = all ? loadu(line + i) : load(part);
                 if (!bits(before < old)) continue;  // hidden already
                 const F4 x = (splat(float(i)) + steps) * splat(cell) + splat(shift);
                 F4 cx, cy, cz;
@@ -283,8 +295,8 @@ int Table::draw(const Solid& s, const std::vector<SurfRow>& rows, bool intoMovin
                 const F4 t0 = max(max(cx - ex, cy - ey), cz - ez), t1 = min(min(cx + ex, cy + ey), cz + ez);
                 M4 hit = t0 < t1;
                 if (persp) hit = hit & (t0 > z0);
-                const F4 middle = t0 + min((t1 - t0) * h, deep), now = select(hit & (middle < old), middle, old);
-                if (whole) storeu(line + i, now);
+                const F4 middle = whole(t0 + min((t1 - t0) * h, deep)), now = select(hit & (middle < old), middle, old);
+                if (all) storeu(line + i, now);
                 else { store(part, now); for (int l = 0; l < xb - i; ++l) line[i + l] = part[l]; }
             }
         }
@@ -311,7 +323,7 @@ int Table::draw(const Solid& s, const std::vector<SurfRow>& rows, bool intoMovin
             int m = bits(hit);
             if (i + 4 > xb) m &= (1 << (xb - i)) - 1;
             if (!m) continue;
-            const F4 middle = t0 + min((t1 - t0) * splat(0.5f), splat(kDeepest));
+            const F4 middle = whole(t0 + min((t1 - t0) * splat(0.5f), splat(kDeepest)));
             if (!clear && i + 4 <= xb) {
                 const F4 old = loadu(&D[line + size_t(i)]);
                 storeu(&D[line + size_t(i)], select(hit & (middle < old), middle, old));
@@ -339,8 +351,9 @@ int Table::draw(const Solid& s, const std::vector<SurfRow>& rows, bool intoMovin
     return area;
 }
 
-F4 Table::look(Vec3 rel, Vec3 normal, bool& inside, bool& edge) const {
-    inside = edge = false;
+F4 Table::look(Vec3 rel, Vec3 normal, float slack, bool& inside, float& check) const {
+    inside = false;
+    check = 0;
     const F4 one = splat(1.0f);
     const float z = dot(rel, f), N = float(n);
     float x = dot(rel, r), y = dot(rel, u);
@@ -358,8 +371,9 @@ F4 Table::look(Vec3 rel, Vec3 normal, bool& inside, bool& edge) const {
     // keeps slanted surfaces from shading themselves.
     alignas(16) float zs[4] = {z, z, z, z};
     const float nf = dot(normal, f), nr = dot(normal, r), nu = dot(normal, u);
+    const float size = cell * (persp ? z : 1.0f);
     if (nf != 0 || nr != 0 || nu != 0) {
-        const float limit = 4 * cell * (persp ? z : 1.0f), pn = persp ? dot(normal, rel) : 0;
+        const float limit = 4 * size, pn = persp ? dot(normal, rel) : 0;
         for (int k = 0; k < 4; ++k) {
             const float dx = float(k & 1) - fx, dy = float(k >> 1) - fy;
             float dz;
@@ -377,11 +391,50 @@ F4 Table::look(Vec3 rel, Vec3 normal, bool& inside, bool& edge) const {
         const F4 code = set(float(p[k0]), float(p[k0 + 1]), float(p[k1]), float(p[k1 + 1])), share = code * splat(1.0f / 65534.0f);
         return select(code > splat(65534.5f), splat(kFar), share * share * splat(reach));
     };
-    const F4 Z = load(zs) - splat(1e-3f + 2e-4f * z);
+    const float margin = 1e-3f + 2e-4f * z;
+    const F4 Z = load(zs) - splat(margin);
     const F4 w = set((1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy);
     M4 lit = Z < depths(depth, depth16[0]);
     if (anyMoving) lit = lit & (Z < depths(moving, depth16[1]));
-    edge = bits(lit) != 0 && bits(lit) != 15;
+    // Dark behind a skin that is hardly nearer than the surface: is it the surface itself, bent or rounded?
+    if (bits(lit) != 15 && anySkin) {
+        const float slope = (nf != 0 || nr != 0 || nu != 0) ? minf(4.0f, std::sqrt(nr * nr + nu * nu) / maxf(1e-3f, std::fabs(nf))) : 0;
+        const float same = margin + slack + (packed ? 6.2e-5f * std::sqrt(z * reach) : 0.0f);
+        const float reachOf = same + 0.01f + size * (0.5f + slope);
+        const size_t kk[4] = {k0, k0 + 1, k1, k1 + 1};
+        int m = bits(lit), doubt = 0;
+        for (int k = 0; k < 4; ++k) {
+            if (m >> k & 1) continue;
+            float off = -kFar;  // how far the nearest thing is in front of the surface: least and most
+            bool all = true;    // everything here that hides it is a skin
+            for (int layer = 0; layer < (anyMoving ? 2 : 1); ++layer) {
+                float d;
+                bool isS;
+                if (packed) {
+                    if (depth16[layer].empty()) continue;
+                    const uint16_t c = depth16[layer][kk[k]];
+                    if (c == 65535) continue;
+                    const float s = float(c & 65534) * (1.0f / 65534.0f);
+                    d = s * s * reach; isS = c & 1;
+                } else {
+                    const std::vector<float>& v = layer ? moving : depth;
+                    if (v.empty()) continue;
+                    d = v[kk[k]]; isS = isSkin(d);
+                }
+                if (zs[k] - margin < d) continue;
+                all = all && isS;
+                off = maxf(off, zs[k] - d);
+            }
+            if (!all || off > reachOf) continue;
+            m |= 1 << k;
+            if (off > same) doubt = 1;
+        }
+        alignas(16) float on[4];
+        for (int k = 0; k < 4; ++k) on[k] = m >> k & 1 ? 1.0f : 0.0f;
+        lit = load(on) > zero();
+        if (doubt) check = 2 * reachOf * (persp ? length(rel) / z : 1.0f);  // the skin may be slanted: farther here than in the cells around
+    }
+    if (bits(lit) != 0 && bits(lit) != 15) check = kFar;
     if (!anyGlass && !anyMovingGlass) {
         alignas(16) float t[4];
         store(t, maskz(lit, w));
@@ -395,7 +448,7 @@ F4 Table::look(Vec3 rel, Vec3 normal, bool& inside, bool& edge) const {
     alignas(16) float zz[4];
     store(zz, Z);
     const int behind = bits(Z > load(g)) + 16 * bits(Z > load(mg));
-    edge = edge || ((behind & 15) != 0 && (behind & 15) != 15) || (behind >> 4 != 0 && behind >> 4 != 15);
+    if (((behind & 15) != 0 && (behind & 15) != 15) || (behind >> 4 != 0 && behind >> 4 != 15)) check = kFar;
     for (int k = 0; k < 4; ++k) {
         if (t[k] <= 0) continue;
         F4 c = splat(t[k]);

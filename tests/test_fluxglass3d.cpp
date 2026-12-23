@@ -1,5 +1,6 @@
 // The closed formulas for glass and water against rays bent step by step, and the light texture read the
 // way shaders/flux_sample.glsl reads it against Flux's own answers.
+#include <bit>
 #include <cmath>
 #include <vector>
 
@@ -18,7 +19,7 @@ struct Texture {
     FluxTextureInfo info;
     std::vector<uint32_t> px;
     DVec3 origin;
-    explicit Texture(const Flux& f) : info(f.textureInfo()), px(size_t(info.width) * size_t(info.height) * size_t(info.depth)), origin(f.origin()) { for (int l = 0; l < info.levels; ++l) f.fillTexture(l, px.data()); }
+    explicit Texture(const Flux& f, bool walls = false) : info(f.textureInfo(walls)), px(size_t(info.width) * size_t(info.height) * size_t(info.depth)), origin(f.origin()) { for (int l = 0; l < info.levels; ++l) f.fillTexture(l, px.data(), walls); }
     float green(int x, int y, int z) const { const uint32_t p = px[size_t(x) + size_t(info.width) * (size_t(y) + size_t(info.height) * size_t(z))]; return float((p >> 9) & 511) * std::ldexp(1.0f, int(p >> 27) - 24); }
     float fetch(int level, int side, Vec3 cell) const {
         const float N = float(info.cells);
@@ -46,6 +47,82 @@ struct Texture {
         }
         return 0;
     }
+    // fluxWalls, fluxPlace and fluxIndirect(p, n, v) of the shader, line by line.
+    static Vec3 each(Vec3 a, Vec3 b, float (*f)(float, float)) { return {f(a.x, b.x), f(a.y, b.y), f(a.z, b.z)}; }
+    static float step(float edge, float x) { return x < edge ? 0.0f : 1.0f; }
+    static float times(float a, float b) { return a * b; }
+    static float middle(float x) { return std::floor(x) + 0.5f; }
+    Vec3 within(Vec3 v, float edge) const { const float m = float(info.cells) - edge; return {clampf(v.x, edge, m), clampf(v.y, edge, m), clampf(v.z, edge, m)}; }
+    void walls(int level, Vec3 cell, float way[2][3]) const {
+        const int n = info.cells, x = int(cell.x) + level % 3 * n, y = int(cell.y) + level / 3 * n, z = int(cell.z) + info.levels * n;
+        const uint32_t p = px[size_t(x) + size_t(info.width) * (size_t(y) + size_t(info.height) * size_t(z))];
+        for (int a = 0; a < 3; ++a) {
+            const float v = std::floor(std::ldexp(float((p >> (9 * a)) & 511), int(p >> 27) - 24) * 16 + 0.5f), b = std::floor((v + 0.5f) / 22);
+            way[1][a] = (v - 22 * b) * 0.05f; way[0][a] = b * 0.05f;
+        }
+    }
+    static Vec3 pick(const float way[2][3], Vec3 f) { return {way[f.x >= 0][0], way[f.y >= 0][1], way[f.z >= 0][2]}; }
+    static Vec3 axisOf(Vec3 a, float m) { return a.x == m ? Vec3{1, 0, 0} : (a.y == m ? Vec3{0, 1, 0} : Vec3{0, 0, 1}); }
+    static float signOf(float x, float) { return x < 0 ? -1.0f : (x > 0 ? 1.0f : 0.0f); }
+    static Vec3 beyond(Vec3 c, Vec3 f, Vec3 s, Vec3 n, const float way[2][3]) {
+        const Vec3 w = pick(way, f);
+        Vec3 r;
+        for (int a = 0; a < 3; ++a) {
+            const float side = get(f, a) < 0 ? -1.0f : 1.0f, own = std::fmax(dot(c - s, n), 0.05f) / std::fmax(-get(n, a) * side, 1e-3f);
+            setAt(r, a, (1 - step(std::fabs(get(f, a)), get(w, a))) * (1 - step(own - 0.1f, get(w, a))) * side);
+        }
+        return r;
+    }
+    static Vec3 opened(Vec3 f, const float way[2][3]) {
+        const Vec3 g{clampf(f.x, -0.5f, 0.5f), clampf(f.y, -0.5f, 0.5f), clampf(f.z, -0.5f, 0.5f)};
+        return each(g, each(Vec3{1.02f, 1.02f, 1.02f}, pick(way, f), step), times);
+    }
+    static bool any(Vec3 v) { return v.x != 0 || v.y != 0 || v.z != 0; }
+    Vec3 place(int l, const DVec3& p, Vec3 n, Vec3 v) const {
+        const Vec3 s = (between(origin, p) - Vec3{info.level[l].corner[0], info.level[l].corner[1], info.level[l].corner[2]}) * (1 / info.level[l].cell);
+        const Vec3 an{std::fabs(n.x), std::fabs(n.y), std::fabs(n.z)}, q = within(s + n * 0.5f + v * 0.1f, 1.01f);
+        Vec3 c{middle(q.x), middle(q.y), middle(q.z)};
+        const float most = std::fmax(an.x, std::fmax(an.y, an.z));
+        if (dot(c - s, n) < 0) c = within(c + each(axisOf(an, most), each(n, n, signOf), times), 1.5f);
+        float way[2][3], way2[2][3];
+        walls(l, c, way);
+        Vec3 b = beyond(c, q - c, s, n, way);
+        if (any(b)) { c = within(c + b, 1.5f); walls(l, c, way); }
+        const float t = clampf((most - 0.9f) / 0.09f, 0, 1), flat = t * t * (3 - 2 * t);
+        Vec3 f = q - c;
+        f = opened(f - n * (dot(f, n) * flat), way);
+        const Vec3 a{std::fabs(f.x), std::fabs(f.y), std::fabs(f.z)};
+        const float largest = std::fmax(a.x, std::fmax(a.y, a.z));
+        if (a.x + a.y + a.z - largest < 0.001f) return c + f;
+        const Vec3 k = axisOf(a, largest), rest = Vec3{1, 1, 1} - k, to = each(k, each(f, f, signOf), times);
+        walls(l, c + to, way);
+        b = each(beyond(c + to, each(rest, f, times), s, n, way), rest, times);
+        if (any(b)) {
+            walls(l, c + b, way2);
+            if (dot(beyond(c + b, each(k, f, times), s, n, way2), to) > 0.5f) {
+                c = within(c + to + b, 1.5f);
+                walls(l, c, way);
+                f = q - c;
+                return c + opened(f - n * (dot(f, n) * flat), way);
+            }
+        }
+        return c + each(f, each(k, each(Vec3{1.02f, 1.02f, 1.02f}, pick(way, f), step), [](float x, float y) { return std::fmax(x, y); }), times);
+    }
+    float indirect(const DVec3& p, Vec3 n, Vec3 v, bool full) const {
+        for (int l = 0; l < info.levels; ++l) {
+            const Vec3 q = (between(origin, p) - Vec3{info.level[l].corner[0], info.level[l].corner[1], info.level[l].corner[2]}) * (1 / info.level[l].cell);
+            const float e = float(info.cells) - 1;
+            if (!(q.x > 1 && q.y > 1 && q.z > 1 && q.x < e && q.y < e && q.z < e)) continue;
+            const Vec3 c = place(l, p, n, v);
+            float sum = 0;
+            for (int a = 0; a < 3; ++a) {
+                const float x = get(n, a);
+                sum += full ? 0.5f * ((x * x + x) * fetch(l, 2 * a, c) + (x * x - x) * fetch(l, 2 * a + 1, c)) : x * x * fetch(l, x >= 0 ? 2 * a : 2 * a + 1, c);
+            }
+            return std::fmax(sum, 0.0f);
+        }
+        return 0;
+    }
 };
 
 // fluxSun() of the shader, line by line.
@@ -58,12 +135,14 @@ static float shaderSun(const Flux::Shadow& t, const DVec3& p, Vec3 n) {
     const int ix = int(x), iy = int(y);
     const float fx = x - float(ix), fy = y - float(iy), sx = -dot(n, t.right) * t.cell / facing, sy = -dot(n, t.up) * t.cell / facing;
     const float limit = 4 * t.cell, bias = 1e-3f + 2e-4f * std::fabs(z);
+    const float margin = 0.01f + t.cell * (0.5f + std::fmin(std::sqrt(sx * sx + sy * sy) / t.cell, 4.0f));
+    const auto depth = [&](const float* table, size_t i) { const float d = table ? table[i] : 1e30f; return std::bit_cast<uint32_t>(d) & 1 ? d + margin : d; };
     float sum = 0;
     for (int k = 0; k < 4; ++k) {
         const int cx = k & 1, cy = k >> 1;
         const float here = z + clampf((float(cx) - fx) * sx + (float(cy) - fy) * sy, -limit, limit) - bias;
         const size_t i = size_t(iy + cy) * size_t(t.size) + size_t(ix + cx);
-        if (here < minf(t.depth ? t.depth[i] : 1e30f, t.movingDepth ? t.movingDepth[i] : 1e30f)) sum += (cx ? fx : 1 - fx) * (cy ? fy : 1 - fy);
+        if (here < minf(depth(t.depth, i), depth(t.movingDepth, i))) sum += (cx ? fx : 1 - fx) * (cy ? fy : 1 - fy);
     }
     return sum;
 }
@@ -158,19 +237,21 @@ int main() {
         LampDef l; l.position = {1, 1, 0.5f}; l.intensity = {10, 10, 10, 0};
         f.addLamp(l);
         f.settle(w, {0, 0, 0}, 16);
-        const Texture t(f);
-        double err[3] = {}, sum = 0;
+        const Texture t(f, true);
+        double err[5] = {}, sum = 0;
         int count = 0;
         for (int i = 0; i < 4000; ++i) {
             const float a = rnd(), b = rnd(), c = rnd(), d = rnd(), e = rnd();
             const RayHit h = w.raycast({double(a * 4 - 2), double(b * 2 - 0.2f), double(c * 4 - 2)}, normalize(Vec3{d - 0.5f, e - 0.5f, a - 0.5f}) * 20.0f);
             if (!h.hit) continue;
             const double want = double(f.indirect(h.point, h.normal).g);
-            const float got[3] = {t.indirect(h.point, h.normal, 1, false), t.indirect(h.point, h.normal, 1, true), t.indirect(h.point, h.normal, 0.5f, true)};
-            for (int k = 0; k < 3; ++k) err[k] += (double(got[k]) - want) * (double(got[k]) - want);
+            const float got[5] = {t.indirect(h.point, h.normal, 1, false), t.indirect(h.point, h.normal, 1, true), t.indirect(h.point, h.normal, 0.5f, true), t.indirect(h.point, h.normal, h.normal, false), t.indirect(h.point, h.normal, h.normal, true)};
+            for (int k = 0; k < 5; ++k) err[k] += (double(got[k]) - want) * (double(got[k]) - want);
             sum += want * want; ++count;
         }
         CHECK(count > 3000 && std::sqrt(err[0] / sum) < 0.1 && std::sqrt(err[1] / sum) < 0.1 && std::sqrt(err[2] / sum) < 0.1, "texture against indirect(): rms %.1f %% with three reads, %.1f %% with six, %.1f %% with six at half a cell", 100 * std::sqrt(err[0] / sum), 100 * std::sqrt(err[1] / sum), 100 * std::sqrt(err[2] / sum));
+        std::printf("texture against indirect(), rms: a cell off %.1f and %.1f %%, by the places of surfaces %.1f and %.1f %% (three and six reads)\n", 100 * std::sqrt(err[0] / sum), 100 * std::sqrt(err[1] / sum), 100 * std::sqrt(err[3] / sum), 100 * std::sqrt(err[4] / sum));
+        CHECK(std::sqrt(err[3] / sum) < 0.1 && std::sqrt(err[4] / sum) < 0.1, "texture with places of surfaces against indirect(): rms %.1f %% with three reads, %.1f %% with six", 100 * std::sqrt(err[3] / sum), 100 * std::sqrt(err[4] / sum));
         World w2; Flux g;
         g.params.cells = 32; g.params.levels = 2; g.params.cellSize = 0.5f;
         room(w2, {1.8f, 1.8f, 1.8f}, 0.01f);
@@ -188,6 +269,40 @@ int main() {
             safe = std::fmax(safe, u.indirect(p, n, 1, false)); sharp = std::fmax(sharp, u.indirect(p, n, 0.5f, false));
         }
         CHECK(safe == 0 && u.indirect({0, 1.81, 0}, {0, 1, 0}, 1, false) > 85, "sealed box read from the texture: %g inside (%g at half a cell), %g on its roof", safe, sharp, u.indirect({0, 1.81, 0}, {0, 1, 0}, 1, false));
+    }
+    // 6b. The same box anywhere between the cells and up to its very corners, read by the places of surfaces: dark inside, and
+    //     outside as bright as indirect() says. The eye is somewhere on the lit or dark side, in front of the surface.
+    for (int shift = 0; shift < 8; ++shift) {
+        World w; Flux f;
+        f.params.cells = 32; f.params.levels = 2; f.params.cellSize = 0.5f;
+        const Vec3 at{0.07f * float(shift), 0.11f * float(shift), 0.05f * float(shift)};
+        for (int a = 0; a < 3; ++a) for (int s = -1; s <= 1; s += 2) {
+            Vec3 e{1.81f, 1.81f, 1.81f}, c = at;
+            setAt(e, a, 0.005f); setAt(c, a, get(at, a) + float(s) * 1.805f);
+            block(w, c, e, 1);
+        }
+        FluxSky k; k.zenith = k.horizon = k.ground = {30, 30, 30, 0};
+        f.setSky(k);
+        f.settle(w, {0, 0, 0}, 4);
+        const Texture t(f, true);
+        float inside = 0, stepped = 0, least = 1e30f;
+        double err = 0, sum = 0;
+        for (int i = 0; i < 3000; ++i) {
+            const float a = rnd(), b = rnd(), c = rnd(), d = rnd(), e = rnd();
+            const int axis = i % 3;
+            const float s = i & 1 ? 1.0f : -1.0f;
+            Vec3 p = at, n, eye = at + Vec3{c * 3 - 1.5f, d * 3 - 1.5f, e * 3 - 1.5f};
+            setAt(p, axis, get(at, axis) + s * 1.8f); setAt(n, axis, -s);
+            setAt(p, (axis + 1) % 3, get(at, (axis + 1) % 3) + 3.598f * a - 1.799f); setAt(p, (axis + 2) % 3, get(at, (axis + 2) % 3) + 3.598f * b - 1.799f);
+            const DVec3 q{double(p.x), double(p.y), double(p.z)}, out{q.x - 0.01 * double(n.x), q.y - 0.01 * double(n.y), q.z - 0.01 * double(n.z)};
+            inside = std::fmax(inside, t.indirect(q, n, normalize(eye - p), (i & 8) != 0));
+            stepped = std::fmax(stepped, t.indirect(q, n, 1, false));
+            const float got = t.indirect(out, -n, normalize(-n + (eye - at) * 0.5f), false), want = f.indirect(out, -n).g;
+            least = std::fmin(least, got / want);
+            err += double(got - want) * double(got - want); sum += double(want) * double(want);
+        }
+        if (shift % 4 == 1) std::printf("sealed box, shift %d: inside %g (%g a cell off), outside at least %.2f of indirect(), rms %.1f %%\n", shift, double(inside), double(stepped), double(least), 100 * std::sqrt(err / sum));
+        CHECK(inside == 0 && least > 0.8f && std::sqrt(err / sum) < 0.05, "sealed box %d by the places of surfaces: %g inside, outside at least %g of indirect(), rms %.1f %%", shift, inside, least, 100 * std::sqrt(err / sum));
     }
     // 7. The sun's table read as the shader reads it, against the true shapes: fixed and moving, all turned.
     {

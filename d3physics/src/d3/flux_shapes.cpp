@@ -1,5 +1,6 @@
 // D3 Physics 3D: Flux - shapes, chords through them, and glass by formulas.
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include "flux_impl.h"
@@ -94,6 +95,46 @@ Vec3 normalAt(const Solid& s, Vec3 p) {
     return mul(s.R, s.hull->normals[size_t(best)]);
 }
 
+int crossings(const Solid& s, Vec3 o, Vec3 l, Crossing out[kCrossings]) {
+    const float len = length(l);
+    if (!(len > 0)) return 0;
+    const float skip = 1e-4f / len;
+    int n = 0;
+    // Triangles stop a ray from the side they look to only: once forth, once back.
+    for (int way = 0; way < 2; ++way) {
+        const int begin = n;
+        const Vec3 v = way ? -l : l;
+        float from = 0;  // from the end where this pass begins
+        while (n < begin + kCrossings / 2 && from < 1) {
+            RayCastOut hit;
+            const Vec3 at = o + l * (way ? 1 - from : from);
+            if (!(s.mesh ? rayCast(*s.mesh, at, v, 1 - from, hit) : (s.field ? rayCast(*s.field, at, v, 1 - from, hit) : (s.voxels ? rayCast(*s.voxels, at, v, 1 - from, hit) : false)))) break;
+            const float t = from + hit.fraction;
+            out[n++] = {way ? 1 - t : t, std::fabs(dot(hit.normal, l)) / len, !s.ownSurf && hit.material ? uint16_t(hit.material) : s.surf, way == 0};
+            from = t + skip;
+        }
+    }
+    std::sort(out, out + n, [](const Crossing& a, const Crossing& b) { return a.t < b.t || (a.t == b.t && a.in < b.in); });  // out of one before into the next
+    return n;
+}
+
+bool isClosed(const TriMesh& m) {
+    // vertices are matched by place, as in buildMesh
+    std::vector<uint32_t> order(m.verts.size()), name(m.verts.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = uint32_t(i);
+    const auto key = [&](uint32_t i) { const Vec3 v = m.verts[i]; return std::array<float, 3>{v.x, v.y, v.z}; };
+    std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return key(a) < key(b); });
+    for (size_t i = 0; i < order.size(); ++i) name[order[i]] = i && key(order[i]) == key(order[i - 1]) ? name[order[i - 1]] : uint32_t(i);
+    std::vector<std::pair<uint32_t, uint32_t>> forth, back;
+    for (size_t t = 0; t + 2 < m.indices.size(); t += 3) for (size_t k = 0; k < 3; ++k) {
+        const uint32_t a = name[m.indices[t + k]], b = name[m.indices[t + (k + 1) % 3]];
+        if (a != b) { forth.push_back({a, b}); back.push_back({b, a}); }
+    }
+    std::sort(forth.begin(), forth.end());
+    std::sort(back.begin(), back.end());
+    return !forth.empty() && forth == back;
+}
+
 // Octahedral map, 8 bits per axis: within half a degree.
 uint16_t packNormal(Vec3 n) {
     const float l = std::fabs(n.x) + std::fabs(n.y) + std::fabs(n.z);
@@ -139,6 +180,11 @@ F4 paneTint(const SurfRow& s, float length, float cosine) {
     const float t = 1 - paneReflection(cosine, s.ior);
     length *= cosine / std::sqrt(maxf(1 - (1 - cosine * cosine) / (s.ior * s.ior), 1e-4f));
     return set(t * det::exp(-s.absorb[0] * length), t * det::exp(-s.absorb[1] * length), t * det::exp(-s.absorb[2] * length), t * det::exp(-s.absorb[3] * length));
+}
+F4 skinTint(const SurfRow& s, bool closed, float cosine) {
+    if (!closed) return paneTint(s, s.refThickness / maxf(cosine, 1e-3f), cosine);
+    const float t = 1 - fresnel(cosine, s.ior), way = 0.5f * s.refThickness / std::sqrt(maxf(1 - (1 - cosine * cosine) / (s.ior * s.ior), 1e-4f));
+    return set(t * det::exp(-s.absorb[0] * way), t * det::exp(-s.absorb[1] * way), t * det::exp(-s.absorb[2] * way), t * det::exp(-s.absorb[3] * way));
 }
 
 }  // namespace d3::phys::dim3::flux

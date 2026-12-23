@@ -5,7 +5,8 @@
 //   1. Voxel levels. Nested boxes of 32..128 cells around the viewer, each coarser than the one
 //      inside it. Surfaces do not fill cells, they live on the faces between cells: a face is
 //      closed if the line between the two cell centres meets a shape. A closed surface therefore
-//      separates the cells on its two sides however thin it is, and nothing leaks through it.
+//      separates the cells on its two sides however thin it is, and nothing leaks through it. A mesh or
+//      height field stops light from both of its sides, whichever way its triangles are wound.
 //   2. Shadow tables. Light that comes straight from the sun or a lamp is not taken from the
 //      voxels: every shape is drawn into a small table of depths seen from the light, in closed
 //      form. Edges are as sharp as a table cell, 1/r^2 and the cosine law are exact, coloured
@@ -78,7 +79,9 @@ struct FluxMaterial {
     float gamma = 7.7f;                       // 1/m: attenuation of gamma rays of 662 keV
     float soundAbsorption[kBands] = {0.05f, 0.05f, 0.05f, 0.05f, 0.05f, 0.05f, 0.05f};
     float soundLossDb[kBands] = {20, 20, 20, 20, 20, 20, 20};  // through a wall of `wallThickness`; +6 dB per doubling
-    float wallThickness = 0.1f;               // m; also the thickness of meshes that are only a skin
+    float wallThickness = 0.1f;               // m; also the thickness of meshes that are only a skin.
+    // A clear mesh that is not closed is a whole pane: `wallThickness` and both of its surfaces. Of a closed one each side
+    // counts half of that. The same for the sun, lamps, the sky and light in the room.
 };
 // From the common material table. Colour is not in it: grey by reflectance (0: 0.5).
 FluxMaterial fluxMaterial(const Material& m);
@@ -184,6 +187,7 @@ struct RoomSound {
 struct FluxTextureInfo {
     int width = 0, height = 0, depth = 0;  // RGB9_E5, all levels in one 3D texture
     int cells = 0, levels = 0;
+    bool walls = false;                    // the last `cells` slices say where surfaces are
     // per level: corner (m, relative to `origin`) and cell size
     struct Level { float corner[3]; float cell; } level[5];
 };
@@ -246,12 +250,21 @@ public:
     float temperatureC = 20;             // of the air: speed of sound
 
     // ---- for a graphics engine
-    FluxTextureInfo textureInfo() const;
-    // Writes one level: `out` points to the texel (0,0,0) of the whole texture (width * height * depth).
-    void fillTexture(int level, uint32_t* out) const;
-    uint32_t textureVersion(int level) const;    // changes when the level has new data
+    // `walls`: with the places of surfaces, so that a shader can read the cell right in front of a surface and never one behind
+    // a wall. They take `cells` slices more, after those of all levels: the block of level l starts at the texel
+    // (l % 3 * cells, l / 3 * cells, levels * cells). A texel holds one number per axis, 0..483, as 16 * value in r (x), g (y),
+    // b (z): a + 22 * b, where a is the way from the middle of the cell to the nearest surface towards the next cell and b the
+    // same towards the previous one, in twentieths of a cell. 21: no surface up to the middle of that neighbour, or the neighbour
+    // lies outside of the level. In a cell whose middle is inside of something: the way out of it, 20 if longer. Clear panes count as surfaces.
+    FluxTextureInfo textureInfo(bool walls = false) const;
+    // Writes one level: `out` points to the texel (0,0,0) of the whole texture (width * height * depth). Pass the same `walls`.
+    void fillTexture(int level, uint32_t* out, bool walls = false) const;
+    uint32_t textureVersion(int level) const;    // changes when the level has new data, light or walls
     DVec3 origin() const;                        // the texture coordinates are relative to this
     // Shadow table of the sun: depths along `direction` in metres, row by row, and the transform.
+    // Depths of solids lie in their middle. Those of meshes and height fields lie on the surface itself and have the last
+    // bit of the number set: compare with a margin of about 0.01 m + cell * (0.5 + slope), or they shade themselves
+    // (fluxSun in shaders/flux_sample.glsl does).
     // A null pointer: nothing of that kind casts a shadow here; use a table of 1e30, or of white for the tint.
     struct Shadow { const float* depth = nullptr; const float* movingDepth = nullptr; const uint32_t* tint = nullptr; int size = 0; Vec3 right, up, forward; DVec3 corner; float cell = 0; };
     Shadow sunShadow(int level) const;

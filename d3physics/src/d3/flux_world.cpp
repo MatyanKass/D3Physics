@@ -16,7 +16,9 @@ static constexpr int kPark = 30;       // updates without motion
 static constexpr int kScan = 2048;     // shapes looked at per update for changes of the still ones
 
 static void describe(const World::Data& d, const Shape& s, const Body& b, Solid& o) {
+    const bool known = o.type == s.c.type && o.mesh == s.mesh;
     o.type = s.c.type;
+    if (!known) o.closed = o.type == ShapeType::Voxels || (o.type == ShapeType::Mesh && s.mesh && isClosed(*s.mesh));
     o.half = s.c.half; o.radius = s.c.radius;
     o.hull = s.hull; o.mesh = s.mesh; o.field = s.field; o.voxels = s.voxels;
     o.normal = normalize(s.planeNormal);

@@ -256,8 +256,11 @@ int64_t Flux::Data::soundWork(int64_t budget) {
                 if (sum > 0) {
                     const Vec3 a = vabs(p);
                     const int face = a.x >= a.y && a.x >= a.z ? (p.x > 0 ? 0 : 1) : (a.y >= a.z ? (p.y > 0 ? 2 : 3) : (p.z > 0 ? 4 : 5));
-                    bool inside, edge;
-                    sum *= lane(s.ear[face].look(p, normal, inside, edge), 0);
+                    bool inside;
+                    float check;
+                    const float slack = now.h * (1.0f / 510);
+                    sum *= lane(s.ear[face].look(p, normal, slack, inside, check), 0);
+                    if (check > 0 && check < Table::kWholeWay && skinBetween(moved(s.used, p + normal * (1e-3f + slack)), p * -minf(check / length(p), 1), s.body, true)) sum = 0;
                 }
                 s.landed[size_t(i)] = sum * (0.25f / (4 * kPiF));
                 F4 back[kGroups] = {zero(), zero()};
