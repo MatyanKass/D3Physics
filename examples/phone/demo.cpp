@@ -129,7 +129,7 @@ void makePond(Demo& d, float cell) {
         water.addWater(x, z, (want - water.depth(i, j)) * cell * cell);
         if (want > 0.01f) water.push(x, z, 0.4f * cell, {u / all, 0, v / all});
     }
-    water.params.air = true; water.params.breaking = true;
+    water.params.air = true; water.params.breaking = true; water.params.bowWave = 1;
     water.params.bowSpray = 0.15f;
     water.params.damping = 0.08f;
 }

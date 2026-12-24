@@ -888,7 +888,9 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
                 const Hump& was = floaters2[size_t(v.old)].hump;
                 const float deep = maxf(0.0f, deepSum / float(wet)), size = std::sqrt(sum * v.cell / maxf(maxf(level - v.box.lo.y, 0.0f), 1e-3f));
                 const double ax = u.x - was.x, az = u.z - was.z;
-                if (ax * ax + az * az > 1e-12 && ax * ax + az * az < 4.0 * double(u.reachX * u.reachX + u.reachZ * u.reachZ)) carryDip(was, v, 0.9f * deep / (deep + 0.3f * size), g);
+                // full from a Froude number of 1/2 of its size on
+                const float round = p.bowWave * u.near * clampf(4 * (b.v.x * b.v.x + b.v.z * b.v.z) / (g * size), 0.0f, 1.0f);
+                if (ax * ax + az * az > 1e-12 && ax * ax + az * az < 4.0 * double(u.reachX * u.reachX + u.reachZ * u.reachZ)) carryDip(was, v, 0.9f * deep / (deep + 0.3f * size) * (1 - round), g);
             }
         }
     for (const Visit& v : visits) {

@@ -101,6 +101,10 @@ struct WaterParams {
     float calmFlow = 2e-4f;       // m^2/s: tiles with less flow than this fall asleep
     // bodies
     bool pushWater = true;        // bodies make waves
+    // The water a moving body displaces has to get from its bow to its stern. 0: most of it goes there at once, quiet and cheap
+    // for rafts and floating things. 1: near the surface and in fast motion it goes round as a bow wave and leaves a trough,
+    // as round a body held in a stream; more drag, too.
+    float bowWave = 0;
     float formDrag = 1.0f;        // share of the textbook drag
     float skinFriction = 0.004f;
     float addedMass = 1.0f;       // share of the textbook added mass

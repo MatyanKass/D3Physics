@@ -1087,7 +1087,7 @@ void WaterSurface::step(float dt, World* world) {
         clean(params.gravity, usual.gravity, 0, 1000); clean(params.density, usual.density, 0, 1e5f);
         clean(params.bedFriction, usual.bedFriction, 0, 100); clean(params.damping, usual.damping, 0, 1000);
         clean(params.quality, usual.quality, 0, 1); clean(params.calmFlow, usual.calmFlow, 0, 100);
-        clean(params.formDrag, usual.formDrag, 0, 100); clean(params.skinFriction, usual.skinFriction, 0, 100); clean(params.addedMass, usual.addedMass, 0, 100);
+        clean(params.bowWave, usual.bowWave, 0, 1); clean(params.formDrag, usual.formDrag, 0, 100); clean(params.skinFriction, usual.skinFriction, 0, 100); clean(params.addedMass, usual.addedMass, 0, 100);
         clean(params.jetSpeed, usual.jetSpeed, 0, 100); clean(params.jetEnergy, usual.jetEnergy, 0, 1);
         clean(params.airShare, usual.airShare, 0, 1); clean(params.bubbleSpeed, usual.bubbleSpeed, 0, 10); clean(params.fineBubbles, usual.fineBubbles, 0, 1);
         clean(params.foamLife, usual.foamLife, 0, 1e6f); clean(params.bubbleLife, usual.bubbleLife, 0, 1e6f); clean(params.dryingTime, usual.dryingTime, 0, 1e6f);
@@ -1599,6 +1599,7 @@ void WaterSurface::registerProperties(PropertyRegistry& reg, const std::string& 
     flag("flow/dispersion", &params.dispersion, "Short waves on deep water run at their own speed");
     number("quality", &params.quality, "1", 0, 1, "1: everything; below 0.5 the grid steps every second call; below 0.2 no dispersion", O::Tuned);
     number("bodies/formDrag", &params.formDrag, "1", 0, 10, "Share of the textbook form drag", O::Tuned);
+    number("bodies/bowWave", &params.bowWave, "1", 0, 1, "Share of the displaced water that goes round a fast body as a wave", O::Tuned);
     number("bodies/skinFriction", &params.skinFriction, "1", 0, 1, "Friction coefficient of wet surfaces", O::Measured);
     number("bodies/addedMass", &params.addedMass, "1", 0, 4, "Share of the textbook added mass", O::Tuned);
     flag("bodies/pushWater", &params.pushWater, "Bodies displace and move the water");
