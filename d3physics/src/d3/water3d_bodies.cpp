@@ -157,6 +157,7 @@ Submerged submergedCapsule(float half, float radius, const Transform& at, Vec3 n
 
 void WaterSurface::Data::clearLoads() {
     for (int32_t c : touched) { disp[size_t(c)] = 0; load[size_t(c)] = 0; }
+    if (!stands.empty()) for (int32_t c : touched) stands[size_t(c)] = 0;
     touched.clear();
     std::fill(rowLoaded.begin(), rowLoaded.end(), uint8_t(0));
 }
@@ -874,8 +875,18 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             if (!(all > 0)) continue;
             u.norm = 1.0f / all;
             const float head = u.head = sum * v.cell * u.norm / (dx * dx);
+            // Small waves run into the place of a hull as if it were a hole. No bore, so no foam, unless hull and water pass
+            // each other: all of it from 1.3 m/s on.
+            float still = 0;
+            if (!stands.empty()) {
+                float ux = 0, uz = 0;
+                for (int32_t q = v.firstUnder; q < v.lastUnder; ++q) { const size_t c = size_t(humpCells[size_t(q)].cell); ux += this->u[c]; uz += this->w[c]; }
+                const float n = 1.0f / float(v.lastUnder - v.firstUnder), ex = b.v.x - ux * n, ez = b.v.z - uz * n;
+                still = clampf(1.3f - std::sqrt(ex * ex + b.v.y * b.v.y + ez * ez), 0.0f, 1.0f);
+            }
             for (int32_t q = v.firstUnder; q < v.lastUnder; ++q) {
                 const size_t c = size_t(humpCells[size_t(q)].cell);
+                if (still > 0) stands[c] = maxf(stands[c], still);
                 const float add = minf(head * humpCells[size_t(q)].weight, calmDepth(c));   // no more than there is
                 if (disp[c] == 0 && load[c] == 0) touched.push_back(int32_t(c));
                 disp[c] += add;

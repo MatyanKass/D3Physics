@@ -47,6 +47,6 @@ void main(){
   // the sky over it all: at a flat angle it wins over the foam, too
   float s = 0.02 + 0.98 * pow(1.0 - clamp(-dot(d, n), 0.0, 1.0), 5.0); vec3 r = reflect(d, n); r.y = abs(r.y);
   c = mix(c, sky(r), s * edge * (1.0 - 0.65 * w.x));
-  float gloss = mix(900.0, 90.0, smoothstep(2.0, 45.0, far)); c += vec3(1.6, 1.4, 1.1) * sun * edge * (1.0 - w.x) * (gloss / 260.0) * pow(max(dot(r, SUN), 0.0), gloss);
+  float gloss = mix(900.0, 90.0, smoothstep(2.0, 45.0, far)); c += vec3(1.6, 1.4, 1.1) * min(1.0, 0.12 + 5.0 * s) * sun * edge * (1.0 - w.x) * (gloss / 260.0) * pow(max(dot(r, SUN), 0.0), gloss);
   o = vec4(tone(mix(plain, c, touch)), 1.0);   // no hard line where it meets things
 }

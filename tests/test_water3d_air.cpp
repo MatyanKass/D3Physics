@@ -5,6 +5,7 @@
 #include <limits>
 
 #include "check.h"
+#include "d3/core/detmath.h"
 #include "d3/core/jobs.h"
 #include "d3/physics/d3/water3d.h"
 #include "d3/physics/d3/world.h"
@@ -156,6 +157,37 @@ static void bowSpray() {
     }
 }
 
+// A hull stands in the way of waves: it is no hole that they fall into, so no foam and no crests at it. The same hull
+// moving through the water, or the water past it, does make foam.
+static void hulls() {
+    double foam[3], low = 9, high = -9; int crests[3];
+    for (int k = 0; k < 3; ++k) {   // at rest; towed; at rest in water that streams by
+        WaterSurface s = pool(160, 80, 0.125f, 0.8f);
+        s.params.breaking = true; s.params.bowWave = 1; s.params.splashes = false;
+        const float v = k ? 2.2f : 0.0f;
+        World w;
+        BodyDef b; b.type = BodyType::Kinematic; b.position = {k == 1 ? -5.0 : 0.0, -0.3, 0}; if (k == 1) b.linearVelocity = {v, 0, 0};
+        const int id = w.addBox(b, {1.5f, 0.5f, 0.8f});
+        foam[k] = 0; crests[k] = 0;
+        const int steps = k ? 240 : 900;
+        for (int i = 0; i < steps; ++i) {
+            if (k == 0) for (float z = -4; z <= 4; z += 1) s.push(-8, double(z), 1, {0.03f * det::sin(float(i) * 0.05f), 0, 0});
+            if (k == 2) for (float x = -9; x <= 9; x += 1.5f) for (float z = -4; z <= 4; z += 1) { const Vec3 now = s.velocity(int((x + 10) * 8), int((z + 5) * 8)); s.push(double(x), double(z), 1, {0.2f * (v - now.x), 0, 0}); }
+            s.step(kDt, &w); w.step(kDt);
+            if (i < steps - 120) continue;
+            const DVec3 at = w.position(id);
+            for (const CrestEvent& e : s.crests()) crests[k] += std::fabs(e.position.x - at.x) < 2.5 && std::fabs(e.position.z - at.z) < 1.8;
+            if (k == 0) { const double y = s.sample(-4, 0).surface; low = std::min(low, y); high = std::max(high, y); }
+            double sum = 0; int n = 0;
+            for (double z = -1.8; z <= 1.8; z += 0.125) for (double x = -2.5; x <= 2.5; x += 0.125) { sum += double(s.foam(int((at.x + x + 10) * 8), int((at.z + z + 5) * 8))); ++n; }
+            foam[k] += sum / n / 120;
+        }
+    }
+    std::printf("hull 3 x 1.6 m, foam around it: at rest in waves of %.2f m %.4f, towed at 2.2 m/s %.3f, in a stream %.3f; crests %d, %d, %d\n", high - low, foam[0], foam[1], foam[2], crests[0], crests[1], crests[2]);
+    CHECK(foam[0] < 0.02 && crests[0] == 0, "a hull at rest foams: %g, %d crests", foam[0], crests[0]);
+    CHECK(foam[1] > 0.1 && foam[2] > 0.04, "no foam at a hull in motion: %g, in a stream: %g", foam[1], foam[2]);
+}
+
 static void falls() {
     // water running over an edge 1 m high into a pool: white below the edge, clear above it
     WaterDesc d; d.nx = 96; d.nz = 32; d.cell = 0.125f;
@@ -257,7 +289,7 @@ static void determinism() {
     std::printf("air hash 0x%016" PRIx64 "\n", one);
     CHECK(scene(1, 1, true) == scene(3, 1, false), "the flow feels the air");
     CHECK(scene(2, 0.3f, true) == scene(1, 0.3f, false), "the flow feels the air at low quality");
-    CHECK(one == 0xb1811c5219a6bf43ULL, "golden hash changed: 0x%016" PRIx64, one);
+    CHECK(one == 0xa3a5a509877ec719ULL, "golden hash changed: 0x%016" PRIx64, one);
 }
 
 static void nonsense() {
@@ -279,6 +311,6 @@ static void nonsense() {
 }
 
 int main() {
-    rise(); foamLife(); current(); calm(); bores(); impacts(); bowSpray(); falls(); shore(); wheels(); determinism(); nonsense();
+    rise(); foamLife(); current(); calm(); bores(); impacts(); bowSpray(); hulls(); falls(); shore(); wheels(); determinism(); nonsense();
     return finish("water3d_air");
 }

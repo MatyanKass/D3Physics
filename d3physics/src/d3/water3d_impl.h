@@ -51,6 +51,7 @@ struct WaterSurface::Data {
     std::vector<float> disp;      // m of water displaced by bodies
     std::vector<float> load;      // disp + pressure head
     std::vector<float> limit;     // 1, less where a cell would give more than it has
+    std::vector<float> stands;    // with air or breaking: 1 under a hull at rest in the water, 0 under one that moves through it and in the open
     std::vector<int32_t> touched; // cells with disp or load
     std::vector<uint8_t> rowLoaded;
     std::vector<std::pair<int32_t, float>> pressed;  // from pressure(): cell, head
@@ -240,7 +241,7 @@ struct WaterSurface::Data {
     void addHull(const Visit& v, const World& world);
     void clearHulls();
     // breaking crests (water3d_crest.cpp)
-    uint32_t tooSteep(int tileX, int tileZ, float drop) const;
+    bool tooSteep(int tileX, int tileZ, float drop, float most, uint32_t* cells) const;
     void breakCrests(const WaterParams& p);
     void crestsToDrops();
     int64_t takeAround(double x, double z, float radius, int64_t units);
