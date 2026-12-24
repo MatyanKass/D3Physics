@@ -94,7 +94,14 @@ void placeCar(Demo& d, int preset, Vec3 at, Quat turn) {
 void makePond(Demo& d, float cell) {
     std::vector<float> old;
     int was = 0;
-    if (d.sim.has(Part::Water)) { was = d.sim.water().nx(); d.sim.water().copyFlow(old); }
+    if (d.sim.has(Part::Water)) {
+        const WaterSurface& w = d.sim.water();
+        was = w.nx(); w.copyFlow(old);
+        for (int j = 0; j < was; ++j) for (int i = 0; i < was; ++i) {   // the water itself, without what bodies displace
+            float* o = &old[size_t(j * was + i) * 4];
+            o[1] = w.depth(i, j); o[0] = float(w.ground(i, j)) + o[1];
+        }
+    }
     d.sim.remove(Part::Water);
     WaterDesc wd; wd.origin = {kPondX, 0, kPondZ}; wd.cell = cell; wd.nx = wd.nz = int(2 * kPondHalf / cell); wd.maxDrops = 900;
     WaterSurface& water = d.sim.water(wd);
@@ -443,7 +450,7 @@ EX(demo_fields) const float* demo_fields(float dt, float keepA, float keepB, flo
     for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) {
         const size_t c = size_t(j * n + i);
         const float* m = &flow[4 * c];
-        float y = m[0], air = look[3 * c], foam = look[3 * c + 1], u = m[2], v = m[3];
+        float y = m[0], under = bed[c], air = look[3 * c], foam = look[3 * c + 1], u = m[2], v = m[3];
         if (m[1] <= 0.002f) {
             float sum = 0, k = 0, a = 0, f = 0; u = v = 0;
             for (int b = std::max(0, j - 1); b <= std::min(n - 1, j + 1); ++b) for (int e = std::max(0, i - 1); e <= std::min(n - 1, i + 1); ++e) {
@@ -453,11 +460,11 @@ EX(demo_fields) const float* demo_fields(float dt, float keepA, float keepB, flo
                 sum += g * flow[4 * q]; k += g; a += g * look[3 * q]; f += g * look[3 * q + 1]; u += g * flow[4 * q + 2]; v += g * flow[4 * q + 3];
             }
             const bool stone = m[0] > bed[c] + 0.04f;
-            y = k > 0 ? std::min(sum / k, stone ? 9.0f : bed[c] + 0.004f) : bed[c] - 0.05f;
+            y = k > 0 ? std::min(sum / k, stone ? m[0] - 0.02f : bed[c] + 0.004f) : bed[c] - 0.05f;
             if (k > 0) { u /= k; v /= k; }
             if (stone) { air = k > 0 ? a / k : 0; foam = k > 0 ? f / k : 0; }
-        }
-        fill[4 * c] = y - level; fill[4 * c + 1] = bed[c] - level; fill[4 * c + 2] = air; fill[4 * c + 3] = foam;
+        } else if (m[0] - m[1] > under + 0.04f) under = m[0] - m[1];   // a film that runs over a stone
+        fill[4 * c] = y - level; fill[4 * c + 1] = under - level; fill[4 * c + 2] = air; fill[4 * c + 3] = foam;
         const float x = std::clamp(float(i) - u * dt * toCells, 0.0f, float(n) - 1.001f), z = std::clamp(float(j) - v * dt * toCells, 0.0f, float(n) - 1.001f), tx = x - std::floor(x), tz = z - std::floor(z);
         const float* o = &go[(size_t(int(z)) * size_t(n) + size_t(int(x))) * 4];
         for (int q = 0; q < 4; ++q) now[4 * c + size_t(q)] = ((o[q] * (1 - tx) + o[q + 4] * tx) * (1 - tz) + (o[q + 4 * n] * (1 - tx) + o[q + 4 * n + 4] * tx) * tz + (q & 1 ? v : u) * dt) * (q < 2 ? keepA : keepB);
