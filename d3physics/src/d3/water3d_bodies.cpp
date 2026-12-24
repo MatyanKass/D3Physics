@@ -826,7 +826,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             if (!(sum > 0)) continue;
             // The water next to a body gives way at once (pressure, not gravity, moves it): the hump is wider than
             // the body, and the deeper the body the wider.
-            const float k = 1.0f / sum, margin = 1.5f * dx + maxf(0.0f, level - v.box.hi.y);
+            const float k = 1.0f / sum, over = maxf(0.0f, level - v.box.hi.y), margin = 1.5f * dx + over;
             mx *= k; mz *= k;
             xx = 6 * (xx * k - mx * mx) + margin * margin; zz = 6 * (zz * k - mz * mz) + margin * margin; xz = 6 * (xz * k - mx * mz);
             const float det = 1.0f / maxf(xx * zz - xz * xz, 1e-12f);
@@ -834,6 +834,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             u.x = b.x.x + double(mx); u.z = b.x.z + double(mz);
             u.reachX = std::sqrt(maxf(xx, 0.0f)); u.reachZ = std::sqrt(maxf(zz, 0.0f));
             u.xx = zz * det; u.zz = xx * det; u.xz = -xz * det;
+            u.near = clampf(1.5f - 2 * over / maxf(minf(v.box.hi.x - v.box.lo.x, v.box.hi.z - v.box.lo.z), 1e-3f), 0.0f, 1.0f);
             float all = 0;
             v.firstUnder = int32_t(humpCells.size());
             eachUnder(u, [&](size_t c, int, float s) { all += s; humpCells.push_back({int32_t(c), s}); });

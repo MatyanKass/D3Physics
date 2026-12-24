@@ -922,25 +922,63 @@ bool WaterSurface::Data::levelAt(double x, double z, float& y) const {
     return true;
 }
 
-// The surface as it is seen: the level there would be without the dips that stand for the displaced water, so that it
-// cuts a hull at its waterline. What a body has pushed dry it fills up to its waterline and no higher: the dip is wider
-// than the body and may reach over land.
+// The surface as it is seen. Under and close around a body the grid has a dip for the displaced water; that dip and the
+// push that makes it (disp) meet only at rest: in motion their sum is a hill before the body and a hole behind it. So the
+// surface there is filled in from the real water in a ring around it: a discrete Poisson integral, smooth and never above
+// or below the ring. Only where the sum is lower does it count: there is a real hole, or a trough behind. Over a body deep
+// under the surface the push is broad and low and real waves run across it: there the sum stays.
 void WaterSurface::Data::drawn(float* out, size_t step) const {
+    const auto cell = [&](int i, int j) -> float& { return out[(size_t(j) * size_t(nx) + size_t(i)) * step]; };
     for (int j = 0; j < nz; ++j)
-        for (int i = 0; i < nx; ++i) out[(size_t(j) * size_t(nx) + size_t(i)) * step] = surfaceUnits(at(i, j));
+        for (int i = 0; i < nx; ++i) { const size_t c = at(i, j); cell(i, j) = surfaceUnits(c) + disp[c]; }
+    // a cell of the ring that no body pushes on
+    const auto free = [&](double x, double z, float& y) {
+        const double fx = (x - left()) / double(dx) - 0.5, fz = (z - top()) / double(dx) - 0.5;
+        if (!(fx >= 0 && fz >= 0 && fx < double(nx - 1) && fz < double(nz - 1))) return false;
+        const int i = int(fx), j = int(fz);
+        const float tx1 = float(fx - double(i)), tz1 = float(fz - double(j));
+        float sum = 0, weight = 0;
+        for (int q = 0; q < 4; ++q) {
+            const size_t c = at(i + (q & 1), j + (q >> 1));
+            if (float(h[c]) * kMetre <= 2 * kDry || disp[c] > 0) continue;
+            const float a = ((q & 1) ? tx1 : 1 - tx1) * ((q >> 1) ? tz1 : 1 - tz1);
+            sum += a * surfaceUnits(c); weight += a;
+        }
+        if (weight < 0.01f) return false;
+        y = sum / weight;
+        return true;
+    };
+    constexpr int kMost = 32;
     for (const Floater& f : floaters) {
-        if (!(f.hump.head > 0)) continue;
-        const Box u = boxOf(f.hump);
-        for (int j = u.j0; j <= u.j1; ++j)
-            for (int i = u.i0; i <= u.i1; ++i) {
+        const Hump& u = f.hump;
+        if (!(u.head > 0 && u.near > 0)) continue;
+        // coordinates in which the rim is the unit circle: p = (l1 a + l2 b, l3 b)
+        const float l1 = std::sqrt(maxf(u.xx, 1e-12f)), l2 = u.xz / l1, l3 = std::sqrt(maxf(u.zz - l2 * l2, 1e-12f));
+        const int turns = std::clamp(int(3.0f * (u.reachX + u.reachZ) / (4 * dx)) * 4, 12, kMost);
+        float rx[kMost], rz[kMost], ry[kMost];
+        int ring = 0;
+        for (int k = 0; k < turns; ++k) {
+            float sn, cs;
+            det::sincos(6.2831853f * float(k) / float(turns), sn, cs);
+            const float b2 = sn / l3, a = (cs - l2 * b2) / l1, out1 = 1 + 1.2f * dx / std::sqrt(a * a + b2 * b2);
+            if (free(u.x + double(a * out1), u.z + double(b2 * out1), ry[ring])) { rx[ring] = cs; rz[ring] = sn; ++ring; }
+        }
+        const Box box = boxOf(u);
+        for (int j = box.j0; j <= box.j1; ++j)
+            for (int i = box.i0; i <= box.i1; ++i) {
                 const size_t c = at(i, j);
-                const float push = disp[c], bare = surfaceUnits(c), full = bare + push;
-                if (!(push > 0)) continue;
-                const float x = float(left() + (double(i) + 0.5) * double(dx) - f.hump.x), z = float(top() + (double(j) + 0.5) * double(dx) - f.hump.z);
-                const float line = minf(full, maxf(bare, f.level + f.slopeX * x + f.slopeZ * z));
-                float& y = out[(size_t(j) * size_t(nx) + size_t(i)) * step];
-                // much water left: as it is with all its waves; hardly any: no higher than the waterline
-                y = maxf(y, line + (full - line) * clampf(4 * float(h[c]) * kMetre / push, 0.0f, 1.0f));
+                const float a = float(left() + (double(i) + 0.5) * double(dx) - u.x), b2 = float(top() + (double(j) + 0.5) * double(dx) - u.z);
+                const float px = l1 * a + l2 * b2, pz = l3 * b2, s = 1 - (px * px + pz * pz);
+                if (!(s > 0)) continue;
+                float sum = 0, weight = 0;
+                for (int k = 0; k < ring; ++k) {
+                    const float ex = px - rx[k], ez = pz - rz[k], w1 = 1 / (ex * ex + ez * ez + 1e-4f);
+                    sum += w1 * ry[k]; weight += w1;
+                }
+                const float level = ring > 0 ? sum / weight : f.level + f.slopeX * a + f.slopeZ * b2;
+                float& y = cell(i, j);
+                const float share = h[c] > 0 ? minf(1.0f, 4 * s) * u.near : 1.0f;   // no step at the rim
+                y = maxf(minf(y, y + (level - y) * share), float(b[c]) * kMetre);
             }
     }
 }

@@ -76,7 +76,7 @@ struct WaterSurface::Data {
     std::vector<SprayDrop> drops;
     std::vector<SplashEvent> splashes;  // at most kSplashes
     // Where the displaced water goes: an ellipse around the body, weight norm (1 - d' M d)^2.
-    struct Hump { double x = 0, z = 0; float xx = 0, xz = 0, zz = 0, reachX = 0, reachZ = 0, norm = 0, head = 0; };  // head * weight: metres of water
+    struct Hump { double x = 0, z = 0; float xx = 0, xz = 0, zz = 0, reachX = 0, reachZ = 0, norm = 0, head = 0, near = 0; };  // head * weight: metres of water; near: 1 at the surface, 0 deep under it
     struct Floater {
         Hump hump;
         int32_t body = -1;        // slot
