@@ -7,12 +7,12 @@ using namespace kit;
 Out wheel(const WheelLook& w, int lod) {
     Out o;
     const double R = w.radius, h = w.width / 2, r = w.rim;
-    const int sides = lod == 0 ? 44 : lod == 1 ? 20 : 12;
+    const int sides = lod == 0 ? 40 : lod == 1 ? 20 : 12;
     // the tyre from the inner bead over the tread to the outer bead: a = along the axle
     std::vector<Turned> side, tread;
     const double sh = w.offRoad ? 0.022 : 0.016, wall = R - r, flat = h - sh;
     if (lod == 0) {
-        side = {{r - 0.004, h - 0.026, true}, {r + 0.006, h - 0.010}, {r + 0.020, h - 0.001}, {r + wall * 0.52, h + 0.004}, {R - 0.030, h - 0.002}, {R - 0.012, h - 0.007}, {R - 0.0045, flat + 0.002, true}};
+        side = {{r - 0.004, h - 0.026, true}, {r + 0.006, h - 0.010}, {r + 0.020, h - 0.001}, {r + wall * 0.52, h + 0.004}, {R - 0.022, h - 0.003}, {R - 0.0045, flat + 0.002, true}};
         const double g = w.offRoad ? 0.012 : 0.008, k = w.offRoad ? 0.010 : 0.0055;   // depth and half width of the grooves
         tread.push_back({R - 0.0045, flat + 0.002, true});
         for (double c : {0.36, -0.36}) {
@@ -21,7 +21,7 @@ Out wheel(const WheelLook& w, int lod) {
         }
         tread.push_back({R - 0.0045, -flat - 0.002, true});
     } else if (lod == 1) {
-        side = {{r - 0.004, h - 0.016, true}, {r + 0.02, h}, {R - 0.022, h - 0.002}, {R - 0.004, flat + 0.002, true}};
+        side = {{r - 0.004, h - 0.016, true}, {r + 0.03, h + 0.002}, {R - 0.004, flat + 0.002, true}};
         tread = {{R - 0.004, flat + 0.002, true}, {R - 0.004, -flat - 0.002, true}};
     } else {
         side = {{r, h - 0.01, true}, {R - 0.004, h - 0.01, true}};
@@ -39,7 +39,8 @@ Out wheel(const WheelLook& w, int lod) {
     turnedX(o, MaterialId::Tread, t2, sides, std::round(2 * kPi * R / (w.offRoad ? 0.30 : 0.24)));
     turnedX(o, MaterialId::Rubber, side, sides, 4);
     std::reverse(in.begin(), in.end());
-    turnedX(o, MaterialId::Rubber, in, lod == 0 ? 24 : sides, 4);
+    if (lod == 0) in = {{in.front().r, in.front().a, true, 0}, {R - 0.04, -h - 0.002, false, 0.6}, {in.back().r, in.back().a, true, 1}};
+    turnedX(o, MaterialId::Rubber, in, lod == 0 ? 20 : lod == 1 ? 12 : 8, 4);
 
     if (lod == 2) {
         turnedX(o, MaterialId::RimMetal, {{r, h - 0.012, true}, {0.0, h - 0.035, true}}, sides);
@@ -50,10 +51,28 @@ Out wheel(const WheelLook& w, int lod) {
     std::vector<Turned> lip = {{r - 0.012, h - 0.045, true}, {r - 0.009, h - 0.016, true}, {r - 0.004, h - 0.0135}, {r + 0.002, h - 0.013}, {r + 0.0045, h - 0.018, true}};
     std::reverse(lip.begin(), lip.end());
     turnedX(o, MaterialId::RimMetal, lip, sides);
-    turnedX(o, MaterialId::RimDark, {{r - 0.012, h - 0.045, true}, {r - 0.026, h - 0.075}, {r - 0.030, -h + 0.03}, {r - 0.012, -h + 0.012, true}, {r + 0.002, -h + 0.012, true}}, lod == 0 ? 30 : sides);
+    turnedX(o, MaterialId::RimDark, {{r - 0.012, h - 0.045, true}, {r - 0.026, h - 0.075}, {r - 0.030, -h + 0.03}, {r - 0.012, -h + 0.012, true}, {r + 0.002, -h + 0.012, true}}, lod == 0 ? 24 : 12);
 
-    // spokes and hub as one smooth body
     const int n = w.spokes;
+    if (lod == 1) {   // plain bars
+        const double x1 = h - 0.022, x0 = h - 0.052;
+        Mesh m;
+        for (int i = 0; i < n; ++i) for (int q = w.offRoad ? 0 : -1; q <= 1; q += 2) {
+            const double a = 2 * kPi * i / n, wide = w.offRoad ? 0.034 : 0.015, c = std::cos(a), s = std::sin(a);
+            auto at = [&](double along, double side, double x) { return m.add({x, along * c - side * s, along * s + side * c}); };
+            const double r1 = r - 0.006, m0 = q * 0.014, m1 = q * 0.045;
+            const int a0 = at(0.03, m0 - wide, x0), b0 = at(0.03, m0 + wide, x0), a1 = at(r1, m1 - wide, x1), b1 = at(r1, m1 + wide, x1);
+            const int c0 = at(0.03, m0 - wide, x0 - 0.04), d0 = at(0.03, m0 + wide, x0 - 0.04), c1 = at(r1, m1 - wide, x1 - 0.035), d1 = at(r1, m1 + wide, x1 - 0.035);
+            m.quad(a0, a1, b1, b0); m.quad(c0, c1, a1, a0); m.quad(b0, b1, d1, d0);
+            if (w.offRoad) break;
+        }
+        put(o, m, MaterialId::RimMetal, 0.3);
+        turnedX(o, MaterialId::RimMetal, {{0.058, h - 0.065, true}, {0.052, h - 0.045}, {0.0, h - 0.040}}, 10);
+        turnedX(o, MaterialId::DiscSteel, {{w.disc, h - 0.115, true}, {0.04, h - 0.10, true}}, 14, 6);
+        turnedX(o, MaterialId::RimDark, {{0.0, -h + 0.05, true}, {r - 0.012, -h + 0.03, true}}, 12);
+        return o;
+    }
+    // spokes and hub as one smooth body
     const double hubR = w.offRoad ? 0.072 : 0.062;
     const Field f = [&](V p) {
         const double q = std::hypot(p.y, p.z), a0 = std::atan2(p.z, p.y), part = 2 * kPi / n;
@@ -77,13 +96,13 @@ Out wheel(const WheelLook& w, int lod) {
         }
         return d;
     };
-    Mesh m = net(f, {h - 0.125, -r - 0.01, -r - 0.01}, {h + 0.01, r + 0.01, r + 0.01}, lod == 0 ? 0.0075 : 0.016);
+    Mesh m = net(f, {h - 0.125, -r - 0.01, -r - 0.01}, {h + 0.01, r + 0.01, r + 0.01}, 0.0075);
     // what looks out is machined, the flanks are dark
     relabel(m, [&](V p, int) { return gradient(f, p).x > 0.25 ? 1 : 0; });
     drop(m, [&](int k) { return k < 0; });
     relabel(m, [&](V p, int) { return gradient(f, p).x < -0.6 ? 2 : 0; });      // nobody sees the back
     drop(m, [](int k) { return k == 2; });
-    thin(m, lod == 0 ? 0.0018 : 0.007, &f, 0.16, 0, lod == 0 ? 0.004 : 0.010);
+    thin(m, 0.0034, &f, 0.18, 0, 0.007);
     put(o, m, MaterialId::RimMetal, f);
 
     // brake disc: friction ring, bell, cooling gap
@@ -103,8 +122,8 @@ Out caliper(const WheelLook& w, int lod, bool) {
         const double slot = smax(std::fabs(p.x - x0) - 0.0165, q - D - 0.004, 0.004);
         return smax(body, -slot, 0.005);
     };
-    Mesh m = net(f, {x0 - 0.06, -0.13, -D - 0.05}, {x0 + 0.06, 0.13, -D + 0.10}, lod == 0 ? 0.009 : 0.02);
-    thin(m, lod == 0 ? 0.0012 : 0.005, &f, 0.1);
+    Mesh m = net(f, {x0 - 0.06, -0.13, -D - 0.05}, {x0 + 0.06, 0.13, -D + 0.10}, lod == 0 ? 0.010 : 0.02);
+    thin(m, lod == 0 ? 0.003 : 0.006, &f, 0.1);
     put(o, m, MaterialId::CaliperPaint, f);
     return o;
 }

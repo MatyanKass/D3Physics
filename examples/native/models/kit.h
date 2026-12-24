@@ -137,6 +137,7 @@ void block(Out& o, MaterialId m, V centre, V half, double bevel, const M3& turn 
 
 // Convex hull corners, for collision shapes
 Hull hullOf(const std::vector<V>& points);
+Hull fit(const std::vector<V>& points, int most);      // the corners that reach farthest, a few of many
 
 // Builds a Model
 struct PartIn { std::string name; Part::Kind kind = Part::Body; V pivot; std::vector<Out> lods; std::vector<double> errors; std::vector<float> places; };

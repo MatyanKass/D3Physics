@@ -631,6 +631,22 @@ Hull hullOf(const std::vector<V>& points) {
     return h;
 }
 
+Hull fit(const std::vector<V>& p, int most) {
+    std::vector<V> dirs{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}, c;
+    for (int i = 0; i < 600; ++i) { const double y = 1 - 2 * (i + 0.5) / 600, a = i * 2.39996322972865332, r = std::sqrt(1 - y * y); dirs.push_back({r * std::cos(a), y, r * std::sin(a)}); }
+    // one after the other the corner that adds most
+    std::vector<double> far(dirs.size(), -1e9), top(dirs.size(), -1e9); std::vector<size_t> who(dirs.size(), 0);
+    for (size_t i = 0; i < dirs.size(); ++i) for (size_t k = 0; k < p.size(); ++k) if (dot(p[k], dirs[i]) > top[i]) { top[i] = dot(p[k], dirs[i]); who[i] = k; }
+    while (int(c.size()) < most) {
+        size_t b = 0; double miss = 0.002;
+        for (size_t i = 0; i < dirs.size(); ++i) if (top[i] - far[i] > miss) { miss = top[i] - far[i]; b = i; }
+        if (miss <= 0.002) break;
+        c.push_back(p[who[b]]);
+        for (size_t i = 0; i < dirs.size(); ++i) far[i] = std::max(far[i], dot(c.back(), dirs[i]));
+    }
+    return hullOf(c);
+}
+
 // ---- occlusion and packing
 
 void occlude(std::vector<PartIn*> parts, const Occlusion& how, const std::vector<std::pair<const Out*, V>>& also) {
