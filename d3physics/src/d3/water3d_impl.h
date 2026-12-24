@@ -193,6 +193,20 @@ struct WaterSurface::Data {
     void liveDrops(const WaterParams& p, const Ocean& ocean, World* world, float dt);
     void dropNeighbours(const WaterParams& p, float dt);
     void moveDrop(SprayDrop& d, DropWork::Out& o, const WaterParams& p, const Ocean& ocean, const World* world, const int32_t* shapes, int count, float dt) const;
+    // where sheets begin (water3d_sheet.cpp)
+    struct Front { SprayDrop piece; int i = 0, j = 0; float volume = 0; };
+    struct Edge { int32_t body = -1; DVec3 at; Vec3 v, dv; uint64_t step = 0; int many = 0; Vec3 threw[4]; };   // a body or a wheel (-1) that threw a sheet, and how fast it was
+    std::vector<Edge> edges;
+    Edge* edgeOf(int32_t body, const DVec3& at, Vec3 v, float dt);   // with the change dv of its velocity since the last step
+    std::vector<Front> fronts;                          // of one body
+    void shove(size_t c, double units, float x, float z);
+    int dropRoom(float quality) const;                  // how many drops this quality allows
+    int sheetStride(float quality) const;
+    bool throwPiece(int i, int j, const SprayDrop& piece, double wanted);
+    void hullSheets(const WaterParams& p, const World& world, float dt);
+    void wheelSheets(const WaterParams& p, const DVec3& hub, Vec3 ahead, Vec3 side, float radius, float width, float sink, float level, float along, Vec3 v, float power, float dt);
+    void crestSheets(const WaterParams& p);
+    void crownSheet(const WaterParams& p, const SplashEvent& e, int64_t units, uint64_t seed);
     int64_t landDrop(const SprayDrop& d, const WaterParams& p, float dt);   // units that found no place
     int64_t give(int i, int j, int64_t units);  // to one cell, whole units; returns what fitted
     int64_t giveSpread(int i, int j, int64_t units);

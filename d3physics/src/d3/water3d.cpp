@@ -1098,7 +1098,7 @@ void WaterSurface::step(float dt, World* world) {
     d.time += double(dt);
     d.airOn(params.air);
     d.sourcesStep(dt);
-    d.crestsToDrops();
+    if (params.livingSpray) d.crestSheets(params); else d.crestsToDrops();
     if (!world) { d.clearLoads(); d.clearHulls(); }
     if (world) d.coupleBodies(params, ocean, *world, dt);
     for (const auto& q : d.pressed) {
@@ -1135,6 +1135,7 @@ void WaterSurface::step(float dt, World* world) {
     d.stats.msFlow = msSince(t1);
     const auto t2 = Clock::now();
     if (params.splashes) d.splashStep(params, world, dt);
+    if (params.livingSpray && params.splashes && world) d.hullSheets(params, *world, dt);
     if (params.livingSpray) d.liveDrops(params, ocean, world, dt); else d.moveDrops(params, ocean, dt);
     if (params.breaking) d.breakCrests(params);
     d.stats.drops = int(d.drops.size());
@@ -1557,7 +1558,7 @@ size_t WaterSurface::memoryBytes() const {
     auto add = [&](const auto& v) { s += v.capacity() * sizeof(v[0]); };
     add(d.b); add(d.h); add(d.u); add(d.w); add(d.rest); add(d.rest1); add(d.ground); add(d.headShare); add(d.part); add(d.disp); add(d.load); add(d.limit); add(d.touched); add(d.active); add(d.process); add(d.quiet);
     add(d.speed); add(d.flow); add(d.runs); add(d.edgeU); add(d.edgeW); add(d.edgeH); add(d.sources); add(d.drops); add(d.crests); add(d.hulls); add(d.hullAt); add(d.crestSums); add(d.crestAt); add(d.steep); add(d.steep2); add(d.splashes); add(d.floaters); add(d.floaters2); add(d.columns); add(d.carried); add(d.visits); add(d.heads); add(d.humpCells); add(d.known); add(d.limitRuns);
-    add(d.work.key); add(d.work.key2); add(d.work.cellKey); add(d.work.order); add(d.work.order2); add(d.work.cellStart); add(d.work.x); add(d.work.y); add(d.work.z); add(d.work.r); add(d.work.m); add(d.work.vx); add(d.work.vy); add(d.work.vz); add(d.work.out); add(d.work.dv);
+    add(d.work.key); add(d.work.key2); add(d.work.cellKey); add(d.work.order); add(d.work.order2); add(d.work.cellStart); add(d.work.x); add(d.work.y); add(d.work.z); add(d.work.r); add(d.work.m); add(d.work.vx); add(d.work.vy); add(d.work.vz); add(d.work.out); add(d.work.dv); add(d.fronts); add(d.edges);
     add(d.air); add(d.foam); add(d.seen); add(d.airy); add(d.airSums); add(d.airRuns); add(d.edgeAir); add(d.edgeFoam);
     for (int l = 0; l < d.levels; ++l) { add(d.level[l].c); add(d.level[l].acc); add(d.level[l].depth); add(d.level[l].weight); }
     for (const auto& v : d.scratch) add(v);
@@ -1573,7 +1574,8 @@ uint64_t WaterSurface::stateHash() const {
             hs.i32(d.b[c]); hs.i32(d.h[c]); hs.f32(d.u[c]); hs.f32(d.w[c]); hs.f32(d.rest[c]);
         }
     for (const SprayDrop& s : d.drops) { hs.i32(s.units); hs.f32(float(s.position.x)); hs.f32(float(s.position.y)); hs.f32(float(s.position.z)); hs.f32(s.velocity.x); hs.f32(s.velocity.y); hs.f32(s.velocity.z);
-        if (s.age > 0) { hs.f32(s.radius); hs.f32(s.age); hs.f32(s.held); hs.f32(s.strain); hs.f32(s.air); hs.u8(s.mist); } }
+        if (s.age > 0) { hs.f32(s.radius); hs.f32(s.age); hs.f32(s.held); hs.f32(s.strain); hs.f32(s.air); hs.u8(s.mist); }
+        if (s.span > 0) { hs.f32(s.span); hs.f32(s.open); hs.f32(s.torn); hs.f32(s.wide.x); hs.f32(s.wide.y); hs.f32(s.wide.z); hs.f32(s.source.x); hs.f32(s.source.y); hs.f32(s.source.z); hs.f32(s.stretch.x); hs.f32(s.stretch.y); hs.f32(s.stretch.z); } }
     for (const CrestEvent& s : d.crests) { hs.i32(s.units); hs.f32(float(s.position.x)); hs.f32(float(s.position.y)); hs.f32(float(s.position.z)); hs.f32(s.velocity.x); hs.f32(s.velocity.z); }
     if (d.middle.x != d.desc.origin.x || d.middle.z != d.desc.origin.z) { hs.f32(float(d.middle.x)); hs.f32(float(d.middle.z)); }
     for (const Data::Source& s : d.sources) { hs.f32(s.rate); hs.f32(float(s.owed)); }

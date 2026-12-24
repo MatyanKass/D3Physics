@@ -123,7 +123,7 @@ struct WaterParams {
     bool breaking = false;
     float breakSlope = 0.58f;     // 30 degrees, the steepest a wave stands: Stokes' limit for steady waves
     float crestThrow = 0.3f;      // share of the surplus of a fast crest that is thrown (tuned)
-    float bowSpray = 0;           // share of the power of its drag with which a fast body (> 2.5 m/s) throws water up before it; 0.05 .. 0.2, off
+    float bowSpray = 0;           // share of the power of its drag with which a fast body throws water up before it, at most; 0.05 .. 0.2, off
     // Air in the water, foam on it and wet ground, for pictures: the flow does not feel them. Off: costs nothing.
     bool air = false;
     float airShare = 0.25f;       // of the energy lost in a breaking front that drags bubbles down (tuned)
@@ -154,9 +154,18 @@ struct SprayDrop {
     float held = 0;               // s it has been resting on a body
     float strain = 0;             // 1: the wind has torn it
     bool mist = false;            // a puff of fine droplets: collides with nothing, gives its water back when it is gone
+    // A piece of a sheet, if span > 0: a flat parallelogram around the position with the half edges `wide` and `along`.
+    // It thins as it opens and ends as a handful of drops.
+    float span = 0;               // s, half the time between it and the next piece of its row
+    Vec3 wide;                    // m
+    Vec3 along;                   // m, half the way to the piece thrown before it
+    Vec3 source;                  // m/s, of the edge that threw it
+    Vec3 stretch;                 // m/s, growth of `along`: an edge that slows down throws every piece slower than the last
+    float open = 0;               // 1/s, growth of `wide`
+    float torn = 0;               // 0 whole .. 1 drops
+    float grain[2] = {0, 0};      // m, where it is in its sheet: for pictures
 };
 
-// A body that fell in: made by the first touch, over when its jet has left or nothing came of it.
 // Water that left a breaking crest in this step, one per 4 x 4 cells. It is counted in volumeUnits() until somebody takes it.
 struct CrestEvent {
     DVec3 position;               // middle of what was thrown, on the surface
@@ -172,6 +181,7 @@ struct HullCell {
     Vec3 velocity;                // m/s of the body there
     int32_t body = -1;            // the one that covers most
 };
+// A body that fell in: made by the first touch, over when its jet has left or nothing came of it.
 struct SplashEvent {
     DVec3 position;
     float speed = 0;              // m/s, of the impact
