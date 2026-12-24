@@ -118,11 +118,12 @@ struct WaterParams {
     // slides down the front, and where the crest is fast a part of it is thrown forward (crests()). Off: costs nothing.
     bool breaking = false;
     float breakSlope = 0.58f;     // 30 degrees, the steepest a wave stands: Stokes' limit for steady waves
-    float crestThrow = 0.3f;      // share of the surplus of a fast crest that is thrown (tuned)
+    float crestThrow = 0.3f;      // share of the surplus of a fast crest that is thrown (tuned); none at a hull at rest
     float bowSpray = 0;           // share of the power of its drag with which a fast body (> 2.5 m/s) throws water up before it; 0.05 .. 0.2, off
     // Air in the water, foam on it and wet ground, for pictures: the flow does not feel them. Off: costs nothing.
     bool air = false;
-    float airShare = 0.25f;       // of the energy lost in a breaking front that drags bubbles down (tuned)
+    float airShare = 0.25f;       // of the energy lost in a breaking front that drags bubbles down (tuned). Bores in cells of 0.125 m make
+                                  // 12 .. 20 % less air than that; a hull at rest in the water makes none
     float bubbleSpeed = 0.27f;    // m/s, rise of bubbles of 2.5 .. 4 mm: 0.25 .. 0.29 measured, Anguelova & Huq 2017
     float fineBubbles = 0.15f;    // the thin rest of a cloud rises with this share of bubbleSpeed
     float foamLife = 0.8f;        // s, closed foam falls apart into bubbles

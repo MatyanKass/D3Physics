@@ -146,6 +146,7 @@ int main() {
     const uint64_t one = hashWith(1);
     CHECK(one == hashWith(2) && one == hashWith(4), "threads change the result");
     std::printf("crest hash 0x%llx\n", static_cast<unsigned long long>(one));
+    CHECK(one == 0x984fe8e3e0ace64cULL, "golden hash changed");
     for (float cell : {0.25f, 0.125f}) { energy(cell); rest(cell); }
     hulls();
     return finish("water3d_crest");

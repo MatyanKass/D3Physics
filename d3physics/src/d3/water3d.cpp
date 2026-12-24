@@ -1096,6 +1096,7 @@ void WaterSurface::step(float dt, World* world) {
     ++d.steps;
     d.time += double(dt);
     d.airOn(params.air);
+    if (const bool wanted = params.air || params.breaking; wanted == d.stands.empty()) std::vector<float>(wanted ? d.h.size() : 0, 0.0f).swap(d.stands);
     d.sourcesStep(dt);
     d.crestsToDrops();
     if (!world) { d.clearLoads(); d.clearHulls(); }
@@ -1556,7 +1557,7 @@ size_t WaterSurface::memoryBytes() const {
     auto add = [&](const auto& v) { s += v.capacity() * sizeof(v[0]); };
     add(d.b); add(d.h); add(d.u); add(d.w); add(d.rest); add(d.rest1); add(d.ground); add(d.headShare); add(d.part); add(d.disp); add(d.load); add(d.limit); add(d.touched); add(d.active); add(d.process); add(d.quiet);
     add(d.speed); add(d.flow); add(d.runs); add(d.edgeU); add(d.edgeW); add(d.edgeH); add(d.sources); add(d.drops); add(d.crests); add(d.hulls); add(d.hullAt); add(d.crestSums); add(d.crestAt); add(d.steep); add(d.steep2); add(d.splashes); add(d.floaters); add(d.floaters2); add(d.columns); add(d.carried); add(d.visits); add(d.heads); add(d.humpCells); add(d.known); add(d.limitRuns);
-    add(d.air); add(d.foam); add(d.seen); add(d.airy); add(d.airSums); add(d.airRuns); add(d.edgeAir); add(d.edgeFoam);
+    add(d.air); add(d.foam); add(d.seen); add(d.airy); add(d.airSums); add(d.airRuns); add(d.edgeAir); add(d.edgeFoam); add(d.stands);
     for (int l = 0; l < d.levels; ++l) { add(d.level[l].c); add(d.level[l].acc); add(d.level[l].depth); add(d.level[l].weight); }
     for (const auto& v : d.scratch) add(v);
     return s;

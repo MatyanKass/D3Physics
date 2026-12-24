@@ -14,26 +14,47 @@ namespace d3::phys::dim3 {
 
 using namespace d3::simd;
 
-// Which rows of this tile have a front, inside or to the next tile, that is steeper than the limit. Bit j: row j.
-uint32_t WaterSurface::Data::tooSteep(int t, int row, float drop) const {
-    uint32_t rows = 0;
+// Which cells of this tile stand in a pair, with the next cell in x or z, that has to be levelled: bit i of cells[j]. Row 16
+// and bit 16 are the first ones of the next tiles. Dry slopes, walls and ledges are none.
+bool WaterSurface::Data::tooSteep(int t, int row, float drop, float most, uint32_t* cells) const {
     const size_t up = size_t(stride);
-    const F4 unit = splat(kMetre), most = splat(drop);
+    const F4 unit = splat(kMetre), limit = splat(most), bed = splat(drop), nil = zero();
+    float heads[2][kTile + 4];
+    const auto headRow = [&](int j, float* y) {
+        const size_t c0 = at(t * kTile, row * kTile + j);
+        for (int i = 0; i < kTile; i += 4) storeu(y + i, tofloat(iloadu(b.data() + c0 + size_t(i)) + iloadu(h.data() + c0 + size_t(i))) * unit + loadu(disp.data() + c0 + size_t(i)));
+        y[kTile] = surfaceUnits(c0 + kTile) + disp[c0 + kTile];
+    };
+    // the pairs that really move, of four that are steep
+    const auto level = [&](size_t c, size_t n, F4 fall) {
+        const M4 forward = fall > nil;
+        const F4 step = tofloat(iloadu(b.data() + c) - iloadu(b.data() + n)) * unit;
+        return uint32_t(bits((abs(fall) > limit) & (select(forward, tofloat(iloadu(h.data() + c)), tofloat(iloadu(h.data() + n))) > nil) & (select(forward, step, nil - step) <= bed)));
+    };
+    std::fill_n(cells, kTile + 1, 0u);
+    uint32_t found = 0;
+    headRow(0, heads[0]);
     for (int j = 0; j < kTile; ++j) {
+        const float* y = heads[j & 1];
+        float* z = heads[~j & 1];
+        headRow(j + 1, z);
         const size_t c0 = at(t * kTile, row * kTile + j);
         for (int i = 0; i < kTile; i += 4) {
+            const F4 here = loadu(y + i), ahead = here - loadu(y + i + 1), aside = here - loadu(z + i);
+            if (bits((abs(ahead) > limit) | (abs(aside) > limit)) == 0) continue;
             const size_t c = c0 + size_t(i);
-            const auto y = [&](size_t q) { return tofloat(iloadu(b.data() + q) + iloadu(h.data() + q)) * unit + loadu(disp.data() + q); };
-            const F4 here = y(c);
-            if (any((abs(here - y(c + 1)) > most) | (abs(here - y(c + up)) > most))) { rows |= 1u << j; break; }
+            const uint32_t x = level(c, c + 1, ahead) << i, w1 = level(c, c + up, aside) << i;
+            cells[j] |= x | x << 1 | w1;
+            cells[j + 1] |= w1;
+            found |= x | w1;
         }
     }
-    return rows;
+    return found != 0;
 }
 
 void WaterSurface::Data::breakCrests(const WaterParams& p) {
     const size_t up = size_t(stride), tiles = size_t(tx) * size_t(tz);
-    // levelled to the limit, but only what is 4 % above it: the last hair takes most of the rounds
+    // only what is 4 % above the limit: the last hair takes most of the rounds
     const float drop = p.breakSlope * dx, most = 1.04f * drop, g = maxf(p.gravity, 0.0f);
     constexpr int kBlock = 4, kPerTile = kTile / kBlock, kRounds = 40;
     if (steep.size() != tiles) { steep.assign(tiles, 0); steep2.assign(tiles, 0); crestAt.assign(tiles, -1); }
@@ -41,7 +62,7 @@ void WaterSurface::Data::breakCrests(const WaterParams& p) {
     for (int row = 0; row < tz; ++row)
         for (int t = 0; t < tx; ++t) { const size_t q = size_t(row * tx + t); steep[q] = process[q] || active[q]; more = more || steep[q]; }
     int blocks = 0;
-    // Pairs of cells, every one levelled exactly to the limit; what that does to the pairs beside it is for the next round.
+    // Pairs of cells, every one levelled a little below the limit; what that does to the pairs beside it is for the next round.
     for (int round = 0; more && round < kRounds; ++round) {
         std::fill(steep2.begin(), steep2.end(), uint8_t(0));
         more = false;
@@ -49,15 +70,18 @@ void WaterSurface::Data::breakCrests(const WaterParams& p) {
             for (int t = 0; t < tx; ++t) {
                 const size_t tile = size_t(row * tx + t);
                 if (!steep[tile]) continue;
-                const uint32_t rows = tooSteep(t, row, most);
-                if (!rows) continue;
-                bool changed = false;
+                uint32_t cells[kTile + 1];
+                if (!tooSteep(t, row, drop, most, cells)) continue;
+                int west = kTile + 1, east = -1, north = kTile + 1, south = -1;   // the changed cells
                 for (int colour = 0; colour < 4; ++colour) {
                     const bool across = colour >= 2;
                     const size_t next = across ? up : 1;
                     for (int j = across ? colour & 1 : 0; j < kTile; j += across ? 2 : 1) {
-                        if (!(rows >> j & 1)) continue;
+                        // pairs with at least one of these cells; what they do to others is for the next round
+                        const uint32_t pairs = across ? cells[j] | cells[j + 1] : cells[j] | cells[j] >> 1;
+                        if (!pairs) continue;
                         for (int i = across ? 0 : colour & 1; i < kTile; i += across ? 1 : 2) {
+                            if (!(pairs >> i & 1)) continue;
                             const int ci = t * kTile + i, cj = row * kTile + j;
                             if (across ? cj + 1 >= nz : ci + 1 >= nx) continue;
                             const size_t c = at(ci, cj), n = c + next;
@@ -67,13 +91,15 @@ void WaterSurface::Data::breakCrests(const WaterParams& p) {
                             const size_t high = forward ? c : n, low = forward ? n : c;
                             // a ledge: water falls over it as steeply as it likes
                             if (h[high] <= 0 || b[low] >= kWall || float(b[high] - b[low]) * kMetre > drop) continue;
-                            const int32_t move = std::min(h[high], int32_t(0.5f * fall * kUnits));
+                            // more than the half that levels to the limit: takes half the rounds. Never past level, so energy only goes down.
+                            const int32_t move = std::min(h[high], int32_t(minf(0.8f * fall, 0.5f * (fall + drop)) * kUnits));
                             if (move <= 0) continue;
                             // speed of the falling water: what it had down the front and what the fall sets free
                             const float speed = maxf((across ? w[c] : u[c]) * (forward ? 1.0f : -1.0f), 0.0f), v = std::sqrt(speed * speed + g * fall);
-                            const int32_t thrown = int32_t(float(move) * p.crestThrow * clampf(v - 1.0f, 0.0f, 1.0f));
+                            const int32_t thrown = int32_t(float(move) * p.crestThrow * clampf(v - 1.0f, 0.0f, 1.0f) * (1.0f - maxf(stands[c], stands[n])));   // none from the edge of a hull at rest
                             h[high] -= move; h[low] += move - thrown;
-                            changed = true;
+                            west = std::min(west, i); east = std::max(east, across ? i : i + 1);
+                            north = std::min(north, j); south = std::max(south, across ? j + 1 : j);
                             if (thrown <= 0) continue;
                             if (crestAt[tile] < 0) {
                                 crestAt[tile] = blocks;
@@ -89,14 +115,11 @@ void WaterSurface::Data::breakCrests(const WaterParams& p) {
                         }
                     }
                 }
-                if (!changed) continue;
+                if (east < 0) continue;
                 more = true;
-                for (int dz = -1; dz <= 1; ++dz)
-                    for (int dxx = -1; dxx <= 1; ++dxx) {
-                        const int x = t + dxx, z = row + dz;
-                        if (x < 0 || z < 0 || x >= tx || z >= tz) continue;
-                        steep2[size_t(z * tx + x)] = 1;
-                    }
+                // tiles with a pair that has one of these cells
+                for (int z = std::max(0, north > 0 ? row : row - 1); z <= std::min(tz - 1, south < kTile ? row : row + 1); ++z)
+                    for (int x = std::max(0, west > 0 ? t : t - 1); x <= std::min(tx - 1, east < kTile ? t : t + 1); ++x) steep2[size_t(z * tx + x)] = 1;
                 wakeTile(t * kTile, row * kTile);
                 if (t + 1 < tx) wakeTile((t + 1) * kTile, row * kTile);
                 if (row + 1 < tz) wakeTile(t * kTile, (row + 1) * kTile);

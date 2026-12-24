@@ -169,6 +169,7 @@ void WaterSurface::Data::airAcross(const Run& r, float* s, const WaterParams& p,
     }
     int64_t* sums = airSums.data() + size_t(r.row) * size_t(tx) * 2;
     uint8_t* flags = airy.data() + size_t(r.row) * size_t(tx);
+    const bool loaded = rowLoaded[size_t(r.row)] != 0;
     for (int t = r.x0; t < r.x1; ++t) { sums[2 * t] = sums[2 * t + 1] = 0; flags[t] = 0; }
     for (int j = j0; j < j1; ++j) {
         const size_t c = at(0, j), up = at(0, j + 1);
@@ -191,7 +192,7 @@ void WaterSurface::Data::airAcross(const Run& r, float* s, const WaterParams& p,
                 const F4 depth = tofloat(iloadu(hr + i)) * metre, L = min(depth, layer);
                 if (stirred) {
                     const F4 du = max(nil, loadu(ur + i - 2) - loadu(ur + i + 1)), dw = max(nil, loadu(wBack + i) - loadu(wAhead + i));
-                    const F4 jump2 = du * du + dw * dw, over = jump2 - smooth * L - least;
+                    const F4 all = du * du + dw * dw, jump2 = loaded ? all * (one - loadu(stands.data() + c + i)) : all, over = jump2 - smooth * L - least;
                     more = min(jump2, over + over);  // nothing below the limit, all of it from twice the limit on
                     if (bits(more > nil) != 0) {
                         front = min(one, max(nil, over) * steep) * roller;
