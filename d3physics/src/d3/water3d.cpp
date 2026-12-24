@@ -882,6 +882,29 @@ bool WaterSurface::Data::levelAt(double x, double z, float& y) const {
     return true;
 }
 
+// The surface as it is seen: the level there would be without the dips that stand for the displaced water, so that it
+// cuts a hull at its waterline. What a body has pushed dry it fills up to its waterline and no higher: the dip is wider
+// than the body and may reach over land.
+void WaterSurface::Data::drawn(float* out, size_t step) const {
+    for (int j = 0; j < nz; ++j)
+        for (int i = 0; i < nx; ++i) out[(size_t(j) * size_t(nx) + size_t(i)) * step] = surfaceUnits(at(i, j));
+    for (const Floater& f : floaters) {
+        if (!(f.hump.head > 0)) continue;
+        const Box u = boxOf(f.hump);
+        for (int j = u.j0; j <= u.j1; ++j)
+            for (int i = u.i0; i <= u.i1; ++i) {
+                const size_t c = at(i, j);
+                const float push = disp[c], bare = surfaceUnits(c), full = bare + push;
+                if (!(push > 0)) continue;
+                const float x = float(left() + (double(i) + 0.5) * double(dx) - f.hump.x), z = float(top() + (double(j) + 0.5) * double(dx) - f.hump.z);
+                const float line = minf(full, maxf(bare, f.level + f.slopeX * x + f.slopeZ * z));
+                float& y = out[(size_t(j) * size_t(nx) + size_t(i)) * step];
+                // much water left: as it is with all its waves; hardly any: no higher than the waterline
+                y = maxf(y, line + (full - line) * clampf(4 * float(h[c]) * kMetre / push, 0.0f, 1.0f));
+            }
+    }
+}
+
 // What the dispersion took off the pressure head of a cell in the last step (velocityPass does the same in rows).
 float WaterSurface::Data::correctionAt(size_t c, float& blurred) const {
     blurred = 0;
@@ -900,17 +923,27 @@ float WaterSurface::Data::correctionAt(size_t c, float& blurred) const {
 
 // Slope of the pressure head at a cell, central differences; dry neighbours count as level.
 // blurred: the part of it that comes from the blurred surface; y: the head itself.
-Vec3 WaterSurface::Data::slopeAt(size_t c, Vec3& blurred) const {
+void WaterSurface::Data::headsUnder(const Hump& u) {
+    const Box b = boxOf(u);
+    if (b.i1 < b.i0 || b.j1 < b.j0) return;
+    headWide = size_t(b.i1 - b.i0 + 3);
+    headAt = at(b.i0 - 1, b.j0 - 1);
+    heads.resize(std::max(heads.size(), headWide * size_t(b.j1 - b.j0 + 3)));
+    for (size_t j = 0; j < size_t(b.j1 - b.j0 + 3); ++j)
+        for (size_t i = 0; i < headWide; ++i) {
+            const size_t c = headAt + j * size_t(stride) + i;
+            if (h[c] <= 0) continue;
+            Head& o = heads[j * headWide + i];
+            o.y = surfaceUnits(c) + load[c] - correctionAt(c, o.blurred);
+        }
+}
+Vec3 WaterSurface::Data::slopeUnder(size_t c, Vec3& blurred) const {
     const float k = 0.5f / dx;
-    float b0, b1[4], y1[4];
-    const float mid = surfaceUnits(c) + load[c] - correctionAt(c, b0);
-    const size_t side[4] = {c + 1, c - 1, c + size_t(stride), c - size_t(stride)};
-    for (int q = 0; q < 4; ++q) {
-        y1[q] = mid; b1[q] = b0;
-        if (h[side[q]] > 0) y1[q] = surfaceUnits(side[q]) + load[side[q]] - correctionAt(side[q], b1[q]);
-    }
-    blurred = {k * (b1[0] - b1[1]), b0, k * (b1[2] - b1[3])};
-    return {k * (y1[0] - y1[1]), mid, k * (y1[2] - y1[3])};
+    const size_t w = size_t(stride), j = (c - headAt) / w, i = (c - headAt) % w;
+    const Head* o = &heads[j * headWide + i];
+    const Head e = h[c + 1] > 0 ? o[1] : *o, a = h[c - 1] > 0 ? o[-1] : *o, s = h[c + w] > 0 ? o[headWide] : *o, n = h[c - w] > 0 ? *(o - headWide) : *o;
+    blurred = {k * (e.blurred - a.blurred), o->blurred, k * (s.blurred - n.blurred)};
+    return {k * (e.y - a.y), o->y, k * (s.y - n.y)};
 }
 
 Vec3 WaterSurface::Data::currentAt(double x, double z) const {
@@ -991,11 +1024,11 @@ void WaterSurface::step(float dt, World* world) {
         n = std::max(1, std::min(std::max(1, params.maxSubsteps), int(std::ceil(need))));
         d.stats.substeps = d.runs.empty() ? 0 : n;
         if (!d.runs.empty()) {
-            if (params.air) d.airSteps(params, fastest);
+            if (params.air) d.airSteps(params);
             for (int k = 0; k < n; ++k) d.flowStep(params, ocean, d.owed / float(n));
             d.sleepTiles(params, d.owed);
         } else if (params.air) {
-            d.airSteps(params, 0);
+            d.airSteps(params);
         }
         d.owed = 0;
     }
@@ -1284,7 +1317,7 @@ void WaterSurface::moveTo(double x, double z) {
     d.coarseWeights(0, 1);
     d.balanced = false;
     d.wakeAll();
-    std::fill(d.airy.begin(), d.airy.end(), uint8_t(1));
+    std::fill(d.airy.begin(), d.airy.end(), uint8_t(31));
     std::fill(d.process.begin(), d.process.end(), uint8_t(0));
 }
 DVec3 WaterSurface::centre() const { return d_->middle; }
@@ -1331,10 +1364,8 @@ int WaterSurface::nx() const { return d_->nx; }
 int WaterSurface::nz() const { return d_->nz; }
 float WaterSurface::cell() const { return d_->dx; }
 void WaterSurface::copyHeights(std::vector<float>& out) const {
-    const Data& d = *d_;
-    out.resize(size_t(d.nx) * size_t(d.nz));
-    for (int j = 0; j < d.nz; ++j)
-        for (int i = 0; i < d.nx; ++i) { const size_t c = d.at(i, j); out[size_t(j) * size_t(d.nx) + size_t(i)] = d.surfaceUnits(c) + d.disp[c]; }
+    out.resize(size_t(d_->nx) * size_t(d_->nz));
+    d_->drawn(out.data(), 1);
 }
 float WaterSurface::depth(int i, int j) const { return i < 0 || j < 0 || i >= d_->nx || j >= d_->nz ? 0.0f : float(d_->h[d_->at(i, j)]) * kMetre; }
 Vec3 WaterSurface::velocity(int i, int j) const {
@@ -1411,7 +1442,7 @@ size_t WaterSurface::memoryBytes() const {
     size_t s = sizeof(Data);
     auto add = [&](const auto& v) { s += v.capacity() * sizeof(v[0]); };
     add(d.b); add(d.h); add(d.u); add(d.w); add(d.rest); add(d.rest1); add(d.ground); add(d.headShare); add(d.part); add(d.disp); add(d.load); add(d.limit); add(d.touched); add(d.active); add(d.process); add(d.quiet);
-    add(d.speed); add(d.flow); add(d.runs); add(d.edgeU); add(d.edgeW); add(d.edgeH); add(d.sources); add(d.drops); add(d.splashes); add(d.floaters); add(d.floaters2); add(d.columns); add(d.carried); add(d.visits);
+    add(d.speed); add(d.flow); add(d.runs); add(d.edgeU); add(d.edgeW); add(d.edgeH); add(d.sources); add(d.drops); add(d.splashes); add(d.floaters); add(d.floaters2); add(d.columns); add(d.carried); add(d.visits); add(d.heads);
     add(d.air); add(d.foam); add(d.seen); add(d.airy); add(d.airSums); add(d.airRuns); add(d.edgeAir); add(d.edgeFoam);
     for (int l = 0; l < d.levels; ++l) { add(d.level[l].c); add(d.level[l].acc); add(d.level[l].depth); add(d.level[l].weight); }
     for (const auto& v : d.scratch) add(v);

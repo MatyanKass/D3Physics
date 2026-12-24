@@ -577,7 +577,8 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
         if (at0.hump.norm > 0) {
             // Through the filtered pressure, as the water feels the hump: so both get the same momentum.
             Vec3 slope;
-            eachUnder(at0.hump, [&](size_t c, int, float s) { Vec3 q; slope += slopeAt(c, q) * (s * at0.hump.norm); f.blurred += q * (s * at0.hump.norm); });
+            headsUnder(at0.hump);
+            eachUnder(at0.hump, [&](size_t c, int, float s) { Vec3 q; slope += slopeUnder(c, q) * (s * at0.hump.norm); f.blurred += q * (s * at0.hump.norm); });
             // The blurred part is that of the last step. A force that comes late feeds the swing it should brake: carried on
             // to now by the change it just had.
             if (old && old->found && old->hump.norm > 0) slope += f.blurred - old->blurred;
@@ -693,7 +694,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
         if (!air.empty() && moves && under > 0) {
             const float speed = length(rel0), across = std::sqrt(maxf(crossSection, 1e-8f)), below = maxf(0.0f, y0 - box.hi.y) / across;
             const float power = -dot(hydro, rel0) * clampf((speed - 0.8f) * 1.25f, 0.0f, 1.0f) / (1.0f + 16 * below * below);
-            const float volumeOfAir = 0.3f * p.airShare * power * dt / (maxf(rho * g, 1e-3f) * 0.3f * float(mineCount));
+            const float volumeOfAir = 0.1f * p.airShare * power * dt / (maxf(rho * g, 1e-3f) * 0.3f * float(mineCount));
             const int64_t each = power > 0 ? int64_t(minf(volumeOfAir / (dx * dx), 1.0f) * kAirUnits) : 0;
             int i, j;
             if (each > 0) for (size_t q = 0; q < mineCount; ++q) if (cellOf(b.x.x + double(mine[q].x), b.x.z + double(mine[q].z), i, j)) giveAir(i, j, each);
@@ -705,9 +706,9 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             if (speed > 2.5f && power > 0) {
                 const Vec3 dir = ahead * (1 / speed), side{-dir.z, 0, dir.x};
                 const float hx = 0.5f * (box.hi.x - box.lo.x), hz = 0.5f * (box.hi.z - box.lo.z), reach = std::fabs(dir.x) * hx + std::fabs(dir.z) * hz, wide = std::fabs(dir.z) * hx + std::fabs(dir.x) * hz;
-                // drops leave with 0.6 of the speed; none larger than 3.5 cm: what is more stays in the wave
-                const int count = std::min(int(2 + 14 * clampf(p.quality, 0, 1) * minf(1.0f, wide)), desc.maxDrops - int(drops.size()));
-                const float vol = minf(p.bowSpray * power * dt / maxf(0.18f * rho * speed * speed, 1e-3f), float(count) * 1.8e-4f) * minf(1.0f, (speed - 2.5f) * 0.4f);
+                // drops leave with 0.6 of the speed; none larger than about 4 cm: what is more stays in the wave
+                const int count = std::min(int(2 + 26 * clampf(p.quality, 0, 1) * minf(1.0f, wide)), desc.maxDrops - int(drops.size()));
+                const float vol = minf(p.bowSpray * power * dt / maxf(0.18f * rho * speed * speed, 1e-3f), float(count) * 1.2e-4f) * minf(1.0f, (speed - 2.5f) * 0.4f);
                 const double fx = b.x.x + double(0.5f * (box.hi.x + box.lo.x)) + double(dir.x * reach), fz = b.x.z + double(0.5f * (box.hi.z + box.lo.z)) + double(dir.z * reach);
                 int64_t got = count > 0 ? takeAround(fx, fz, maxf(0.6f * wide, dx), int64_t(double(vol) / unitVolume())) : 0;
                 const uint64_t seed = steps * 1000003u + uint64_t(slot) * 7919u;
@@ -719,7 +720,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
                     got -= s.units;
                     s.radius = det::cbrt(float(double(s.units) * unitVolume() * 0.2387324146));
                     s.position = {fx + double(side.x * r1 * wide), desc.origin.y + double(f.level) + double(0.03f + s.radius), fz + double(side.z * r1 * wide)};
-                    s.velocity = dir * (speed * (0.15f + 0.45f * r2)) + side * (speed * r1 * (0.2f + 0.3f * r3)) + Vec3{0, speed * (0.12f + 0.38f * r3 * r2), 0};
+                    s.velocity = dir * (speed * (0.15f + 0.45f * r2)) + side * (speed * r1 * (0.2f + 0.3f * r3)) + Vec3{0, speed * (0.10f + 0.40f * r3 * (0.4f + 0.6f * r2)), 0};
                     drops.push_back(s);
                 }
                 if (got > 0) { int i, j; if (cellOf(fx, fz, i, j)) got -= give(i, j, got); inflow -= got; }
@@ -835,6 +836,65 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
         if (old->asleep) floaters.back().level = old->level;
         floaters.back().out = old->out;
     }
+}
+
+Vec3 WaterSurface::addWheel(const DVec3& hub, Vec3 axle, float radius, float width, float spin, Vec3 v, float dt) {
+    Data& d = *d_;
+    if (!(radius > 0 && radius < 100 && width > 0 && width < 100 && dt > 0 && dt < 1) || !std::isfinite(spin) || !finite(v) || !finite(axle)) return {};
+    if (!std::isfinite(hub.x) || !std::isfinite(hub.y) || !std::isfinite(hub.z)) return {};
+    int i, j;
+    float y;
+    if (!d.cellOf(hub.x, hub.z, i, j) || d.h[d.at(i, j)] <= 0 || !d.levelAt(hub.x, hub.z, y)) return {};
+    const Vec3 ahead0{-axle.z, 0, axle.x};   // axle x up, level
+    if (!(lengthSq(ahead0) > 0.04f)) return {};   // it lies on its side
+    const Vec3 ahead = normalize(ahead0), side = normalize(Vec3{axle.x, 0, axle.z});
+    const float low = float(hub.y - d.desc.origin.y) - radius, sink = minf(y - maxf(low, float(d.b[d.at(i, j)]) * kMetre), 2 * radius);
+    if (!(sink > 0.005f)) return {};
+    const float rho = maxf(params.density, 1.0f), g = maxf(params.gravity, 0.1f), chord = 2 * std::sqrt(maxf(0.0f, minf(sink, radius) * (2 * radius - minf(sink, radius))));
+    const Vec3 rel = v - d.currentAt(hub.x, hub.z);
+    const float along = clampf(dot(rel, ahead), -60, 60), across = clampf(dot(rel, side), -60, 60), tread = clampf(spin * radius, -100, 100), slip = along - tread;
+    // through the water like a plate of its own outline; the tread drags along what it slides over
+    const float fa = -0.5f * rho * (0.8f * width * sink * std::fabs(along) * along + 0.15f * width * chord * std::fabs(slip) * slip);
+    const float fs = -0.5f * rho * 0.7f * chord * sink * std::fabs(across) * across;
+    const Vec3 force = ahead * fa + side * fs;
+    const float reach = maxf(radius, d.dx), top = maxf(std::fabs(along) + std::fabs(across), std::fabs(slip));
+    Vec3 dv = force * (-dt / (rho * maxf(sink, 0.05f) * reach * reach));
+    const float most = 0.3f * top;
+    if (lengthSq(dv) > most * most) dv = normalize(dv) * most;
+    push(hub.x, hub.z, reach, dv);
+    const float fast = maxf(top, std::fabs(tread));
+    if (fast < 0.8f) return force;
+    const float power = std::fabs(fa * along) + std::fabs(fs * across) + 0.075f * rho * width * chord * slip * slip * std::fabs(slip);
+    d.giveAirAround(hub.x, hub.z, reach, 0.1f * params.airShare * power * minf(1.0f, (fast - 0.8f) * 1.25f) * dt / (rho * g * 0.3f));
+    const int count = std::min(int(1 + 5 * clampf(params.quality, 0, 1)), d.desc.maxDrops - int(d.drops.size()));
+    if (!params.splashes || fast < 1.5f || count <= 0) return force;
+    // a film of 1.5 mm goes round with the tread and leaves behind; the wheel ploughs 2 % of its way through the water aside
+    const float volume = (0.0015f * width * std::fabs(tread) + 0.02f * width * sink * std::fabs(along)) * dt;
+    int64_t got = d.takeAround(hub.x, hub.z, reach, int64_t(double(minf(volume, float(count) * 1.2e-4f)) / d.unitVolume()));
+    const uint64_t seed = d.steps * 1000003u + uint64_t(int64_t(hub.x * 64)) * 7919u + uint64_t(int64_t(hub.z * 64)) * 104729u;
+    const float turn = tread < 0 ? -1.0f : 1.0f;
+    for (int q = 0; q < count && got > 0; ++q) {
+        const float r1 = 2 * noise01(seed, uint64_t(q) * 4) - 1, r2 = noise01(seed, uint64_t(q) * 4 + 1), r3 = noise01(seed, uint64_t(q) * 4 + 2), r4 = noise01(seed, uint64_t(q) * 4 + 3);
+        SprayDrop s;
+        s.units = int32_t(std::min<int64_t>(q + 1 < count ? int64_t(double(got) * double(2 * r4 * r4 + 0.33f) / double(count - q)) : got, std::min<int64_t>(got, 2000000000)));
+        if (s.units <= 0) continue;
+        got -= s.units;
+        s.radius = det::cbrt(float(double(s.units) * d.unitVolume() * 0.2387324146));
+        const double level = d.desc.origin.y + double(y) + double(0.02f + s.radius);
+        if (q % 2 == 0 && std::fabs(tread) > 0.5f * std::fabs(along)) {   // from the tread, somewhere between where it leaves the water and the height of the hub
+            const float up = 0.35f + 0.6f * r2, back = std::sqrt(1 - up * up);
+            const Vec3 from = ahead * (-turn * radius * up) + side * (0.5f * width * r1);
+            s.position = {hub.x + double(from.x), std::max(level, hub.y - double(radius * back)), hub.z + double(from.z)};
+            s.velocity = v + ahead * (-tread * back * (0.6f + 0.3f * r3)) + Vec3{0, std::fabs(tread) * up * (0.6f + 0.3f * r3), 0};
+        } else {   // ploughed aside
+            const float s1 = r1 < 0 ? -1.0f : 1.0f;
+            s.position = {hub.x + double(side.x * s1 * 0.6f * width), level, hub.z + double(side.z * s1 * 0.6f * width)};
+            s.velocity = v * 0.4f + side * (s1 * fast * (0.15f + 0.35f * r2)) + Vec3{0, fast * (0.10f + 0.30f * r3), 0};
+        }
+        d.drops.push_back(s);
+    }
+    if (got > 0) d.inflow -= got - d.give(i, j, got);
+    return force;
 }
 
 WaterSurface::BodyWater WaterSurface::bodyWater(int body) const {

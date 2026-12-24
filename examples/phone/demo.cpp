@@ -90,9 +90,20 @@ void placeCar(Demo& d, int preset, Vec3 at, Quat turn) {
 }
 
 // The water over the terrain and the fixed stones. A device that cannot keep up gets larger cells.
+// The water that is there goes over into the new grid: level and current.
 void makePond(Demo& d, float cell) {
+    std::vector<float> old;
+    int was = 0;
+    if (d.sim.has(Part::Water)) {
+        const WaterSurface& w = d.sim.water();
+        was = w.nx(); w.copyFlow(old);
+        for (int j = 0; j < was; ++j) for (int i = 0; i < was; ++i) {   // the water itself, without what bodies displace
+            float* o = &old[size_t(j * was + i) * 4];
+            o[1] = w.depth(i, j); o[0] = float(w.ground(i, j)) + o[1];
+        }
+    }
     d.sim.remove(Part::Water);
-    WaterDesc wd; wd.origin = {kPondX, 0, kPondZ}; wd.cell = cell; wd.nx = wd.nz = int(2 * kPondHalf / cell); wd.maxDrops = 1200;
+    WaterDesc wd; wd.origin = {kPondX, 0, kPondZ}; wd.cell = cell; wd.nx = wd.nz = int(2 * kPondHalf / cell); wd.maxDrops = 900;
     WaterSurface& water = d.sim.water(wd);
     water.setGround([](double x, double z) { return double(bedAt(x, z)); });
     QueryFilter stones;
@@ -105,6 +116,19 @@ void makePond(Demo& d, float cell) {
         }
     }
     water.fillLake(kPondX, kPondZ, kPondLevel);
+    for (int j = 0; was > 0 && j < wd.nz; ++j) for (int i = 0; i < wd.nx; ++i) {
+        const float fx = (float(i) + 0.5f) * float(was) / float(wd.nx) - 0.5f, fz = (float(j) + 0.5f) * float(was) / float(wd.nz) - 0.5f;
+        float y = 0, u = 0, v = 0, all = 0;
+        for (int q = 0; q < 4; ++q) {
+            const int a = std::clamp(int(std::floor(fx)) + (q & 1), 0, was - 1), b = std::clamp(int(std::floor(fz)) + (q >> 1), 0, was - 1);
+            const float* o = &old[size_t(b * was + a) * 4], g = (1 - std::fabs(fx - float(a))) * (1 - std::fabs(fz - float(b)));
+            if (o[1] > 0.003f && g > 0) { y += g * o[0]; u += g * o[2]; v += g * o[3]; all += g; }
+        }
+        const double x = kPondX - kPondHalf + (double(i) + 0.5) * double(cell), z = kPondZ - kPondHalf + (double(j) + 0.5) * double(cell);
+        const float want = all > 0.2f ? std::max(0.0f, y / all - float(water.ground(i, j))) : 0.0f;
+        water.addWater(x, z, (want - water.depth(i, j)) * cell * cell);
+        if (want > 0.01f) water.push(x, z, 0.4f * cell, {u / all, 0, v / all});
+    }
     water.params.air = true;
     water.params.bowSpray = 0.15f;
     water.params.damping = 0.08f;
@@ -277,6 +301,14 @@ EX(demo_step) void demo_step() {
         const float t = float(d.tide), p = 1500 * det::sin(1.9f * t) * (0.75f + 0.25f * det::sin(0.37f * t));
         for (int i = -2; i <= 2; ++i) d.sim.water().pressure(double(kPondX + 10.5f - 0.25f * float(i * i)), double(kPondZ + 3.6f * float(i)), 2.6f, p);
     }
+    if (d.sim.has(Part::Water)) for (int i = 0; i < d.car.wheelCount(); ++i) {
+        const WheelDef& def = d.car.def.wheels[size_t(i)];
+        DVec3 hub; Quat turn;
+        d.car.wheelPose(d.w, i, hub, turn);
+        const Vec3 arm = toVec3(hub) - toVec3(d.w.position(d.car.body())), v = d.w.linearVelocity(d.car.body()) + cross(d.w.angularVelocity(d.car.body()), arm);
+        const Vec3 f = d.sim.water().addWheel(hub, rotate(turn, {1, 0, 0}), def.radius, def.width, d.car.wheel(i).spin, v, kDt);
+        if (lengthSq(f) > 0) d.w.applyForce(d.car.body(), f, hub);
+    }
     d.sim.step(kDt);
     for (const EnvEvent& e : d.sim.air().events()) if (e.kind == EnvEvent::BodyBurnedOut && d.w.alive(e.body)) {
         const float v[] = {float(e.position.x), float(e.position.y), float(e.position.z), 0, 0, 0, 6};
@@ -409,6 +441,53 @@ EX(demo_bed) const float* demo_bed(int n) {
     static std::vector<float> out;
     out.clear();
     for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) out.push_back(bedAt(double(kPondX - kPondHalf + 2 * kPondHalf * (float(i) + 0.5f) / float(n)), double(kPondZ - kPondHalf + 2 * kPondHalf * (float(j) + 0.5f) / float(n))));
+    return out.data();
+}
+// For cards that cannot draw into textures of fractions: what the passes uFill, uGo and uWave of the page do there, done
+// here. Three pictures of nx * nz * 4 floats, one after the other. level: height that counts as 0.
+EX(demo_fields) const float* demo_fields(float dt, float keepA, float keepB, float level) {
+    static std::vector<float> flow, look, bed, out, go;
+    const WaterSurface& w = demo->sim.water();
+    const int n = w.nx();
+    const size_t cells = size_t(n) * size_t(n);
+    w.copyFlow(flow); w.copyLook(look);
+    if (bed.size() != cells) { const float* b = demo_bed(n); bed.assign(b, b + cells); go.assign(cells * 4, 0.0f); }
+    out.resize(cells * 12);
+    float *fill = out.data(), *now = fill + cells * 4, *wave = now + cells * 4;
+    const float toCells = float(n) / (2 * kPondHalf);
+    for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) {
+        const size_t c = size_t(j * n + i);
+        const float* m = &flow[4 * c];
+        float y = m[0], under = bed[c], air = look[3 * c], foam = look[3 * c + 1], u = m[2], v = m[3];
+        if (m[1] <= 0.002f) {
+            float sum = 0, k = 0, a = 0, f = 0; u = v = 0;
+            for (int b = std::max(0, j - 1); b <= std::min(n - 1, j + 1); ++b) for (int e = std::max(0, i - 1); e <= std::min(n - 1, i + 1); ++e) {
+                const size_t q = size_t(b * n + e);
+                if (flow[4 * q + 1] <= 0.002f) continue;
+                const float g = b == j || e == i ? 2.0f : 1.0f;
+                sum += g * flow[4 * q]; k += g; a += g * look[3 * q]; f += g * look[3 * q + 1]; u += g * flow[4 * q + 2]; v += g * flow[4 * q + 3];
+            }
+            const bool stone = m[0] > bed[c] + 0.04f;
+            y = k > 0 ? std::min(sum / k, stone ? m[0] - 0.02f : bed[c] + 0.004f) : bed[c] - 0.05f;
+            if (k > 0) { u /= k; v /= k; }
+            if (stone) { air = k > 0 ? a / k : 0; foam = k > 0 ? f / k : 0; }
+        } else if (m[0] - m[1] > under + 0.04f) under = m[0] - m[1];   // a film that runs over a stone
+        fill[4 * c] = y - level; fill[4 * c + 1] = under - level; fill[4 * c + 2] = air; fill[4 * c + 3] = foam;
+        const float x = std::clamp(float(i) - u * dt * toCells, 0.0f, float(n) - 1.001f), z = std::clamp(float(j) - v * dt * toCells, 0.0f, float(n) - 1.001f), tx = x - std::floor(x), tz = z - std::floor(z);
+        const float* o = &go[(size_t(int(z)) * size_t(n) + size_t(int(x))) * 4];
+        for (int q = 0; q < 4; ++q) now[4 * c + size_t(q)] = ((o[q] * (1 - tx) + o[q + 4] * tx) * (1 - tz) + (o[q + 4 * n] * (1 - tx) + o[q + 4 * n + 4] * tx) * tz + (q & 1 ? v : u) * dt) * (q < 2 ? keepA : keepB);
+    }
+    std::copy_n(now, cells * 4, go.data());
+    const float k = toCells / 8;
+    for (int j = 0; j < n; ++j) for (int i = 0; i < n; ++i) {
+        const int l = std::max(0, i - 1), r = std::min(n - 1, i + 1);
+        const float *a = fill + size_t(std::max(0, j - 1) * n) * 4, *b = fill + size_t(j * n) * 4, *d = fill + size_t(std::min(n - 1, j + 1) * n) * 4;
+        const size_t c = size_t(j * n + i);
+        wave[4 * c] = (a[4 * r] - a[4 * l] + 2 * (b[4 * r] - b[4 * l]) + d[4 * r] - d[4 * l]) * k;
+        wave[4 * c + 1] = (d[4 * l] - a[4 * l] + 2 * (d[4 * i] - a[4 * i]) + d[4 * r] - a[4 * r]) * k;
+        wave[4 * c + 2] = 0.5f * b[4 * i] + 0.125f * (a[4 * i] + b[4 * l] + b[4 * r] + d[4 * i]);
+        wave[4 * c + 3] = std::sqrt(flow[4 * c + 2] * flow[4 * c + 2] + flow[4 * c + 3] * flow[4 * c + 3]);
+    }
     return out.data();
 }
 EX(demo_pond) void demo_pond(float cell) { makePond(*demo, std::clamp(cell, 0.125f, 0.5f)); }

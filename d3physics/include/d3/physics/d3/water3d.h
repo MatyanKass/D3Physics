@@ -194,6 +194,11 @@ public:
     void setSourceRate(int source, float rate);
     void push(double x, double z, float radius, Vec3 velocityChange);       // stir: adds a horizontal velocity
     void pressure(double x, double z, float radius, float pascal);          // on the surface, during the next step: wind gusts, blasts, hovercraft
+    // A wheel for the next dt seconds, for vehicles whose wheels are no bodies: it stirs the water, throws drops from its
+    // tread and to both sides, and tears in air (params.air). hub, velocity: of its middle; axle: unit, to the left when it
+    // rolls ahead; spin: rad/s, ahead positive. Returns the force of the water on it, N, at the hub. It displaces nothing:
+    // the few litres of a tyre are left out. Coefficients of drag and spray are tuned by eye.
+    Vec3 addWheel(const DVec3& hub, Vec3 axle, float radius, float width, float spin, Vec3 velocity, float dt);
     void clear();                                                           // no water, no motion
 
     // Moves the grid so that its middle is near the point (whole tiles only, origin.y stays). What leaves
@@ -206,13 +211,14 @@ public:
     int nx() const;
     int nz() const;
     float cell() const;
-    // Heights above origin.y of what is seen: water, or the ground where dry; nx * nz, row z first.
+    // Heights above origin.y of what is seen: water, or the ground where dry; nx * nz, row z first. The surface runs
+    // through floating bodies at their waterline and closes over sunken ones; the hole a fast body tears stays open.
     void copyHeights(std::vector<float>& out) const;
     float depth(int i, int j) const;
     Vec3 velocity(int i, int j) const;                                      // cell average
     bool tileAwake(int tx, int tz) const;
     double time() const;
-    void copyFlow(std::vector<float>& out) const;                           // 4 per cell: height as above, depth, velocity x and z
+    void copyFlow(std::vector<float>& out) const;                           // 4 per cell: height as above, from there to the ground, velocity x and z
 
     // ---- air, foam, wet ground; all 0 unless params.air. Bubbles are born where a front breaks (its velocity jumps by more
     // than 0.3 sqrt(g h)), where bodies tear the surface and drops land; they go with the flow and rise. What comes

@@ -244,6 +244,12 @@ int d3p3_water_look(const d3p3_sim* s, float* o, int capacity) {
     return w->nx() * w->nz() * 3;
 }
 void d3p3_water_add_air(d3p3_sim* s, double x, double z, float radius, float m3) { if (WaterSurface* w = waterOf(s)) w->addAir(x, z, radius, m3); }
+void d3p3_water_add_wheel(d3p3_sim* s, const double* hub, const float* axle, float radius, float width, float spin, const float* v, float dt, float* o) {
+    Vec3 f;
+    WaterSurface* w = waterOf(s);
+    if (w && hub && axle && v) f = w->addWheel({hub[0], hub[1], hub[2]}, {axle[0], axle[1], axle[2]}, radius, width, spin, {v[0], v[1], v[2]}, dt);
+    if (o) { o[0] = f.x; o[1] = f.y; o[2] = f.z; }
+}
 int d3p3_water_drops(const d3p3_sim* s, float* o, int capacity) {
     const WaterSurface* w = waterOf(s);
     if (!w) return 0;
