@@ -117,7 +117,7 @@ static void bores() {
         const double h1 = 0.5 + (high < 1.2f ? 0.5 : 0), made = bore(high, float(h1), 0.125f, h2), c = std::sqrt(9.81 * h2 * (h1 + h2) / (2 * h1)), want = 0.25 * (h2 - h1) * (h2 - h1) * c / (4 * h2);
         std::printf("bore %.2f -> %.2f m: %.4f m^2/s of air, formula %.4f\n", h1, h2, made, want);
         if (high < 1.2f) { CHECK(made == 0, "a smooth bore of 1 : %g took air along", h2 / h1); continue; }
-        CHECK(made > 0.4 * want && made < 2 * want, "air of a bore %g, formula %g", made, want);
+        CHECK(made > 0.75 * want && made < 1.1 * want, "air of a bore %g, formula %g", made, want);
         CHECK(made > last, "a stronger bore makes less air");
         last = made;
     }
@@ -233,7 +233,7 @@ static void determinism() {
     std::printf("air hash 0x%016" PRIx64 "\n", one);
     CHECK(scene(1, 1, true) == scene(3, 1, false), "the flow feels the air");
     CHECK(scene(2, 0.3f, true) == scene(1, 0.3f, false), "the flow feels the air at low quality");
-    CHECK(one == 0x00226cb1e3669d24ULL, "golden hash changed: 0x%016" PRIx64, one);
+    CHECK(one == 0x27dfffc1ca466e33ULL, "golden hash changed: 0x%016" PRIx64, one);
 }
 
 static void nonsense() {

@@ -12,7 +12,7 @@
 // of 2.5 .. 4 mm rise with 25 .. 29 cm/s: Anguelova & Huq 2017, https://publicutility.ceoe.udel.edu/envfluids/assets/pdf/2017jmse.pdf
 // The large ones go first; what stays is fine and slow.
 //
-// Foam. What comes up and does not burst at once covers what is still open of the surface, one layer of bubbles deep. Thick foam falls apart fast, single
+// Foam. The breaking front itself is white. What comes up and does not burst at once covers what is still open of the surface, one layer of bubbles deep. Thick foam falls apart fast, single
 // bubbles stay: dF/dt = -F / bubbles - F^2 / foam. (Life of single bubbles 0.4 .. 35 s in the same paper.) That foam
 // goes with the flow of the water is after Chentanez & Mueller 2010, https://matthias-research.github.io/pages/publications/hfFluid.pdf
 //
@@ -30,9 +30,12 @@ using namespace simd;
 namespace {
 constexpr float kFill = 0.3f;         // no more air than this share of the layer
 constexpr float kFoamLayer = 0.002f;  // m of air under a square metre of closed foam: 2/3 of a 3 mm bubble
-constexpr float kLasting = 0.3f;      // of the bubbles that come up; the others burst at once (tuned)
+constexpr float kLasting = 0.2f;      // of the bubbles that come up; the others burst at once (tuned)
+constexpr float kRoller = 0.12f;      // s in which the roller of a breaking front closes the surface over itself (tuned)
 constexpr float kNever = -1e9f;       // s
+inline F4 trunced(F4 a) { return tofloat(trunc(a)); }
 inline float hmax(F4 a) { alignas(16) float t[4]; store(t, a); return maxf(maxf(t[0], t[1]), maxf(t[2], t[3])); }
+enum : uint8_t { kHas = 1, kWest = 2, kEast = 4, kNorth = 8, kSouth = 16, kAll = 31 };  // of a tile: where there is air or foam
 constexpr float kSlow = 0.15f;        // m/s: in tiles that are slower nothing is born
 }  // namespace
 
@@ -62,7 +65,7 @@ int64_t WaterSurface::Data::giveAir(int i, int j, int64_t units) {
     if (v <= 0) return 0;
     air[c] += int32_t(v);
     airBorn += v;
-    airy[size_t(j / kTile) * size_t(tx) + size_t(i / kTile)] = 1;
+    airy[size_t(j / kTile) * size_t(tx) + size_t(i / kTile)] = kAll;
     return v;
 }
 
@@ -83,7 +86,7 @@ void WaterSurface::Data::giveAirAround(double x, double z, float radius, float v
             }
 }
 
-// Tiles with air or foam and their neighbours, and those where some may be born.
+// Tiles with air or foam, their neighbours on the sides where it reaches the rim, and those where some may be born.
 void WaterSurface::Data::findAirRuns() {
     airRuns.clear();
     for (int z = 0; z < tz; ++z) {
@@ -94,7 +97,10 @@ void WaterSurface::Data::findAirRuns() {
                 const size_t t = size_t(z * tx + x);
                 on = process[t] && speed[t] > kSlow;
                 for (int q = std::max(0, z - 1); !on && q <= std::min(tz - 1, z + 1); ++q)
-                    for (int k = std::max(0, x - 1); k <= std::min(tx - 1, x + 1); ++k) on = on || airy[size_t(q * tx + k)];
+                    for (int k = std::max(0, x - 1); k <= std::min(tx - 1, x + 1); ++k) {
+                        const int side = kHas | (k < x ? kEast : k > x ? kWest : 0) | (q < z ? kSouth : q > z ? kNorth : 0);
+                        on = on || (airy[size_t(q * tx + k)] & side) == side;
+                    }
             }
             if (on && from < 0) from = x;
             if (!on && from >= 0) { airRuns.push_back({z, from, x}); from = -1; }
@@ -102,11 +108,17 @@ void WaterSurface::Data::findAirRuns() {
     }
 }
 
-// Along x, in place. No cell gives more than half through one face, so none can fall below zero.
+// Courant number of a face: at most 1, and no cell gives more than it has when it flows out on both sides.
+D3_INLINE F4 courant(F4 c, F4 before, F4 after) {
+    const F4 half = splat(0.5f), one = splat(1);
+    return max(min(c, max(half, one + min(before, zero()))), -max(half, one - max(after, zero())));
+}
+
+// Along x, in place.
 void WaterSurface::Data::airAlong(const Run& r, float* s, float dt) {
     int32_t* fa = reinterpret_cast<int32_t*>(s + 4);
     float* ff = s + stride + 8;
-    const F4 k = splat(dt / dx), half = splat(0.5f), nil = zero(), thin = splat(200.0f * 0.5f * kMetre), one = splat(1);
+    const F4 k = splat(dt / dx), nil = zero(), thin = splat(200.0f * 0.5f * kMetre), one = splat(1);
     const int x0 = r.x0 * kTile, x1 = r.x1 * kTile;
     for (int j = r.row * kTile; j < (r.row + 1) * kTile; ++j) {
         const size_t c = at(0, j);
@@ -116,7 +128,7 @@ void WaterSurface::Data::airAlong(const Run& r, float* s, float dt) {
         float* f = foam.data() + c;
         fa[x0 - 1] = 0; ff[x0 - 1] = 0;
         for (int i = x0; i < x1; i += 4) {
-            const F4 v = max(min(loadu(ur + i) * k, half), -half);
+            const F4 v = courant(loadu(ur + i) * k, loadu(ur + i - 1) * k, loadu(ur + i + 1) * k);
             const M4 on = v > nil;
             istoreu(fa + i, trunc(v * select(on, tofloat(iloadu(a + i)), tofloat(iloadu(a + i + 1)))));
             // foam on a film of a few millimetres sticks to the ground: the line a wave leaves behind
@@ -139,11 +151,11 @@ void WaterSurface::Data::airAcross(const Run& r, float* s, const WaterParams& p,
     const int x0 = r.x0 * kTile, x1 = r.x1 * kTile, j0 = r.row * kTile, j1 = j0 + kTile;
     const float g = maxf(p.gravity, 0.01f);
     const F4 k = splat(dt / dx), half = splat(0.5f), nil = zero(), one = splat(1), thin = splat(200.0f * 0.5f * kMetre), metre = splat(kMetre);
-    const F4 layer = splat(airLayer()), smooth = splat(0.09f * g), least = splat(0.2f), birth = splat(p.airShare * dt / (12 * dx) / std::sqrt(g) * kAirUnits), full = splat(kFill * kAirUnits);
-    const F4 perUnit = splat(1.0f / kAirUnits), tiny = splat(1e-3f), fine = splat(p.fineBubbles * p.bubbleSpeed * dt), coarse = splat((1 - p.fineBubbles) * p.bubbleSpeed * dt), dense = splat(0.005f), up9 = splat(0.99999f);
+    const F4 layer = splat(airLayer()), smooth = splat(0.09f * g), least = splat(0.12f), birth = splat(p.airShare * dt / (12 * dx) / std::sqrt(g) * kAirUnits), full = splat(kFill * kAirUnits);
+    const F4 tiny = splat(1e-3f), fine = splat(p.fineBubbles * p.bubbleSpeed * dt), coarse = splat((1 - p.fineBubbles) * p.bubbleSpeed * dt), dense = splat(0.005f * kAirUnits), up9 = splat(0.99999f), speck = splat(1e-4f), roller = splat(dt / kRoller), steep = splat(2.0f);
     const F4 cover = splat(kLasting / (kAirUnits * kFoamLayer)), slow = splat(dt / maxf(p.bubbleLife, 1e-3f)), fast = splat(dt / maxf(p.foamLife, 1e-3f)), brisk = splat(1.0f / 0.3f), calm = splat(0.4f), stir = splat(0.6f);
-    auto faces = [&](const float* wr, const int32_t* h0, const int32_t* h1, const int32_t* a0, const int32_t* a1, const float* f0, const float* f1, int i, I4& oa, F4& of) {
-        const F4 v = max(min(loadu(wr + i) * k, half), -half);
+    auto faces = [&](const float* wr, const float* before, const float* after, const int32_t* h0, const int32_t* h1, const int32_t* a0, const int32_t* a1, const float* f0, const float* f1, int i, I4& oa, F4& of) {
+        const F4 v = courant(loadu(wr + i) * k, loadu(before + i) * k, loadu(after + i) * k);
         const M4 on = v > nil;
         oa = trunc(v * select(on, tofloat(iloadu(a0 + i)), tofloat(iloadu(a1 + i))));
         of = v * min(one, thin * (tofloat(iloadu(h0 + i)) + tofloat(iloadu(h1 + i)))) * select(on, loadu(f0 + i), loadu(f1 + i));
@@ -153,7 +165,7 @@ void WaterSurface::Data::airAcross(const Run& r, float* s, const WaterParams& p,
         const size_t c = at(0, j0), b0 = at(0, j0 - 1);
         const int32_t* aBelow = edge(edgeAir, r.row - 1, 1);
         const float* fBelow = edge(edgeFoam, r.row - 1, 1);
-        for (int i = x0; i < x1; i += 4) { I4 oa; F4 of; faces(w.data() + b0, h.data() + b0, h.data() + c, aBelow, air.data() + c, fBelow, foam.data() + c, i, oa, of); istoreu(fa + i, oa); storeu(ff + i, of); }
+        for (int i = x0; i < x1; i += 4) { I4 oa; F4 of; faces(w.data() + b0, w.data() + at(0, std::max(-1, j0 - 2)), w.data() + c, h.data() + b0, h.data() + c, aBelow, air.data() + c, fBelow, foam.data() + c, i, oa, of); istoreu(fa + i, oa); storeu(ff + i, of); }
     }
     int64_t* sums = airSums.data() + size_t(r.row) * size_t(tx) * 2;
     uint8_t* flags = airy.data() + size_t(r.row) * size_t(tx);
@@ -168,49 +180,73 @@ void WaterSurface::Data::airAcross(const Run& r, float* s, const WaterParams& p,
         for (int t = r.x0; t < r.x1; ++t) {
             I4 born = iset1(0), risen = iset1(0), there = iset1(0);
             F4 most = nil;
+            const bool stirred = speed[size_t(r.row) * size_t(tx) + size_t(t)] > kSlow;
             for (int i = t * kTile; i < (t + 1) * kTile; i += 4) {
                 I4 oa; F4 of;
-                faces(wr, hr, h.data() + up, a, aNext, f, fNext, i, oa, of);
+                faces(wr, w.data() + at(0, j - 1), w.data() + up, hr, h.data() + up, a, aNext, f, fNext, i, oa, of);
                 I4 A = iloadu(a + i) + (iloadu(fa + i) - oa);
                 F4 F = loadu(f + i) + (loadu(ff + i) - of);
                 istoreu(fa + i, oa); storeu(ff + i, of);
+                F4 af = tofloat(A), more = nil, gain = nil, front = nil;
                 const F4 depth = tofloat(iloadu(hr + i)) * metre, L = min(depth, layer);
-                const F4 du = max(nil, loadu(ur + i - 2) - loadu(ur + i + 1)), dw = max(nil, loadu(wBack + i) - loadu(wAhead + i));
-                const F4 more = max(nil, du * du + dw * dw - smooth * L - least) * birth * sqrt(L);
-                const F4 room = max(nil, full * L - tofloat(A));
-                const I4 b1 = trunc(min(more, room));
-                A = A + b1;
-                const F4 af = tofloat(A), D = max(L, tiny), part = af * perUnit / D;
-                const F4 x = (fine + coarse * part / (part + dense)) / D, share = min(one, x / (one + half * x));  // 1 - exp(-x), nearly
-                // rounded up, so that the last unit leaves, too; all of it from dry ground
-                const F4 up1 = select(depth > nil, min(af, tofloat(trunc(af * share + up9))), af), over = max(up1, af - full * D);
-                I4 out = trunc(over);
-                out = trunc(min(tofloat(out), af));
-                A = A - out;
-                const F4 pace = calm + stir * min(one, (abs(loadu(ur + i)) + abs(loadu(wr + i))) * brisk);
-                F = F * max(nil, one - pace * (slow + fast * F)) + tofloat(out) * cover * max(nil, one - F);
-                F = min(one, F);
-                istoreu(a + i, A); storeu(f + i, F);
-                born = born + b1; risen = risen + out; there = there + A;
-                most = max(most, F);
+                if (stirred) {
+                    const F4 du = max(nil, loadu(ur + i - 2) - loadu(ur + i + 1)), dw = max(nil, loadu(wBack + i) - loadu(wAhead + i));
+                    const F4 jump2 = du * du + dw * dw, over = jump2 - smooth * L - least;
+                    more = min(jump2, over + over);  // nothing below the limit, all of it from twice the limit on
+                    if (bits(more > nil) != 0) {
+                        front = min(one, max(nil, over) * steep) * roller;
+                        const I4 b1 = trunc(max(nil, min(max(nil, more) * birth * sqrt(L), full * L - af)));
+                        A = A + b1; born = born + b1; af = tofloat(A);
+                    }
+                }
+                if (bits(af > nil) != 0) {
+                    // with N = speed * dt and D = depth: x = N / D, share 1 - exp(-x), nearly x / (1 + x / 2)
+                    const F4 D = max(L, tiny), N = fine + coarse * af / (af + dense * D), share = min(one, N / (D + half * N));
+                    // rounded up, so that the last unit leaves, too; all of it from dry ground
+                    const F4 up1 = select(depth > nil, trunced(af * share + up9), af);
+                    const I4 out = trunc(min(max(up1, af - full * D), af));
+                    A = A - out;
+                    istoreu(a + i, A);
+                    risen = risen + out; there = there + A;
+                    gain = tofloat(out) * cover;
+                } else istoreu(a + i, A);
+                gain = gain + front;
+                if (bits(F + gain > nil) != 0) {
+                    const F4 pace = calm + stir * min(one, (abs(loadu(ur + i)) + abs(loadu(wr + i))) * brisk);
+                    F = min(one, F * max(nil, one - pace * (slow + fast * F)) + gain * max(nil, one - F));
+                    F = maskz(F > speck, F);  // what upwinding smears out would end in denormals, which are slow
+                    most = max(most, F);
+                }
+                storeu(f + i, F);
             }
             int32_t q[4], sum = 0;
             istoreu(q, born); sums[2 * t] += int64_t(q[0]) + q[1] + q[2] + q[3];
             istoreu(q, risen); sums[2 * t + 1] += int64_t(q[0]) + q[1] + q[2] + q[3];
             istoreu(q, there); sum = (q[0] | q[1]) | (q[2] | q[3]);
-            if (sum != 0 || hmax(most) > 0.004f) flags[t] = 1;
+            if (sum != 0 || hmax(most) > 0.012f) flags[t] = kHas;
         }
     }
-    for (int t = r.x0; t < r.x1; ++t)
-        if (!flags[t]) for (int j = j0; j < j1; ++j) std::fill_n(foam.data() + at(t * kTile, j), kTile, 0.0f);
+    for (int t = r.x0; t < r.x1; ++t) {
+        if (!flags[t]) { for (int j = j0; j < j1; ++j) std::fill_n(foam.data() + at(t * kTile, j), kTile, 0.0f); continue; }
+        // which neighbours could get something in the next step
+        const auto any = [&](int i, int j) { const size_t c = at(i, j); return air[c] != 0 || foam[c] != 0; };
+        const int i0 = t * kTile, i1 = i0 + kTile - 1;
+        bool w0 = false, w1 = false, n0 = false, n1 = false;
+        for (int q = 0; q < kTile; ++q) { w0 = w0 || any(i0, j0 + q); w1 = w1 || any(i1, j0 + q); n0 = n0 || any(i0 + q, j0); n1 = n1 || any(i0 + q, j1 - 1); }
+        flags[t] = uint8_t(kHas | (w0 ? kWest : 0) | (w1 ? kEast : 0) | (n0 ? kNorth : 0) | (n1 ? kSouth : 0));
+    }
 }
 
-// Every second step of the grid is enough, unless something would cross more than half a cell.
-void WaterSurface::Data::airSteps(const WaterParams& p, float fastest) {
+// Every third step of the grid is enough where nothing crosses more than a cell in that time, else every step. A few fast
+// tiles do not count: what is faster than a cell per pass (2.5 m/s with cells of 12.5 cm) leaves its foam a little behind.
+void WaterSurface::Data::airSteps(const WaterParams& p) {
     airOwed += owed;
-    const int n = std::min(8, int(std::ceil(airOwed * fastest / (0.5f * dx))));
-    if (n <= 1 && airOwed < 1.5f * owed) return;
-    for (int k = 0; k < std::max(1, n); ++k) airStep(p, airOwed / float(std::max(1, n)));
+    findAirRuns();
+    const float limit = dx / (airOwed + owed);
+    int all = 0, fast = 0;
+    for (const Run& r : airRuns) for (int t = r.x0; t < r.x1; ++t) { ++all; fast += speed[size_t(r.row * tx + t)] > limit; }
+    if (airOwed < 2.5f * owed && fast * 8 <= all) return;
+    airStep(p, airOwed);
     airOwed = 0;
 }
 
@@ -227,7 +263,6 @@ void WaterSurface::Data::airStep(const WaterParams& p, float dt) {
             const size_t c = at(0, j);
             for (int i = r.x0 * kTile; i < r.x1 * kTile; i += 4) storeu(seen.data() + c + size_t(i), select(tofloat(iloadu(h.data() + c + size_t(i))) > nil, now, loadu(seen.data() + c + size_t(i))));
         }
-    findAirRuns();
     if (airRuns.empty()) return;
     const int count = int(airRuns.size());
     auto each = [&](auto&& fn) { pool.chunks(count, 1, [&](int, int from, int to, int worker) { for (int q = from; q < to; ++q) fn(airRuns[size_t(q)], scratch[size_t(worker)].data()); }); };

@@ -577,7 +577,8 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
         if (at0.hump.norm > 0) {
             // Through the filtered pressure, as the water feels the hump: so both get the same momentum.
             Vec3 slope;
-            eachUnder(at0.hump, [&](size_t c, int, float s) { Vec3 q; slope += slopeAt(c, q) * (s * at0.hump.norm); f.blurred += q * (s * at0.hump.norm); });
+            headsUnder(at0.hump);
+            eachUnder(at0.hump, [&](size_t c, int, float s) { Vec3 q; slope += slopeUnder(c, q) * (s * at0.hump.norm); f.blurred += q * (s * at0.hump.norm); });
             // The blurred part is that of the last step. A force that comes late feeds the swing it should brake: carried on
             // to now by the change it just had.
             if (old && old->found && old->hump.norm > 0) slope += f.blurred - old->blurred;
@@ -693,7 +694,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
         if (!air.empty() && moves && under > 0) {
             const float speed = length(rel0), across = std::sqrt(maxf(crossSection, 1e-8f)), below = maxf(0.0f, y0 - box.hi.y) / across;
             const float power = -dot(hydro, rel0) * clampf((speed - 0.8f) * 1.25f, 0.0f, 1.0f) / (1.0f + 16 * below * below);
-            const float volumeOfAir = 0.3f * p.airShare * power * dt / (maxf(rho * g, 1e-3f) * 0.3f * float(mineCount));
+            const float volumeOfAir = 0.1f * p.airShare * power * dt / (maxf(rho * g, 1e-3f) * 0.3f * float(mineCount));
             const int64_t each = power > 0 ? int64_t(minf(volumeOfAir / (dx * dx), 1.0f) * kAirUnits) : 0;
             int i, j;
             if (each > 0) for (size_t q = 0; q < mineCount; ++q) if (cellOf(b.x.x + double(mine[q].x), b.x.z + double(mine[q].z), i, j)) giveAir(i, j, each);
@@ -705,9 +706,9 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             if (speed > 2.5f && power > 0) {
                 const Vec3 dir = ahead * (1 / speed), side{-dir.z, 0, dir.x};
                 const float hx = 0.5f * (box.hi.x - box.lo.x), hz = 0.5f * (box.hi.z - box.lo.z), reach = std::fabs(dir.x) * hx + std::fabs(dir.z) * hz, wide = std::fabs(dir.z) * hx + std::fabs(dir.x) * hz;
-                // drops leave with 0.6 of the speed; none larger than 3.5 cm: what is more stays in the wave
-                const int count = std::min(int(2 + 14 * clampf(p.quality, 0, 1) * minf(1.0f, wide)), desc.maxDrops - int(drops.size()));
-                const float vol = minf(p.bowSpray * power * dt / maxf(0.18f * rho * speed * speed, 1e-3f), float(count) * 1.8e-4f) * minf(1.0f, (speed - 2.5f) * 0.4f);
+                // drops leave with 0.6 of the speed; none larger than about 4 cm: what is more stays in the wave
+                const int count = std::min(int(2 + 26 * clampf(p.quality, 0, 1) * minf(1.0f, wide)), desc.maxDrops - int(drops.size()));
+                const float vol = minf(p.bowSpray * power * dt / maxf(0.18f * rho * speed * speed, 1e-3f), float(count) * 1.2e-4f) * minf(1.0f, (speed - 2.5f) * 0.4f);
                 const double fx = b.x.x + double(0.5f * (box.hi.x + box.lo.x)) + double(dir.x * reach), fz = b.x.z + double(0.5f * (box.hi.z + box.lo.z)) + double(dir.z * reach);
                 int64_t got = count > 0 ? takeAround(fx, fz, maxf(0.6f * wide, dx), int64_t(double(vol) / unitVolume())) : 0;
                 const uint64_t seed = steps * 1000003u + uint64_t(slot) * 7919u;
@@ -719,7 +720,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
                     got -= s.units;
                     s.radius = det::cbrt(float(double(s.units) * unitVolume() * 0.2387324146));
                     s.position = {fx + double(side.x * r1 * wide), desc.origin.y + double(f.level) + double(0.03f + s.radius), fz + double(side.z * r1 * wide)};
-                    s.velocity = dir * (speed * (0.15f + 0.45f * r2)) + side * (speed * r1 * (0.2f + 0.3f * r3)) + Vec3{0, speed * (0.12f + 0.38f * r3 * r2), 0};
+                    s.velocity = dir * (speed * (0.15f + 0.45f * r2)) + side * (speed * r1 * (0.2f + 0.3f * r3)) + Vec3{0, speed * (0.10f + 0.40f * r3 * (0.4f + 0.6f * r2)), 0};
                     drops.push_back(s);
                 }
                 if (got > 0) { int i, j; if (cellOf(fx, fz, i, j)) got -= give(i, j, got); inflow -= got; }

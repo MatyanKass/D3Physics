@@ -96,7 +96,7 @@ void makePond(Demo& d, float cell) {
     int was = 0;
     if (d.sim.has(Part::Water)) { was = d.sim.water().nx(); d.sim.water().copyFlow(old); }
     d.sim.remove(Part::Water);
-    WaterDesc wd; wd.origin = {kPondX, 0, kPondZ}; wd.cell = cell; wd.nx = wd.nz = int(2 * kPondHalf / cell); wd.maxDrops = 1200;
+    WaterDesc wd; wd.origin = {kPondX, 0, kPondZ}; wd.cell = cell; wd.nx = wd.nz = int(2 * kPondHalf / cell); wd.maxDrops = 900;
     WaterSurface& water = d.sim.water(wd);
     water.setGround([](double x, double z) { return double(bedAt(x, z)); });
     QueryFilter stones;

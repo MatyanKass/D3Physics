@@ -95,9 +95,13 @@ struct WaterSurface::Data {
     struct Column { float x, z, lo, hi, level; };
     std::vector<Column> columns;
     std::vector<std::pair<int32_t, int32_t>> carried;  // cell and units, of the dip that goes along with a body
+    struct Box { int i0, i1, j0, j1; };
+    Box boxOf(const Hump& u) const {
+        return {std::max(0, int(std::floor((u.x - double(u.reachX) - left()) / double(dx)))), std::min(nx - 1, int(std::floor((u.x + double(u.reachX) - left()) / double(dx)))),
+                std::max(0, int(std::floor((u.z - double(u.reachZ) - top()) / double(dx)))), std::min(nz - 1, int(std::floor((u.z + double(u.reachZ) - top()) / double(dx))))};
+    }
     template <class F> void eachUnder(const Hump& u, F&& fn) const {
-        const int i0 = std::max(0, int(std::floor((u.x - double(u.reachX) - left()) / double(dx)))), i1 = std::min(nx - 1, int(std::floor((u.x + double(u.reachX) - left()) / double(dx))));
-        const int j0 = std::max(0, int(std::floor((u.z - double(u.reachZ) - top()) / double(dx)))), j1 = std::min(nz - 1, int(std::floor((u.z + double(u.reachZ) - top()) / double(dx))));
+        const auto [i0, i1, j0, j1] = boxOf(u);
         for (int j = j0; j <= j1; ++j)
             for (int i = i0; i <= i1; ++i) {
                 const float a = float(left() + (double(i) + 0.5) * double(dx) - u.x), b2 = float(top() + (double(j) + 0.5) * double(dx) - u.z);
@@ -136,7 +140,7 @@ struct WaterSurface::Data {
     float airLayer() const;                   // m: how deep a breaker reaches
     void airOn(bool on);
     void findAirRuns();
-    void airSteps(const WaterParams& p, float fastest);
+    void airSteps(const WaterParams& p);
     void airStep(const WaterParams& p, float dt);
     void airAlong(const Run& r, float* s, float dt);
     void airAcross(const Run& r, float* s, const WaterParams& p, float dt);
@@ -169,7 +173,12 @@ struct WaterSurface::Data {
     // surface with the hump of displaced water, bilinear over wet cells; false: dry or outside
     bool levelAt(double x, double z, float& y) const;
     float correctionAt(size_t c, float& blurred) const;
-    Vec3 slopeAt(size_t c, Vec3& blurred) const;
+    // heads and slopes of the cells under a hump
+    struct Head { float y, blurred; };
+    std::vector<Head> heads;
+    size_t headAt = 0, headWide = 0;   // cell of the first one, cells per row
+    void headsUnder(const Hump& u);
+    Vec3 slopeUnder(size_t c, Vec3& blurred) const;
     Vec3 currentAt(double x, double z) const;
 
     // bodies (water3d_bodies.cpp)
