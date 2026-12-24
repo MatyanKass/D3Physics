@@ -15,9 +15,10 @@
 // particle methods for interactive simulation of large scale liquid phenomena"; the rim and its books here are our own.
 //
 // Limits: the height field knows no motion in depth, so short waves on deep water are partly thrown back at the rim
-// (measured with cells of 0.5 m: 1-3 % for waves of 32 cells, about 5 % for 16, 9 % for 8). Water that flies out through
-// the top or over the sides goes on as WaterSurface::drops(). Bodies in the core feel the liquid, others the height field; a
-// body on the edge feels the one its middle is in. Air, foam and wet ground are those of the height field.
+// (cells of 0.5 m, water 1.5 m deep, waves 10-15 cm high: 4 % at a length of 16 m, 5 % at 8 m, 11 % at 4 m; on 3 m of water
+// 8 % at 8 m). Waves lower than half a cell of liquid lose more: 2 cm high ones 9-18 %. LiquidParams::band is always 3 here.
+// Water that flies out through the top or over the sides goes on as WaterSurface::drops(). Bodies in the core feel the
+// liquid, others the height field; a body on the edge feels the one its middle is in. Air, foam and wet ground are those of the height field.
 #pragma once
 
 #include <memory>
@@ -38,7 +39,7 @@ struct LiquidZoneDesc {
 
 class LiquidZone {
 public:
-    LiquidZone(WaterSurface& water, const LiquidZoneDesc& desc);  // `water` must stay where it is and outlive the zone
+    LiquidZone(WaterSurface& water, const LiquidZoneDesc& desc);  // `water`, at least 8 x 8 cells, must stay where it is and outlive the zone
     ~LiquidZone();
     LiquidZone(LiquidZone&&) noexcept;
     LiquidZone& operator=(LiquidZone&&) noexcept;

@@ -351,7 +351,9 @@ void LiquidZone::Data::findDepths() {
                 }
                 const size_t o = size_t(ii + ni * kk);
                 const float seen = sum / float(part * part), counted1 = float(column[o]) * unit;
-                depths[o] = std::fabs(seen - counted1) < 0.5f ? seen : counted1;
+                // Air inside or water in flight: the count is right. A little crowding: what the pressure sees is.
+                // No sudden change between them: it would be a step in calm water.
+                depths[o] = seen + clampf(std::fabs(seen - counted1) - 0.5f, 0.0f, 1.0f) * (counted1 - seen);
             }
     });
 }
@@ -541,6 +543,7 @@ LiquidZone::LiquidZone(WaterSurface& water, const LiquidZoneDesc& desc) : d_(std
     d.part = std::clamp(int(s.dx / maxf(desc.cell, 1e-3f) + 0.5f), 1, 16);
     const float cell = s.dx / float(d.part);
     d.rim = desc.rim > 0 ? desc.rim : std::max(1, (8 + d.part - 1) / d.part);
+    d.rim = std::clamp(d.rim, 1, std::max(1, (std::min(s.nx, s.nz) - 6) / 2));  // two cells of core must fit into the height field
     d.ni = std::clamp(int(desc.sizeX / s.dx + 0.5f), 2 * d.rim + 2, s.nx - 4);
     d.nk = std::clamp(int(desc.sizeZ / s.dx + 0.5f), 2 * d.rim + 2, s.nz - 4);
     const int i0 = std::clamp(int(std::floor((desc.centre.x - s.left()) / double(s.dx) - 0.5 * d.ni + 0.5)), 2, s.nx - 2 - d.ni);
@@ -600,6 +603,7 @@ void LiquidZone::step(float dt, World* world) {
         d.settle();
         d.lead(all);
         d.liquid.setJobs(d.w().jobs);
+        d.liquid.params.band = 3;  // particles further down slowly pump at the rim
         d.liquid.step(all, world);
         d.exchangeDrops();
         d.countColumns();

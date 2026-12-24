@@ -80,6 +80,20 @@ static void wavePasses() {
     std::printf("wave of 8 m: back %.3f, through %.3f\n", std::sqrt(back / all), std::sqrt(through / allPast));
 }
 
+static void wideRim() {
+    // A rim too wide for the height field is cut down, so that a core is left.
+    WaterSurface w = pond(12, 10, 0.5f, 1);
+    LiquidZoneDesc d;
+    d.centre = {0, -1, 0}; d.height = 2; d.rim = 50;
+    LiquidZone z(w, d);
+    z.liquid().params.band = 0;
+    const int64_t v0 = z.volumeUnits();
+    for (int s = 0; s < 10; ++s) z.step(kDt);
+    const LiquidZone::Rect c = z.core();
+    CHECK(c.x1 > c.x0 && c.z1 > c.z0 && z.volumeUnits() == v0, "no core, or water lost");
+    CHECK(z.liquid().params.band == 3, "a zone must keep its band");
+}
+
 static void halfSteps() {
     // With every = 2 a floating box floats as before, the liquid steps half as often and no water is lost.
     WaterSurface w = pond(64, 32, 0.5f, 1.5);
@@ -154,12 +168,12 @@ static void driving() {
     const uint64_t a = carDrives(1, &owed);
     std::printf("owed at most %.3f m^3, zone hash %016" PRIx64 "\n", owed, a);
     CHECK(a == carDrives(3), "three threads give other bits");
-    const uint64_t golden = 0xd2bb3f6238b8e08dull;
+    const uint64_t golden = 0x7b9a67b745ea7da9ull;
     CHECK(a == golden, "other bits than the golden hash");
 }
 
 int main(int argc, char** argv) {
-    struct { const char* name; void (*run)(); } all[] = {{"still", still}, {"wave", wavePasses}, {"half", halfSteps}, {"driving", driving}};
+    struct { const char* name; void (*run)(); } all[] = {{"still", still}, {"wave", wavePasses}, {"wide", wideRim}, {"half", halfSteps}, {"driving", driving}};
     for (auto& t : all) if (argc < 2 || std::strcmp(argv[1], t.name) == 0) t.run();
     return finish("liquid3d_zone");
 }
