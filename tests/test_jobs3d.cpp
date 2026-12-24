@@ -45,6 +45,19 @@ int main() {
         other.join();
         CHECK(sum == 300 * 64 + 300 * 16 * 8, "%ld", sum.load());
         CHECK(started == jobs.threads() - 1, "%d", started.load());
+        // the quicker way wins: slow helpers lose, chunks that only wait gain
+        if (jobs.threads() > 1) {
+            auto wait = [](int us) { std::this_thread::sleep_for(std::chrono::microseconds(us)); };
+            auto until = [](std::chrono::microseconds t) { const auto end = std::chrono::steady_clock::now() + t; while (std::chrono::steady_clock::now() < end) {} };
+            Jobs::Step awake(&jobs);
+            const Jobs::Stats a = jobs.stats();
+            for (int k = 0; k < 300; ++k) jobs.chunks(32, 1, [&](int, int, int, int w) { until(std::chrono::microseconds(2)); if (w > 0) wait(2000); });   // slow helpers
+            const Jobs::Stats b = jobs.stats();
+            for (int k = 0; k < 40; ++k) jobs.chunks(8, 1, [&](int, int, int, int) { wait(2000); });
+            const Jobs::Stats c = jobs.stats();
+            CHECK(b.alone - a.alone > 200, "%d of 300 alone", int(b.alone - a.alone));
+            CHECK(c.shared - b.shared > 30, "%d of 40 shared", int(c.shared - b.shared));
+        }
         // many short loops in one step need one wake-up, not one each
         if (jobs.threads() > 1) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));

@@ -5,6 +5,7 @@
 #if !defined(D3_NO_THREADS)
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -54,6 +55,10 @@ constexpr int64_t kLingerStep = 2000000;   // and inside of one
 constexpr int64_t kPolite = 100000;    // ns of spinning after which it lets others run in between
 constexpr float kWorthIt = 5000;       // ns of work in a loop that pay for its start with awake workers,
 constexpr float kWorthWaking = 60000;  // and with sleeping ones
+constexpr float kGain = 0.9f;          // sharing has to take at most this part of the time alone to be kept
+constexpr uint32_t kFirst = 5;         // runs of each way before the first choice: one can be bad luck
+constexpr uint32_t kRetry = 128, kTries = 3;   // of so many runs so few go the way not chosen: the load and the clocks change
+constexpr float kLongest = 400000;     // ns: a loop that would take longer alone is not tried alone, that would be felt
 constexpr float kGrab = 1500;          // ns: chunks shorter than this are taken several at a time
 }  // namespace
 
@@ -78,9 +83,20 @@ struct Jobs::Impl {
     std::atomic<uint64_t> wakes{0}, shared{0}, alone{0}, chunks{0};   // see Stats
     std::atomic<int> steps{0};             // open Steps
     uint32_t alarms = 0;                   // under the mutex, as every change of `sleepers`
-    // What a chunk took lately, by the function that runs it. Two that meet in a slot only guess worse.
-    struct Cost { void (*fn)(void*, int, int) = nullptr; float ns = 0; };
-    Cost costs[256];
+    // What a chunk took lately, by the function that runs it and by the size of the loop (powers of two). Two that
+    // meet in a slot only guess worse. Sharing is judged by the clock on the wall, start and stragglers included: with
+    // busy or slow processors it can lose although the work is long enough.
+    struct Cost {
+        void (*fn)(void*, int, int) = nullptr;
+        int size = 0;
+        uint32_t runs = 0, sharedRuns = 0, aloneRuns = 0;
+        float alone = 0;                   // ns a chunk on the caller
+        float shared = 0;                  // ns a chunk of the whole shared loop, 0: not known yet
+    };
+    Cost costs[512];
+    // One bad moment counts at most `most` times the usual: few for the caller alone, for whom being put aside is
+    // bad luck; many for a shared loop, where waiting for a straggler is what sharing costs.
+    static void learn(float& mean, float ns, float most) { mean = mean > 0 ? mean + (std::min(ns, most * mean) - mean) * (ns < mean ? 0.35f : 0.2f) : ns; }
 
     static bool hasWork(uint64_t w) { return (w & kField) < ((w >> 20) & kField); }
 
@@ -159,35 +175,46 @@ void Jobs::dispatch(int count, void (*fn)(void*, int, int), void* ctx) {
     constexpr int kMax = int(Impl::kField) - 1;
     // called from inside a chunk, or by a second thread that shares this object: the workers are taken
     if (count > kMax || s.busy.exchange(true, std::memory_order_acquire)) { for (int i = 0; i < count; ++i) fn(ctx, i, 0); return; }
-    Impl::Cost& cost = s.costs[(reinterpret_cast<uintptr_t>(fn) >> 4) * 0x9E3779B97F4A7C15u >> 56];
-    const bool known = cost.fn == fn;
-    const float whole = known ? cost.ns * float(count) : 1e9f;
+    const int size = std::bit_width(unsigned(count));
+    Impl::Cost& cost = s.costs[((reinterpret_cast<uintptr_t>(fn) >> 4) + uintptr_t(size)) * 0x9E3779B97F4A7C15u >> 55];
+    if (cost.fn != fn || cost.size != size) { cost = {}; cost.fn = fn; cost.size = size; }
+    const float whole = cost.alone > 0 ? cost.alone * float(count) : 1e9f;
     const bool asleep = s.sleepers.load(std::memory_order_relaxed) == threads_ - 1;
+    const bool again = ++cost.runs % kRetry < kTries;
+    bool share = whole >= (asleep ? kWorthWaking : kWorthIt);
+    if (share && cost.sharedRuns >= kFirst) {
+        const bool better = cost.shared < kGain * cost.alone, tryAlone = whole < kLongest;
+        if (tryAlone && cost.aloneRuns < kFirst) share = false;
+        else share = better ? !(again && tryAlone) : again;
+    }
     const int64_t t0 = now();
-    int mine = 0;
-    if (whole < (asleep ? kWorthWaking : kWorthIt)) {
+    if (!share) {
         s.alone.fetch_add(1, std::memory_order_relaxed);
-        for (; mine < count; ++mine) fn(ctx, mine, 0);
-    } else {
-        s.shared.fetch_add(1, std::memory_order_relaxed); s.chunks.fetch_add(uint64_t(count), std::memory_order_relaxed);
-        s.fn = fn; s.ctx = ctx;
-        s.grab.store(known ? std::clamp(int(kGrab / std::max(cost.ns, 1.0f)), 1, std::max(1, count / (2 * threads_))) : 1, std::memory_order_relaxed);
-        s.remaining.store(count, std::memory_order_relaxed);
-        s.batch = (s.batch + 1) & 0xFFFFFF;
-        s.word.store((s.batch << 40) | (uint64_t(count) << 20), std::memory_order_seq_cst);
-        s.wakes += s.wakeAll();
-        while (const int n = s.take(0)) mine += n;
+        for (int i = 0; i < count; ++i) fn(ctx, i, 0);
+        Impl::learn(cost.alone, float(now() - t0) / float(count), 4);
+        ++cost.aloneRuns;
+        s.busy.store(false, std::memory_order_release);
+        return;
     }
+    s.shared.fetch_add(1, std::memory_order_relaxed); s.chunks.fetch_add(uint64_t(count), std::memory_order_relaxed);
+    s.fn = fn; s.ctx = ctx;
+    s.grab.store(cost.alone > 0 ? std::clamp(int(kGrab / std::max(cost.alone, 1.0f)), 1, std::max(1, count / (2 * threads_))) : 1, std::memory_order_relaxed);
+    s.remaining.store(count, std::memory_order_relaxed);
+    s.batch = (s.batch + 1) & 0xFFFFFF;
+    s.word.store((s.batch << 40) | (uint64_t(count) << 20), std::memory_order_seq_cst);
+    const bool woke = s.wakeAll();
+    s.wakes += woke;
+    int mine = 0;
+    while (const int n = s.take(0)) mine += n;
     const int64_t t1 = now();
-    if (mine > 0) {   // a thread that was put aside in the middle looks slow once: believe a longer time only slowly
-        const float ns = float(t1 - t0) / float(mine);
-        cost.ns = !known ? ns : cost.ns + (ns - cost.ns) * (ns < cost.ns ? 0.5f : 0.1f);
-        cost.fn = fn;
-    }
     for (int spins = 0; s.remaining.load(std::memory_order_acquire) != 0;) {
         pause();
         if (++spins % 64 == 0 && now() - t1 > kPolite) std::this_thread::yield();
     }
+    // The caller's own chunks tell roughly what it would be alone, where that is not tried.
+    if (mine > 0 && (cost.alone <= 0 || whole >= kLongest)) Impl::learn(cost.alone, float(t1 - t0) / float(mine), 4);
+    const float ns = float(now() - t0) / float(count);   // a wake-up belongs to the step, not to this loop; good news counts anyway
+    if (!woke || ns < cost.shared) { Impl::learn(cost.shared, ns, 30); ++cost.sharedRuns; }
     s.busy.store(false, std::memory_order_release);
 }
 

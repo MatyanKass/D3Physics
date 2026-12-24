@@ -7,8 +7,9 @@
 // them awake through its serial parts too: one wake-up a step instead of one per loop, which on a phone
 // costs 20..200 us each.
 //
-// A loop whose work is too short to be worth sharing runs on the caller. How long it takes is learned
-// from its last runs, per place in the program; the results never depend on it.
+// A loop that is not quicker shared runs on the caller. Both ways are timed while it runs, per place in the
+// program and size, and the quicker one is kept (the other is tried again now and then); the results never
+// depend on it.
 //
 // Determinism: chunks() always cuts the work into the same pieces, whatever the number of
 // threads. Work that gathers output per chunk and joins it in chunk order gives the same
@@ -62,7 +63,7 @@ public:
     // Since the start, for tests and tuning.
     struct Stats {
         uint64_t shared = 0;   // loops given to the workers
-        uint64_t alone = 0;    // too short for that
+        uint64_t alone = 0;    // done by the caller because that is quicker
         uint64_t chunks = 0;   // in the shared ones
         uint64_t wakes = 0;    // times that sleeping workers had to be woken
     };
