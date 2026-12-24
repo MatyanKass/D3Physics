@@ -875,6 +875,24 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             if (!(all > 0)) continue;
             u.norm = 1.0f / all;
             const float head = u.head = sum * v.cell * u.norm / (dx * dx);
+            // No cell gives away more water than it has in calm; what is missing there the others give, so that the push stays
+            // that of the whole volume. (Cut off instead, it did work that the body did not do, and rafts rocked for ever.)
+            float more = head;
+            const auto push = [&](float& full, float& open) {
+                full = open = 0;
+                for (int32_t q = v.firstUnder; q < v.lastUnder; ++q) {
+                    const float s = humpCells[size_t(q)].weight, most = calmDepth(size_t(humpCells[size_t(q)].cell));
+                    if (more * s > most) full += most; else open += s;
+                }
+            };
+            float full, open;
+            for (int n = 0; n < 6; ++n) {
+                push(full, open);
+                if (full == 0 || open <= 0) break;
+                const float next = minf((head * all - full) / open, 8 * head);
+                if (!(next > 1.001f * more)) break;
+                more = next;
+            }
             // Small waves run into the place of a hull as if it were a hole. No bore, so no foam, unless hull and water pass
             // each other: all of it from 1.3 m/s on.
             float still = 0;
@@ -887,7 +905,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             for (int32_t q = v.firstUnder; q < v.lastUnder; ++q) {
                 const size_t c = size_t(humpCells[size_t(q)].cell);
                 if (still > 0) stands[c] = maxf(stands[c], still);
-                const float add = minf(head * humpCells[size_t(q)].weight, calmDepth(c));   // no more than there is
+                const float add = minf(more * humpCells[size_t(q)].weight, calmDepth(c));
                 if (disp[c] == 0 && load[c] == 0) touched.push_back(int32_t(c));
                 disp[c] += add;
                 load[c] += add;
