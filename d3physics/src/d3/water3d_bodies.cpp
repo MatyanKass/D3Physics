@@ -844,7 +844,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
                 int i, j;
                 if (!cellOf(b.x.x + double(columns[size_t(q)].x), b.x.z + double(columns[size_t(q)].z), i, j)) continue;
                 const size_t c = at(i, j);
-                if (h[c] > 0) { calm += rest[c]; deepSum += rest[c] - float(this->b[c]) * kMetre; ++wet; }
+                if (calmDepth(c) > 0) { calm += rest[c]; deepSum += rest[c] - float(this->b[c]) * kMetre; ++wet; }
             }
             if (!wet) continue;
             const float level = calm / float(wet) - yc;
@@ -876,7 +876,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             const float head = u.head = sum * v.cell * u.norm / (dx * dx);
             for (int32_t q = v.firstUnder; q < v.lastUnder; ++q) {
                 const size_t c = size_t(humpCells[size_t(q)].cell);
-                const float add = head * humpCells[size_t(q)].weight;
+                const float add = minf(head * humpCells[size_t(q)].weight, calmDepth(c));   // no more than there is
                 if (disp[c] == 0 && load[c] == 0) touched.push_back(int32_t(c));
                 disp[c] += add;
                 load[c] += add;

@@ -1531,9 +1531,9 @@ double WaterSurface::potentialEnergy(double level) const {
     for (int j = 0; j < d.nz; ++j)
         for (int i = 0; i < d.nx; ++i) {
             const size_t c = d.at(i, j);
-            if (d.h[c] == 0) continue;
-            const double z = double(d.b[c] + d.h[c]) / 1048576.0 - y;
-            e += z * z;
+            // ground that lies dry below the level lacks its water: it counts like a hole. Dry land above the level is nothing.
+            const double low = std::max(0.0, double(d.b[c]) / 1048576.0 - y), z = double(d.b[c] + d.h[c]) / 1048576.0 - y;
+            e += z * z - low * low;
         }
     return 0.5 * double(params.density) * double(params.gravity) * e * double(d.dx) * double(d.dx);
 }
