@@ -53,7 +53,7 @@ struct Skin {
     void arch(double y, double z, double r, double inner, double up, double below, MaterialId lipMaterial) {
         const auto off = [&](V p) { return std::fabs(std::hypot(p.z - z, p.y - y) - r); };
         if (lod < 2) {
-            Mesh lip; const V in{-0.028, 0, 0};
+            Mesh lip; const V in{-0.018, 0, 0};
             for (const auto& l : kit::rims(m)) for (size_t i = 1; i < l.size(); ++i) {
                 const V a = m.p[size_t(l[i - 1])], b = m.p[size_t(l[i])];
                 if (off(a) > 0.004 || off(b) > 0.004 || a.x < inner + 0.04 || b.x < inner + 0.04) continue;

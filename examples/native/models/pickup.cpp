@@ -1,5 +1,5 @@
-// The off-road pickup. An own design: wheels at x 0.84, z 1.62 and -1.56, radius 0.42, 5.1 m long, 1.84 m high.
-// A definition for the physics that fits it is in README.md.
+// The off-road pickup. An own design: wheels at x 0.82, z 1.62 and -1.56, radius 0.42, 5.1 m long, 1.84 m high.
+// Its definition for the physics: pickupDef() in vehicles.h.
 #include "skin.h"
 
 namespace models {
@@ -7,7 +7,7 @@ using namespace kit;
 
 namespace {
 
-constexpr double kFrontZ = 1.62, kRearZ = -1.56, kHubY = 0.42, kArch = 0.505, kFlare = 0.590;
+constexpr double kFrontZ = 1.62, kRearZ = -1.56, kHubY = 0.42, kArch = 0.505, kFlare = 0.590, kTrack = 0.82;
 
 struct Truck {
     Curve wide{{-2.60, 0.905}, {-2.20, 0.922}, {-1.00, 0.930}, {0.50, 0.930}, {1.60, 0.925}, {2.10, 0.905}, {2.60, 0.850}};
@@ -20,7 +20,7 @@ struct Truck {
     double operator()(V p) const {
         const double x = std::fabs(p.x), y = p.y, z = p.z, u = x / 0.9;
         const double press = step(0.915, 0.945, y) * 0.011;                  // the pressing that runs along the whole side
-        const double a = arch(p), flare = 0.040 * (1 - step(kFlare - 0.006, kFlare + 0.012, a)) + 0.010 * bell(a - kFlare, 0.06);
+        const double a = arch(p), flare = 0.058 * (1 - step(kFlare - 0.006, kFlare + 0.012, a)) + 0.010 * bell(a - kFlare, 0.06);
         const double side = x - (wide(z) - tuck(y) - press + flare - 0.012 * bell(y - 0.66, 0.07) * step(-1.05, -0.85, z) * (1 - step(0.85, 1.05, z)));
         const double fore = (z - (2.525 + nose(y) - 0.07 * u * u - 0.10 * u * u * u * u)) * 0.95;
         const double back = -2.575 + 0.02 * u * u * u * u + 0.012 * step(1.02, 1.16, y) - z;
@@ -42,7 +42,7 @@ struct Truck {
         // the bed
         const double bed = std::max({x - 0.795, -2.515 - z, z + 0.905, 0.655 - y});
         f = smax(f, -smax(smax(x - 0.795, -2.515 - z, 0.05), smax(z + 0.905, 0.655 - y, 0.03), 0.03), 0.018);
-        const double tub = boxField(V{x, y, z} - V{0.84, 0.70, kRearZ}, {0.215, 0.265, 0.50}, 0.05);
+        const double tub = boxField(V{x, y, z} - V{0.84, 0.72, kRearZ}, {0.265, 0.345, 0.545}, 0.05);
         if (bed < 0.1) f = smin(f, tub, 0.03);
         return f;
     }
@@ -235,7 +235,7 @@ Model makePickup() {
             s.hollow(kLamp, {-0.006, 0, -0.085}, 0.10, {0.705, 0.900, 0}, fine ? MaterialId::PaintDark : MaterialId::LampReflector, MaterialId::PaintDark);
         } else { s.put({kGrille}, MaterialId::PlasticBlack); s.put({kLamp}, MaterialId::LampHead); }
         s.arch(kHubY, kFrontZ, kArch, 0.63, 0.60, -0.17, MaterialId::PlasticBlack);
-        s.arch(kHubY, kRearZ, kArch, 0.64, 0.525, -0.17, MaterialId::PlasticBlack);
+        s.arch(kHubY, kRearZ, kArch, 0.61, 0.60, -0.17, MaterialId::PlasticBlack);
         if (l < 2) details(half, F, l);
         if (fine) {   // cabin: the walls from inside, seats, dash board
             const Field inner = [&](V p) { return smax(smax(F(p) + 0.040, 0.600 - p.y, 0.04), std::max(p.z - 1.12, -0.80 - p.z), 0.04); };
@@ -267,7 +267,7 @@ Model makePickup() {
         body.lods.push_back(half); body.errors.push_back(err[l]);
     }
     WheelLook look; look.radius = 0.42; look.width = 0.28; look.rim = 0.235; look.spokes = 6; look.offRoad = true; look.disc = 0.165;
-    const std::vector<V> hubs{{0.84, kHubY, kFrontZ}, {-0.84, kHubY, kFrontZ}, {0.84, kHubY, kRearZ}, {-0.84, kHubY, kRearZ}};
+    const std::vector<V> hubs{{kTrack, kHubY, kFrontZ}, {-kTrack, kHubY, kFrontZ}, {kTrack, kHubY, kRearZ}, {-kTrack, kHubY, kRearZ}};
     Model r = assemble("pickup", std::move(body), look, hubs, err, {0.40, 1.165, 0.640}, 0.42);
     {   // for the physics: front with bonnet, cab, and the bed as floor, two sides, tailgate
         std::vector<V> low, cab;
@@ -278,7 +278,7 @@ Model makePickup() {
         box({-0.92, 0.50, -2.57}, {0.92, 0.67, -0.85});
         box({0.79, 0.67, -2.57}, {0.93, 1.165, -0.85}); box({-0.93, 0.67, -2.57}, {-0.79, 1.165, -0.85});
         box({-0.79, 0.67, -2.57}, {0.79, 1.165, -2.51});
-        for (double q : {1.0, -1.0}) box({q > 0 ? 0.62 : -0.79, 0.67, kRearZ - 0.50}, {q > 0 ? 0.79 : -0.62, 0.965, kRearZ + 0.50});
+        for (double q : {1.0, -1.0}) box({q > 0 ? 0.57 : -0.79, 0.67, kRearZ - 0.55}, {q > 0 ? 0.79 : -0.57, 1.07, kRearZ + 0.55});
     }
     r.paint[0] = 0.030f; r.paint[1] = 0.125f; r.paint[2] = 0.135f;
     return r;

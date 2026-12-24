@@ -7,15 +7,15 @@ using namespace kit;
 
 namespace {
 
-constexpr double kWheelZ = 1.35, kWheelY = 0.34, kArch = 0.385;
+constexpr double kWheelZ = 1.35, kWheelY = 0.34, kArch = 0.400;
 
 struct Shape {
     // half width at shoulder height; how much narrower at a height; bonnet and tail in the middle; crest over the wheels
-    Curve wide{{-2.15, 0.850}, {-1.90, 0.900}, {-1.35, 0.938}, {-0.80, 0.905}, {-0.10, 0.872}, {0.60, 0.878}, {1.35, 0.928}, {1.80, 0.890}, {2.15, 0.80}};
+    Curve wide{{-2.15, 0.850}, {-1.90, 0.900}, {-1.35, 0.938}, {-0.80, 0.905}, {-0.10, 0.872}, {0.60, 0.878}, {1.35, 0.942}, {1.80, 0.894}, {2.15, 0.80}};
     Curve tuck{{0.10, 0.085}, {0.18, 0.050}, {0.28, 0.026}, {0.42, 0.012}, {0.56, 0.002}, {0.70, 0.000}, {0.90, 0.004}, {1.05, 0.01}};
-    Curve line{{2.15, 0.640}, {1.35, 0.712}, {0.60, 0.738}, {-0.30, 0.752}, {-1.35, 0.790}, {-2.15, 0.812}};     // height of the shoulder line
+    Curve line{{2.15, 0.640}, {1.35, 0.772}, {0.60, 0.752}, {-0.30, 0.752}, {-1.35, 0.790}, {-2.15, 0.812}};     // height of the shoulder line
     Curve deck{{2.20, 0.555}, {2.00, 0.635}, {1.70, 0.712}, {1.30, 0.778}, {0.95, 0.822}, {0.40, 0.850}, {-0.50, 0.872}, {-1.30, 0.895}, {-1.75, 0.915}, {-2.00, 0.935}, {-2.20, 0.957}};
-    Curve crest{{2.20, 0.000}, {1.90, 0.034}, {1.35, 0.100}, {0.90, 0.062}, {0.40, 0.030}, {-0.40, 0.022}, {-0.90, 0.042}, {-1.35, 0.052}, {-1.80, 0.016}, {-2.20, 0.0}};
+    Curve crest{{2.20, 0.000}, {1.90, 0.038}, {1.35, 0.130}, {0.90, 0.074}, {0.40, 0.030}, {-0.40, 0.022}, {-0.90, 0.042}, {-1.35, 0.052}, {-1.80, 0.016}, {-2.20, 0.0}};
     Curve roof{{1.30, 0.700}, {0.98, 0.855}, {0.60, 1.045}, {0.32, 1.182}, {0.10, 1.266}, {-0.12, 1.312}, {-0.38, 1.330}, {-0.72, 1.302}, {-1.08, 1.215}, {-1.45, 1.082}, {-1.80, 0.945}, {-2.05, 0.850}};
     Curve belt{{1.30, 0.60}, {0.90, 0.700}, {0.50, 0.738}, {0.00, 0.755}, {-0.50, 0.745}, {-1.00, 0.695}, {-1.50, 0.600}, {-1.90, 0.510}, {-2.10, 0.46}};
     Curve nose{{0.10, -0.075}, {0.20, -0.012}, {0.28, 0.000}, {0.42, -0.006}, {0.55, -0.030}, {0.66, -0.075}, {0.80, -0.15}};
@@ -26,12 +26,12 @@ struct Shape {
         // sides, with a hollow in the doors that dies out before the wheels, and lips around the arches
         const double doors = step(-1.02, -0.55, z) * (1 - step(0.45, 0.98, z));
         double w = wide(z) - tuck(y) - 0.030 * doors * bell(y - (0.43 + 0.05 * (0.3 - z)), 0.115) + 0.010 * doors * bell(y - 0.215, 0.05);
-        for (double c : {kWheelZ, -kWheelZ}) { const double d = std::hypot(z - c, y - kWheelY); w += 0.016 * bell(std::max(d - 0.40, 0.0), 0.075) * step(0.2, 0.32, y); }
+        for (double c : {kWheelZ, -kWheelZ}) { const double d = std::hypot(z - c, y - kWheelY); w += 0.016 * bell(std::max(d - 0.415, 0.0), 0.075) * step(0.2, 0.32, y); }
         const double flank = x - w, lean = (x - w + 0.44 * (y - line(z))) * 0.915;      // above the shoulder line the side leans in
         const double side = smax(flank, lean, 0.022) / std::sqrt(1 + sq(wide.slope(z)));
         // bonnet and tail deck: falls to the sides, rises to a crest over each wheel
         const double b = deck.slope(z), front = step(0.2, 1.2, z);
-        const double top = y - (deck(z) - (0.035 + 0.030 * front) * sq(x / 0.8) + crest(z) * bell(x - 0.715, 0.17) + 0.010 * front * bell(x, 0.24));
+        const double top = y - (deck(z) - (0.035 + 0.030 * front) * sq(x / 0.8) + crest(z) * bell(x - 0.715, 0.17 + 0.16 * front * step(0.715, 0.90, x)) + 0.010 * front * bell(x, 0.24));
         const double up = top / std::sqrt(1 + b * b);
         const double u = x / 0.9;
         const double fore = (z - (2.105 + nose(y) - 0.20 * u * u - 0.10 * u * u * u * u)) * 0.93;
@@ -311,13 +311,13 @@ Model makeCoupe() {
             s.hollow(kVent, {-0.02, 0, -0.075}, 0.12, {0.73, 0.33, 0}, MaterialId::Mesh, MaterialId::PlasticBlack);
             s.hollow(kPlate, {0, 0, 0.022}, 0, {0, 0.545, 0}, MaterialId::PlasticBlack, MaterialId::PaintDark);
             if (fine) s.put({kLamp}, MaterialId::LampGlass);
-            s.hollow(kLamp, {-0.028, -0.004, -0.075}, 0.12, {0.64, 0.62, 0}, fine ? MaterialId::PaintDark : MaterialId::LampHead, MaterialId::PaintDark);
+            s.hollow(kLamp, {-0.028, -0.004, -0.050}, 0.12, {0.64, 0.62, 0}, fine ? MaterialId::PaintDark : MaterialId::LampHead, MaterialId::PaintDark);
         } else {
             s.put({kGrille, kVent}, MaterialId::PlasticBlack);
             s.put({kLamp}, MaterialId::LampHead);
         }
 
-        for (double c : {kWheelZ, -kWheelZ}) s.arch(kWheelY, c, kArch, 0.55, 0.450, 0.47, MaterialId::PlasticBlack);
+        for (double c : {kWheelZ, -kWheelZ}) s.arch(kWheelY, c, kArch, 0.55, 0.450, 0.43, MaterialId::PlasticBlack);
 
         if (l < 2) details(half, F, l);
         mirror(half);

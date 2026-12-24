@@ -157,11 +157,15 @@ Out looseTyre(int lod) {   // axis up
 Hull tyreHull(V at, double high) { std::vector<V> c; for (int i = 0; i < 14; ++i) for (double y : {0.0, high}) c.push_back(at + V{0.32 * std::cos(i * kPi / 7), y, 0.32 * std::sin(i * kPi / 7)}); return hullOf(c); }
 Thing tyre() { Thing t; for (int l = 0; l < 3; ++l) { t.lods.push_back(looseTyre(l)); t.errors.push_back(l * 0.008); } t.hulls = {tyreHull({0, -0.103, 0}, 0.206)}; return t; }
 void recolour(Out& o, MaterialId from, MaterialId to) { for (Out::Group& g : o.groups) if (g.material == from) g.material = to; }
+Out farColumn(double high, MaterialId top) {   // of tyres
+    Out o; turnedY(o, MaterialId::Rubber, {{0.315, 0, true}, {0.315, high, true}}, 8); turnedY(o, top, {{0.315, high, true}, {0.205, high, true}}, 8); turnedY(o, MaterialId::GapDark, {{0.205, high - 0.01, true}, {0, high - 0.01, true}}, 8);
+    return o;
+}
 Thing tyreStack(int high) {
     Thing t; t.floor = 0;
     for (int l = 0; l < 3; ++l) {
         Out o; Dice dice(7);
-        for (int i = 0; i < high; ++i) { const double x = 0.02 * (dice() - 0.5), z = 0.02 * (dice() - 0.5); put(o, looseTyre(l), turnY(dice() * 6), {x, 0.103 + 0.204 * i, z}); }
+        if (l == 2) o = farColumn(0.204 * high, MaterialId::Rubber); else for (int i = 0; i < high; ++i) { const double x = 0.02 * (dice() - 0.5), z = 0.02 * (dice() - 0.5); put(o, looseTyre(l), turnY(dice() * 6), {x, 0.103 + 0.204 * i, z}); }
         t.lods.push_back(o); t.errors.push_back(l * 0.01);
     }
     t.hulls = {tyreHull({}, 0.206 * high)};
@@ -172,6 +176,7 @@ Thing tyreWall() {   // 3.2 m along x, 3 rows high, red and white tops, a belt
     for (int l = 0; l < 3; ++l) {
         Out o; Dice dice(11);
         for (int c = 0; c < 5; ++c) for (int i = 0; i < 3; ++i) {
+            if (l == 2) { if (i == 0) put(o, farColumn(0.612, c % 2 ? MaterialId::PaintWhite : MaterialId::PaintRed), {}, {-1.28 + 0.64 * c, 0, 0}); continue; }
             Out q = looseTyre(std::min(l + 1, 2)); if (i == 2) recolour(q, MaterialId::Rubber, c % 2 ? MaterialId::PaintWhite : MaterialId::PaintRed);
             put(o, q, turnY(dice() * 6), {-1.28 + 0.64 * c, 0.103 + 0.204 * i, 0.012 * (dice() - 0.5)});
         }

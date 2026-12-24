@@ -1,4 +1,5 @@
 // models_test: every model is sound, the same on every run, within its budget and close to its physics shape.
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -42,7 +43,20 @@ static double sticksOut(const Model& m, const std::vector<std::vector<Plane>>& h
     return most;
 }
 
+// Edges without a partner that runs the other way, after joining equal places
+static int openEdges(const Model& m, const Lod& d) {
+    std::map<std::pair<std::array<int, 3>, std::array<int, 3>>, int> e;
+    for (const Range& r : d.ranges) for (uint32_t i = r.first; i < r.first + r.count; i += 3) for (uint32_t k = 0; k < 3; ++k) {
+        const Vertex &a = m.vertices[d.firstVertex + m.indices[i + k]], &b = m.vertices[d.firstVertex + m.indices[i + (k + 1) % 3]];
+        const std::array<int, 3> p{a.p[0], a.p[1], a.p[2]}, q{b.p[0], b.p[1], b.p[2]}; if (p < q) ++e[{p, q}]; else --e[{q, p}];
+    }
+    int open = 0; for (const auto& x : e) open += std::abs(x.second);
+    return open;
+}
+
 int main() {
+    // solid all around in every LOD; the rest is open where nobody looks (boards on a core, the cone on its plate, wells, seats, leaves)
+    const std::set<std::string> solid{"plank", "brick 1", "brick 2", "brick 3", "brick 4", "stone 1", "stone 2", "stone 3", "stone 4", "stone 5", "beach ball"};
     const std::map<std::string, std::vector<uint32_t>> budget = {   // whole vehicles with four wheels; else the parts together
         {"coupe", {36000, 6000, 1600}}, {"pickup", {38000, 7000, 2200}}};
     for (const std::string& name : modelNames()) {
@@ -78,6 +92,7 @@ int main() {
                 CHECK(normal == 0, "%s/%s lod %zu: %d normals not of length 1", name.c_str(), p.name.c_str(), l, normal);
             }
         }
+        for (const Lod& d : m.parts[0].lods) { const int open = openEdges(m, d); CHECK(!solid.count(name) || open == 0, "%s: %d open edges", name.c_str(), open); }
         std::printf("%-14s", name.c_str()); for (uint32_t s : sum) std::printf(" %6u", s); std::printf("   hulls %zu", m.hulls.size());
         const auto b = budget.find(name);
         if (b != budget.end()) for (size_t l = 0; l < b->second.size(); ++l) CHECK(l < sum.size() && sum[l] <= b->second[l], "%s lod %zu over budget", name.c_str(), l);
