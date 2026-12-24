@@ -285,6 +285,10 @@ uint64_t Liquid::stateHash() const {
         for (float v : {g.x, g.y, g.z, g.u, g.v, g.w}) s.f32(v);
     }
     for (float q : d_->press) s.f32(q);
+    for (size_t c = 0; c < d_->deep.size(); ++c) if (d_->deep[c]) {
+        s.u64(uint64_t(c));
+        for (const auto& w : d_->drift) if (c < w.size()) s.f32(w[c]);
+    }
     return s.value();
 }
 

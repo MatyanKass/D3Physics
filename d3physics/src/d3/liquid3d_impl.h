@@ -158,7 +158,6 @@ struct Liquid::Data {
         std::vector<float> level, bed, u, w, rise;  // surface, ground, flow (mean over the depth), dh/dt
         std::vector<float> bendU, bendW;          // (wave number * depth)^2 along x and z: deep down the flow of a short wave is weaker
         std::vector<float> lead;                  // 0 inside .. 1 held
-        std::vector<liq::Grain> flown;            // what flew out over the sides in the last step
     } rim;
     void openRim(int width);
     void rimFaces();
@@ -177,6 +176,8 @@ struct Liquid::Data {
     std::vector<float> field, fieldTmp;
     std::vector<uint8_t> meshRow;
     std::vector<int32_t> vertexOf, layerFirst;
+    std::vector<int64_t> firstIndex;
+    std::vector<Vec3> turned;
     std::vector<std::vector<float>> layerVerts;
     std::vector<std::vector<uint32_t>> layerIndex;
     void drawnField();

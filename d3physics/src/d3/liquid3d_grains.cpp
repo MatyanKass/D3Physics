@@ -225,7 +225,7 @@ void Liquid::Data::sampleFlow(Grain& g) const {
 }
 
 // The flow of the deep water carries itself: every face takes the velocity of the place its water comes from, read from
-// the 19 values around it by a polynomial of second order (Lax & Wendroff 1964). Faces near the surface keep theirs.
+// the 19 values around it by a polynomial of second order (Lax-Wendroff). Faces near the surface keep theirs.
 void Liquid::Data::driftPass(float dt) {
     if (band >= 250) return;
     const int sxy = sx * sy;

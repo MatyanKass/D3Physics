@@ -1,11 +1,14 @@
 // D3 Physics 3D: a body of liquid. Waves that overturn, jets, sheets, splashes, a box filled by a hose.
 //
 // Where WaterSurface keeps one height per column, a Liquid fills space: particles carry the water and its motion, a
-// grid makes it incompressible. The transfer between the two is the affine one of Jiang et al. 2015 ("The affine
-// particle-in-cell method"), which keeps rotation, mixed with a share of FLIP (Zhu & Bridson 2005), which keeps energy.
-// Walls and bodies cut the cells by the share of volume they fill, the way of Batty, Bertails & Bridson 2007 ("A fast
-// variational framework for accurate solid-fluid coupling"), and the motion of bodies is solved together with the
-// pressure, so a light ball and a heavy car float alike. The surface sits between the cells (ghost fluid pressure).
+// grid makes it incompressible (FLIP: particles take the change of the grid's motion, and a small share of the motion).
+// Ideas from papers, no code: walls and bodies cut the cells by the share of volume they fill and move together with the
+// pressure, after Batty, Bertails & Bridson 2007, "A fast variational framework for accurate solid-fluid coupling";
+// particles only near the surface, after Ferstl et al. 2016, "Narrow band FLIP for liquid simulations".
+//
+// Limits: no viscosity, no surface tension, no air (a closed bubble collapses). Waves shorter than about 16 cells run too
+// slowly (8 cells: by a fifth), sheets thinner than about a cell tear into holes and drops. The memory is that of the whole
+// box, 300 to 600 bytes per cell with its particles. surface() builds the whole mesh anew every time.
 //
 // Units: SI. Y is up. Same input, same bits, on every CPU and with any number of threads.
 #pragma once

@@ -1,6 +1,6 @@
 // D3 Physics 3D, Liquid: the surface as triangles.
 //
-// Naive surface nets (Gibson 1998): one vertex in every cube of eight cell middles that the surface passes, in the
+// Surface nets: one vertex in every cube of eight cell middles that the surface passes, in the
 // middle of its crossings. The field is how full the cells are, blurred a little. Where water is thinner than a cell it
 // never gets half full; there the level sinks with the largest value around, so a sheet stays a sheet until its
 // particles stand alone.
@@ -194,6 +194,32 @@ void Liquid::Data::mesh(LiquidMesh& out) {
         std::copy(layerIndex[size_t(k)].begin(), layerIndex[size_t(k)].end(), out.indices.begin() + ptrdiff_t(ni));
         nv += layerVerts[size_t(k)].size(); ni += layerIndex[size_t(k)].size();
     }
+    // Normals of the triangles around, by area: the slope of the field ripples with the place of the surface in its cell.
+    // The quads of a layer touch the vertices of two: first the even layers, then the odd ones.
+    float* V = out.vertices.data();
+    constexpr int F = LiquidMesh::kFloats;
+    firstIndex.assign(size_t(sz) + 1, 0);
+    for (int k = k0; k <= k1; ++k) firstIndex[size_t(k) + 1] = firstIndex[size_t(k)] + int64_t(layerIndex[size_t(k)].size());
+    turned.assign(out.vertices.size() / size_t(F), Vec3{});
+    for (int colour = 0; colour < 2; ++colour)
+        jobs->chunks((k1 - k0 + 2 - colour) / 2, 1, [&](int, int q, int, int) {
+            const int k = k0 + 2 * q + colour;
+            for (int64_t t = firstIndex[size_t(k)]; t < firstIndex[size_t(k) + 1]; t += 3) {
+                const uint32_t* i = &out.indices[size_t(t)];
+                const float *a = V + size_t(i[0]) * F, *b = V + size_t(i[1]) * F, *c = V + size_t(i[2]) * F;
+                const Vec3 n = cross(Vec3{b[0] - a[0], b[1] - a[1], b[2] - a[2]}, Vec3{c[0] - a[0], c[1] - a[1], c[2] - a[2]});
+                for (int o = 0; o < 3; ++o) turned[i[o]] += n;
+            }
+        });
+    jobs->range(int(turned.size()), 4096, [&](int b, int e, int) {
+        for (int v = b; v < e; ++v) {
+            const float len = length(turned[size_t(v)]);
+            if (!(len > 1e-12f)) continue;  // the slope of the field stays
+            const Vec3 n = turned[size_t(v)] * (1.0f / len);
+            float* p = V + size_t(v) * F;
+            p[3] = n.x; p[4] = n.y; p[5] = n.z;
+        }
+    });
     out.origin = desc.origin;
     out.time = time;
 }

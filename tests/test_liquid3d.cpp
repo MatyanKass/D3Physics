@@ -72,7 +72,7 @@ static void standingWave() {
 }
 
 static void damBreak() {
-    // Ritter 1892: over the place of the dam the depth is 4/9 of that before, for as long as the reservoir lasts; the front
+    // Ritter: over the place of the dam the depth is 4/9 of that before, for as long as the reservoir lasts; the front
     // is slower than 2 sqrt(g h).
     Liquid l(box(200, 12, 4));
     l.fill({0, 0, 0}, {12.5, 1, 0.5});

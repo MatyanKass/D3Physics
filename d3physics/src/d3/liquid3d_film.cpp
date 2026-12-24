@@ -56,8 +56,7 @@ struct Eye {
 
 int16_t round16(float v) { return int16_t(std::floor(clampf(v, -32767.0f, 32767.0f) + 0.5f)); }
 
-// A direction in two numbers: the octahedron folded flat (Cigolle et al. 2014, "A survey of efficient representations for
-// independent unit vectors").
+// A direction in two numbers: the octahedron folded flat.
 void fold(Vec3 n, int16_t out[2]) {
     const float s = 1.0f / maxf(std::fabs(n.x) + std::fabs(n.y) + std::fabs(n.z), 1e-9f);
     float a = n.x * s, b = n.z * s;

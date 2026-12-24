@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "d3/core/detmath.h"
 #include "d3/core/hash.h"
 #include "liquid3d_impl.h"
 #include "water3d_impl.h"
@@ -161,6 +162,7 @@ struct LiquidZone::Data {
     int every = 1;
     void countColumns();
     void findDepths();
+    void exchangeDrops();
     int64_t outside() const;    // units the height field holds for itself
     int64_t inside() const;     // particles in the core
     void lead(float dt);        // the rim learns from the height field
@@ -260,6 +262,55 @@ void LiquidZone::Data::countColumns() {
                 }
         });
     for (const auto& v : counted) for (size_t q = 0; q < n; ++q) column[q] += v[q];
+}
+
+// Water that flies out of the box becomes drops of the height field, and those that come back into it liquid.
+void LiquidZone::Data::exchangeDrops() {
+    WaterSurface::Data& s = w();
+    Liquid::Data& l = liquid.data();
+    // in: only whole particles, and not where they would leave again at once
+    const float roof = float(kPad + l.ny) - 1.0f;
+    size_t kept = 0;
+    int64_t moved = 0;  // into the books of the height field
+    l.grains.resize(size_t(l.count));
+    for (const SprayDrop& q : s.drops) {
+        const Vec3 x = l.toGrid(q.position);
+        const int n = int(q.units / per);
+        const bool in = x.x > float(kPad + 2) && x.z > float(kPad + 2) && x.x < float(kPad + l.nx - 2) && x.z < float(kPad + l.nz - 2) && x.y > float(kPad) && x.y < roof - 2;
+        if (!in || n < 1 || n > 8 || int64_t(n) * per != q.units || q.velocity.y > 0 || l.count + n > l.desc.maxParticles) { s.drops[kept++] = q; continue; }
+        for (int a = 0; a < n; ++a) {
+            Grain g{};
+            g.x = x.x + (a & 1 ? 0.2f : 0.0f); g.y = x.y + (a & 2 ? 0.2f : 0.0f); g.z = x.z + (a & 4 ? 0.2f : 0.0f);
+            g.u = q.velocity.x; g.v = q.velocity.y; g.w = q.velocity.z;
+            l.grains.push_back(g);
+        }
+        l.count += n;
+        l.keyed = false;
+        moved -= q.units;
+    }
+    s.drops.resize(kept);
+    // out: through the roof, or over the sides
+    const float r = det::cbrt(float(double(per) * s.unitVolume() * 0.2387324146));
+    int32_t left1 = 0;
+    for (int32_t a = 0; a < l.count; ++a) {
+        const Grain& g = l.grains[size_t(a)];
+        const bool top = g.y > roof && g.v > 0;
+        bool side = false;
+        if (!top && (g.x < float(kPad + 2) || g.z < float(kPad + 2) || g.x > float(kPad + l.nx - 2) || g.z > float(kPad + l.nz - 2)))
+            side = g.y > l.rim.level[size_t(int(g.x) + l.sx * int(g.z))] + 1.5f;
+        if ((!top && !side) || int(s.drops.size()) >= s.desc.maxDrops) { l.grains[size_t(left1++)] = g; continue; }
+        SprayDrop q;
+        q.position = l.toWorld(g.x, g.y, g.z);
+        q.velocity = {g.u, g.v, g.w};
+        q.units = int32_t(per);
+        q.radius = r;
+        s.drops.push_back(q);
+        moved += q.units;
+    }
+    s.inflow += moved;
+    inflow += moved;
+    if (left1 != l.count) l.keyed = false;
+    l.count = left1;
 }
 
 int64_t LiquidZone::Data::outside() const {
@@ -527,7 +578,8 @@ LiquidZone::LiquidZone(WaterSurface& water, const LiquidZoneDesc& desc) : d_(std
     d.keepOut();
     Liquid::Data& ld = d.liquid.data();
     const int half = d.rim * d.part / 2;
-    ld.drawn[0] = kPad + half; ld.drawn[1] = kPad + half; ld.drawn[2] = kPad + l.nx - half - 1; ld.drawn[3] = kPad + l.nz - half - 1;
+    // a cell more than rect(): under the first cells of the height field
+    ld.drawn[0] = kPad + half - 2; ld.drawn[1] = kPad + half - 2; ld.drawn[2] = kPad + l.nx - half + 1; ld.drawn[3] = kPad + l.nz - half + 1;
 }
 LiquidZone::~LiquidZone() { if (d_ && d_->water) std::fill(d_->w().keepOut, d_->w().keepOut + 4, 0.0); }
 LiquidZone::LiquidZone(LiquidZone&&) noexcept = default;
@@ -549,6 +601,7 @@ void LiquidZone::step(float dt, World* world) {
         d.lead(all);
         d.liquid.setJobs(d.w().jobs);
         d.liquid.step(all, world);
+        d.exchangeDrops();
         d.countColumns();
         d.depthsBefore.swap(d.depths);
         d.findDepths();
@@ -592,6 +645,18 @@ Liquid& LiquidZone::liquid() { return d_->liquid; }
 const Liquid& LiquidZone::liquid() const { return d_->liquid; }
 void LiquidZone::surface(LiquidMesh& out) {
     d_->liquid.surface(out);
+    // near its edge the surface goes over into that of the height field
+    const Liquid::Data& l = d_->liquid.data();
+    const float x0 = float(l.drawn[0] - kPad) * l.h, z0 = float(l.drawn[1] - kPad) * l.h, x1 = float(l.drawn[2] - kPad + 1) * l.h, z1 = float(l.drawn[3] - kPad + 1) * l.h;
+    const float wide = float(d_->rim * d_->part / 2) * l.h;
+    for (size_t v = 0; v + LiquidMesh::kFloats <= out.vertices.size(); v += LiquidMesh::kFloats) {
+        float* p = &out.vertices[v];
+        const float e = minf(minf(p[0] - x0, x1 - p[0]), minf(p[2] - z0, z1 - p[2])) - 2 * l.h;
+        if (e >= wide) continue;
+        const int i = std::clamp(int(p[0] / l.h), 0, l.nx - 1) + kPad, k = std::clamp(int(p[2] / l.h), 0, l.nz - 1) + kPad;
+        const float level = (l.rim.level[size_t(i + l.sx * k)] - float(kPad)) * l.h;
+        if (std::fabs(p[1] - level) < 4 * l.h) p[1] += (1.0f - clampf(e / wide, 0.0f, 1.0f)) * (level - p[1]);
+    }
     // d_->turn calls have passed since the liquid stepped `every` of them ahead
     const int ahead = d_->turn == 0 ? 0 : d_->every - d_->turn;
     if (ahead == 0) return;
