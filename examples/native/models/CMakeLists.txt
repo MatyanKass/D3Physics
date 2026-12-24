@@ -1,0 +1,21 @@
+# demomodels: struct definitions, load() and textures for the program. demomodelkit: what makes the models, for the
+# build machine. A cross build (Android) makes models.bin with a native build of this folder:
+#   cmake -S examples/native/models -B build/models && cmake --build build/models && build/models/models_bake models.bin
+cmake_minimum_required(VERSION 3.22)
+project(D3DemoModels LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+find_package(Threads REQUIRED)
+add_library(demomodels STATIC file.cpp materials.cpp textures.cpp)
+target_include_directories(demomodels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+add_library(demomodelkit STATIC EXCLUDE_FROM_ALL build.cpp kit.cpp coupe.cpp wheel.cpp pickup.cpp props.cpp plants.cpp)
+target_link_libraries(demomodelkit PUBLIC demomodels)
+if(NOT CMAKE_CROSSCOMPILING)
+  add_executable(models_bake bake.cpp)
+  target_link_libraries(models_bake PRIVATE demomodelkit)
+  add_executable(models_preview preview.cpp)
+  target_link_libraries(models_preview PRIVATE demomodelkit Threads::Threads)
+endif()
