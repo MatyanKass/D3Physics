@@ -110,6 +110,14 @@ struct WaterParams {
     float jetEnergy = 0.3f;       // share of the energy of the cavity that ends in the jet (tuned)
     float crown = 1.0f;           // amount of water in the first splash (tuned)
     float dropDrag = 0.45f;       // drag coefficient of drops in air
+    // Drops that live: they collide with the shapes of bodies (no bounce, they slide, run off and push), hold together, part
+    // and merge, break up in the wind, bring their momentum to the water they fall into, and end as mist. Off: drops fly
+    // through everything and only their volume arrives. The ground is that of the grid: height fields count outside of it only.
+    bool livingSpray = false;
+    float dropWallDrag = 0.02f;   // quadratic friction of water that runs over a body: tau = this * rho * v^2 (tuned)
+    float dropCohesion = 2.0f;    // m/s^2 at most, between neighbours just out of touch (tuned; stronger than surface tension)
+    float dropBreakup = 1.0f;     // 0: never; 1: as fast as measured, Pilch & Erdman 1987 (Weber number above 12)
+    float landingBlow = 0.5f;     // share of the fall of a drop that is a blow on the surface, the rest is lost in eddies (tuned)
     float bowSpray = 0;           // share of the power of its drag with which a fast body (> 2.5 m/s) throws water up before it; 0.05 .. 0.2, off
     // Air in the water, foam on it and wet ground, for pictures: the flow does not feel them. Off: costs nothing.
     bool air = false;
@@ -133,7 +141,14 @@ struct SprayDrop {
     DVec3 position;
     Vec3 velocity;
     int32_t units = 0;            // volume, in WaterSurface::unitVolume()
-    float radius = 0;             // m, of a ball with that volume
+    float radius = 0;             // m, of a ball with that volume; of mist: of its droplets
+    // The rest is kept by livingSpray and needs no value when a drop is added.
+    float air = 0;                // 0..1, white by bubbles; may be given at birth
+    float age = 0;                // s
+    float crowd = 0;              // 0 alone .. 1 inside a sheet or blob
+    float held = 0;               // s it has been resting on a body
+    float strain = 0;             // 1: the wind has torn it
+    bool mist = false;            // a puff of fine droplets: collides with nothing, gives its water back when it is gone
 };
 
 // A body that fell in: made by the first touch, over when its jet has left or nothing came of it.

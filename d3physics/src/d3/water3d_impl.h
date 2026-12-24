@@ -173,6 +173,19 @@ struct WaterSurface::Data {
     void sleepTiles(const WaterParams& p, float dt);
     void sourcesStep(float dt);
     void moveDrops(const WaterParams& p, const Ocean& ocean, float dt);
+    // drops that live (water3d_spray.cpp)
+    struct DropWork {
+        std::vector<uint32_t> key, key2, cellKey;
+        std::vector<int32_t> order, order2, cellStart;
+        std::vector<float> x, y, z, r, m, vx, vy, vz;   // in sorted order, 4 more at the end
+        struct Out { Vec3 push, arm; int32_t body = -1; int32_t twin = -1; float hard = 0; Vec3 n; uint8_t end = 0; };  // by drop
+        std::vector<Out> out;
+        std::vector<Vec3> dv;                           // by drop
+    } work;
+    void liveDrops(const WaterParams& p, const Ocean& ocean, World* world, float dt);
+    void dropNeighbours(const WaterParams& p, float dt);
+    void moveDrop(SprayDrop& d, DropWork::Out& o, const WaterParams& p, const Ocean& ocean, const World* world, const int32_t* shapes, int count, float dt) const;
+    int64_t landDrop(const SprayDrop& d, const WaterParams& p, float dt);   // units that found no place
     int64_t give(int i, int j, int64_t units);  // to one cell, whole units; returns what fitted
     // surface with the hump of displaced water, bilinear over wet cells; false: dry or outside
     bool levelAt(double x, double z, float& y) const;

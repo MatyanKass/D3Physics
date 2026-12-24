@@ -1041,6 +1041,7 @@ void WaterSurface::step(float dt, World* world) {
         clean(params.airShare, usual.airShare, 0, 1); clean(params.bubbleSpeed, usual.bubbleSpeed, 0, 10); clean(params.fineBubbles, usual.fineBubbles, 0, 1);
         clean(params.foamLife, usual.foamLife, 0, 1e6f); clean(params.bubbleLife, usual.bubbleLife, 0, 1e6f); clean(params.dryingTime, usual.dryingTime, 0, 1e6f);
         clean(params.crown, usual.crown, 0, 100); clean(params.bowSpray, usual.bowSpray, 0, 1); clean(params.dropDrag, usual.dropDrag, 0, 100);
+        clean(params.dropWallDrag, usual.dropWallDrag, 0, 10); clean(params.dropCohesion, usual.dropCohesion, 0, 100); clean(params.dropBreakup, usual.dropBreakup, 0, 10); clean(params.landingBlow, usual.landingBlow, 0, 1);
     }
     ++d.steps;
     d.time += double(dt);
@@ -1082,7 +1083,7 @@ void WaterSurface::step(float dt, World* world) {
     d.stats.msFlow = msSince(t1);
     const auto t2 = Clock::now();
     if (params.splashes) d.splashStep(params, world, dt);
-    d.moveDrops(params, ocean, dt);
+    if (params.livingSpray) d.liveDrops(params, ocean, world, dt); else d.moveDrops(params, ocean, dt);
     d.stats.drops = int(d.drops.size());
     d.stats.msSpray = msSince(t2);
     d.stats.msTotal = msSince(t0);
@@ -1493,6 +1494,7 @@ size_t WaterSurface::memoryBytes() const {
     auto add = [&](const auto& v) { s += v.capacity() * sizeof(v[0]); };
     add(d.b); add(d.h); add(d.u); add(d.w); add(d.rest); add(d.rest1); add(d.ground); add(d.headShare); add(d.part); add(d.disp); add(d.load); add(d.limit); add(d.touched); add(d.active); add(d.process); add(d.quiet);
     add(d.speed); add(d.flow); add(d.runs); add(d.edgeU); add(d.edgeW); add(d.edgeH); add(d.sources); add(d.drops); add(d.splashes); add(d.floaters); add(d.floaters2); add(d.columns); add(d.carried); add(d.visits); add(d.heads); add(d.humpCells); add(d.known); add(d.limitRuns);
+    add(d.work.key); add(d.work.key2); add(d.work.cellKey); add(d.work.order); add(d.work.order2); add(d.work.cellStart); add(d.work.x); add(d.work.y); add(d.work.z); add(d.work.r); add(d.work.m); add(d.work.vx); add(d.work.vy); add(d.work.vz); add(d.work.out); add(d.work.dv);
     add(d.air); add(d.foam); add(d.seen); add(d.airy); add(d.airSums); add(d.airRuns); add(d.edgeAir); add(d.edgeFoam);
     for (int l = 0; l < d.levels; ++l) { add(d.level[l].c); add(d.level[l].acc); add(d.level[l].depth); add(d.level[l].weight); }
     for (const auto& v : d.scratch) add(v);
@@ -1507,7 +1509,8 @@ uint64_t WaterSurface::stateHash() const {
             const size_t c = d.at(i, j);
             hs.i32(d.b[c]); hs.i32(d.h[c]); hs.f32(d.u[c]); hs.f32(d.w[c]); hs.f32(d.rest[c]);
         }
-    for (const SprayDrop& s : d.drops) { hs.i32(s.units); hs.f32(float(s.position.x)); hs.f32(float(s.position.y)); hs.f32(float(s.position.z)); hs.f32(s.velocity.x); hs.f32(s.velocity.y); hs.f32(s.velocity.z); }
+    for (const SprayDrop& s : d.drops) { hs.i32(s.units); hs.f32(float(s.position.x)); hs.f32(float(s.position.y)); hs.f32(float(s.position.z)); hs.f32(s.velocity.x); hs.f32(s.velocity.y); hs.f32(s.velocity.z);
+        if (s.age > 0) { hs.f32(s.radius); hs.f32(s.age); hs.f32(s.held); hs.f32(s.strain); hs.f32(s.air); hs.u8(s.mist); } }
     if (d.middle.x != d.desc.origin.x || d.middle.z != d.desc.origin.z) { hs.f32(float(d.middle.x)); hs.f32(float(d.middle.z)); }
     for (const Data::Source& s : d.sources) { hs.f32(s.rate); hs.f32(float(s.owed)); }
     if (!d.air.empty()) { hs.f32(d.airOwed); hs.i32(d.airTurn); }
@@ -1544,6 +1547,11 @@ void WaterSurface::registerProperties(PropertyRegistry& reg, const std::string& 
     number("splash/crown", &params.crown, "1", 0, 10, "Amount of water in the first splash", O::Tuned);
     number("splash/bowSpray", &params.bowSpray, "1", 0, 1, "Share of the power of its drag with which a fast body throws up drops", O::Tuned);
     number("splash/dropDrag", &params.dropDrag, "1", 0, 10, "Drag coefficient of drops in air", O::Measured);
+    flag("drops/live", &params.livingSpray, "Drops collide with bodies, hold together, break up and bring their momentum back");
+    number("drops/wallDrag", &params.dropWallDrag, "1", 0, 1, "Quadratic friction of water that runs over a body", O::Tuned);
+    number("drops/cohesion", &params.dropCohesion, "m/s^2", 0, 100, "Pull between neighbouring drops", O::Tuned);
+    number("drops/breakup", &params.dropBreakup, "1", 0, 10, "How fast wind tears large drops; 1: as measured", O::Measured);
+    number("drops/landingBlow", &params.landingBlow, "1", 0, 1, "Share of the fall of a drop that is a blow on the surface", O::Tuned);
     flag("air/on", &params.air, "Bubbles in the water, foam on it, wet ground: for pictures, the flow does not feel them");
     number("air/share", &params.airShare, "1", 0, 1, "Share of the energy lost in a breaking front that drags bubbles down", O::Tuned);
     number("air/bubbleSpeed", &params.bubbleSpeed, "m/s", 0, 1, "Rise of bubbles; 0.25 .. 0.29 measured for 2.5 .. 4 mm", O::Measured);
