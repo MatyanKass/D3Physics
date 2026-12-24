@@ -39,6 +39,8 @@ constexpr float kMistLife = 1.1f;              // s
 constexpr float kFilm = 0.02f;                 // m: less water than this over a cell does not catch a drop that falls past a stone
 constexpr float kAirDensity = 1.2f, kAirViscosity = 1.5e-5f;   // kg/m^3, m^2/s
 constexpr float kTension = 0.072f;             // N/m, water
+constexpr float kStableDrop = 0.0045f;            // m: about the largest radius with which a drop falls in one piece
+constexpr float kSail = 0.55f;                 // wind that a sheet feels, of its speed
 constexpr int kNear = 48;                      // shapes near one chunk of drops
 enum End : uint8_t { kFlies, kLands, kLost };
 
@@ -78,6 +80,8 @@ float gapTo(const Shape& s, const HullView& hull, Vec3 p, Vec3& n) {
     }
 }
 
+// What a cloud covers of the light through it: cross-section of its droplets over its own. 0..1
+float shadeOf(const SprayDrop& d) { const float t = d.radius * d.radius * d.radius / (maxf(d.fine, 1e-4f) * maxf(d.spread * d.spread, d.radius * d.radius)); return t / (1 + t); }
 float radiusOf(double units, double unitVolume) { return det::cbrt(float(units * unitVolume * 0.2387324146)); }
 
 // A direction from two numbers in 0..1.
@@ -115,7 +119,7 @@ void WaterSurface::Data::dropNeighbours(const WaterParams& p, float dt) {
         if (q >= n) { k.x[q] = k.y[q] = k.z[q] = 1e9f; k.r[q] = 0; k.m[q] = 1; k.vx[q] = k.vy[q] = k.vz[q] = 0; continue; }
         const SprayDrop& d = drops[size_t(k.order[q])];
         const Vec3 a = between(middle, d.position);
-        const bool counts = !d.mist && d.radius >= kFine && !(d.span > 0);   // a piece of a sheet is flat, no ball: it flies by itself until it tears
+        const bool counts = !d.mist && d.radius >= kFine && !(d.span > 0) && !(d.fine > 0);   // a piece of a sheet is flat, no ball; droplets of two clouds pass each other
         k.x[q] = counts ? a.x : 1e9f; k.y[q] = a.y; k.z[q] = a.z;
         k.r[q] = minf(d.radius, kParcel); k.m[q] = maxf(float(d.units), 1);
         k.vx[q] = d.velocity.x; k.vy[q] = d.velocity.y; k.vz[q] = d.velocity.z;
@@ -190,16 +194,31 @@ void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterPar
             if (area > 1e-7f) {
                 const float thick = volume / (4 * area), blow = dot(d.velocity, normal) / area, light = 0.5f * kAirDensity / (maxf(1.0f, p.density) * maxf(thick, 2e-4f));
                 if (p.dropDrag > 0) d.velocity -= normal * (blow / area * (1 - 1 / (1 + dt * light * std::fabs(blow))));
-                d.torn += dt * (0.8f + 0.012f / maxf(thick, 1e-3f));   // the thinner the sooner (tuned: 0.4 s at 1 cm, 0.1 s at 1 mm)
+                // It flaps like a flag. The fastest wave grows at rate a V^2 / sqrt(2 sigma rho h) (long waves of a thin sheet, a: of the
+                // air; from the balance of the film's mass, tension and the pressure of the wind), and at e^12 the sheet is through.
+                // The air goes along with a wide sheet, so V is less than its speed (kSail, tuned). Thin ones tear anyhow.
+                const float wind = kSail * length(d.velocity), film = maxf(thick, 2e-4f);
+                d.torn += dt * (0.8f + 0.004f / maxf(thick, 1e-3f) + (p.dropBreakup > 0 ? kAirDensity * wind * wind / (12 * std::sqrt(2 * kTension * maxf(1.0f, p.density) * film)) : 0.0f));
             } else d.torn += 2 * dt;
-            d.wide = d.wide * (1 + dt * d.open);
+            d.wide += d.open * dt;
         }
-        const float v = length(d.velocity), a = std::sqrt(v) + 9.06f * std::sqrt(kAirViscosity / (2 * d.radius));
+        if (d.fine <= 0 && !d.mist && !(d.span > 0) && d.radius > kStableDrop && d.crowd < 0.3f && d.age > 0.1f && p.dropBreakup > 0) {   // no drop of that size holds together
+            d.fine = kStableDrop * (0.3f + 0.5f * noise01(uint64_t(d.units), 5)); d.spread = 1.5f * d.radius; d.loose = 0.04f * length(d.velocity) + 0.15f;
+        }
+        const bool cloud = d.fine > 0 && !d.mist && !(d.span > 0);
+        const float size = cloud ? minf(d.fine, d.radius) : d.radius;
+        if (cloud) d.crowd = shadeOf(d);
+        const float v = length(d.velocity), a = std::sqrt(v) + 9.06f * std::sqrt(kAirViscosity / (2 * size));
         const float cdv = maxf(p.dropDrag * v, 0.2924f * a * a * minf(1, p.dropDrag * 1e6f));   // 0: no air at all
-        const float pull = 0.375f * kAirDensity / (maxf(1.0f, p.density) * d.radius) * cdv * (1 - 0.8f * d.crowd);
+        const float pull = 0.375f * kAirDensity / (maxf(1.0f, p.density) * size) * cdv * (1 - 0.8f * d.crowd);
         d.velocity = d.velocity * (1 / (1 + dt * pull));
-        const float weber = kAirDensity * v * v * 2 * d.radius * (1 - d.crowd) / kTension;
-        if (weber > 12 && !d.mist && !(d.span > 0)) d.strain += dt * p.dropBreakup * v / (10 * d.radius * std::sqrt(maxf(1.0f, p.density) / kAirDensity)); else d.strain = 0;
+        const float weber = kAirDensity * v * v * 2 * size * (1 - d.crowd) / kTension;
+        if (weber > 12 && !d.mist && !(d.span > 0)) d.strain += dt * p.dropBreakup * v / (10 * size * std::sqrt(maxf(1.0f, p.density) / kAirDensity)); else d.strain = 0;
+        if (cloud) {
+            d.spread += d.loose * dt;
+            d.loose *= 1 / (1 + dt * pull);
+            if (d.strain >= 1) { d.strain = 0; d.fine = maxf(0.6f * d.fine, 2e-4f); }   // its droplets break, it stays
+        }
     }
     // the piece before it has flown the same path one step longer
     if (d.span > 0) d.along = (d.velocity - d.source) * d.span + d.stretch * d.age;
@@ -345,7 +364,8 @@ int64_t WaterSurface::Data::landDrop(const SprayDrop& d, const WaterParams& p, f
     const size_t c = at(i, j);
     const int64_t fitted = give(i, j, d.units);
     if (d.mist || !finite(d.velocity)) return d.units - fitted;
-    if (!air.empty()) giveAir(i, j, int64_t(double(d.units) * 16.0 * double(minf(3.0f, p.airShare * lengthSq(d.velocity) / (0.4f * maxf(p.gravity, 0.01f))))));
+    // Air under what it hits: as wide as it is, and never on one cell alone. Droplets do not go deep and take little.
+    if (!air.empty()) giveAirAround(d.position.x, d.position.z, d.spread + d.radius + 1.6f * dx, float(double(d.units) * unitVolume()) * minf(d.fine > 0 ? 1.0f : 3.0f, p.airShare * lengthSq(d.velocity) / (0.4f * maxf(p.gravity, 0.01f))));
     // Sideways: the faces of the cell take over what the drop had more than they. The new water has added its share at the
     // speed of the faces already.
     const auto was = [&](const std::vector<float>& v, size_t step) { return 0.5f * ((this->b[c - step] != kWall ? v[c - step] : 0.0f) + (this->b[c + step] != kWall ? v[c] : 0.0f)); };
@@ -388,6 +408,7 @@ void WaterSurface::Data::liveDrops(const WaterParams& p, const Ocean& ocean, Wor
         s.units = units;
         s.radius = mist ? kMistRadius : radiusOf(double(units), unit);
         s.mist = mist; s.strain = 0; s.held = 0; s.span = 0; s.torn = 0;
+        if (mist) s.fine = s.spread = s.loose = 0;
         s.age = maxf(d.age, 1e-3f);
         s.velocity += dv; s.position = moved(s.position, aside);
         d.velocity -= dv * (float(units) / float(d.units - units));
@@ -522,16 +543,37 @@ void WaterSurface::Data::liveDrops(const WaterParams& p, const Ocean& ocean, Wor
         const uint64_t id = uint64_t(q) * 64;
         if (drops[q].span > 0) {
             if (o.hard <= 0.5f && drops[q].torn < 1) continue;
-            // it falls into drops where it was, larger and smaller ones
-            const Vec3 a = drops[q].wide, e = drops[q].along;
-            const float speed = length(drops[q].velocity);
-            int pieces = quality > 0.6f ? 5 : quality > 0.3f ? 3 : 2;
-            if (drops.size() * 10 > cap * 7) pieces = 2;
-            for (int k = 0; k < pieces; ++k) {
-                const float r1 = noise01(seed, id + uint64_t(k) * 6), r2 = noise01(seed, id + uint64_t(k) * 6 + 1), r3 = noise01(seed, id + uint64_t(k) * 6 + 2), r4 = noise01(seed, id + uint64_t(k) * 6 + 3), r5 = noise01(seed, id + uint64_t(k) * 6 + 4);
-                part(q, (0.06f + 0.34f * r3 * r3), anywhere(r4, r5) * (0.05f * speed), a * (2 * r1 - 1) + e * (2 * r2), k == 4 && r3 < 0.4f);
+            // It falls into clouds of droplets where it was. Ribbons half a wave long, 2 pi sigma / (a V^2), roll up into threads and
+            // these into droplets of 1.9 times their width (Rayleigh). The wind takes from the flight what goes into the spread:
+            // for a share l of the speed there is energy for sqrt(2 l) of it sideways.
+            const Vec3 a = drops[q].wide, e = drops[q].along, v = drops[q].velocity;
+            const float speed = length(v), wind = maxf(kSail * speed, 0.5f), area = 4 * length(cross(a, e));
+            const float film = area > 1e-6f ? minf(float(double(drops[q].units) * unit) / area, 0.03f) : 0.01f, half = 6.2832f * kTension / (kAirDensity * wind * wind);
+            const float fine = clampf(0.94f * std::sqrt(1.2732f * film * minf(half, 0.05f)), 4e-4f, 5e-3f);
+            const bool blown = drops[q].torn >= 1;
+            const float wild = blown ? minf(0.08f + 0.006f * speed, 0.20f) * speed : 0.08f * speed;
+            int pieces = quality > 0.6f ? 4 : quality > 0.3f ? 3 : 2;
+            if (drops.size() * 10 > cap * 6) pieces = 2;
+            drops[q].span = 0; drops[q].torn = 0; drops[q].open = {}; drops[q].stretch = {};
+            drops[q].fine = fine; drops[q].loose = 0.3f * wild;
+            drops[q].spread = maxf(0.35f * (length(a) + length(e)), drops[q].radius);
+            const size_t first = drops.size();
+            for (int k = 1; k < pieces; ++k) {
+                const uint64_t i6 = id + uint64_t(k) * 6;
+                const float r1 = noise01(seed, i6), r2 = noise01(seed, i6 + 1), r3 = noise01(seed, i6 + 2), r4 = noise01(seed, i6 + 3), r5 = noise01(seed, i6 + 4), r6 = noise01(seed, i6 + 5);
+                const size_t before = drops.size();
+                part(q, 0.12f + 0.38f * r3, anywhere(r4, r5) * (wild * (0.4f + 0.6f * r6)), a * (1.6f * r1 - 0.8f) + e * (2 * r2), false);
+                if (drops.size() > before) { SprayDrop& s = drops.back(); s.fine = clampf(fine * (0.35f + 1.3f * r6 * r6), 3e-4f, 6e-3f); s.age = drops[q].age; }
             }
-            drops[q].span = 0; drops[q].torn = 0;
+            // what they have beside the common motion is paid by it, to the last bit of energy that is not there
+            double all = double(drops[q].units), own = double(drops[q].units) * double(lengthSq(drops[q].velocity - v));
+            for (size_t k = first; k < drops.size(); ++k) { all += double(drops[k].units); own += double(drops[k].units) * double(lengthSq(drops[k].velocity - v)); }
+            if (speed > 0.01f) {
+                const float lost = minf(0.55f * (float(own / all) + drops[q].loose * drops[q].loose) / (speed * speed), 0.2f);
+                drops[q].velocity -= v * lost;
+                for (size_t k = first; k < drops.size(); ++k) drops[k].velocity -= v * lost;
+            }
+            if (blown && speed > 6 && noise01(seed, id + 40) < minf(0.04f * speed, 0.7f)) part(q, 0.03f, {}, a * 0.5f, true);
             continue;
         }
         if (o.hard > 2 && drops[q].radius > 0.005f && quality > 0.3f && drops.size() * 10 < cap * 9) {

@@ -72,7 +72,8 @@ bool WaterSurface::Data::throwPiece(int i, int j, const SprayDrop& piece, double
     SprayDrop d = piece;
     d.units = units;
     d.radius = det::cbrt(float(double(units) * unitVolume() * 0.2387324146));
-    if (!foam.empty()) d.air = minf(1, d.air + foam[c]);
+    if (!foam.empty()) { d.air = minf(1, d.air + foam[c]); d.torn = minf(0.9f, d.torn + 0.7f * foam[c]); }   // water full of bubbles makes no film
+    d.torn = minf(0.9f, d.torn + 0.35f * noise01(steps * 131 + 7, uint64_t(drops.size())));   // frayed, not cut off at one time of flight
     d.along = (d.velocity - d.source) * d.span;
     d.position = moved(d.position, d.along * -2.0f);   // after its first step it stands where the edge is then: joined to it
     drops.push_back(d);
@@ -95,6 +96,9 @@ WaterSurface::Data::Edge* WaterSurface::Data::edgeOf(int32_t body, const DVec3& 
     found->dv = v - found->v;
     if (lengthSq(found->dv) > 9) found->dv = {};
     found->at = at1; found->v = v; found->step = steps;
+    found->ran = length(v) * dt;
+    found->run += found->ran;
+    if (found->run > 4096) found->run -= 4096;
     return found;
 }
 
@@ -160,14 +164,36 @@ void WaterSurface::Data::hullSheets(const WaterParams& p, const World& world, fl
             d.span = 0.5f * dt;
             d.stretch = (n * dot(dv, n) + Vec3{0, 0.45f * dot(dv, n), 0}) * -0.5f;
             d.wide = side * (0.5f * width);
-            d.open = minf(1.2f * in * (1 - most), 6.0f);
             d.position = {edge.x, desc.origin.y + double(level), edge.z};
-            d.grain[0] = s; d.grain[1] = float((steps % 4096) * double(dt));
+            d.grain[0] = s; d.grain[1] = moved1 ? moved1->run : 0; d.grain[2] = moved1 ? 0.5f * moved1->ran : 0;
+            d.torn = 0.3f * (1 - thick);
             d.air = 0.08f;
             o.volume = kJet * some * (0.35f + 1.3f * thick) * deep * width * in * dt;
             sum += 0.5f * p.density * o.volume * lengthSq(d.velocity);
             fronts.push_back(o);
         }
+        // Every piece reaches to the middle between it and the next ones of its row, and goes on doing so while they part.
+        for (Front& o : fronts) {
+            const Vec3 side = normalize(o.piece.wide);
+            const float width = length(o.piece.wide) * 2;
+            const Front* next[2] = {nullptr, nullptr};
+            float best[2] = {1.9f * width, 1.9f * width};
+            for (const Front& e : fronts) {
+                if (&e == &o) continue;
+                const Vec3 to = between(o.piece.position, e.piece.position);
+                const float s = dot(to, side), far = length(Vec3{to.x, 0, to.z});
+                const int k = s > 0;
+                if (std::fabs(s) > 0.3f * far && far < best[k]) { best[k] = far; next[k] = &e; }
+            }
+            Vec3 wide, open;
+            for (int k = 0; k < 2; ++k) {
+                const float sign = k ? 0.25f : -0.25f;
+                if (next[k]) { const Vec3 to = between(o.piece.position, next[k]->piece.position); wide += Vec3{to.x, 0, to.z} * sign; open += (next[k]->piece.velocity - o.piece.velocity) * sign; }
+                else wide += side * (0.25f * width);
+            }
+            o.wide = wide; o.piece.open = open;
+        }
+        for (Front& o : fronts) o.piece.wide = o.wide;
         const float share = sum > limit ? limit / sum : 1.0f;
         for (const Front& o : fronts) throwPiece(o.i, o.j, o.piece, double(o.volume * share) / unitVolume());
     }
@@ -203,19 +229,22 @@ void WaterSurface::Data::wheelSheets(const WaterParams& p, const DVec3& hub, Vec
             d.velocity = Vec3{v.x, 0, v.z} * 0.45f + side * (s1 * go * (0.38f + 0.10f * quick)) + Vec3{0, go * (0.20f + 0.14f * quick - 0.05f * float(q)), 0};
             d.source = {v.x, 0, v.z};
             d.span = 0.5f * dt;
+            bool alone = false;
             if (before) {   // as fast as the piece before it was thrown; a gap where that one is missing
                 Vec3& last = before->threw[(e + 1) + q];
-                if (lengthSq(last) > 0) d.stretch = (last - d.velocity) * 0.5f;
-                last = d.velocity;
+                if (lengthSq(last) > 0) d.stretch = (last - d.velocity) * 0.5f; else alone = true;
             }
             d.wide = ahead * (0.6f * chord / float(many));
-            d.open = 0.5f;
+            d.open = d.wide * 0.5f + Vec3{0, 0.05f * go, 0};   // a fan: the front of the wheel throws higher
             d.position = {hub.x + double(from.x), desc.origin.y + double(level), hub.z + double(from.z)};
-            d.grain[0] = at1; d.grain[1] = float((steps % 4096) * double(dt));
+            d.grain[0] = at1; d.grain[1] = before ? before->run : 0; d.grain[2] = before ? 0.5f * before->ran : 0;
+            d.torn = 0.3f * (1 - minf(thick, 1));
             d.air = 0.12f;
             const float volume = minf(kPlough * some * (0.4f + 1.2f * thick) * width * sink * go * dt / float(2 * many),
                                       0.25f * power * dt / (0.5f * p.density * lengthSq(d.velocity) * float(2 * many)));
-            if (cellOf(d.position.x, d.position.z, i, j)) throwPiece(i, j, d, double(volume) / unitVolume());
+            if (alone) d.torn = 0.65f;   // no sheet to be a part of: a splash
+            const bool thrown = cellOf(d.position.x, d.position.z, i, j) && throwPiece(i, j, d, double(volume) / unitVolume());
+            if (before) before->threw[(e + 1) + q] = thrown ? d.velocity : Vec3{};
         }
     }
 }
@@ -248,8 +277,9 @@ void WaterSurface::Data::crestSheets(const WaterParams& p) {
             d.span = 1 / 60.0f;
             d.wide = side * (0.55f * e.width / float(many));
             d.position = from;     // on the crest and no higher
-            d.grain[0] = s0; d.grain[1] = float(double(steps % 4096) / 60);
+            d.grain[0] = s0; d.grain[1] = float(double(steps % 4096) / 15); d.grain[2] = 1 / 30.0f;   // as at 4 m/s
             d.air = foam.empty() ? 0.15f : minf(1, 0.15f + foam[at(i, j)]);
+            if (!foam.empty()) d.torn = minf(0.9f, 0.8f * foam[at(i, j)] + 0.3f * noise01(steps * 131 + 9, uint64_t(drops.size())));
             d.along = (d.velocity - d.source) * d.span;
             d.position = moved(d.position, d.along * -2.0f);
             drops.push_back(d);
@@ -281,11 +311,12 @@ void WaterSurface::Data::crownSheet(const WaterParams& p, const SplashEvent& e, 
         d.velocity = Vec3{c * out, up, s * out} * (0.75f + 0.35f * quick);
         d.span = 0.5f * height / maxf(length(d.velocity), 0.1f);
         d.wide = Vec3{-s, 0, c} * (3.6f * ring / float(many));
-        d.open = out / maxf(ring, 0.05f);
+        d.open = d.wide * (out / maxf(ring, 0.05f));
         d.position = moved(e.position, Vec3{c * ring, 0.01f, s * ring});
         d.grain[0] = turn * 6.2831853f * ring; d.grain[1] = 0;
         d.air = 0.1f;
         d.along = d.velocity * d.span;
+        d.grain[2] = length(d.along);
         drops.push_back(d);
     }
 }

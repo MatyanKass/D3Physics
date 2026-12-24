@@ -1576,7 +1576,8 @@ uint64_t WaterSurface::stateHash() const {
         }
     for (const SprayDrop& s : d.drops) { hs.i32(s.units); hs.f32(float(s.position.x)); hs.f32(float(s.position.y)); hs.f32(float(s.position.z)); hs.f32(s.velocity.x); hs.f32(s.velocity.y); hs.f32(s.velocity.z);
         if (s.age > 0) { hs.f32(s.radius); hs.f32(s.age); hs.f32(s.held); hs.f32(s.strain); hs.f32(s.air); hs.u8(s.mist); }
-        if (s.span > 0) { hs.f32(s.span); hs.f32(s.open); hs.f32(s.torn); hs.f32(s.wide.x); hs.f32(s.wide.y); hs.f32(s.wide.z); hs.f32(s.source.x); hs.f32(s.source.y); hs.f32(s.source.z); hs.f32(s.stretch.x); hs.f32(s.stretch.y); hs.f32(s.stretch.z); } }
+        if (s.span > 0) { hs.f32(s.span); hs.f32(s.open.x); hs.f32(s.open.y); hs.f32(s.open.z); hs.f32(s.torn); hs.f32(s.wide.x); hs.f32(s.wide.y); hs.f32(s.wide.z); hs.f32(s.source.x); hs.f32(s.source.y); hs.f32(s.source.z); hs.f32(s.stretch.x); hs.f32(s.stretch.y); hs.f32(s.stretch.z); }
+        if (s.fine > 0) { hs.f32(s.fine); hs.f32(s.spread); hs.f32(s.loose); } }
     for (const CrestEvent& s : d.crests) { hs.i32(s.units); hs.f32(float(s.position.x)); hs.f32(float(s.position.y)); hs.f32(float(s.position.z)); hs.f32(s.velocity.x); hs.f32(s.velocity.z); }
     if (d.middle.x != d.desc.origin.x || d.middle.z != d.desc.origin.z) { hs.f32(float(d.middle.x)); hs.f32(float(d.middle.z)); }
     for (const Data::Source& s : d.sources) { hs.f32(s.rate); hs.f32(float(s.owed)); }

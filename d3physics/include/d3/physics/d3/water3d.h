@@ -166,9 +166,13 @@ struct SprayDrop {
     Vec3 along;                   // m, half the way to the piece thrown before it
     Vec3 source;                  // m/s, of the edge that threw it
     Vec3 stretch;                 // m/s, growth of `along`: an edge that slows down throws every piece slower than the last
-    float open = 0;               // 1/s, growth of `wide`
+    Vec3 open;                    // m/s, growth of `wide`: its neighbours in the row fly another way
     float torn = 0;               // 0 whole .. 1 drops
-    float grain[2] = {0, 0};      // m, where it is in its sheet: for pictures
+    float grain[3] = {0, 0, 0};   // m, where it is in its sheet: along the edge, along the flight, and half its length there: for pictures
+    // What a torn sheet leaves, if fine > 0: a cloud of droplets that fly together and drift apart.
+    float fine = 0;               // m, radius of its droplets: these feel the air, not the ball of `radius`
+    float spread = 0;             // m, radius of the cloud
+    float loose = 0;              // m/s, growth of `spread`
 };
 
 // Water that left a breaking crest in this step, one per 4 x 4 cells. It is counted in volumeUnits() until somebody takes it.

@@ -224,7 +224,7 @@ function drops(pv, common, f, s, u, t, asp) {
   const p = ex.demo_drops(), n = spray.n = Math.min(F(ex.demo_info(), 32)[27], MAXDROPS); spray.touched = 0; if (!n || spray.off) return;
   const a = F(p, n * 20), { w, h } = tgt; gl.bindBuffer(gl.ARRAY_BUFFER, spray.b); gl.bufferSubData(gl.ARRAY_BUFFER, 0, a);
   let x0 = 1, x1 = -1, y0 = 1, y1 = -1; // what they cover of the picture
-  for (let i = 0; i < n * 20; i += 20) { const X = a[i], Y = a[i + 1], Z = a[i + 2], W = pv[3] * X + pv[7] * Y + pv[11] * Z + pv[15]; if (W < .2) continue; const m = (a[i + 11] === 1 ? .5 : a[i + 11] ? 2.1 * (Math.hypot(a[i + 12], a[i + 13], a[i + 14]) + Math.hypot(a[i + 16], a[i + 17], a[i + 18])) + .02 : .12 + .012 * Math.hypot(a[i + 4], a[i + 5], a[i + 6])) / (W * t) + .01, q = (pv[0] * X + pv[4] * Y + pv[8] * Z + pv[12]) / W, r = (pv[1] * X + pv[5] * Y + pv[9] * Z + pv[13]) / W; x0 = Math.min(x0, q - m); x1 = Math.max(x1, q + m); y0 = Math.min(y0, r - m); y1 = Math.max(y1, r + m); }
+  for (let i = 0; i < n * 20; i += 20) { const X = a[i], Y = a[i + 1], Z = a[i + 2], W = pv[3] * X + pv[7] * Y + pv[11] * Z + pv[15]; if (W < .2) continue; const m = (a[i + 11] === 1 ? .5 : a[i + 11] === 0 && a[i + 12] > 0 ? 1.4 * a[i + 12] + .05 + .0084 * Math.hypot(a[i + 4], a[i + 5], a[i + 6]) : a[i + 11] ? 2.1 * (Math.hypot(a[i + 12], a[i + 13], a[i + 14]) + Math.hypot(a[i + 16], a[i + 17], a[i + 18])) + .02 : .12 + .012 * Math.hypot(a[i + 4], a[i + 5], a[i + 6])) / (W * t) + .01, q = (pv[0] * X + pv[4] * Y + pv[8] * Z + pv[12]) / W, r = (pv[1] * X + pv[5] * Y + pv[9] * Z + pv[13]) / W; x0 = Math.min(x0, q - m); x1 = Math.max(x1, q + m); y0 = Math.min(y0, r - m); y1 = Math.max(y1, r + m); }
   x0 = Math.max(-1, x0); y0 = Math.max(-1, y0); x1 = Math.min(1, x1); y1 = Math.min(1, y1); if (x1 <= x0 || y1 <= y0) return;
   const cut = (W, H) => { const a = Math.floor((x0 * .5 + .5) * W), b = Math.floor((y0 * .5 + .5) * H), c = Math.ceil((x1 * .5 + .5) * W), d = Math.ceil((y1 * .5 + .5) * H); gl.scissor(a, b, c - a, d - b); return (c - a) * (d - b); };
   gl.enable(gl.BLEND); gl.depthMask(false); gl.disable(gl.CULL_FACE); gl.enable(gl.SCISSOR_TEST);
@@ -233,13 +233,13 @@ function drops(pv, common, f, s, u, t, asp) {
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, A.fb2); gl.disable(gl.SCISSOR_TEST); gl.blitFramebuffer(0, 0, w, h, 0, 0, A.w, A.h, gl.COLOR_BUFFER_BIT, gl.LINEAR); gl.enable(gl.SCISSOR_TEST);
     gl.bindFramebuffer(gl.FRAMEBUFFER, A.fb); gl.viewport(0, 0, A.w, A.h); spray.touched += cut(A.w, A.h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.disable(gl.DEPTH_TEST);
     gl.blendEquationSeparate(gl.FUNC_ADD, gl.MAX); gl.blendFunc(gl.ONE, gl.ONE);
-    const S = P.splat; common(S); gl.uniform2f(S.u.uPx, A.h / (2 * t), h / (2 * t)); gl.uniform1f(S.u.uPass, 0); gl.uniform1f(S.u.uGain, gain); gl.uniform1i(S.u.uQ, waterQ); gl.uniform4f(S.u.uLens, .15, 900, 1 / A.w, 1 / A.h); bind(S, [['uDepth', tgt.depth], ['uTile', pond.tile]]); gl.bindVertexArray(spray.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
+    const S = P.splat; common(S); gl.uniform3fv(S.u.uVel, cam.v || [0, 0, 0]); gl.uniform2f(S.u.uPx, A.h / (2 * t), h / (2 * t)); gl.uniform1f(S.u.uPass, 0); gl.uniform1f(S.u.uGain, gain); gl.uniform1i(S.u.uQ, waterQ); gl.uniform4f(S.u.uLens, .15, 900, 1 / A.w, 1 / A.h); bind(S, [['uDepth', tgt.depth], ['uTile', pond.tile]]); gl.bindVertexArray(spray.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
     gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); gl.viewport(0, 0, w, h); spray.touched += cut(w, h);
     const C = P.spray; common(C); gl.uniform3fv(C.u.uF, f); gl.uniform3fv(C.u.uS, V.mul(s, t * asp)); gl.uniform3fv(C.u.uU, V.mul(u, t)); gl.uniform1f(C.u.uPx, A.h / (2 * t)); gl.uniform1f(C.u.uGain, gain); gl.uniform1i(C.u.uQ, waterQ); bind(C, [['uField', A.t], ['uBehind', A.back]]); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.enable(gl.DEPTH_TEST);
   }
   gl.disable(gl.SCISSOR_TEST); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-  common(P.streak); gl.uniform2f(P.streak.u.uPx, h / (2 * t), h / (2 * t)); gl.uniform1f(P.streak.u.uPass, 1); gl.uniform1i(P.streak.u.uQ, waterQ); bind(P.streak, [['uTile', pond.tile]]); gl.bindVertexArray(spray.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
+  common(P.streak); gl.uniform3fv(P.streak.u.uVel, cam.v || [0, 0, 0]); gl.uniform2f(P.streak.u.uPx, h / (2 * t), h / (2 * t)); gl.uniform1f(P.streak.u.uPass, 1); gl.uniform1i(P.streak.u.uQ, waterQ); bind(P.streak, [['uTile', pond.tile]]); gl.bindVertexArray(spray.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
   gl.depthMask(true); gl.enable(gl.CULL_FACE); gl.disable(gl.BLEND);
 }
 const cam = { eye: [0, 5, -62], at: [0, 1, -52], yaw: 0, orbit: 0, lift: 0, mode: 0 };
@@ -414,7 +414,7 @@ function follow(i, dt) {
   const y = cam.yaw + cam.orbit, far = [6.2, 13, 0][cam.mode] * (preset === 3 || preset === 5 ? 1.5 : 1) + fast * .03, up = [2.1, 5, 0][cam.mode] * (preset === 3 ? 1.6 : 1) + far * Math.sin(cam.lift);
   if (cam.mode === 2) { cam.eye = V.add(p, turn(q, [0, preset === 3 ? 2.6 : 1.25, .5])); cam.at = V.add(cam.eye, turn(q, [Math.sin(cam.orbit), .0 - cam.lift * .5, Math.cos(cam.orbit)])); }
   else { cam.at = V.add(p, [0, 1.1, 0]); cam.eye = V.add(p, [-Math.sin(y) * far, 1 + up, -Math.cos(y) * far]); }
-  cam.snap = false; if (cam.fixed) [cam.eye, cam.at] = cam.fixed;
+  cam.v = cam.fixed ? [0, 0, 0] : v; cam.snap = false; if (cam.fixed) [cam.eye, cam.at] = cam.fixed;
 }
 let drag = 0;  // ms, tests make every frame that much longer
 function frame(now) {
