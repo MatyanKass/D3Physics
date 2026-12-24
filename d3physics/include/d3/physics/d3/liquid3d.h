@@ -102,6 +102,9 @@ public:
     const LiquidStats& stats() const;
     size_t memoryBytes() const;
     uint64_t stateHash() const;
+    // Everything the next step depends on, except params, ground and bodies. loadState: false if it is of another size or damaged.
+    void saveState(std::vector<uint8_t>& out) const;
+    bool loadState(const std::vector<uint8_t>& in);
 
     struct Data;
     Data& data() { return *d_; }

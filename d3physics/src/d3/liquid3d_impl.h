@@ -146,6 +146,30 @@ struct Liquid::Data {
     std::vector<int32_t> touchOf;                 // per cell, scratch, -1
 
     std::function<double(double, double)> groundFn;
+    // Open sides (LiquidZone): in a rim of `width` cells the water is led to follow a height field. The outermost two
+    // columns hold exactly what they should. One value per column i + sx k; lengths in cells, m/s.
+    struct Rim {
+        bool on = false;
+        int width = 8;
+        float hold = 0.05f;                       // how hard the rim leads next to the held columns, share per step
+        std::vector<float> level, bed, u, w, rise;  // surface, ground, flow (mean over the depth), dh/dt
+        std::vector<float> bendU, bendW;          // (wave number * depth)^2 along x and z: deep down the flow of a short wave is weaker
+        std::vector<float> lead;                  // 0 inside .. 1 held
+        std::vector<liq::Grain> flown;            // what flew out over the sides in the last step
+    } rim;
+    void openRim(int width);
+    void rimFaces();
+    void rimPass();
+    bool rimHolds(int c) const {                  // one of the two outermost columns
+        const int i = c % sx, k = c / (sx * sy);
+        return i < liq::kPad + 2 || i >= liq::kPad + nx - 2 || k < liq::kPad + 2 || k >= liq::kPad + nz - 2;
+    }
+    int32_t rimWant(int c) const;
+    std::vector<std::vector<uint8_t>> eighths;    // per thread
+    std::vector<uint8_t> marks3;                  // per particle
+    Vec3 rimFlow(size_t column, float y) const;
+    void shift(int di, int dk);                   // the box moves by whole cells: what was in cell i + di is now in cell i
+    int drawn[4] = {0, 0, 1 << 20, 1 << 20};      // columns whose surface is drawn: i0 k0 i1 k1
     // drawing (liquid3d_mesh.cpp)
     std::vector<float> field, fieldTmp;
     std::vector<uint8_t> meshRow;
@@ -171,6 +195,9 @@ struct Liquid::Data {
     }
 
     void init(const LiquidDesc& d);
+    void pack(std::vector<uint8_t>& out) const;
+    bool unpack(const uint8_t* p, size_t size);
+    int add(const DVec3& lo, const DVec3& hi, const std::function<bool(const DVec3&)>& inside, const std::function<Vec3(const DVec3&)>& velocity);
     void bakeGround();
     void convolveRoom(const int* box);
     // one sub-step

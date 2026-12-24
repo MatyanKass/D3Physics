@@ -90,9 +90,9 @@ void Liquid::Data::bakeGround() {
                 wall[c] = d;
                 units[c] = uint8_t(int(roomStatic[c] * 8.0f + 0.5f));
                 nearby[c] = d < 1.8f ? 1 : 0;
-                openStatic[0][c] = inZ && j >= kPad && i > kPad && i < kPad + nx ? 1.0f - shareOf(ground(2 * i, 2 * k + 1, float(j) + 0.5f, n), n) : 0.0f;
+                openStatic[0][c] = inZ && j >= kPad && i > kPad - rim.on && i < kPad + nx + rim.on ? 1.0f - shareOf(ground(2 * i, 2 * k + 1, float(j) + 0.5f, n), n) : 0.0f;
                 openStatic[1][c] = inX && inZ && j > kPad ? 1.0f - shareOf(ground(2 * i + 1, 2 * k + 1, float(j), n), n) : 0.0f;
-                openStatic[2][c] = inX && j >= kPad && k > kPad && k < kPad + nz ? 1.0f - shareOf(ground(2 * i + 1, 2 * k, float(j) + 0.5f, n), n) : 0.0f;
+                openStatic[2][c] = inX && j >= kPad && k > kPad - rim.on && k < kPad + nz + rim.on ? 1.0f - shareOf(ground(2 * i + 1, 2 * k, float(j) + 0.5f, n), n) : 0.0f;
                 (void)inY;
             }
     });

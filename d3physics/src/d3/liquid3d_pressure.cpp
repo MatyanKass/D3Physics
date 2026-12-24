@@ -84,6 +84,13 @@ void Liquid::Data::classify() {
                     if (c - stride[a] >= 0) near = max(near, maskz(loadu(&open[a][size_t(c)]) > zero(), loadu(&gap[size_t(c - stride[a])])));
                     near = max(near, maskz(loadu(&open[a][size_t(c + stride[a])]) > zero(), loadu(&gap[size_t(c + stride[a])])));
                 }
+                if (rim.on) {  // what is beyond an open side is no cell of ours
+                    alignas(16) float t[4];
+                    store(t, near);
+                    const bool beyond = k < kPad || k >= kPad + nz;
+                    for (int q = 0; q < 4; ++q) if (beyond || c - c0 + q < kPad || c - c0 + q >= kPad + nx) t[q] = 0;
+                    near = load(t);
+                }
                 near = maskz(inWall, near);
                 w = max(w, near);
                 storeu(&fill[size_t(c)], select(near > zero(), max(loadu(&fill[size_t(c)]), splat(0.75f)), loadu(&fill[size_t(c)])));

@@ -1,0 +1,66 @@
+// D3 Physics 3D: a piece of a WaterSurface that is a real body of liquid.
+//
+// The height field (WaterSurface) is right for a sea and wrong where a wave overturns or a car plunges in. A LiquidZone is
+// a box of Liquid that sits in it, stays in place or follows a point. In a rim along its sides the liquid follows the
+// height field; inside, the height field copies the liquid. So waves run in and out, and what happens in the zone goes
+// on outside. This takes the place of both step() calls:
+//
+//     zone.step(dt, &world);   // water.step() and liquid.step()
+//     world.step(dt);
+//
+// Water is counted once: height field outside the core + liquid inside + what is owed at the moment = volumeUnits(),
+// which only sources, addWater() and the like change. What is owed goes back to the height field in the rim.
+//
+// Limits, honestly: the height field knows no motion in depth, so of short waves on deep water a part is lost at the rim;
+// drops that fly out are handed to WaterSurface::drops(). Bodies in the core feel the liquid, others the height field; a
+// body on the edge feels the one its middle is in. Air, foam and wet ground are those of the height field.
+#pragma once
+
+#include <memory>
+
+#include "d3/physics/d3/liquid3d.h"
+#include "d3/physics/d3/water3d.h"
+
+namespace d3::phys::dim3 {
+
+struct LiquidZoneDesc {
+    DVec3 centre;               // x, z: middle of the box; y: its lower side
+    float sizeX = 7.5f, height = 3, sizeZ = 7.5f;  // m; sizeX and sizeZ become whole cells of the height field
+    float cell = 0.125f;        // m; becomes a whole part of a cell of the height field
+    int rim = 0;                // width of the rim in cells of the height field, 0: about 8 cells of liquid
+};
+
+class LiquidZone {
+public:
+    LiquidZone(WaterSurface& water, const LiquidZoneDesc& desc);  // `water` must stay where it is and outlive the zone
+    ~LiquidZone();
+    LiquidZone(LiquidZone&&) noexcept;
+    LiquidZone& operator=(LiquidZone&&) noexcept;
+
+    void step(float dt, World* world = nullptr);
+    // Moves the box by whole cells of the height field when its middle is more than an eighth of it away from the point.
+    // Returns whether it moved. Water that comes in is that of the height field.
+    bool moveTo(double x, double z);
+
+    Liquid& liquid();
+    const Liquid& liquid() const;
+    void surface(LiquidMesh& out);                // the part to be drawn: it ends in the middle of the rim
+    // Where the liquid is drawn and the height field is not: x0, z0, x1, z1.
+    struct Rect { double x0, z0, x1, z1; bool holds(double x, double z) const { return x > x0 && x < x1 && z > z0 && z < z1; } };
+    Rect rect() const;
+    Rect core() const;                            // here the height field is a copy
+
+    int64_t volumeUnits() const;                  // both waters, in WaterSurface::unitVolume(); constant but for sources
+    int64_t owedUnits() const;                    // the part of it that is in neither at the moment
+    double volume() const;                        // m^3
+    uint64_t stateHash() const;
+    float msTotal() const;                        // of the last step, height field included
+
+    struct Data;
+    Data& data() { return *d_; }
+
+private:
+    std::unique_ptr<Data> d_;
+};
+
+}  // namespace d3::phys::dim3

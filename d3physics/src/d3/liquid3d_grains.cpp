@@ -73,10 +73,12 @@ void Liquid::Data::sort() {
         for (int c = first; c < last; ++c) {
             const int32_t have = cellStart[size_t(c)];
             int32_t want = have;
-            if (dist[size_t(c)] >= B - 1 || deep[size_t(c)]) {
+            const int32_t held = rim.on ? rimWant(c) : -1;
+            if (held >= 0 || dist[size_t(c)] >= B - 1 || deep[size_t(c)]) {
                 const int32_t u = units[size_t(c)];
                 const bool now = dist[size_t(c)] > B && u > 0;
                 if (now) want = 0;
+                else if (held >= 0) want = held;
                 else if (deep[size_t(c)] || dist[size_t(c)] == B) want = u;
                 else if (have < (u + 1) / 2) want = (u + 1) / 2;
                 if (!room4more && want > have) want = have;
@@ -93,7 +95,12 @@ void Liquid::Data::sort() {
         owed[size_t(s)] = given;
     });
     for (int s = 0; s < slabs; ++s) { fresh[size_t(s) + 1] += fresh[size_t(s)]; ledger += owed[size_t(s)]; }
+    if (rim.on) ledger = 0;  // flow through the sides of deep cells is in no particle count: LiquidZone keeps the books by itself
     const int32_t m = fresh[size_t(slabs)];
+    if (rim.on) {
+        if (eighths.size() < histo.size()) eighths.resize(histo.size());
+        if (marks3.size() < size_t(n)) marks3.resize(size_t(n) + size_t(n) / 8);
+    }
     if (sorted.size() < size_t(m)) sorted.resize(size_t(m) + size_t(m) / 8);
     jobs->chunks(slabs, 1, [&](int, int s, int, int worker) {
         std::vector<int32_t>& put = histo[size_t(worker)];
@@ -106,10 +113,30 @@ void Liquid::Data::sort() {
             start += wanted[size_t(c)];
         }
         const int32_t end = start;
-        for (int a = slabStart[size_t(s)]; a < slabStart[size_t(s) + 1]; ++a) {
-            const int32_t from = order[size_t(a)], c = keys[size_t(from)];
+        auto place = [&](int32_t from, int c) {
             int32_t& to = put[size_t(c - first)];
             if (to < (c + 1 < last ? cellStart[size_t(c) + 1] : end)) sorted[size_t(to++)] = grains[size_t(from)];
+        };
+        if (!rim.on) {
+            for (int a = slabStart[size_t(s)]; a < slabStart[size_t(s) + 1]; ++a) place(order[size_t(a)], keys[size_t(order[size_t(a)])]);
+        } else {
+            // held columns: first one of every eighth below the surface, then what else has room
+            std::vector<uint8_t>& taken = eighths[size_t(worker)];
+            taken.assign(size_t(slabCells), 0);
+            for (int round = 0; round < 2; ++round)
+                for (int a = slabStart[size_t(s)]; a < slabStart[size_t(s) + 1]; ++a) {
+                    const int32_t from = order[size_t(a)], c = keys[size_t(from)];
+                    if (!rimHolds(c)) { if (round == 0) place(from, c); continue; }
+                    const Grain& g = grains[size_t(from)];
+                    const float x = g.x - float(int(g.x)), y = g.y - float(int(g.y)), z = g.z - float(int(g.z));
+                    const float top = clampf(rim.level[size_t(int(g.x) + sx * int(g.z))] - float(int(g.y)), 0.0f, 1.0f);
+                    const uint8_t bit = uint8_t(1u << ((x >= 0.5f ? 1 : 0) + (y >= 0.5f * top ? 2 : 0) + (z >= 0.5f ? 4 : 0)));
+                    uint8_t& have = taken[size_t(c - first)];
+                    const bool good = y <= top && !(have & bit);
+                    if (round == 0 && good) { have |= bit; place(from, c); }
+                    if (round == 1 && !(marks3[size_t(from)])) place(from, c);
+                    if (round == 0) marks3[size_t(from)] = good;
+                }
         }
         for (int c = first; c < last; ++c)
             if (const int32_t e = c + 1 < last ? cellStart[size_t(c) + 1] : end; put[size_t(c - first)] < e) refill(c, cellStart[size_t(c)], put[size_t(c - first)], e);
@@ -163,14 +190,15 @@ void Liquid::Data::findBand() {
 void Liquid::Data::refill(int c, int32_t begin, int32_t have, int32_t end) {
     const int i = c % sx, j = (c / sx) % sy, k = c / (sx * sy);
     int taken[8] = {};
+    const float top = rim.on && rimHolds(c) ? clampf(rim.level[size_t(i + sx * k)] - float(j), 0.0f, 1.0f) : 1.0f;  // water up to here
     for (int32_t a = begin; a < have; ++a) {
         const Grain& g = sorted[size_t(a)];
-        ++taken[(g.x - float(i) >= 0.5f ? 1 : 0) + (g.y - float(j) >= 0.5f ? 2 : 0) + (g.z - float(k) >= 0.5f ? 4 : 0)];
+        ++taken[(g.x - float(i) >= 0.5f ? 1 : 0) + (g.y - float(j) >= 0.5f * top ? 2 : 0) + (g.z - float(k) >= 0.5f ? 4 : 0)];
     }
     for (int round = 0; have < end; ++round)
         for (int o = 0; o < 8 && have < end; ++o) {
             if (taken[o] > round) continue;
-            Vec3 x{float(i) + (o & 1 ? 0.75f : 0.25f), float(j) + (o & 2 ? 0.75f : 0.25f), float(k) + (o & 4 ? 0.75f : 0.25f)};
+            Vec3 x{float(i) + (o & 1 ? 0.75f : 0.25f), float(j) + top * (o & 2 ? 0.75f : 0.25f), float(k) + (o & 4 ? 0.75f : 0.25f)};
             if (nearby[size_t(c)] && round < 8) {
                 const Vec3 y = pushedOut(x);
                 if (lengthSq(y - x) > 0.02f) continue;  // that eighth is in the wall

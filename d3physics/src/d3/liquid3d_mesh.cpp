@@ -80,7 +80,7 @@ void Liquid::Data::mesh(LiquidMesh& out) {
     layerIndex.resize(size_t(sz));
     const float* f = field.data();
     // inside the box: middles of cells from kPad to kPad + n - 1, and half a cell beyond at walls
-    const int i0 = kPad - 1, i1 = kPad + nx - 1, j0 = kPad - 1, j1 = std::min(kPad + ny - 1, sy - 3), k0 = kPad - 1, k1 = kPad + nz - 1;
+    const int i0 = std::max(kPad - 1, drawn[0]), i1 = std::min(kPad + nx - 1, drawn[2]), j0 = kPad - 1, j1 = std::min(kPad + ny - 1, sy - 3), k0 = std::max(kPad - 1, drawn[1]), k1 = std::min(kPad + nz - 1, drawn[3]);
     jobs->chunks(k1 - k0 + 1, 2, [&](int, int kb, int ke, int) {
         for (int k = k0 + kb; k < k0 + ke; ++k) {
             std::vector<float>& v = layerVerts[size_t(k)];

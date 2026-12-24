@@ -96,12 +96,15 @@ void Liquid::setGround(std::function<double(double, double)> height) {
 }
 
 int Liquid::fill(const DVec3& lo, const DVec3& hi, const std::function<bool(const DVec3&)>& inside, const std::function<Vec3(const DVec3&)>& velocity) {
-    Data& d = *d_;
+    d_->setBand(255);  // new water is particles first; the next step finds what is deep
+    return d_->add(lo, hi, inside, velocity);
+}
+int Liquid::Data::add(const DVec3& lo, const DVec3& hi, const std::function<bool(const DVec3&)>& inside, const std::function<Vec3(const DVec3&)>& velocity) {
+    Data& d = *this;
     const Vec3 a = d.toGrid(lo), b = d.toGrid(hi);
     const int i0 = std::max(0, int(std::floor(2 * a.x))), i1 = std::min(2 * d.sx, int(std::ceil(2 * b.x)));
     const int j0 = std::max(0, int(std::floor(2 * a.y))), j1 = std::min(2 * d.sy, int(std::ceil(2 * b.y)));
     const int k0 = std::max(0, int(std::floor(2 * a.z))), k1 = std::min(2 * d.sz, int(std::ceil(2 * b.z)));
-    d.setBand(255);  // new water is particles first; the next step finds what is deep
     d.grains.resize(size_t(d.count));
     const size_t had = d.grains.size();
     for (int k = k0; k < k1; ++k)
@@ -200,6 +203,7 @@ void Liquid::step(float dt, World* world) {
         d.findRows();
         st.msSort += part.lap();
         d.toGridPass(-params.gravity * ds);
+        d.rimFaces();
         st.msToGrid += part.lap();
         d.classify();
         d.touchCells();
@@ -212,6 +216,7 @@ void Liquid::step(float dt, World* world) {
         st.msSolid += part.lap();
         d.driftPass(ds);
         d.toGrainsPass(ds);
+        d.rimPass();
         st.msToParticles += part.lap();
         d.time += double(ds);
     }
