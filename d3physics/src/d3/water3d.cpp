@@ -158,6 +158,19 @@ int64_t WaterSurface::Data::give(int i, int j, int64_t units) {
     return v;
 }
 
+// The same over 3 x 3 cells: a big drop in one cell would stand there as a column.
+int64_t WaterSurface::Data::giveSpread(int i, int j, int64_t units) {
+    int64_t given = 0;
+    for (int q = 1; q <= 9; ++q) {
+        const int x = i + q % 3 - 1, z = j + q / 3 % 3 - 1;
+        // the last one is not special: every cell gets what is missing to its share of the whole
+        const int64_t due = units * q / 9 - given;
+        if (x < 0 || z < 0 || x >= nx || z >= nz || h[at(x, z)] <= 0) continue;
+        given += give(x, z, due);
+    }
+    return given + (given < units ? give(i, j, units - given) : 0);
+}
+
 // Whether a tile has water, or could get some in the next step.
 bool WaterSurface::Data::waterNear(int x, int z) const {
     const int i0 = std::max(0, x * kTile - 2), i1 = std::min(nx, (x + 1) * kTile + 2), j0 = std::max(0, z * kTile - 2), j1 = std::min(nz, (z + 1) * kTile + 2);
@@ -890,7 +903,7 @@ void WaterSurface::Data::moveDrops(const WaterParams& p, const Ocean& ocean, flo
                 drops[kept++] = d;
                 continue;
             }
-            const int64_t fitted = give(i, j, d.units);
+            const int64_t fitted = p.breaking ? giveSpread(i, j, d.units) : give(i, j, d.units);
             // energy against buoyancy over 20 cm, at most three times its own volume
             if (!air.empty()) giveAir(i, j, int64_t(double(d.units) * 16.0 * double(minf(3.0f, p.airShare * lengthSq(d.velocity) / (0.4f * maxf(p.gravity, 0.01f))))));
             inflow -= d.units - fitted;
@@ -1074,17 +1087,18 @@ void WaterSurface::step(float dt, World* world) {
         clean(params.gravity, usual.gravity, 0, 1000); clean(params.density, usual.density, 0, 1e5f);
         clean(params.bedFriction, usual.bedFriction, 0, 100); clean(params.damping, usual.damping, 0, 1000);
         clean(params.quality, usual.quality, 0, 1); clean(params.calmFlow, usual.calmFlow, 0, 100);
-        clean(params.formDrag, usual.formDrag, 0, 100); clean(params.skinFriction, usual.skinFriction, 0, 100); clean(params.addedMass, usual.addedMass, 0, 100);
+        clean(params.bowWave, usual.bowWave, 0, 1); clean(params.formDrag, usual.formDrag, 0, 100); clean(params.skinFriction, usual.skinFriction, 0, 100); clean(params.addedMass, usual.addedMass, 0, 100);
         clean(params.jetSpeed, usual.jetSpeed, 0, 100); clean(params.jetEnergy, usual.jetEnergy, 0, 1);
         clean(params.airShare, usual.airShare, 0, 1); clean(params.bubbleSpeed, usual.bubbleSpeed, 0, 10); clean(params.fineBubbles, usual.fineBubbles, 0, 1);
         clean(params.foamLife, usual.foamLife, 0, 1e6f); clean(params.bubbleLife, usual.bubbleLife, 0, 1e6f); clean(params.dryingTime, usual.dryingTime, 0, 1e6f);
-        clean(params.crown, usual.crown, 0, 100); clean(params.bowSpray, usual.bowSpray, 0, 1); clean(params.dropDrag, usual.dropDrag, 0, 100);
+        clean(params.crown, usual.crown, 0, 100); clean(params.breakSlope, usual.breakSlope, 0.05f, 100); clean(params.crestThrow, usual.crestThrow, 0, 1); clean(params.bowSpray, usual.bowSpray, 0, 1); clean(params.dropDrag, usual.dropDrag, 0, 100);
     }
     ++d.steps;
     d.time += double(dt);
     d.airOn(params.air);
     d.sourcesStep(dt);
-    if (!world) d.clearLoads();
+    d.crestsToDrops();
+    if (!world) { d.clearLoads(); d.clearHulls(); }
     if (world) d.coupleBodies(params, ocean, *world, dt);
     for (const auto& q : d.pressed) {
         const int i = q.first % d.nx, j = q.first / d.nx;
@@ -1121,6 +1135,7 @@ void WaterSurface::step(float dt, World* world) {
     const auto t2 = Clock::now();
     if (params.splashes) d.splashStep(params, world, dt);
     d.moveDrops(params, ocean, dt);
+    if (params.breaking) d.breakCrests(params);
     d.stats.drops = int(d.drops.size());
     d.stats.msSpray = msSince(t2);
     d.stats.msTotal = msSince(t0);
@@ -1351,6 +1366,8 @@ void WaterSurface::clear() {
     std::fill(d.seen.begin(), d.seen.end(), -1e9f);
     for (const SprayDrop& s : d.drops) d.inflow -= s.units;
     d.drops.clear();
+    for (const CrestEvent& s : d.crests) d.inflow -= s.units;
+    d.crests.clear();
     d.splashes.clear();
     d.pressed.clear();
     settleAll(d);
@@ -1479,12 +1496,20 @@ void WaterSurface::addDrop(const SprayDrop& s) {
     d_->inflow += s.units;
 }
 const std::vector<SplashEvent>& WaterSurface::splashes() const { return d_->splashes; }
+const std::vector<CrestEvent>& WaterSurface::crests() const { return d_->crests; }
+void WaterSurface::takeCrests(std::vector<CrestEvent>& out) {
+    out.insert(out.end(), d_->crests.begin(), d_->crests.end());
+    for (const CrestEvent& s : d_->crests) d_->inflow -= s.units;
+    d_->crests.clear();
+}
+const std::vector<HullCell>& WaterSurface::hulls() const { return d_->hulls; }
 
 double WaterSurface::unitVolume() const { return d_->unitVolume(); }
 int64_t WaterSurface::volumeUnits() const {
     int64_t s = 0;
     for (int j = 0; j < d_->nz; ++j) { const int32_t* r = d_->h.data() + d_->at(0, j); for (int i = 0; i < d_->nx; ++i) s += r[i]; }
     for (const SprayDrop& q : d_->drops) s += q.units;
+    for (const CrestEvent& q : d_->crests) s += q.units;
     return s;
 }
 int64_t WaterSurface::inflowUnits() const { return d_->inflow; }
@@ -1506,9 +1531,9 @@ double WaterSurface::potentialEnergy(double level) const {
     for (int j = 0; j < d.nz; ++j)
         for (int i = 0; i < d.nx; ++i) {
             const size_t c = d.at(i, j);
-            if (d.h[c] == 0) continue;
-            const double z = double(d.b[c] + d.h[c]) / 1048576.0 - y;
-            e += z * z;
+            // ground that lies dry below the level lacks its water: it counts like a hole. Dry land above the level is nothing.
+            const double low = std::max(0.0, double(d.b[c]) / 1048576.0 - y), z = double(d.b[c] + d.h[c]) / 1048576.0 - y;
+            e += z * z - low * low;
         }
     return 0.5 * double(params.density) * double(params.gravity) * e * double(d.dx) * double(d.dx);
 }
@@ -1530,7 +1555,7 @@ size_t WaterSurface::memoryBytes() const {
     size_t s = sizeof(Data);
     auto add = [&](const auto& v) { s += v.capacity() * sizeof(v[0]); };
     add(d.b); add(d.h); add(d.u); add(d.w); add(d.rest); add(d.rest1); add(d.ground); add(d.headShare); add(d.part); add(d.disp); add(d.load); add(d.limit); add(d.touched); add(d.active); add(d.process); add(d.quiet);
-    add(d.speed); add(d.flow); add(d.runs); add(d.edgeU); add(d.edgeW); add(d.edgeH); add(d.sources); add(d.drops); add(d.splashes); add(d.floaters); add(d.floaters2); add(d.columns); add(d.carried); add(d.visits); add(d.heads); add(d.humpCells); add(d.known); add(d.limitRuns);
+    add(d.speed); add(d.flow); add(d.runs); add(d.edgeU); add(d.edgeW); add(d.edgeH); add(d.sources); add(d.drops); add(d.crests); add(d.hulls); add(d.hullAt); add(d.crestSums); add(d.crestAt); add(d.steep); add(d.steep2); add(d.splashes); add(d.floaters); add(d.floaters2); add(d.columns); add(d.carried); add(d.visits); add(d.heads); add(d.humpCells); add(d.known); add(d.limitRuns);
     add(d.air); add(d.foam); add(d.seen); add(d.airy); add(d.airSums); add(d.airRuns); add(d.edgeAir); add(d.edgeFoam);
     for (int l = 0; l < d.levels; ++l) { add(d.level[l].c); add(d.level[l].acc); add(d.level[l].depth); add(d.level[l].weight); }
     for (const auto& v : d.scratch) add(v);
@@ -1546,6 +1571,7 @@ uint64_t WaterSurface::stateHash() const {
             hs.i32(d.b[c]); hs.i32(d.h[c]); hs.f32(d.u[c]); hs.f32(d.w[c]); hs.f32(d.rest[c]);
         }
     for (const SprayDrop& s : d.drops) { hs.i32(s.units); hs.f32(float(s.position.x)); hs.f32(float(s.position.y)); hs.f32(float(s.position.z)); hs.f32(s.velocity.x); hs.f32(s.velocity.y); hs.f32(s.velocity.z); }
+    for (const CrestEvent& s : d.crests) { hs.i32(s.units); hs.f32(float(s.position.x)); hs.f32(float(s.position.y)); hs.f32(float(s.position.z)); hs.f32(s.velocity.x); hs.f32(s.velocity.z); }
     if (d.middle.x != d.desc.origin.x || d.middle.z != d.desc.origin.z) { hs.f32(float(d.middle.x)); hs.f32(float(d.middle.z)); }
     for (const Data::Source& s : d.sources) { hs.f32(s.rate); hs.f32(float(s.owed)); }
     if (!d.air.empty()) { hs.f32(d.airOwed); hs.i32(d.airTurn); }
@@ -1573,6 +1599,7 @@ void WaterSurface::registerProperties(PropertyRegistry& reg, const std::string& 
     flag("flow/dispersion", &params.dispersion, "Short waves on deep water run at their own speed");
     number("quality", &params.quality, "1", 0, 1, "1: everything; below 0.5 the grid steps every second call; below 0.2 no dispersion", O::Tuned);
     number("bodies/formDrag", &params.formDrag, "1", 0, 10, "Share of the textbook form drag", O::Tuned);
+    number("bodies/bowWave", &params.bowWave, "1", 0, 1, "Share of the displaced water that goes round a fast body as a wave", O::Tuned);
     number("bodies/skinFriction", &params.skinFriction, "1", 0, 1, "Friction coefficient of wet surfaces", O::Measured);
     number("bodies/addedMass", &params.addedMass, "1", 0, 4, "Share of the textbook added mass", O::Tuned);
     flag("bodies/pushWater", &params.pushWater, "Bodies displace and move the water");
@@ -1581,6 +1608,9 @@ void WaterSurface::registerProperties(PropertyRegistry& reg, const std::string& 
     number("splash/jetEnergy", &params.jetEnergy, "1", 0, 1, "Share of the energy of the cavity that the jet gets", O::Tuned);
     number("splash/crown", &params.crown, "1", 0, 10, "Amount of water in the first splash", O::Tuned);
     number("splash/bowSpray", &params.bowSpray, "1", 0, 1, "Share of the power of its drag with which a fast body throws up drops", O::Tuned);
+    flag("break/on", &params.breaking, "Fronts steeper than break/slope slide down; fast crests throw water forward");
+    number("break/slope", &params.breakSlope, "1", 0.1, 10, "Steepest front between two cells; 0.58: 30 degrees", O::Measured);
+    number("break/throw", &params.crestThrow, "1", 0, 1, "Share of the surplus of a fast crest that is thrown", O::Tuned);
     number("splash/dropDrag", &params.dropDrag, "1", 0, 10, "Drag coefficient of drops in air", O::Measured);
     flag("air/on", &params.air, "Bubbles in the water, foam on it, wet ground: for pictures, the flow does not feel them");
     number("air/share", &params.airShare, "1", 0, 1, "Share of the energy lost in a breaking front that drags bubbles down", O::Tuned);

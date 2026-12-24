@@ -162,6 +162,36 @@ void WaterSurface::Data::clearLoads() {
 }
 
 // Volumes in m^3, spread over the four nearest cells: a moving body never jumps from cell to cell.
+void WaterSurface::Data::clearHulls() {
+    for (const HullCell& q : hulls) hullAt[at(q.i, q.j)] = -1;
+    hulls.clear();
+}
+
+// The columns of a body, gathered in the cells of the grid.
+void WaterSurface::Data::addHull(const Visit& v, const World& world) {
+    const World::Data& wd = world.data();
+    const Body& b = wd.bodies[size_t(v.slot)];
+    if (hullAt.empty()) hullAt.assign(h.size(), -1);
+    const float yc = float(b.x.y - desc.origin.y), part = v.cell / (dx * dx);
+    const int32_t id = wd.bodyId(v.slot);
+    const size_t mine = hulls.size();
+    for (int32_t q = v.first; q < v.last; ++q) {
+        const Column& c = columns[size_t(q)];
+        int i, j;
+        if (!cellOf(b.x.x + double(c.x), b.x.z + double(c.z), i, j)) continue;
+        int32_t& k = hullAt[at(i, j)];
+        if (k < 0) {
+            k = int32_t(hulls.size());
+            const Vec3 r{float(left() + (double(i) + 0.5) * double(dx) - b.x.x), 0.5f * (c.lo + c.hi), float(top() + (double(j) + 0.5) * double(dx) - b.x.z)};
+            hulls.push_back({i, j, yc + c.lo, yc + c.hi, 0, b.v + cross(b.w, r), id});
+        }
+        HullCell& o = hulls[size_t(k)];
+        if (size_t(k) < mine && o.share < part) { o.body = id; o.velocity = b.v; }
+        o.bottom = minf(o.bottom, yc + c.lo); o.top = maxf(o.top, yc + c.hi);
+        o.share = minf(1.0f, o.share + part);
+    }
+}
+
 void WaterSurface::Data::addLoad(double x, double z, float volume, float headVolume) {
     const double fx = (x - left()) / double(dx) - 0.5, fz = (z - top()) / double(dx) - 0.5;
     if (!(fx > -1 && fz > -1 && fx < double(nx) && fz < double(nz))) return;
@@ -800,6 +830,8 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
     }
     list.clear();
     clearLoads();
+    clearHulls();
+    for (const Visit& v : visits) addHull(v, world);
     if (p.pushWater)
         for (Visit& v : visits) {
             // Displaced is what is below the slow mean level, not below the waves: the hump then depends on the
@@ -812,7 +844,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
                 int i, j;
                 if (!cellOf(b.x.x + double(columns[size_t(q)].x), b.x.z + double(columns[size_t(q)].z), i, j)) continue;
                 const size_t c = at(i, j);
-                if (h[c] > 0) { calm += rest[c]; deepSum += rest[c] - float(this->b[c]) * kMetre; ++wet; }
+                if (calmDepth(c) > 0) { calm += rest[c]; deepSum += rest[c] - float(this->b[c]) * kMetre; ++wet; }
             }
             if (!wet) continue;
             const float level = calm / float(wet) - yc;
@@ -844,7 +876,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             const float head = u.head = sum * v.cell * u.norm / (dx * dx);
             for (int32_t q = v.firstUnder; q < v.lastUnder; ++q) {
                 const size_t c = size_t(humpCells[size_t(q)].cell);
-                const float add = head * humpCells[size_t(q)].weight;
+                const float add = minf(head * humpCells[size_t(q)].weight, calmDepth(c));   // no more than there is
                 if (disp[c] == 0 && load[c] == 0) touched.push_back(int32_t(c));
                 disp[c] += add;
                 load[c] += add;
@@ -856,7 +888,9 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
                 const Hump& was = floaters2[size_t(v.old)].hump;
                 const float deep = maxf(0.0f, deepSum / float(wet)), size = std::sqrt(sum * v.cell / maxf(maxf(level - v.box.lo.y, 0.0f), 1e-3f));
                 const double ax = u.x - was.x, az = u.z - was.z;
-                if (ax * ax + az * az > 1e-12 && ax * ax + az * az < 4.0 * double(u.reachX * u.reachX + u.reachZ * u.reachZ)) carryDip(was, v, 0.9f * deep / (deep + 0.3f * size), g);
+                // full from a Froude number of 1/2 of its size on
+                const float round = p.bowWave * u.near * clampf(4 * (b.v.x * b.v.x + b.v.z * b.v.z) / (g * size), 0.0f, 1.0f);
+                if (ax * ax + az * az > 1e-12 && ax * ax + az * az < 4.0 * double(u.reachX * u.reachX + u.reachZ * u.reachZ)) carryDip(was, v, 0.9f * deep / (deep + 0.3f * size) * (1 - round), g);
             }
         }
     for (const Visit& v : visits) {

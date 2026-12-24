@@ -101,6 +101,10 @@ struct WaterParams {
     float calmFlow = 2e-4f;       // m^2/s: tiles with less flow than this fall asleep
     // bodies
     bool pushWater = true;        // bodies make waves
+    // The water a moving body displaces has to get from its bow to its stern. 0: most of it goes there at once, quiet and cheap
+    // for rafts and floating things. 1: near the surface and in fast motion it goes round as a bow wave and leaves a trough,
+    // as round a body held in a stream; more drag, too.
+    float bowWave = 0;
     float formDrag = 1.0f;        // share of the textbook drag
     float skinFriction = 0.004f;
     float addedMass = 1.0f;       // share of the textbook added mass
@@ -110,6 +114,11 @@ struct WaterParams {
     float jetEnergy = 0.3f;       // share of the energy of the cavity that ends in the jet (tuned)
     float crown = 1.0f;           // amount of water in the first splash (tuned)
     float dropDrag = 0.45f;       // drag coefficient of drops in air
+    // Breaking waves. A height field cannot turn over: where the surface is steeper than this between two cells the surplus
+    // slides down the front, and where the crest is fast a part of it is thrown forward (crests()). Off: costs nothing.
+    bool breaking = false;
+    float breakSlope = 0.58f;     // 30 degrees, the steepest a wave stands: Stokes' limit for steady waves
+    float crestThrow = 0.3f;      // share of the surplus of a fast crest that is thrown (tuned)
     float bowSpray = 0;           // share of the power of its drag with which a fast body (> 2.5 m/s) throws water up before it; 0.05 .. 0.2, off
     // Air in the water, foam on it and wet ground, for pictures: the flow does not feel them. Off: costs nothing.
     bool air = false;
@@ -137,6 +146,21 @@ struct SprayDrop {
 };
 
 // A body that fell in: made by the first touch, over when its jet has left or nothing came of it.
+// Water that left a breaking crest in this step, one per 4 x 4 cells. It is counted in volumeUnits() until somebody takes it.
+struct CrestEvent {
+    DVec3 position;               // middle of what was thrown, on the surface
+    Vec3 velocity;                // m/s, horizontal; energy: no more than the water had and lost by falling down the front
+    int32_t units = 0;            // volume, in WaterSurface::unitVolume()
+    float width = 0;              // m along the crest
+};
+// What of the moving bodies stands in one column of the grid, last step. A cell under two bodies appears once, with both.
+struct HullCell {
+    int32_t i = 0, j = 0;
+    float bottom = 0, top = 0;    // m above origin.y
+    float share = 0;              // 0..1 of the area of the cell
+    Vec3 velocity;                // m/s of the body there
+    int32_t body = -1;            // the one that covers most
+};
 struct SplashEvent {
     DVec3 position;
     float speed = 0;              // m/s, of the impact
@@ -237,6 +261,11 @@ public:
     // addUnits, or the balance will miss them.
     void takeDrops(std::vector<SprayDrop>& out);
     void addDrop(const SprayDrop& drop);                                    // takes no water from the grid
+    // Crests that broke in the last step (params.breaking). Not taken, they become drops at the start of the next one; whoever
+    // takes them must bring the units back with addUnits or addDrop, as with takeDrops.
+    const std::vector<CrestEvent>& crests() const;
+    void takeCrests(std::vector<CrestEvent>& out);
+    const std::vector<HullCell>& hulls() const;                             // only bodies in or just above the water
     const std::vector<SplashEvent>& splashes() const;                       // going on now
     // What a body feels: N and N*m about its centre of mass, last step. Zero if it was not in the water.
     struct BodyWater { float submerged = 0; float volume = 0; Vec3 force, torque; Vec3 buoyancy; float level = 0; bool found = false; };
@@ -244,7 +273,7 @@ public:
 
     // ---- the balance
     double unitVolume() const;                                              // m^3 of one unit: cell^2 / 2^20
-    int64_t volumeUnits() const;                                            // grid + drops
+    int64_t volumeUnits() const;                                            // grid + drops + crests
     int64_t inflowUnits() const;                                            // everything ever added minus taken: volumeUnits() - inflowUnits() is constant
     double volume() const { return double(volumeUnits()) * unitVolume(); }
     double kineticEnergy() const;                                           // J, of the depth-averaged flow
