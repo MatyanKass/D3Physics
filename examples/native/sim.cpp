@@ -1,4 +1,7 @@
 // The simulation of the web demo, called directly: the file itself is part of this one, so nothing is written twice.
+#if !defined(__GNUC__)
+#define __attribute__(x)   // the marks for the browser mean nothing here
+#endif
 #include "../phone/demo.cpp"
 
 #include "sim.h"
