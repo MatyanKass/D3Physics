@@ -130,8 +130,17 @@ void Liquid::clear() {
 void Liquid::Data::setBand(int b) {
     b = b <= 0 ? 255 : std::max(b, 3);
     if (b == band) return;
+    if (b < 250) {
+        if (band >= 250) {  // the grid takes over the motion of what will be deep
+            sort();
+            findRows();
+            toGridPass(0);
+            for (int a = 0; a < 3; ++a) drift[a] = vel[a];
+        }
+        band = b;
+        return;
+    }
     band = b;
-    if (b < 250) return;
     grains.resize(size_t(count));
     for (int c = 0; c < int(cells()); ++c) {
         if (!deep[size_t(c)]) continue;

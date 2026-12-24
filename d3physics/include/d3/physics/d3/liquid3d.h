@@ -40,7 +40,7 @@ struct LiquidParams {
     float travel = 3.0f;            // cells a particle may fly per sub-step
     int maxSubsteps = 4;
     int band = 3;                   // cells: only so near to the surface and to bodies there are particles; 0: everywhere
-    float spread = 0.1f;            // share per step by which cells with too many particles expand: keeps the volume
+    float spread = 0.3f;            // share per step by which cells with too many particles expand: keeps the volume
 };
 
 struct LiquidStats {

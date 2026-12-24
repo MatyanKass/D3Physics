@@ -356,8 +356,7 @@ void Liquid::Data::solve(const LiquidParams& p, float dt) {
                 float out = 0;
                 for (int a = 0; a < 3; ++a)
                     out += open[a][size_t(c + stride[a])] * vel[a][size_t(c + stride[a])] - open[a][size_t(c)] * vel[a][size_t(c)];
-                float over = fill[size_t(c)] - 1.0f;
-                if (over < 0) over = minf(over + 0.05f, 0.0f);  // a few per cent less are noise
+                const float over = fill[size_t(c)] - 1.0f;
                 if (over != 0 && dist[size_t(c)] < band - 1 && room[size_t(c)] > 0.9f && (over > 0 || inside(c))) out -= clampf(over * spread, -most, most);
                 b[size_t(c)] = -out;
             }
