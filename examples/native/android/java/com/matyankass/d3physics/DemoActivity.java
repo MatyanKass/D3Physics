@@ -22,7 +22,7 @@ public class DemoActivity extends NativeActivity {
         super.onCreate(state);
         WindowManager.LayoutParams lp = getWindow().getAttributes();
         if (Build.VERSION.SDK_INT >= 28) lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        if (Build.VERSION.SDK_INT >= 23) lp.preferredDisplayModeId = fastestMode();
+        if (Build.VERSION.SDK_INT >= 23) lp.preferredDisplayModeId = fastest().getModeId();
         getWindow().setAttributes(lp);
         View root = getWindow().getDecorView();
         root.setOnApplyWindowInsetsListener((v, in) -> { readInsets(in); return v.onApplyWindowInsets(in); });
@@ -47,13 +47,13 @@ public class DemoActivity extends NativeActivity {
     }
 
     @SuppressWarnings("deprecation")
-    private int fastestMode() {
+    private Display.Mode fastest() {
         Display d = getWindowManager().getDefaultDisplay();
         Display.Mode now = d.getMode(), best = now;
         for (Display.Mode m : d.getSupportedModes())
             if (m.getPhysicalWidth() == now.getPhysicalWidth() && m.getPhysicalHeight() == now.getPhysicalHeight()
                     && m.getRefreshRate() > best.getRefreshRate() + 0.5f && m.getRefreshRate() < 145) best = m;
-        return best.getModeId();
+        return best;
     }
 
     /** From native code: left, top, right, bottom in pixels that a cut-out takes. */
@@ -61,6 +61,9 @@ public class DemoActivity extends NativeActivity {
 
     @SuppressWarnings("deprecation")
     public float refreshRate() { return getWindowManager().getDefaultDisplay().getRefreshRate(); }
+
+    /** What the display could do; the rate now may be lower. */
+    public float bestRate() { return Build.VERSION.SDK_INT >= 23 ? fastest().getRefreshRate() : refreshRate(); }
 
     /** PowerManager.THERMAL_STATUS_*; -1 where Android does not tell (before 10). */
     public int thermalStatus() {

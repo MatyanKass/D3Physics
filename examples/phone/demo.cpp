@@ -105,7 +105,21 @@ void makePond(Demo& d, float cell) {
     d.sim.remove(Part::Water);
     WaterDesc wd; wd.origin = {kPondX, 0, kPondZ}; wd.cell = cell; wd.nx = wd.nz = int(2 * kPondHalf / cell); wd.maxDrops = 900;
     WaterSurface& water = d.sim.water(wd);
-    water.setGround([](double x, double z) { return double(bedAt(x, z)); });
+    // The same places every time and slow to work out, so kept for each cell size. Only exact cell centres use the table.
+    static std::vector<std::pair<int, std::vector<float>>> grounds;
+    const int side = wd.nx;
+    const double left = kPondX - double(side) * cell / 2, top = kPondZ - double(side) * cell / 2, step = cell;
+    auto known = std::find_if(grounds.begin(), grounds.end(), [&](const auto& g) { return g.first == side; });
+    if (known == grounds.end()) {
+        std::vector<float> h;
+        for (int j = 0; j < side; ++j) for (int i = 0; i < side; ++i) h.push_back(bedAt(left + (i + 0.5) * step, top + (j + 0.5) * step));
+        grounds.emplace_back(side, std::move(h)); known = grounds.end() - 1;
+    }
+    water.setGround([=, heights = known->second](double x, double z) {
+        const int i = int(std::floor((x - left) / step)), j = int(std::floor((z - top) / step));
+        if (i >= 0 && j >= 0 && i < side && j < side && x == left + (i + 0.5) * step && z == top + (j + 0.5) * step) return double(heights[size_t(j * side + i)]);
+        return double(bedAt(x, z));
+    });
     QueryFilter stones;
     for (int j = 0; j < wd.nz; ++j) for (int i = 0; i < wd.nx; ++i) {
         const float x = (float(i) + 0.5f) * cell - kPondHalf, z = (float(j) + 0.5f) * cell - kPondHalf;

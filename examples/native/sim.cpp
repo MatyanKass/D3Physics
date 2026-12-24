@@ -157,6 +157,10 @@ struct Sim::Impl {
     BenchState bench;
     // of the thread that steps
     std::unique_ptr<Jobs> jobs;
+    std::vector<int> ids;     // of the threads, this one first
+    WorkHint hint;
+    int quality = -1;         // -1: by itself
+    std::vector<float> beds[2];   // ground under the pond with 128 and 256 cells a side
     uint64_t mask = 0, steps = 0;
     int era = 0, pondEra = 0, preset = 0, world = 0;
     double time = 0;
@@ -224,9 +228,10 @@ void Sim::attach() {
     s.air().setJobs(p_->jobs.get());
     if (threads_ > 2) s.governor.params.budgetMs = 12;   // ms: the picture is drawn by another thread
     const int n = s.water().nx();
-    const float* b = demo_bed(n);
+    std::vector<float>& known = p_->beds[n > 128];   // 30 ms to work out, and always the same
+    if (known.size() != size_t(n) * size_t(n)) { const float* b = demo_bed(n); known.assign(b, b + size_t(n) * size_t(n)); }
     std::lock_guard<std::mutex> l(p_->m);
-    p_->bed.assign(b, b + size_t(n) * size_t(n)); p_->bedN = n; ++p_->pondEra;
+    p_->bed = known; p_->bedN = n; ++p_->pondEra;
 }
 
 // The governor turns quality down first. Where it stays low the pond gets cells twice as large, a quarter of the
@@ -243,6 +248,8 @@ void Sim::grain(bool fields) {
     else if (n < 256 && !fields && p.easy > p.wait) { make(0.125f); p.back = 0; }
 }
 
+void Sim::quality() { ::demo->sim.governor.params.fixed = p_->quality; }
+
 void Sim::begin() {
     if (p_->jobs) return;
 #if defined(__linux__)
@@ -253,9 +260,14 @@ void Sim::begin() {
     }
 #endif
     raisePriority(-4);
-    p_->jobs = std::make_unique<Jobs>(threads_);
+    std::vector<std::atomic<int>> ids(static_cast<size_t>(threads_));
+    p_->jobs = std::make_unique<Jobs>(threads_, [&ids](int worker) { raisePriority(-4); ids[size_t(worker)] = threadId(); });
+    ids[0] = threadId();
+    for (auto& i : ids) while (i == 0 && threadId() != 0) std::this_thread::yield();
+    for (auto& i : ids) p_->ids.push_back(i);
     demo_init(p_->preset);
-    attach();
+    p_->beds[0].assign(demo_bed(128), demo_bed(128) + 128 * 128);
+    attach(); quality();
 }
 
 void Sim::obey() {
@@ -265,20 +277,22 @@ void Sim::obey() {
         case Command::Car: p_->preset = int(c.a[0]); demo_car(p_->preset); break;
         case Command::Upright: demo_upright(); break;
         case Command::World: p_->world = std::clamp(int(c.a[0]), 0, kWorlds - 1); [[fallthrough]];
-        case Command::Reset: more.rivals.clear(); demo_init(p_->preset); makeMore(p_->world); attach(); ++p_->era; p_->known.clear(); p_->slow = p_->easy = 0; break;
+        case Command::Reset: more.rivals.clear(); demo_init(p_->preset); makeMore(p_->world); attach(); quality(); ++p_->era; p_->known.clear(); p_->slow = p_->easy = 0; break;
         case Command::Ball: demo_ball(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4], c.a[5]); break;
         case Command::Blast: demo_blast(); break;
         case Command::Crates: demo_crates(int(c.a[0])); break;
         case Command::Slow: p_->each = c.a[0] > 0 ? 4.0f : 1.0f; break;
         case Command::Pond: demo_pond(c.a[0]); attach(); break;
         case Command::Place: demo_place(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4]); break;
-        case Command::Quality: ::demo->sim.governor.params.fixed = int(c.a[0]); break;
+        case Command::Quality: p_->quality = int(c.a[0]); quality(); break;
     }
 }
 
 void Sim::doStep(double due) {
     Impl& p = *p_;
-    const double t0 = seconds();
+    const double t0 = seconds(), cpu0 = threadCpu();
+    const Jobs::Step awake(p.jobs.get());
+    const Jobs::Stats j0 = p.jobs->stats();
     Input in; bool water, forget, fields;
     { std::lock_guard<std::mutex> l(p.m); in = p.input; water = p.water; fields = p.fields; forget = p.forget; p.forget = false; }
     const float most = 0.1f * p.each;   // full lock in a sixth of a second
@@ -288,12 +302,24 @@ void Sim::doStep(double due) {
     demo_step();
     p.time += double(kDt);
     ++p.steps;
+    const double tg = seconds();
     grain(fields);
     const double t1 = seconds();
 
     Frame& f = p.pool[take()];
     f.step = p.steps; f.era = p.era; f.pondEra = p.pondEra; f.due = due; f.time = p.time; f.each = kDt * p.each;
-    demo_items(); moreItems();
+    // The parts of the picture's data have nothing to do with each other: side by side.
+    f.waterN = ::demo->sim.water().nx();
+    f.water = water;
+    p.jobs->chunks(5, 1, [&](int part, int, int, int) {
+        switch (part) {
+            case 0: if (water && !fields) ::demo->sim.water().copyFlow(f.flow); break;
+            case 1: if (water) { const uint8_t* l = demo_look(); f.look.assign(l, l + size_t(f.waterN) * size_t(f.waterN) * 4); } break;
+            case 2: { const float* fire = demo_fire(); f.fire.assign(fire, fire + size_t(info[25]) * 6); break; }
+            case 3: { const float* cloth = demo_cloth(); f.cloth.assign(cloth, cloth + size_t(info[26]) * 7); break; }
+            default: demo_items(); moreItems(); break;
+        }
+    });
     f.items.clear();
     if (forget) p.known.clear();
     p.fresh.clear();
@@ -318,12 +344,8 @@ void Sim::doStep(double due) {
     f.cars.clear();
     f.cars.push_back(poseOf(::demo->car, ::demo->preset, ::demo->preset));
     for (size_t i = 0; i < more.rivals.size(); ++i) f.cars.push_back(poseOf(more.rivals[i].car, more.rivals[i].preset, int(i) % 7));
-    const float* cloth = demo_cloth(); f.cloth.assign(cloth, cloth + size_t(info[26]) * 7);
-    const float* fire = demo_fire(); f.fire.assign(fire, fire + size_t(info[25]) * 6);
     f.drops.clear();
     for (const SprayDrop& q : ::demo->sim.water().drops()) f.drops.push_back({{float(q.position.x), float(q.position.y), float(q.position.z)}, {q.velocity.x, q.velocity.y, q.velocity.z}, q.radius});
-    f.waterN = ::demo->sim.water().nx();
-    f.water = water;
     if (water) {
         if (fields) {
             constexpr double kLife = 2.4;   // s a pattern is carried before it starts anew
@@ -332,16 +354,20 @@ void Sim::doStep(double due) {
             const float* v = demo_fields(kDt, now < was ? 0.0f : 1.0f, a < b ? 0.0f : 1.0f, kPondLevel);
             f.fields.assign(v, v + size_t(f.waterN) * size_t(f.waterN) * 12);
             f.weight = float(1 - std::fabs(2 * now - 1));
-        } else { f.fields.clear(); ::demo->sim.water().copyFlow(f.flow); }
-        const uint8_t* l = demo_look(); f.look.assign(l, l + size_t(f.waterN) * size_t(f.waterN) * 4);
+        } else f.fields.clear();
     }
     demo_info();
     std::copy(info.begin(), info.end(), f.info.begin());
     f.info[28] = float(::demo->sim.governor.rung());
     const float* s = demo_sparks(); const size_t sparkN = size_t(info[31]);
     const SimulationStats& st = ::demo->sim.stats();
-    f.ms = st.ms; f.stepMs = float((t1 - t0) * 1000); f.copyMs = float((seconds() - t1) * 1000);
+    f.ms = st.ms; f.stepMs = float((t1 - t0) * 1000); f.gridMs = float((t1 - tg) * 1000);
 
+    const Jobs::Stats j1 = p.jobs->stats();
+    f.loops = int(j1.shared - j0.shared); f.alone = int(j1.alone - j0.alone); f.wakes = int(j1.wakes - j0.wakes);
+    const double t2 = seconds();
+    f.copyMs = float((t2 - t1) * 1000); f.cpuMs = float((threadCpu() - cpu0) * 1000);
+    p.hint.report(t2 - t0);
     std::lock_guard<std::mutex> l(p.m);
     if (p.forget) p.fresh.clear();   // asked in between: the next step sends everything
     for (HullMesh& h : p.fresh) p.events.hulls.push_back(std::move(h));
@@ -358,6 +384,8 @@ void Sim::step(int n) {
 void Sim::loop() {
     begin();
     Impl& p = *p_;
+    p.hint.make(p.ids, 0.006);   // a step should be done long before the next one is due
+    hinted_ = p.hint.works();
     double next = seconds();
     while (true) {
         bool test;
@@ -383,25 +411,49 @@ void Sim::loop() {
 // The same scenes, steps and order as the speed test of the web page, so the fingerprints can be compared.
 void Sim::runBench() {
     Impl& p = *p_;
-    for (int i = 0; i < kScenes; ++i) {
+    Jobs two(2, [](int) { raisePriority(-4); });
+    const Cores cores = findCores();
+    // Threads that only burn time, with the lowest priority: the clocks stay up and no core falls asleep.
+    std::atomic<bool> burning{false}, over{false};
+    std::vector<std::thread> burners;
+    for (int i = threads_; i < cores.all; ++i) burners.emplace_back([&] {
+        raisePriority(19);
+        volatile uint32_t x = 1;
+        while (!over) { if (burning) for (int k = 0; k < 2000; ++k) x = x * 1664525u + 1; else std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
+    });
+    bool quit = false;
+    for (int i = 0; i < kScenes && !quit; ++i) {
         BenchRow row;
         { std::lock_guard<std::mutex> l(p.m); p.bench.scene = i; }
-        for (int many = 0; many < 2; ++many) {
-            auto make = [&] { bench_make(i); if (many) ::bench->w.setJobs(p.jobs.get()); };
+        for (int way = 0; way < kWays && !quit; ++way) {
+            Jobs* jobs = way == kOne ? nullptr : way == kTwo ? &two : p.jobs.get();
+            if (way == kNear && cores.near) keepOn(p.ids, cores.near);
+            burning = way == kWarm;
+            auto make = [&] { bench_make(i); ::bench->w.setJobs(jobs); };
             make(); bench_step(60);
             if (i == 5) make();
             double t[40];
-            for (double& x : t) { const double a = seconds(); bench_step(6); x = (seconds() - a) / 6 * 1000; }
+            const Jobs::Stats a0 = jobs ? jobs->stats() : Jobs::Stats{};
+            {
+                const Jobs::Step awake(way == kWarm ? jobs : nullptr);
+                for (double& x : t) { const double a = seconds(); bench_step(6); x = (seconds() - a) / 6 * 1000; }
+            }
+            row.ghz[way] = fastestNow();
+            const Jobs::Stats a1 = jobs ? jobs->stats() : Jobs::Stats{};
+            if (way == kMany) { row.loops = int((a1.shared - a0.shared) / 240); row.alone = int((a1.alone - a0.alone) / 240); row.wakes = float(a1.wakes - a0.wakes) / 240; }
             std::sort(t, t + 40);
-            (many ? row.manyMs : row.oneMs) = t[20]; (many ? row.manyWorst : row.oneWorst) = t[39];
-            (many ? row.many : row.one) = bench_hash();
+            row.ms[way] = t[20]; row.worst[way] = t[39]; row.print[way] = bench_hash();
             bench_free();
+            burning = false;
+            if (way == kNear && cores.near) keepOn(p.ids, cores.mask);
             std::lock_guard<std::mutex> l(p.m);
-            if (p.quit) return;
+            quit = p.quit;
         }
         std::lock_guard<std::mutex> l(p.m);
         p.bench.rows[i] = row; p.bench.done = i + 1;
     }
+    over = true;
+    for (std::thread& b : burners) b.join();
     std::lock_guard<std::mutex> l(p.m);
     p.bench.running = false;
 }

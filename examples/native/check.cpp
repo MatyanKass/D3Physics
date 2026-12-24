@@ -48,9 +48,9 @@ int main(int argc, char** argv) {
     const auto b = sim.benchState();
     for (int i = 0; i < app::kScenes; ++i) {
         const auto& r = b.rows[i];
-        const bool ok = r.one == app::kExpected[i] && r.many == r.one;
+        const bool ok = r.print[0] == app::kExpected[i] && r.same();
         bad += !ok;
-        std::printf("%d: 1 thread %6.2f /%6.2f ms, %d threads %6.2f /%6.2f ms, %08x %08x %s\n", i, r.oneMs, r.oneWorst, sim.threads(), r.manyMs, r.manyWorst, r.one, r.many, ok ? "ok" : "WRONG");
+        std::printf("%d: ms 1 thread %.2f, 2 %.2f, %d %.2f, near %.2f, warm %.2f; loops %d shared %d alone, %.1f wake-ups; %08x %s\n", i, r.ms[0], r.ms[1], sim.threads(), r.ms[2], r.ms[3], r.ms[4], r.loops, r.alone, double(r.wakes), r.print[0], ok ? "ok" : "WRONG");
     }
     return bad;
 }

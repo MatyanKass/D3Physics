@@ -106,6 +106,12 @@ struct Engine {
         }
         return true;
     }
+    float bestRate() {
+        const jobject me = android->activity->clazz;
+        float r = 0;
+        if (const jmethodID m = method("bestRate", "()F")) { r = env->CallFloatMethod(me, m); ok(); }
+        return r;
+    }
     void openWindow() {
         if (!android->window || !makeContext()) return;
         EGLint format = 0;
@@ -116,7 +122,7 @@ struct Engine {
         // tell the display how fast this app draws (Android 11 and newer)
         askDevice();
         using SetRate = int32_t (*)(ANativeWindow*, float, int8_t);
-        if (const auto set = reinterpret_cast<SetRate>(dlsym(RTLD_DEFAULT, "ANativeWindow_setFrameRate"))) set(android->window, win.hz > 60 ? win.hz : 60, 0);
+        if (const auto set = reinterpret_cast<SetRate>(dlsym(RTLD_DEFAULT, "ANativeWindow_setFrameRate"))) { const float best = bestRate(); if (best > 1) set(android->window, best, 0); logLine("display: " + std::to_string(win.hz) + " of " + std::to_string(best) + " Hz"); }
         eglSwapInterval(display, 1);
         if (!made && !(made = app->makeGl())) complain(win.device + "\n" + app->error);
     }

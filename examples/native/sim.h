@@ -2,6 +2,7 @@
 // and shows a moment between them, so the picture is smooth at any frame rate.
 #pragma once
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <memory>
@@ -64,7 +65,10 @@ struct Frame {
     std::vector<float> fields;      // instead of flow, for cards that cannot draw into fractions: demo_fields()
     float weight = 0;               // of the first pattern in `fields`
     std::array<float, 8> ms{};      // of this step, per d3::phys::dim3::Part
-    float stepMs = 0, copyMs = 0;
+    float stepMs = 0, copyMs = 0;   // the picture's data are the second
+    float gridMs = 0;               // of stepMs: the pond got another grid
+    float cpuMs = 0;                // that this thread really ran in both; less: it waited or was put aside
+    int loops = 0, alone = 0, wakes = 0;   // of the workers, see Jobs::Stats
 };
 
 struct Events {            // since the last look
@@ -81,9 +85,14 @@ struct Command {
     float a[6] = {};
 };
 
+// The ways the speed test runs every scene.
+enum Way { kOne, kTwo, kMany, kNear, kWarm, kWays };   // threads: 1, 2, all; all on one group of cores; all, with the rest of the processor kept busy
 struct BenchRow {
-    double oneMs = 0, oneWorst = 0, manyMs = 0, manyWorst = 0;
-    uint32_t one = 0, many = 0;   // fingerprints on one thread and on all
+    double ms[kWays] = {}, worst[kWays] = {};
+    uint32_t print[kWays] = {};   // fingerprints
+    float ghz[kWays] = {};        // the fastest core just after, 0: unknown
+    int loops = 0, alone = 0; float wakes = 0;   // a step, all threads
+    bool same() const { for (uint32_t p : print) if (p != print[0]) return false; return true; }
 };
 // What Command::World makes: the yard as it is, or the yard with more in it, to look for the limit of a device.
 constexpr int kWorlds = 6;     // yard, 300, 1000 and 3000 bodies, a large wall, 20 cars
@@ -105,6 +114,7 @@ public:
     std::vector<float> land() const; // kSide * kSide corners of 8 floats, demo_terrain(); does not touch the running scene
     void forgetHulls();              // the card lost them: send all again
     int threads() const { return threads_; }
+    bool hinted() const { return hinted_; }
     uint64_t hash();                 // by hand only
 
     struct View { const Frame* before = nullptr; const Frame* now = nullptr; };
@@ -123,14 +133,37 @@ private:
     void attach();
     void grain(bool fields);
     int take();
+    void quality();
     struct Impl;
     std::unique_ptr<Impl> p_;
     int threads_;
+    std::atomic<bool> hinted_{false};
 };
 
 // How many threads for the physics, and which processors they may use (bit mask, 0: any).
-struct Cores { int all = 1, big = 1, threads = 1; uint64_t mask = 0; std::string text; };
+struct Cores {
+    int all = 1, big = 1, threads = 1;
+    uint64_t mask = 0;
+    uint64_t near = 0;                // the largest group of big ones that share a clock (and mostly a cache); 0: no groups known
+    std::string text;
+};
 Cores findCores();
 void raisePriority(int nice);   // of the calling thread, where allowed
+int threadId();
+void keepOn(const std::vector<int>& threads, uint64_t mask);   // 0: anywhere
+float fastestNow();             // GHz of the fastest core at this moment, 0: not readable
+double threadCpu();             // s of processor time of the calling thread
+
+// Android 13 and newer: tells the system how long the work of these threads takes and how long it should take; it
+// chooses clocks and cores by that instead of guessing from the load. Elsewhere nothing.
+class WorkHint {
+public:
+    ~WorkHint();
+    void make(const std::vector<int>& threads, double target);   // s
+    void report(double took);
+    bool works() const { return session_ != nullptr; }
+private:
+    void* session_ = nullptr;
+};
 
 }  // namespace app

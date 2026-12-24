@@ -275,6 +275,7 @@ void App::ease(float dt) {
 
 void App::frame(const View2D& win, double now) {
     if (!ready_ || win.w <= 0 || win.h <= 0) return;
+    const double cpu = threadCpu();
     const bool resized = win.w != win_.w || win.h != win_.h || win.density != win_.density || std::memcmp(win.inset, win_.inset, sizeof win.inset) != 0 || win.touch != win_.touch;
     win_ = win;
     if (resized) letGo();
@@ -327,6 +328,7 @@ void App::frame(const View2D& win, double now) {
     buildHud(v);
     gl_->draw(s, hud_, win.w, win.h);
     cpuMs_ = float((seconds() - now) * 1000) - gl_->waited();
+    cpuOwn_ = float((threadCpu() - cpu) * 1000);
 }
 
 // ---------------------------------------------------------------- the speed test
@@ -356,12 +358,17 @@ void App::test(const Sim::View& v, float) {
         if (t > 1.5 && !pond_.crates) { pond_.crates = true; sim_.send({Command::Crates, {50}}); }
         static double before = 0;
         if (t > 1) {   // the first second does not count
-            if (before > 0) { const double d = last_ - before; ++pond_.frames; pond_.time += d; pond_.worst = std::max(pond_.worst, d); pond_.cpu += double(cpuMs_); frameTimes_.push_back(d); }
+            if (before > 0) { const double d = last_ - before; ++pond_.frames; pond_.time += d; pond_.worst = std::max(pond_.worst, d); pond_.cpu += double(cpuMs_); pond_.own += double(cpuOwn_); frameTimes_.push_back(d); }
             before = last_;
             if (v.now->step != pond_.seen) {
                 pond_.seen = v.now->step; ++pond_.steps;
                 for (size_t k = 0; k < 8; ++k) pond_.part[k] += double(v.now->ms[k]);
-                pond_.step += double(v.now->stepMs); pond_.stepWorst = std::max(pond_.stepWorst, double(v.now->stepMs)); pond_.copy += double(v.now->copyMs);
+                pond_.step += double(v.now->stepMs); pond_.loops += v.now->loops; pond_.alone += v.now->alone; pond_.wakes += v.now->wakes;
+                if (pond_.steps % 60 == 30) pond_.ghz = std::max(pond_.ghz, fastestNow());
+                if (double(v.now->stepMs) > pond_.stepWorst) {   // where its time went, without the big fields
+                    pond_.stepWorst = double(v.now->stepMs);
+                    Frame& w = pond_.worst_; w.step = v.now->step; w.ms = v.now->ms; w.stepMs = v.now->stepMs; w.copyMs = v.now->copyMs; w.gridMs = v.now->gridMs; w.cpuMs = v.now->cpuMs;
+                } pond_.copy += double(v.now->copyMs);
             }
             const GpuTimes g = gl_->times();
             if (g.known) {
@@ -375,7 +382,7 @@ void App::test(const Sim::View& v, float) {
             sim_.send({Command::Quality, {-1}});
             sim_.pause(true);
             std::sort(frameTimes_.begin(), frameTimes_.end());
-            for (int i = 0; i < kScenes; ++i) { const BenchRow r = sim_.benchState().rows[i]; logLine(say("test: %s | 1: %.2f / %.2f | %d: %.2f / %.2f | %08x %08x %s", kSceneNames[i], r.oneMs, r.oneWorst, sim_.threads(), r.manyMs, r.manyWorst, r.one, r.many, r.one == kExpected[i] && r.many == r.one ? "ok" : "WRONG")); }
+            for (int i = 0; i < kScenes; ++i) { const BenchRow r = sim_.benchState().rows[i]; logLine(say("test: %s | 1: %.2f | 2: %.2f | %d: %.2f, worst %.2f | near: %.2f | warm: %.2f | GHz %.2f %.2f %.2f %.2f %.2f | loops %d + %d alone, wakes %.1f | %08x %s", kSceneNames[i], r.ms[0], r.ms[1], sim_.threads(), r.ms[2], r.worst[2], r.ms[3], r.ms[4], double(r.ghz[0]), double(r.ghz[1]), double(r.ghz[2]), double(r.ghz[3]), double(r.ghz[4]), r.loops, r.alone, double(r.wakes), r.print[0], r.print[0] == kExpected[i] && r.same() ? "ok" : "WRONG")); }
         }
     }
 }
@@ -521,11 +528,16 @@ void App::testTable() {
         const double n = std::max(1, pond_.steps), f = std::max(1, pond_.frames), g = std::max(1, pond_.gpuFrames);
         const double* p = pond_.part;
         notes.push_back("Пруд, машина и 50 ящиков, полное качество:");
-        notes.push_back("физика " + num(pond_.step / n, 1) + " мс, худшее " + num(pond_.stepWorst, 1) + ": вода " + num(p[3] / n, 2) + ", тела " + num(p[0] / n, 2) + ", мягкое " + num(p[7] / n, 2)
-                        + ", воздух " + num(p[6] / n, 2) + ", разрушение " + num(p[1] / n, 2) + "; снимок " + num(pond_.copy / n, 2));
+        notes.push_back("физика " + num(pond_.step / n, 1) + " мс: вода " + num(p[3] / n, 2) + ", тела " + num(p[0] / n, 2) + ", мягкое " + num(p[7] / n, 2)
+                        + ", воздух " + num(p[6] / n, 2) + ", разрушение " + num(p[1] / n, 2) + "; снимок " + num(pond_.copy / n, 2) + "; циклов на потоки " + num(pond_.loops / n, 0) + ", мелких " + num(pond_.alone / n, 0) + ", побудок " + num(pond_.wakes / n, 1));
+        {
+            const Frame& w = pond_.worst_;
+            notes.push_back("худший шаг " + num(w.stepMs, 1) + " мс: вода " + num(w.ms[3], 1) + ", тела " + num(w.ms[0], 1) + ", мягкое " + num(w.ms[7], 1) + ", воздух " + num(w.ms[6], 1) + ", разрушение " + num(w.ms[1], 1) + ", сетка пруда " + num(w.gridMs, 1)
+                            + "; работал " + num(w.cpuMs, 1) + " из " + num(w.stepMs + w.copyMs, 1));
+        }
         const double low = frameTimes_.empty() ? 0 : frameTimes_[size_t(double(frameTimes_.size() - 1) * 0.99)];
         notes.push_back("кадры: " + num(f / std::max(0.001, pond_.time), 0) + " в секунду" + (win_.hz > 0 ? say(" из %d Гц", int(std::lround(win_.hz))) : "") + ", худший " + num(pond_.worst * 1000, 1) + " мс, 99% до " + num(low * 1000, 1)
-                        + " мс; процессор на кадр " + num(pond_.cpu / f, 1) + " мс");
+                        + " мс; процессор на кадр " + num(pond_.own / f, 1) + " мс (с ожиданием " + num(pond_.cpu / f, 1) + ")");
         if (pond_.gpuFrames) notes.push_back("видеокарта " + num(pond_.gpu.all / g, 1) + " мс, худшее " + num(pond_.gpuWorst.all, 1) + ": сцена " + num(pond_.gpu.solid / g, 1) + ", пруд и стекло " + num(pond_.gpu.clear / g, 1) + ", тени " + num(pond_.gpu.shadow / g, 1)
                         + ", волны " + num(pond_.gpu.water / g, 1) + ", вывод " + num(pond_.gpu.last / g, 1));
         else notes.push_back("видеокарта своё время не сообщает");
@@ -533,7 +545,9 @@ void App::testTable() {
         auto warm = [&](int k) { return std::string(k < 0 || k > 6 ? "неизвестен" : heat[k]); };
         notes.push_back(say("картинка %d×%d, окно %d×%d, вода вид %d из 3", picW_, picH_, win_.w, win_.h, waterLook + 1));
         notes.push_back("нагрев: до теста " + warm(pond_.thermalBefore) + ", после " + warm(win_.thermal) + (win_.headroom >= 0 ? ", доля до замедления " + num(win_.headroom, 2) : ""));
-        notes.push_back(win_.device + (win_.device.empty() ? "" : "; ") + gl_->card() + "; ядра " + findCores().text);
+        if (b.rows[1].ghz[0] > 0) notes.push_back("такт быстрейшего ядра, ГГц: 1 поток " + num(b.rows[1].ghz[kOne], 1) + ", 2 " + num(b.rows[1].ghz[kTwo], 1) + ", все " + num(b.rows[1].ghz[kMany], 1) + ", тепло " + num(b.rows[1].ghz[kWarm], 1) + ", пруд " + num(pond_.ghz, 1));
+        else notes.push_back("такт ядер прочитать нельзя");
+        notes.push_back(win_.device + (win_.device.empty() ? "" : "; ") + gl_->card() + "; ядра " + findCores().text + (sim_.hinted() ? ", подсказки системе есть" : ", подсказок системе нет"));
     }
     // the size of the letters follows from the room there is
     const float width = r - l;
@@ -555,30 +569,29 @@ void App::testTable() {
             lines.push_back(line);
         }
         const float need = 1.7f * size + 7 * size * 1.55f + float(lines.size()) * size * 1.35f + size;
-        if (need <= bottom - top - 40 && font_.width("Куча, 1000 тел", px) / u + 4 * 3.9f * size + 7.2f * size <= width) break;
+        if (need <= bottom - top - 40 && font_.width("Куча, 1000 тел", px) / u + 6 * 3.5f * size + 7.2f * size <= width) break;
     }
     float y = top + size * 1.3f;
     text(l, y, test_ == 4 ? "Тест скорости, мс на шаг физики" : "Тест скорости", size * 1.25f, kInk);
     close_ = {r - 92, top, 92, 34};
     if (test_ == 4) { box(close_, 10, kPanel, true); text(close_.x + 46, close_.y + 22, "Закрыть", 13, kInk, 0.5f); }
     y += std::max(size * 1.9f, test_ == 4 ? 34.0f : 0.0f);
-    const float name = font_.width("Куча, 1000 тел", std::max(6, int(std::lround(size * u)))) / u + size, hash = 6.2f * size, cell = std::min(6.5f * size, (width - name - hash) / 4);
-    const float x[] = {l + name + cell, l + name + 2 * cell, l + name + 3 * cell, l + name + 4 * cell, l + name + 4 * cell + hash};
-    const std::string many = say("%d пот.", sim_.threads());
-    const std::string heads[] = {"1 поток", "худшее", many, "худшее", "отпечаток"};
-    text(l, y, "Сцена", size * 0.9f, kDim);
-    for (int k = 0; k < 5; ++k) text(x[k], y, heads[k], size * 0.9f, kDim, 1);
+    const float name = font_.width("Куча, 1000 тел", std::max(6, int(std::lround(size * u)))) / u + size, hash = 6.2f * size, cell = std::min(6.0f * size, (width - name - hash) / 6);
+    text(l, y, "Потоков:", size * 0.9f, kDim);
+    const std::string many = say("%d", sim_.threads()), heads[] = {"1", "2", many, "худшее", many + " рядом", many + " тепло"};
+    for (int k = 0; k < 6; ++k) text(l + name + cell * float(k + 1), y, heads[k], size * 0.9f, kDim, 1);
+    text(l + name + 6 * cell + hash, y, "отпечаток", size * 0.9f, kDim, 1);
     for (int i = 0; i < kScenes; ++i) {
         y += size * 1.55f;
         const bool done = i < b.done, now = test_ == 1 && i == b.scene;
         text(l, y, kSceneNames[i], size, done || now ? kInk : kDim);
-        if (now && !done) text(x[0], y, "считаю…", size, kHot, 1);
+        if (now && !done) text(l + name + cell, y, "считаю…", size, kHot, 1);
         if (!done) continue;
         const BenchRow& q = b.rows[i];
-        const bool ok = q.one == kExpected[i] && q.many == q.one;
-        text(x[0], y, num(q.oneMs, 2), size, kInk, 1); text(x[1], y, num(q.oneWorst, 2), size, kDim, 1);
-        text(x[2], y, num(q.manyMs, 2), size, kInk, 1); text(x[3], y, num(q.manyWorst, 2), size, kDim, 1);
-        text(x[4], y, ok ? say("%08x", q.one) : q.one == kExpected[i] ? "потоки ≠" : "не тот", size * 0.95f, ok ? kGood : kBad, 1);
+        const double v[] = {q.ms[kOne], q.ms[kTwo], q.ms[kMany], q.worst[kMany], q.ms[kNear], q.ms[kWarm]};
+        for (int k = 0; k < 6; ++k) text(l + name + cell * float(k + 1), y, num(v[k], 2), size, k < 3 ? kInk : kDim, 1);
+        const bool right = q.print[0] == kExpected[i], ok = right && q.same();
+        text(l + name + 6 * cell + hash, y, ok ? say("%08x", q.print[0]) : right ? "потоки ≠" : "не тот", size * 0.95f, ok ? kGood : kBad, 1);
     }
     y += size * 0.5f;
     for (const std::string& s : lines) { y += size * 1.35f; text(l, y, s, size, kInk); }

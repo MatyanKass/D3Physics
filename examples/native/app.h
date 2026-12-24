@@ -125,7 +125,7 @@ private:
 
     // time
     double last_ = 0, clock_ = 0;
-    float fps_ = 60, phys_ = 0, cost_ = 0, cpuMs_ = 0, part_[8] = {};
+    float fps_ = 60, phys_ = 0, cost_ = 0, cpuMs_ = 0, cpuOwn_ = 0, part_[8] = {};
     double shownAt_ = 0;
     std::vector<std::string> stat_;
     std::string speed_ = "0", gear_ = "км/ч";
@@ -136,7 +136,7 @@ private:
     // speed test
     int test_ = 0;           // 1 scenes, 2 the pond is being made, 3 the pond, 4 the table
     double testFrom_ = 0;
-    struct { int frames = 0, steps = 0, gpuFrames = 0; double time = 0, worst = 0, cpu = 0; double part[8] = {}, step = 0, stepWorst = 0, copy = 0; GpuTimes gpu, gpuWorst; uint64_t seen = 0; int thermalBefore = -1; bool crates = false; } pond_;
+    struct { Frame worst_; double loops = 0, alone = 0, wakes = 0, own = 0; float ghz = 0; int frames = 0, steps = 0, gpuFrames = 0; double time = 0, worst = 0, cpu = 0; double part[8] = {}, step = 0, stepWorst = 0, copy = 0; GpuTimes gpu, gpuWorst; uint64_t seen = 0; int thermalBefore = -1; bool crates = false; } pond_;
     std::vector<double> frameTimes_;
 };
 
