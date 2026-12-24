@@ -27,7 +27,7 @@ enum class MaterialId : uint8_t {
     Rubber, Tread, Glass, GlassTint, LampGlass, LampReflector, LampHead, LampBrake, LampRed, LampAmber,
     Mesh, Plate, Interior, InteriorDark, Leather, Underbody,
     Wood, WoodEnd, Steel, PaintBlue, PaintWhite, PaintRed, ConeOrange, Brick, Concrete, Stone, BallPanels,
-    Bark, Leaves, Needles, Grass, CardTree, Checker, RopeFibre, Cloth, LampLight,
+    Bark, Leaves, Needles, Grass, CardTree, Checker, RopeFibre, Cloth, LampLight, BallRed, BallBlue,
     Count
 };
 
@@ -87,6 +87,7 @@ struct Model {
     std::vector<Vertex> vertices;
     std::vector<uint16_t> indices;            // counted from Lod::firstVertex
     std::vector<Part> parts;
+    float paint[3] = {0, 0, 0};               // colour for `tint` materials that suits it; all 0: that of the material
     std::vector<Hull> hulls;                  // collision shapes that fit the drawing
     const Part* part(const char* n) const { for (const Part& p : parts) if (p.name == n) return &p; return nullptr; }
 };
@@ -97,6 +98,7 @@ struct Texture { TextureId id; int width = 0, height = 0, mips = 0; std::vector<
 
 struct Library {
     std::vector<Model> models;
+    std::vector<Texture> textures;            // the ones that texture() cannot make: TreeCards, pictures of the plants
     const Model* find(const char* name) const { for (const Model& m : models) if (m.name == name) return &m; return nullptr; }
 };
 
@@ -109,6 +111,7 @@ std::vector<std::string> modelNames();
 std::vector<uint8_t> save(const Library& l);
 bool load(Library& out, const uint8_t* bytes, size_t size);
 
-Texture texture(TextureId id);                // made on the spot, some ms each; may run on any thread
+Texture texture(TextureId id);                // made on the spot, some ms each; may run on any thread; TreeCards: empty
+void addMips(Texture& t, bool cutout);        // from the first width * height * 4 bytes
 
 }  // namespace models

@@ -129,54 +129,56 @@ void grass(Sheet& s) { for (int i = 0; i < 170; ++i) { const float x = 0.08f + 0
 }  // namespace
 
 
+// Smaller sizes: means of four. A cut-out keeps the share of its solid pixels, or trees would get thin far away.
+void addMips(Texture& t, bool cutout) {
+    const auto solid = [](const uint8_t* p, size_t n, float gain) { size_t c = 0; for (size_t i = 0; i < n; ++i) c += float(p[i * 4 + 3]) * gain >= 127.5f; return float(c) / float(n); };
+    const float cover = solid(t.bytes.data(), size_t(t.width * t.height), 1);
+    std::vector<uint8_t> raw(t.bytes);     // alpha before it is lifted
+    t.mips = 1;
+    for (int s = t.width; s > 1; s /= 2) {
+        const int h = s / 2; std::vector<uint8_t> q(size_t(h * h) * 4);
+        for (int y = 0; y < h; ++y) for (int x = 0; x < h; ++x) {
+            float c[4] = {0, 0, 0, 0}, w = 0;
+            for (int k = 0; k < 4; ++k) { const uint8_t* z = &raw[size_t((y * 2 + (k >> 1)) * s + x * 2 + (k & 1)) * 4]; const float m = cutout ? float(z[3]) + 1 : 1.0f; for (int i = 0; i < 3; ++i) c[i] += float(z[i]) * m; c[3] += float(z[3]); w += m; }
+            for (int i = 0; i < 4; ++i) q[size_t(y * h + x) * 4 + size_t(i)] = uint8_t(c[i] / (i < 3 ? w : 4.0f) + 0.5f);
+        }
+        raw = q;
+        if (cutout) { float lo = 0.25f, hi = 8; for (int i = 0; i < 10; ++i) { const float g = (lo + hi) / 2; (solid(q.data(), size_t(h * h), g) < cover ? lo : hi) = g; } for (size_t i = 3; i < q.size(); i += 4) q[i] = uint8_t(std::min(255.0f, float(q[i]) * hi + 0.5f)); }
+        t.bytes.insert(t.bytes.end(), q.begin(), q.end()); ++t.mips;
+    }
+}
+
 Texture texture(TextureId id) {
     Texture t; t.id = id;
     int n = 256; Px (*f)(float, float) = nullptr; void (*g)(Sheet&) = nullptr; Px back{0.8f, 0.8f, 0.8f, 0};
     switch (id) {
         case TextureId::Flakes: f = flakes; n = 512; break;
-        case TextureId::RubberSide: f = rubberSide; n = 512; break;
+        case TextureId::RubberSide: f = rubberSide; break;
         case TextureId::Tread: f = tread; break;
         case TextureId::Brushed: f = brushed; break;
-        case TextureId::Concrete: f = concrete; n = 512; break;
+        case TextureId::Concrete: f = concrete; break;
         case TextureId::Wood: f = wood; n = 512; break;
         case TextureId::WoodEnd: f = woodEnd; n = 128; break;
         case TextureId::Bark: f = bark; break;
         case TextureId::Leaves: g = leaves; break;
         case TextureId::Needles: g = needles; break;
         case TextureId::Grass: g = grass; break;
-        case TextureId::Stone: f = stone; n = 512; break;
+        case TextureId::Stone: f = stone; break;
         case TextureId::Brick: f = brick; break;
         case TextureId::Grille: f = grille; n = 128; break;
         case TextureId::Rust: f = rust; break;
         case TextureId::Leather: f = leather; break;
-        case TextureId::TreeCards: g = leaves; n = 512; break;
         case TextureId::Checker: f = checker; n = 64; break;
         case TextureId::Rope: f = rope; n = 64; break;
-        case TextureId::None: case TextureId::Count: return t;
+        case TextureId::TreeCards: case TextureId::None: case TextureId::Count: return t;
     }
     t.width = t.height = n;
     std::vector<Px> p(size_t(n * n));
     if (f) for (int y = 0; y < n; ++y) for (int x = 0; x < n; ++x) p[size_t(y * n + x)] = f((float(x) + 0.5f) / float(n), (float(y) + 0.5f) / float(n));
     else { Sheet s(n, back); g(s); p = std::move(s.p); }
-    float cover = 0;   // share of a cut-out that is solid: the small sizes keep it, or trees get thin far away
-    if (g) { for (const Px& q : p) cover += q.a >= 0.5f; cover /= float(p.size()); }
-    auto store = [&](const std::vector<Px>& q) {
-        float gain = 1;
-        if (g) { float lo = 0.25f, hi = 8; for (int i = 0; i < 12; ++i) { gain = (lo + hi) / 2; float c = 0; for (const Px& z : q) c += z.a * gain >= 0.5f; (c / float(q.size()) < cover ? lo : hi) = gain; } gain = hi; if (&q == &p && q.size() == size_t(n * n)) gain = 1; }
-        for (const Px& z : q) { auto b = [](float x, float k) { return uint8_t(std::clamp(x * k + 0.5f, 0.0f, 255.0f)); }; t.bytes.push_back(b(z.r, 128)); t.bytes.push_back(b(z.g, 128)); t.bytes.push_back(b(z.b, 128)); t.bytes.push_back(b(z.a * gain, 255)); }
-        ++t.mips;
-    };
-    for (int s = n;; s /= 2) {
-        store(p);
-        if (s == 1) break;
-        const int h = s / 2; std::vector<Px> q(size_t(h * h));
-        for (int y = 0; y < h; ++y) for (int x = 0; x < h; ++x) {
-            Px c{0, 0, 0, 0}; float w = 0;
-            for (int k = 0; k < 4; ++k) { const Px& z = p[size_t((y * 2 + (k >> 1)) * s + x * 2 + (k & 1))]; const float m = g ? z.a + 0.01f : 1.0f; c.r += z.r * m; c.g += z.g * m; c.b += z.b * m; c.a += z.a; w += m; }
-            q[size_t(y * h + x)] = {c.r / w, c.g / w, c.b / w, c.a / 4};
-        }
-        p = std::move(q);
-    }
+    t.bytes.reserve(p.size() * 6);
+    for (const Px& z : p) { auto b = [](float x, float k) { return uint8_t(std::clamp(x * k + 0.5f, 0.0f, 255.0f)); }; t.bytes.push_back(b(z.r, 128)); t.bytes.push_back(b(z.g, 128)); t.bytes.push_back(b(z.b, 128)); t.bytes.push_back(b(z.a, 255)); }
+    addMips(t, g != nullptr);
     return t;
 }
 

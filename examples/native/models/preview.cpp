@@ -13,7 +13,7 @@
 using namespace models;
 
 namespace {
-struct T { F3 n[3]; float uv[3][2], ao[3]; MaterialId m; F3 g; };
+struct T { F3 tint; F3 n[3]; float uv[3][2], ao[3]; MaterialId m; F3 g; };
 std::vector<T> tris;
 Bvh bvh;
 std::map<TextureId, Texture> tex;
@@ -54,6 +54,16 @@ float ggx(F3 n, F3 v, float rough, Rng& r, F3& l) {   // a mirror direction arou
     l = h * (2 * dot(v, h)) - v;
     return dot(l, n) > 0 ? 1.0f : 0.0f;
 }
+bool shade(F3 o, F3 d) {   // through the holes of leaves
+    for (int i = 0; i < 40; ++i) {
+        Bvh::Hit h; if (!bvh.trace(o, d, h, false)) return false;
+        const T& t = tris[size_t(h.id)]; if (!material(t.m).cutout) return true;
+        const float w0 = 1 - h.u - h.v; float q[4]; sample(material(t.m).texture, t.uv[0][0] * w0 + t.uv[1][0] * h.u + t.uv[2][0] * h.v, t.uv[0][1] * w0 + t.uv[1][1] * h.u + t.uv[2][1] * h.v, q);
+        if (q[3] >= 0.5f) return true;
+        o = o + d * (h.t + 1e-4f);
+    }
+    return false;
+}
 F3 radiance(F3 o, F3 d, Rng& r, int depth, bool mirror) {
     F3 through{1, 1, 1}, sum{0, 0, 0};
     for (int skip = 0; skip < 24; ++skip) {
@@ -62,7 +72,7 @@ F3 radiance(F3 o, F3 d, Rng& r, int depth, bool mirror) {
         if (floor) { h.t = -o.y / d.y; h.id = -1; }
         else if (h.id < 0) return sum + mul(through, sky(d, mirror));
         const F3 p = o + d * h.t;
-        F3 n{0, 1, 0}, g = n, base{0.16f, 0.16f, 0.165f}; float rough = 0.95f, metal = 0, coat = 0; F3 glow{0, 0, 0};
+        F3 n{0, 1, 0}, g = n, base{0.16f, 0.16f, 0.165f}; float rough = 0.95f, metal = 0, coat = 0; bool leaf = false; F3 glow{0, 0, 0};
         if (!floor) {
             const T& t = tris[size_t(h.id)]; const Material& m = material(t.m);
             const float w0 = 1 - h.u - h.v;
@@ -72,9 +82,11 @@ F3 radiance(F3 o, F3 d, Rng& r, int depth, bool mirror) {
             if (m.cutout && q[3] < 0.5f) { o = p + d * 1e-4f; continue; }
             const bool behind = dot(d, g) > 0;
             if (behind && !m.twoSided) { o = p + d * 1e-4f; continue; }     // back faces are not drawn
-            if (behind) { n = n * -1; g = g * -1; }
-            if (dot(n, d) > 0) n = unit(n - d * (dot(n, d) * 1.02f));
+            if (behind) { g = g * -1; if (!m.cutout) n = n * -1; }      // leaves: light goes through, the normal is that of the crown
+            leaf = m.cutout;
+            if (!leaf && dot(n, d) > 0) n = unit(n - d * (dot(n, d) * 1.02f));
             base = {m.colour[0] * q[0], m.colour[1] * q[1], m.colour[2] * q[2]};
+            if (m.tint && t.tint.x + t.tint.y + t.tint.z > 0) base = {t.tint.x * q[0], t.tint.y * q[1], t.tint.z * q[2]};
             rough = m.roughness; metal = m.metal; coat = m.coat;
             if (m.detail > 0 && !m.cutout && m.texture != TextureId::None && tex.count(m.texture)) {   // bump from the height
                 const float e = 1.0f / float(tex[m.texture].width); float qu[4], qv[4]; sample(m.texture, u + e, v, qu); sample(m.texture, u, v + e, qv);
@@ -110,7 +122,7 @@ F3 radiance(F3 o, F3 d, Rng& r, int depth, bool mirror) {
         F3 a, b; frame(kSun, a, b); const float t = 6.2831853f * r(), q = 0.012f * std::sqrt(r());
         const F3 s = unit(kSun + a * (q * std::cos(t)) + b * (q * std::sin(t)));
         const float ns = dot(n, s);
-        if (ns > 0 && dot(g, s) > 0 && !bvh.any(at, s, 1e9f)) {
+        if (ns > 0 && (leaf || dot(g, s) > 0) && !shade(leaf ? p + s * 0.35f : at, s)) {
             const F3 hv = unit(s + v); const float nh = std::max(0.0f, dot(n, hv)), al = std::max(rough * rough, 0.02f), k = nh * nh * (al * al - 1) + 1;
             const float D = al * al / (3.14159f * k * k), G = 1 / (4 * std::max(0.1f, nv) * std::max(0.1f, ns)) * std::min({1.0f, 2 * nh * nv / std::max(1e-3f, dot(v, hv)), 2 * nh * ns / std::max(1e-3f, dot(v, hv))});
             const F3 sun{3.4f, 3.15f, 2.75f};
@@ -123,7 +135,8 @@ F3 radiance(F3 o, F3 d, Rng& r, int depth, bool mirror) {
             return sum + mul(mul(through, F), radiance(at, l, r, depth + 1, false)) * (1 / ps);
         }
         const float u = r(), f = 6.2831853f * r(), rr = std::sqrt(u); frame(n, a, b);
-        const F3 l = unit(a * (rr * std::cos(f)) + b * (rr * std::sin(f)) + n * std::sqrt(1 - u));
+        const F3 l0 = unit(a * (rr * std::cos(f)) + b * (rr * std::sin(f)) + n * std::sqrt(1 - u)), l = l0;
+        if (leaf) { const float ao = 0.35f; return sum + mul(mul(through, diff), sky(l, false)) * (ao / (1 - ps)); }
         return sum + mul(mul(through, diff), radiance(at, l, r, depth + 1, false)) * (1 / (1 - ps));
     }
     return sum;
@@ -168,9 +181,9 @@ int main(int argc, char** argv) {
                         t.n[c3] = unit(turn({float(w.n[0]), float(w.n[1]), float(w.n[2])}));
                         t.uv[c3][0] = float(w.uv[0]) / 32767 * kUvSpan; t.uv[c3][1] = float(w.uv[1]) / 32767 * kUvSpan; t.ao[c3] = float(w.ao) / 32767;
                     }
-                    t.m = r.material; t.g = unit(cross(v[1] - v[0], v[2] - v[0]));
+                    t.m = r.material; t.tint = {m.paint[0], m.paint[1], m.paint[2]}; t.g = unit(cross(v[1] - v[0], v[2] - v[0]));
                     bvh.add(v[0], v[1], v[2], int(tris.size())); tris.push_back(t);
-                    const TextureId id = material(t.m).texture; if (id != TextureId::None && !tex.count(id)) tex[id] = texture(id);
+                    const TextureId id = material(t.m).texture; if (id != TextureId::None && !tex.count(id)) { tex[id] = texture(id); for (const Texture& q : lib.textures) if (q.id == id) tex[id] = q; }
                 }
             }
         }
