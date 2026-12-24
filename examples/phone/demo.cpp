@@ -565,6 +565,7 @@ EX(demo_ms) const float* demo_ms() {
     out[kParts] = w.msBodies; out[kParts + 1] = w.msFlow; out[kParts + 2] = w.msSpray;
     return out;
 }
+EX(demo_hash) uint32_t demo_hash() { const uint64_t h = demo->sim.stateHash(); return uint32_t(h ^ (h >> 32)); }   // fingerprint of the whole scene
 EX(demo_rung) void demo_rung(int rung) { demo->sim.governor.params.fixed = rung; }   // -1: by itself
 EX(demo_buffer) float* demo_buffer() { static float b[64]; return b; }
 

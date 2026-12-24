@@ -23,7 +23,7 @@ int main(int argc, char** argv) {
             const double t = app::seconds();
             sim.step(steps / 2);
             h[k] = sim.hash();
-            std::printf("scene, %d threads: %016llx, %.2f ms a step\n", sim.threads(), (unsigned long long)h[k], (app::seconds() - t) * 1000 / (steps / 2));
+            std::printf("scene, %d threads: %016llx (short %08x), %.2f ms a step\n", sim.threads(), (unsigned long long)h[k], uint32_t(h[k] ^ (h[k] >> 32)), (app::seconds() - t) * 1000 / (steps / 2));
         }
         if (h[0] != h[1]) { ++bad; std::printf("DIFFERENT\n"); }
     }
