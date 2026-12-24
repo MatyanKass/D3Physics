@@ -882,6 +882,29 @@ bool WaterSurface::Data::levelAt(double x, double z, float& y) const {
     return true;
 }
 
+// The surface as it is seen: the level there would be without the dips that stand for the displaced water, so that it
+// cuts a hull at its waterline. What a body has pushed dry it fills up to its waterline and no higher: the dip is wider
+// than the body and may reach over land.
+void WaterSurface::Data::drawn(float* out, size_t step) const {
+    for (int j = 0; j < nz; ++j)
+        for (int i = 0; i < nx; ++i) out[(size_t(j) * size_t(nx) + size_t(i)) * step] = surfaceUnits(at(i, j));
+    for (const Floater& f : floaters) {
+        if (!(f.hump.head > 0)) continue;
+        const Box u = boxOf(f.hump);
+        for (int j = u.j0; j <= u.j1; ++j)
+            for (int i = u.i0; i <= u.i1; ++i) {
+                const size_t c = at(i, j);
+                const float push = disp[c], bare = surfaceUnits(c), full = bare + push;
+                if (!(push > 0)) continue;
+                const float x = float(left() + (double(i) + 0.5) * double(dx) - f.hump.x), z = float(top() + (double(j) + 0.5) * double(dx) - f.hump.z);
+                const float line = minf(full, maxf(bare, f.level + f.slopeX * x + f.slopeZ * z));
+                float& y = out[(size_t(j) * size_t(nx) + size_t(i)) * step];
+                // much water left: as it is with all its waves; hardly any: no higher than the waterline
+                y = maxf(y, line + (full - line) * clampf(4 * float(h[c]) * kMetre / push, 0.0f, 1.0f));
+            }
+    }
+}
+
 // What the dispersion took off the pressure head of a cell in the last step (velocityPass does the same in rows).
 float WaterSurface::Data::correctionAt(size_t c, float& blurred) const {
     blurred = 0;
@@ -1341,10 +1364,8 @@ int WaterSurface::nx() const { return d_->nx; }
 int WaterSurface::nz() const { return d_->nz; }
 float WaterSurface::cell() const { return d_->dx; }
 void WaterSurface::copyHeights(std::vector<float>& out) const {
-    const Data& d = *d_;
-    out.resize(size_t(d.nx) * size_t(d.nz));
-    for (int j = 0; j < d.nz; ++j)
-        for (int i = 0; i < d.nx; ++i) { const size_t c = d.at(i, j); out[size_t(j) * size_t(d.nx) + size_t(i)] = d.surfaceUnits(c) + d.disp[c]; }
+    out.resize(size_t(d_->nx) * size_t(d_->nz));
+    d_->drawn(out.data(), 1);
 }
 float WaterSurface::depth(int i, int j) const { return i < 0 || j < 0 || i >= d_->nx || j >= d_->nz ? 0.0f : float(d_->h[d_->at(i, j)]) * kMetre; }
 Vec3 WaterSurface::velocity(int i, int j) const {

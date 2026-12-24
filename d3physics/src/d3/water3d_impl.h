@@ -173,6 +173,7 @@ struct WaterSurface::Data {
     // surface with the hump of displaced water, bilinear over wet cells; false: dry or outside
     bool levelAt(double x, double z, float& y) const;
     float correctionAt(size_t c, float& blurred) const;
+    void drawn(float* out, size_t step) const;   // one value every `step` floats
     // heads and slopes of the cells under a hump
     struct Head { float y, blurred; };
     std::vector<Head> heads;

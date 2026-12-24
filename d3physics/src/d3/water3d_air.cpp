@@ -322,12 +322,13 @@ void WaterSurface::copyFlow(std::vector<float>& out) const {
         const size_t c = d.at(0, j);
         for (size_t i = c; i < c + size_t(d.nx); ++i, o += 4) {
             const bool wet = d.h[i] > 0;
-            o[0] = d.surfaceUnits(i);
-            o[1] = float(d.h[i]) * kMetre;
+            o[1] = -d.surfaceUnits(i) + float(d.h[i]) * kMetre;  // minus the ground
             o[2] = wet ? 0.5f * (d.u[i] + d.u[i - 1]) : 0.0f;
             o[3] = wet ? 0.5f * (d.w[i] + d.w[i - size_t(d.stride)]) : 0.0f;
         }
     }
+    d.drawn(out.data(), 4);
+    for (size_t c = 0; c < out.size(); c += 4) out[c + 1] = maxf(0.0f, out[c + 1] + out[c]);
 }
 
 }  // namespace d3::phys::dim3

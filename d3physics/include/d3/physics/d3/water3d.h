@@ -206,13 +206,14 @@ public:
     int nx() const;
     int nz() const;
     float cell() const;
-    // Heights above origin.y of what is seen: water, or the ground where dry; nx * nz, row z first.
+    // Heights above origin.y of what is seen: water, or the ground where dry; nx * nz, row z first. The surface runs
+    // through floating bodies at their waterline and closes over sunken ones; the hole a fast body tears stays open.
     void copyHeights(std::vector<float>& out) const;
     float depth(int i, int j) const;
     Vec3 velocity(int i, int j) const;                                      // cell average
     bool tileAwake(int tx, int tz) const;
     double time() const;
-    void copyFlow(std::vector<float>& out) const;                           // 4 per cell: height as above, depth, velocity x and z
+    void copyFlow(std::vector<float>& out) const;                           // 4 per cell: height as above, from there to the ground, velocity x and z
 
     // ---- air, foam, wet ground; all 0 unless params.air. Bubbles are born where a front breaks (its velocity jumps by more
     // than 0.3 sqrt(g h)), where bodies tear the surface and drops land; they go with the flow and rise. What comes
