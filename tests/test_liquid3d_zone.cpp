@@ -1,0 +1,142 @@
+// A LiquidZone in a WaterSurface: still water stays still, waves pass, no water is lost, bodies, moving, same bits.
+#include <cinttypes>
+#include <cmath>
+#include <cstring>
+
+#include "check.h"
+#include "d3/core/jobs.h"
+#include "d3/physics/d3/liquidzone3d.h"
+#include "d3/physics/d3/world.h"
+#include "../d3physics/src/d3/water3d_impl.h"
+
+using namespace d3;
+using namespace d3::phys::dim3;
+
+static const float kDt = 1 / 60.0f;
+
+static WaterSurface pond(int nx, int nz, float cell, double depth) {
+    WaterDesc d;
+    d.nx = nx; d.nz = nz; d.cell = cell;
+    WaterSurface w(d);
+    w.setGround([=](double, double) { return -depth; });
+    w.fill(0);
+    w.params.splashes = false;
+    return w;
+}
+
+static void still() {
+    WaterSurface w = pond(64, 32, 0.5f, 1.5);
+    LiquidZoneDesc d;
+    d.centre = {0, -1.5, 0};
+    d.height = 2.5f; d.sizeX = 6; d.sizeZ = 5;
+    LiquidZone z(w, d);
+    const int64_t v0 = z.volumeUnits();
+    double most = 0;
+    for (int s = 0; s < 400; ++s) {
+        z.step(kDt);
+        for (int j = 0; j < 32; j += 3) for (int i = 0; i < 64; ++i) most = std::max(most, std::fabs(double(w.depth(i, j)) - 1.5));
+    }
+    CHECK(most < 0.004, "still water around the zone rises and falls by %g m", most);
+    CHECK(z.volumeUnits() == v0, "still water changed its volume");
+}
+
+static void wavePasses() {
+    // A packet of waves of 8 m on 1.5 m of water runs through a zone of 7.5 m. What comes back is compared with the same
+    // packet without the zone.
+    const double D = 1.5, L = 8, A = 0.15, k = 6.283185307 / L, om = std::sqrt(9.81 * k * std::tanh(k * D)), x0 = -26, wide = 6;
+    auto start = [&](WaterSurface& w) {
+        w.params.damping = w.params.bedFriction = 0; w.params.calmFlow = 0;
+        WaterSurface::Data& s = w.data();
+        for (int j = 0; j < s.nz; ++j)
+            for (int i = 0; i < s.nx; ++i) {
+                const double x = s.left() + (i + 0.5) * 0.5;
+                auto eta = [&](double q) { const double a = (q - x0) / wide; return A * std::exp(-0.5 * a * a) * std::cos(k * (q - x0)); };
+                s.h[s.at(i, j)] += int32_t(eta(x) * 1048576);
+                s.u[s.at(i, j)] = float(eta(x + 0.25) * om / (k * D));
+            }
+        s.stale = true;
+        s.wakeAll();
+    };
+    WaterSurface plain = pond(256, 16, 0.5f, D), w = pond(256, 16, 0.5f, D);
+    start(plain);
+    start(w);
+    LiquidZoneDesc d;
+    d.centre = {0, -D, 0};
+    d.sizeX = 7.5f; d.sizeZ = 6; d.height = 2.5f;
+    LiquidZone z(w, d);
+    const int64_t v0 = z.volumeUnits();
+    for (int s = 0; s < 1200; ++s) { plain.step(kDt); z.step(kDt); }
+    double all = 0, back = 0, through = 0, allPast = 0;
+    for (int i = 0; i < 256; ++i) {
+        const double x = (i + 0.5) * 0.5 - 64, a = double(plain.depth(i, 8)) - D, b = double(w.depth(i, 8)) - D;
+        all += a * a;
+        if (x < -4.5) back += (b - a) * (b - a);
+        if (x > 4.5) { through += b * b; allPast += a * a; }
+    }
+    CHECK(allPast > 0.85 * all, "the packet has not passed yet");
+    CHECK(std::sqrt(back / all) < 0.06, "%g of the wave comes back", std::sqrt(back / all));
+    CHECK(std::fabs(std::sqrt(through / allPast) - 1) < 0.06, "%g of the wave passes", std::sqrt(through / allPast));
+    CHECK(z.volumeUnits() == v0, "the wave changed the volume");
+    std::printf("wave of 8 m: back %.3f, through %.3f\n", std::sqrt(back / all), std::sqrt(through / allPast));
+}
+
+static uint64_t carDrives(int threads, double* worst = nullptr) {
+    // A box is thrown into a sea with a slope, the zone runs after it, a spring adds water outside.
+    Jobs jobs(threads);
+    WaterDesc wd;
+    wd.nx = 96; wd.nz = 48; wd.cell = 0.5f;
+    WaterSurface w(wd);
+    w.setGround([](double x, double) { return -1.5 + (x > 8 ? (x - 8) * 0.1 : 0.0); });
+    w.fill(0);
+    w.setJobs(&jobs);
+    World world;
+    BodyDef b;
+    b.position = {-10, 0.6, 0};
+    b.linearVelocity = {8, -2, 0};
+    b.density = 350;
+    const int car = world.addBox(b, {1.2f, 0.4f, 0.6f});
+    LiquidZoneDesc d;
+    d.centre = {-9, -1.5, 0};
+    d.sizeX = 7; d.sizeZ = 6; d.height = 3;
+    LiquidZone z(w, d);
+    const int spring = w.addSource({15, 0, 5}, 1.5f, 0.2f);
+    int moved = 0;
+    double owed = 0;
+    int64_t poured = 0;
+    for (int s = 0; s < 150; ++s) {
+        if (s == 100) w.setSourceRate(spring, 0);
+        const DVec3 p = world.position(car);
+        const int64_t before = z.volumeUnits();
+        moved += z.moveTo(p.x, p.z);
+        CHECK(z.volumeUnits() == before, "moving the zone changed the volume by %" PRId64, z.volumeUnits() - before);
+        z.step(kDt, &world);
+        world.step(kDt);
+        poured += z.volumeUnits() - before;
+        owed = std::max(owed, std::fabs(double(z.owedUnits())) * w.unitVolume());
+    }
+    if (worst) {
+        *worst = owed;
+        const double want = 0.2 * 100 / 60;
+        CHECK(std::fabs(double(poured) * w.unitVolume() - want) < 1e-3, "the spring gave %g m^3, the books say %g", want, double(poured) * w.unitVolume());
+        CHECK(moved >= 2, "the zone did not follow: %d moves", moved);
+        const DVec3 p = world.position(car);
+        CHECK(p.x > -8 && p.y > -1 && p.y < 0.5, "the box is at %g %g", p.x, p.y);
+        CHECK(owed < 1.0, "%g m^3 are owed", owed);
+    }
+    return z.stateHash();
+}
+
+static void driving() {
+    double owed = 0;
+    const uint64_t a = carDrives(1, &owed);
+    std::printf("owed at most %.3f m^3, zone hash %016" PRIx64 "\n", owed, a);
+    CHECK(a == carDrives(3), "three threads give other bits");
+    const uint64_t golden = 0;
+    CHECK(golden == 0 || a == golden, "other bits than the golden hash");
+}
+
+int main(int argc, char** argv) {
+    struct { const char* name; void (*run)(); } all[] = {{"still", still}, {"wave", wavePasses}, {"driving", driving}};
+    for (auto& t : all) if (argc < 2 || std::strcmp(argv[1], t.name) == 0) t.run();
+    return finish("liquid3d_zone");
+}

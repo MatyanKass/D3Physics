@@ -339,9 +339,23 @@ void Liquid::Data::advance(World* world, float dt) {
 void Liquid::Data::release(World* world, float dt) {
     if (!world) return;
     World::Data& wd = world->data();
+    std::swap(sleepers, sleepersBefore);
+    sleepers.clear();
+    const float still = 0.02f * length(world->params.gravity);  // m/s^2
     for (Swimmer& s : swimmers) {
-        if (!s.moves) continue;
         Body& b = wd.bodies[size_t(s.slot)];
+        if (!s.moves) {
+            if (b.type != BodyType::Dynamic || !(b.invMass > 0)) continue;
+            // asleep: it wakes up when the water pushes otherwise than when it fell asleep
+            const Vec3 push = s.push * (1.0f / dt);
+            const Sleeper* old = nullptr;
+            for (const Sleeper& q : sleepersBefore) if (q.id == s.id) old = &q;
+            if (old && lengthSq(push - old->push) > still * still * b.mass * b.mass) { world->wake(s.id); continue; }
+            sleepers.push_back({s.id, old ? old->push : push});
+            continue;
+        }
+        // slow is not at rest: at the turning point of a bob the forces are out of balance
+        if (lengthSq(s.force + s.push * (b.invMass / dt)) > still * still) b.sleepTime = 0;
         b.force += s.push * (1.0f / dt);
         b.torque += s.twist * (1.0f / dt);
     }

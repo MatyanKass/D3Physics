@@ -139,6 +139,8 @@ struct Liquid::Data {
     std::vector<int32_t> rowWater;                // per row: first and last water cell
 
     std::vector<liq::Swimmer> swimmers, before;
+    struct Sleeper { int32_t id; Vec3 push; };
+    std::vector<Sleeper> sleepers, sleepersBefore;  // bodies asleep in the water, and the push that holds them, N
     std::vector<liq::Hull1> hulls;
     std::vector<liq::SkinFace> skin;
     std::vector<liq::Touch> touches;
@@ -151,7 +153,7 @@ struct Liquid::Data {
     struct Rim {
         bool on = false;
         int width = 8;
-        float hold = 0.05f;                       // how hard the rim leads next to the held columns, share per step
+        float hold = 0.02f;                       // how hard the rim leads next to the held columns, share per step
         std::vector<float> level, bed, u, w, rise;  // surface, ground, flow (mean over the depth), dh/dt
         std::vector<float> bendU, bendW;          // (wave number * depth)^2 along x and z: deep down the flow of a short wave is weaker
         std::vector<float> lead;                  // 0 inside .. 1 held
