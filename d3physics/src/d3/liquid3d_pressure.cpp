@@ -1,7 +1,7 @@
 // D3 Physics 3D, Liquid: what is water, and the pressure that keeps it from being squeezed.
 //
 // Unknown: q = p dt / (rho h) in the middle of every water cell. Conjugate gradients, preconditioned by one V-cycle over
-// grids that halve in size. The coarse equations are sums of the fine ones (faces count half: the way is twice as long),
+// grids that halve in size. The coarse equations are sums of the fine ones (faces count about half: the way is twice as long; 0.55 was the quickest),
 // so walls, bodies and the surface are in them without extra work. Bodies that can move add their own rows: a pressure
 // q moves the body, the body moves the water.
 #include <algorithm>
@@ -107,9 +107,12 @@ void Liquid::Data::classify() {
 }
 
 // 1 / share of the way from the middle of water cells to the surface, towards the cells around; 0 where these are no air.
+// How full a cell is grows with the height of the water above its middle along an S-shaped curve (the blur of the
+// particles); the cubic straightens it to 1% of a cell. Without it the surface answers small waves 20% too softly.
 D3_INLINE F4 Liquid::Data::stretch(F4 in, int c) const {
-    const F4 out = loadu(&fill[size_t(c)]);
-    return loadu(&gap[size_t(c)]) * min(splat(10.0f), (in - out) / max(in - splat(0.5f), splat(1e-6f)));
+    const F4 out = loadu(&fill[size_t(c)]), half = splat(0.5f), one = splat(1.0f);
+    const F4 t = clamp((in - half) / max(in - out, splat(1e-6f)), zero(), one);
+    return loadu(&gap[size_t(c)]) / max(straight(t), splat(0.1f));
 }
 
 void Liquid::Data::buildLevels() {
@@ -153,7 +156,7 @@ void Liquid::Data::buildLevels() {
         Level& o = level[n];
         const int fup = f.sx, fin = f.sx * f.sy;
         jobs->chunks((f.sz + 1) / 2, 2, [&](int, int k0, int k1, int) {
-            const F4 half = splat(0.5f);
+            const F4 share = splat(0.55f);
             for (int r = f.first[size_t(2 * k0)], re = f.first[size_t(std::min(2 * k1, f.sz))]; r < re; ++r) {
                 const Row row = f.rows[size_t(r)];
                 const int i0 = row.c % fup, j = (row.c / fup) % f.sy, k = row.c / fin;
@@ -163,7 +166,7 @@ void Liquid::Data::buildLevels() {
                     // pairs of fine cells -> two coarse ones
                     auto give = [&](std::vector<float>& to, F4 v, bool first) {
                         alignas(16) float t[4];
-                        store(t, v * half);
+                        store(t, v * share);
                         to[C] += first ? t[0] : t[0] + t[1];
                         to[C + 1] += first ? t[2] : t[2] + t[3];
                     };
@@ -209,10 +212,12 @@ D3_INLINE F4 times(const Level& l, const float* x, int c, int up, int in) {
 
 }  // namespace
 
-// Damped Jacobi on l.q.
+// Jacobi on l.q, in pairs of a short and a long stride (Chebyshev); back in the opposite order, which keeps the cycle
+// symmetric as conjugate gradients need it.
 void Liquid::Data::smooth(Level& l, const std::vector<float>& b, int sweeps, bool fromZero) {
     const int up = l.sx, in = l.sx * l.sy;
-    const F4 om = splat(0.8f);
+    const float strides[2] = {0.65f, 1.4f};
+    F4 om = splat(strides[0]);
     int s = 0;
     if (fromZero) {
         jobs->range(int(l.rows.size()), kRows, [&](int r0, int r1, int) {
@@ -223,6 +228,7 @@ void Liquid::Data::smooth(Level& l, const std::vector<float>& b, int sweeps, boo
         s = 1;
     }
     for (; s < sweeps; ++s) {
+        om = splat(strides[fromZero ? s & 1 : 1 - (s & 1)]);
         jobs->range(int(l.rows.size()), kRows, [&](int r0, int r1, int) {
             for (int r = r0; r < r1; ++r)
                 for (int c = l.rows[size_t(r)].c, e = c + l.rows[size_t(r)].n; c < e; c += 4)
@@ -421,6 +427,39 @@ void Liquid::Data::solve(const LiquidParams& p, float dt) {
                 // water on both sides: the difference; on one: as if q were 0 at the surface
                 const F4 d = w * w1 * (Q - Q1) + w * Q * stretch(in, o) - w1 * Q1 * stretch(in1, c);
                 storeu(&vel[a][size_t(c)], loadu(&vel[a][size_t(c)]) - maskz(on, d));
+            }
+        }
+    });
+}
+
+// Half of what a particle at the surface reads lies in the air above, where no pressure acts. These faces take the push of
+// their neighbours below; without it the skin of a wave lags behind the wave. What flies alone has no such neighbours.
+void Liquid::Data::pushAbove(float fall) {
+    const int sxy = sx * sy;
+    const int around[6] = {-1, 1, -sx, sx, -sxy, sxy};
+    eachRow([&](int c0, int k) {
+        if (k < 2 || k > sz - 3) return;
+        for (int a = 0; a < 3; ++a) {
+            const float *p = pair[a].data(), *w = open[a].data();
+            float* v = vel[a].data();
+            const int s = stride[a];
+            const float g = a == 1 ? fall : 0.0f;
+            for (int i = 0; i < sx; i += 4) {
+                const int c = c0 + i;
+                const M4 bare = (odds(loadu(p + 2 * c), loadu(p + 2 * c + 4)) > zero()) & (loadu(&wet[size_t(c)]) + loadu(&wet[size_t(c - s)]) == zero()) & (loadu(w + c) > zero());
+                const int m = bits(bare);
+                if (!m) continue;
+                for (int q = 0; q < 4; ++q) {
+                    if (!(m >> q & 1)) continue;
+                    float sum = 0, n = 0;
+                    for (int o : around) {
+                        const int f = c + q + o;
+                        if (w[f] <= 0 || p[2 * f + 1] <= 0 || wet[size_t(f)] + wet[size_t(f - s)] == 0) continue;
+                        sum += v[f] - p[2 * f] - g;
+                        n += 1;
+                    }
+                    if (n > 0) v[c + q] += sum / n;
+                }
             }
         }
     });

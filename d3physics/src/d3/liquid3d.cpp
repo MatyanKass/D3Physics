@@ -188,6 +188,7 @@ void Liquid::step(float dt, World* world) {
         d.touchCells();
         d.buildLevels();
         d.solve(params, ds);
+        d.pushAbove(-params.gravity * ds);
         d.toPairs();
         st.msPressure += part.lap();
         d.advance(world, ds);

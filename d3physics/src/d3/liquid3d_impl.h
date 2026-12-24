@@ -35,6 +35,10 @@ D3_INLINE F4 odds(F4 a, F4 b) {
 #endif
 }
 
+// See Data::stretch.
+D3_INLINE F4 straight(F4 t) { return t + splat(1.26f) * (t - splat(0.5f)) * t * (splat(1.0f) - t); }
+inline float straight(float t) { return t + 1.26f * (t - 0.5f) * t * (1.0f - t); }
+
 constexpr int kPad = 2;
 constexpr int kSlab = 4;
 
@@ -171,6 +175,7 @@ struct Liquid::Data {
     float fastest();
     void classify();
     void solve(const LiquidParams& p, float dt);
+    void pushAbove(float fall);
     void toPairs();
     void findRows();
     template <class F> void eachRow(F&& fn) {     // fn(first cell, k) for the rows with work in them
