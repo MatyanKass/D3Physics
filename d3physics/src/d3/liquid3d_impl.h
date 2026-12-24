@@ -162,12 +162,12 @@ struct Liquid::Data {
     void pose(World* world);                                  // their shapes at the present place
     void cutCells();                                          // open, room, full
     void touchCells();                                        // after classify
-    Vec3 pushedOut(Vec3 x) const;                             // of the ground and the bodies
+    Vec3 pushedOut(Vec3 x, Vec3* v = nullptr) const;          // of the ground and the bodies; v: loses what goes into them
     void sort();
     void toGridPass();
     void classify(const LiquidParams& p);
     void solve(const LiquidParams& p, float dt);
-    void toPairs(float fall);
+    void toPairs();
     bool isRegularWater(int c) const { return room[size_t(c)] >= 0.5f && fill[size_t(c)] >= 0.5f; }
     // Where between the middle of a water cell and that of an air cell the surface is, 0..1.
     float surfaceShare(int water, int air) const {

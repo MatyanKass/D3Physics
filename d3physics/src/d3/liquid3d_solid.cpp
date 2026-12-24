@@ -285,7 +285,7 @@ void Liquid::Data::touchCells() {
     }
 }
 
-Vec3 Liquid::Data::pushedOut(Vec3 x) const {
+Vec3 Liquid::Data::pushedOut(Vec3 x, Vec3* v) const {
     const uint8_t what = nearby[size_t(at(int(x.x), int(x.y), int(x.z)))];
     if (what & 2) {
         for (const Swimmer& s : swimmers) {
@@ -293,7 +293,9 @@ Vec3 Liquid::Data::pushedOut(Vec3 x) const {
             for (int u = s.hull0; u < s.hull1; ++u) {
                 Vec3 n;
                 const float d = distanceTo(hulls[size_t(u)], x, h, n);
-                if (d < 0) x += n * -d;
+                if (d >= 0) continue;
+                x += n * -d;
+                if (v) *v -= n * minf(0.0f, dot(*v - s.v - cross(s.w, (x - s.x) * h), n));
             }
         }
     }
@@ -311,7 +313,9 @@ Vec3 Liquid::Data::pushedOut(Vec3 x) const {
             const float g0 = dx(0) + b * (dx(up) - dx(0)), g1 = dx(in) + b * (dx(up + in) - dx(in));
             Vec3 n{g0 + c * (g1 - g0), (m10 - m00) + c * ((m11 - m01) - (m10 - m00)), l1 - l0};
             const float l = length(n);
-            x += l > 1e-4f ? n * (-d / l) : Vec3{0, -d, 0};
+            n = l > 1e-4f ? n * (1.0f / l) : Vec3{0, 1, 0};
+            x += n * -d;
+            if (v) *v -= n * minf(0.0f, dot(*v, n));
         }
     }
     return x;

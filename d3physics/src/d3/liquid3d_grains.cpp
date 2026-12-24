@@ -75,7 +75,7 @@ void Liquid::Data::sort() {
             int32_t want = have;
             if (dist[size_t(c)] >= B - 1 || deep[size_t(c)]) {
                 const int32_t u = units[size_t(c)];
-                const bool now = dist[size_t(c)] > B;
+                const bool now = dist[size_t(c)] > B && u > 0;
                 if (now) want = 0;
                 else if (deep[size_t(c)] || dist[size_t(c)] == B) want = u;
                 else if (have < (u + 1) / 2) want = (u + 1) / 2;
@@ -149,6 +149,7 @@ void Liquid::Data::findBand() {
                     to[c] = uint8_t(m[c] | m[c - sxy] | m[c + sxy]);
                     d[c] = uint8_t(d[c] + (to[c] ^ 1));
                 }
+                for (int c = (kPad + ny) * sx; c < sxy; ++c) { to[c] = 1; d[c] = 0; }  // the open top
             }
         });
     }
@@ -239,10 +240,10 @@ void Liquid::Data::driftPass(float dt) {
     });
     if (!deepWater) return;
     auto each = [&](int least, auto&& fn) {
-        jobs->chunks(sz - 4, 2, [&](int, int k0, int k1, int) {
-            for (int k = k0 + 2; k < k1 + 2; ++k)
-                for (int j = 2; j < sy - 2; ++j)
-                    for (int i = 2; i < sx - 2; ++i) {
+        jobs->chunks(sz - 2, 2, [&](int, int k0, int k1, int) {
+            for (int k = k0 + 1; k < k1 + 1; ++k)
+                for (int j = 1; j < sy - 1; ++j)
+                    for (int i = 1; i < sx - 1; ++i) {
                         const int c = at(i, j, k);
                         for (int a = 0; a < 3; ++a) fn(a, c, i, j, k, std::max(dist[size_t(c)], dist[size_t(c - stride[a])]) >= least);
                     }
@@ -365,7 +366,11 @@ void Liquid::Data::toGrainsPass(float dt) {
             const Vec3 mid = v + Vec3{dot(grad[0], v), dot(grad[1], v), dot(grad[2], v)} * (half * (reach > 1.0f ? 1.0f / reach : 1.0f));
             Vec3 x{g.x + mid.x * toCells, g.y + mid.y * toCells, g.z + mid.z * toCells};
             x = vmin(vmax(x, lo), hi);
-            if (nearby[size_t(at(int(x.x), int(x.y), int(x.z)))]) x = vmin(vmax(pushedOut(x), lo), hi);
+            if (nearby[size_t(at(int(x.x), int(x.y), int(x.z)))]) {
+                Vec3 own{g.u[0], g.v[0], g.w[0]};
+                x = vmin(vmax(pushedOut(x, &own), lo), hi);
+                g.u[0] = own.x; g.v[0] = own.y; g.w[0] = own.z;
+            }
             g.x = x.x; g.y = x.y; g.z = x.z;
         }
     });

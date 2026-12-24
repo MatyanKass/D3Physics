@@ -312,6 +312,10 @@ void Liquid::Data::solve(const LiquidParams& p, float dt) {
     // what flows out of every cell; where particles crowd, more shall flow out
     std::vector<float>& b = l.r;  // the residual lives where the cycle reads it
     const float g = p.gravity * dt, slow = maxf(dt, 1.0f / 240), spread = p.spread * h / slow, most = 0.25f * h / slow;
+    auto inside = [&](int c) {  // water on all sides: a gap between particles there shall close
+        for (int a = 0; a < 3; ++a) if (kind[size_t(c - stride[a])] == 0 || kind[size_t(c + stride[a])] == 0) return false;
+        return true;
+    };
     jobs->range(n, kRows, [&](int r0, int r1, int) {
         for (int r = r0; r < r1; ++r)
             for (int c = l.rows[size_t(r)].c, e = c + l.rows[size_t(r)].n; c < e; ++c) {
@@ -319,15 +323,16 @@ void Liquid::Data::solve(const LiquidParams& p, float dt) {
                 float out = 0;
                 for (int a = 0; a < 3; ++a)
                     out += open[a][size_t(c + stride[a])] * vel[a][size_t(c + stride[a])] - open[a][size_t(c)] * vel[a][size_t(c)];
-                const float over = fill[size_t(c)] - 1.0f;
-                if (over > 0 && room[size_t(c)] > 0.9f) out -= minf(over * spread, most);
+                float over = fill[size_t(c)] - 1.0f;
+                if (over < 0) over = minf(over + 0.05f, 0.0f);  // a few per cent less are noise
+                if (over != 0 && dist[size_t(c)] < band - 1 && room[size_t(c)] > 0.9f && (over > 0 || inside(c))) out -= clampf(over * spread, -most, most);
                 b[size_t(c)] = -out;
             }
     });
-    // pay back what the account owes: the deep water swells or shrinks as a whole, at most 2% per second
+    // pay back what the account owes: the deep water swells or shrinks as a whole, at most a tenth per second
     if (ledger != 0 && stats.waterCells > 0) {
         const float want = float(double(ledger) / (8.0 * double(stats.waterCells)));
-        const float rate = clampf(want * 0.05f, -0.02f * dt, 0.02f * dt) * h / dt;
+        const float rate = clampf(want * 0.2f, -0.1f * dt, 0.1f * dt) * h / dt;
         jobs->range(n, kRows, [&](int r0, int r1, int) {
             for (int r = r0; r < r1; ++r)
                 for (int c = l.rows[size_t(r)].c, e = c + l.rows[size_t(r)].n; c < e; ++c)
@@ -395,14 +400,13 @@ void Liquid::Data::solve(const LiquidParams& p, float dt) {
 }
 
 // pair: weight -> (new velocity, change). Closed faces take what their open neighbours do: water slides along walls.
-void Liquid::Data::toPairs(float fall) {
+void Liquid::Data::toPairs() {
     jobs->chunks(sz - 2, 2, [&](int, int k0, int k1, int) {
         for (int k = k0 + 1; k < k1 + 1; ++k)
             for (int a = 0; a < 3; ++a) {
                 float* p = pair[a].data();
                 const float* v = vel[a].data();
                 const float* w = open[a].data();
-                const float push = a == 1 ? fall : 0.0f;
                 for (int j = 1; j < sy - 1; ++j)
                     for (int i = 1, c = at(1, j, k); i < sx - 1; ++i, ++c) {
                         const float weight = p[2 * c + 1];
@@ -414,7 +418,12 @@ void Liquid::Data::toPairs(float fall) {
                         float s = 0, n = 0;
                         for (int o : {c - 1, c + 1, c - sx, c + sx, c - sx * sy, c + sx * sy})
                             if (w[o] > 0 && v[o] != 0) { s += w[o] * v[o]; n += w[o]; }
-                        const float now = n > 0 ? s / n : old + push;
+                        if (n == 0)  // in a corner
+                            for (int z = -sx * sy; z <= sx * sy; z += sx * sy)
+                                for (int y = -sx; y <= sx; y += sx)
+                                    for (int o = c + z + y - 1; o <= c + z + y + 1; ++o)
+                                        if (o >= 0 && o < int(cells()) && w[o] > 0 && v[o] != 0) { s += w[o] * v[o]; n += w[o]; }
+                        const float now = n > 0 ? s / n : old;
                         p[2 * c] = now;
                         p[2 * c + 1] = now - old;
                     }
