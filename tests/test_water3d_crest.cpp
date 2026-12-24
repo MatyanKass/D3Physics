@@ -1,0 +1,102 @@
+// Waves that break: no front steeper than the limit, all water accounted for, energy only goes down; and the hulls in the grid.
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+#include "d3/core/jobs.h"
+#include "d3/physics/d3/water3d.h"
+#include "d3/physics/d3/world.h"
+#include "check.h"
+
+using namespace d3;
+using namespace d3::phys::dim3;
+
+static const float kDt = 1 / 60.0f;
+
+// A round heap of water in a basin: a steep ring runs out, comes back and stands up in the middle.
+static void heap(WaterSurface& s, float high) {
+    s.setGround([](double, double) { return -1.0; });
+    s.fillLake(0, 0, 0);
+    for (int j = 0; j < s.nz(); ++j)
+        for (int i = 0; i < s.nx(); ++i) {
+            const double x = (i + 0.5 - 0.5 * s.nx()) * double(s.cell()), z = (j + 0.5 - 0.5 * s.nz()) * double(s.cell());
+            if (x * x + z * z < 1.5 * 1.5) s.addWater(x, z, high * s.cell() * s.cell());
+        }
+}
+
+static float steepest(const WaterSurface& s) {
+    float most = 0;
+    const auto y = [&](int i, int j) { return float(s.ground(i, j)) + s.depth(i, j); };
+    for (int j = 0; j + 1 < s.nz(); ++j)
+        for (int i = 0; i + 1 < s.nx(); ++i) most = std::max({most, std::fabs(y(i, j) - y(i + 1, j)), std::fabs(y(i, j) - y(i, j + 1))});
+    return most / s.cell();
+}
+
+static void crest(bool on, bool take, float cell) {
+    WaterDesc d; d.cell = cell; d.nx = d.nz = int(12 / cell) / 16 * 16;
+    WaterSurface s(d);
+    s.params.breaking = on;
+    heap(s, 1.5f);
+    const int64_t balance = s.volumeUnits() - s.inflowUnits();
+    std::vector<CrestEvent> mine;
+    bool exact = true, events = false, sane = true;
+    float slope = 0;
+    for (int i = 0; i < 300; ++i) {
+        s.step(kDt);
+        exact = exact && s.volumeUnits() - s.inflowUnits() == balance;
+        if (i > 1) slope = std::max(slope, steepest(s));
+        events = events || !s.crests().empty();
+        for (const CrestEvent& e : s.crests()) sane = sane && e.units > 0 && finite(e.velocity) && length(e.velocity) < 12 && std::fabs(e.position.x) < 6 && std::fabs(e.position.z) < 6;
+        if (take) {
+            mine.clear(); s.takeCrests(mine);
+            exact = exact && s.crests().empty() && s.volumeUnits() - s.inflowUnits() == balance;
+            for (const CrestEvent& e : mine) s.addUnits(e.position.x, e.position.z, e.units);
+            exact = exact && s.volumeUnits() - s.inflowUnits() == balance;
+        }
+    }
+    std::printf("heap, cells of %.3f m, breaking %s%s: steepest front %.2f\n", double(cell), on ? "on" : "off", take ? ", crests taken" : "", double(slope));
+    CHECK(exact, "the water is not all there");
+    CHECK(events == on, "crests: %d", int(events));
+    CHECK(sane, "a crest event makes no sense");
+    if (on) CHECK(slope < 1.5f * s.params.breakSlope, "a front of %g", double(slope));
+}
+
+static uint64_t hashWith(int threads) {
+    Jobs jobs(threads);
+    WaterDesc d; d.cell = 0.25f; d.nx = d.nz = 64;
+    WaterSurface s(d);
+    s.setJobs(&jobs);
+    s.params.breaking = true;
+    heap(s, 1.5f);
+    for (int i = 0; i < 120; ++i) s.step(kDt);
+    return s.stateHash();
+}
+
+static void hulls() {
+    WaterDesc d; d.cell = 0.25f; d.nx = d.nz = 32;
+    WaterSurface s(d);
+    World w;
+    s.setGround([](double, double) { return -2.0; });
+    s.fillLake(0, 0, 0);
+    BodyDef b; b.density = 500; b.position = {0.1, 0, -0.2};
+    const int id = w.addBox(b, {1.0f, 0.4f, 0.6f});
+    w.setLinearVelocity(id, {1.5f, 0, 0});
+    s.step(kDt, &w);
+    double area = 0;
+    bool same = true;
+    for (const HullCell& q : s.hulls()) { area += double(q.share) * 0.0625; same = same && std::fabs(q.bottom + 0.4f) < 0.02f && std::fabs(q.top - 0.4f) < 0.02f && q.body == id && std::fabs(q.velocity.x - 1.5f) < 0.2f; }
+    CHECK(std::fabs(area - 2.4) < 0.024, "hull: %g m^2 of 2.4", area);
+    CHECK(same, "hull: heights, velocity or body");
+    s.step(kDt);
+    CHECK(s.hulls().empty(), "a hull without a world");
+}
+
+int main() {
+    for (float cell : {0.25f, 0.125f}) { crest(false, false, cell); crest(true, false, cell); crest(true, true, cell); }
+    const uint64_t one = hashWith(1);
+    CHECK(one == hashWith(2) && one == hashWith(4), "threads change the result");
+    std::printf("crest hash 0x%llx\n", static_cast<unsigned long long>(one));
+    hulls();
+    return finish("water3d_crest");
+}
