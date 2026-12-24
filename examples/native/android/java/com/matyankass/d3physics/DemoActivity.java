@@ -1,5 +1,6 @@
 package com.matyankass.d3physics;
 
+import android.app.AlertDialog;
 import android.app.NativeActivity;
 import android.graphics.Rect;
 import android.os.Build;
@@ -73,6 +74,12 @@ public class DemoActivity extends NativeActivity {
         if (Build.VERSION.SDK_INT < 30) return Float.NaN;
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         return pm == null ? Float.NaN : pm.getThermalHeadroom(0);
+    }
+
+    /** Something without which the demo cannot run: say so instead of a black screen. */
+    public void showError(String text) {
+        runOnUiThread(() -> { if (!isFinishing()) new AlertDialog.Builder(this).setTitle("Не запустилось").setMessage(text)
+                .setPositiveButton("Закрыть", (d, w) -> finish()).setCancelable(false).show(); });
     }
 
     public String deviceName() { return Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE; }

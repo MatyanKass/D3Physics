@@ -23,3 +23,29 @@ endif()
 
 add_executable(d3demo_check check.cpp)
 target_link_libraries(d3demo_check PRIVATE demosim)
+
+# ---- the program: shaders become text inside it
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+file(GLOB DEMO_SHADERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/../phone/shaders/*.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.glsl)
+set(DEMO_TOOLS ${CMAKE_CURRENT_SOURCE_DIR}/../../tools)
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/shaders.gen.h
+  COMMAND ${Python3_EXECUTABLE} ${DEMO_TOOLS}/embed_shaders.py ${CMAKE_CURRENT_BINARY_DIR}/shaders.gen.h
+  COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_CURRENT_BINARY_DIR}/shaders.gen.h
+  DEPENDS ${DEMO_SHADERS} ${DEMO_TOOLS}/embed_shaders.py ${DEMO_TOOLS}/shaders.py)
+add_library(demoapp STATIC app.cpp font.cpp render_gl.cpp ${CMAKE_CURRENT_BINARY_DIR}/shaders.gen.h)
+target_include_directories(demoapp PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(demoapp PUBLIC demosim)
+if(NOT MSVC)
+  target_compile_options(demoapp PRIVATE -Wall -Wextra)
+endif()
+
+if(ANDROID)
+  set(GLUE ${ANDROID_NDK}/sources/android/native_app_glue)
+  add_library(d3physicsdemo SHARED main_android.cpp ${GLUE}/android_native_app_glue.c)
+  target_include_directories(d3physicsdemo PRIVATE ${GLUE})
+  target_link_libraries(d3physicsdemo PRIVATE demoapp android EGL GLESv3 log)
+  target_link_options(d3physicsdemo PRIVATE -u ANativeActivity_onCreate -Wl,--gc-sections -Wl,-z,max-page-size=16384)
+elseif(UNIX)
+  add_executable(d3physicsdemo main_linux.cpp)
+  target_link_libraries(d3physicsdemo PRIVATE demoapp EGL GLESv2 X11)
+endif()

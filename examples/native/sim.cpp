@@ -40,7 +40,11 @@ struct Sim::Impl {
     std::vector<Known> known;
     uint32_t births = 0;
     std::vector<HullMesh> fresh;
-    float weak = 0;
+    float slow = 0, easy = 0, wait = 12, back = 1e9f;   // s, see grain()
+    bool fields = false;
+    double clock = 0;      // of the carried patterns, for `fields`
+    std::vector<float> bed;
+    int bedN = 0;
 };
 
 Sim::Sim(int threads) : p_(std::make_unique<Impl>()) {
@@ -61,6 +65,9 @@ void Sim::pause(bool on) { { std::lock_guard<std::mutex> l(p_->m); p_->paused = 
 void Sim::send(const Command& c) { { std::lock_guard<std::mutex> l(p_->m); p_->commands.push_back(c); } p_->wake.notify_all(); }
 void Sim::input(const Input& in) { std::lock_guard<std::mutex> l(p_->m); p_->input = in; }
 void Sim::wantWater(bool on) { std::lock_guard<std::mutex> l(p_->m); p_->water = on; }
+void Sim::wantFields(bool on) { std::lock_guard<std::mutex> l(p_->m); p_->fields = on; }
+void Sim::bed(std::vector<float>& out, int& n, int& pondEra) { std::lock_guard<std::mutex> l(p_->m); out = p_->bed; n = p_->bedN; pondEra = p_->pondEra; }
+std::vector<float> Sim::land() const { const float* t = demo_terrain(); return {t, t + size_t(kSide) * size_t(kSide) * 8}; }
 void Sim::forgetHulls() { std::lock_guard<std::mutex> l(p_->m); p_->forget = true; p_->events.hulls.clear(); }
 void Sim::bench() { { std::lock_guard<std::mutex> l(p_->m); p_->benchWanted = true; p_->bench = {}; p_->bench.running = true; } p_->wake.notify_all(); }
 Sim::BenchState Sim::benchState() { std::lock_guard<std::mutex> l(p_->m); return p_->bench; }
@@ -82,13 +89,32 @@ int Sim::take() {
     return 0;   // cannot happen: four at most are in use
 }
 
-// Every module of the scene works on the same threads. The results do not depend on how many there are.
+// After the scene or its pond was made: every module works on the same threads (the results do not depend on how
+// many there are), and the picture needs the new ground.
 void Sim::attach() {
     Simulation& s = ::demo->sim;
     s.world.setJobs(p_->jobs.get());
     s.soft().setJobs(p_->jobs.get());
     s.water().setJobs(p_->jobs.get());
     s.air().setJobs(p_->jobs.get());
+    const int n = s.water().nx();
+    const float* b = demo_bed(n);
+    std::lock_guard<std::mutex> l(p_->m);
+    p_->bed.assign(b, b + size_t(n) * size_t(n)); p_->bedN = n; ++p_->pondEra;
+}
+
+// The governor turns quality down first. Where it stays low the pond gets cells twice as large, a quarter of the
+// work, and the fine ones back when there is time again; tried half as often after it had to be taken back soon.
+void Sim::grain(bool fields) {
+    Impl& p = *p_;
+    const int rung = ::demo->sim.governor.rung(), n = ::demo->sim.water().nx();
+    auto make = [&](float cell) { demo_pond(cell); attach(); p.slow = p.easy = 0; };
+    p.back += kDt;
+    if (p.back > 120) p.wait = std::max(12.0f, p.wait - 0.1f * kDt);
+    p.slow = rung >= 4 ? p.slow + kDt : 0;
+    p.easy = rung <= 1 ? p.easy + kDt : 0;
+    if (n > 128 && (p.slow > 3 || fields)) { make(0.25f); if (p.back < 15) p.wait = std::min(240.0f, 2 * p.wait); }
+    else if (n < 256 && !fields && p.easy > p.wait) { make(0.125f); p.back = 0; }
 }
 
 void Sim::begin() {
@@ -112,12 +138,12 @@ void Sim::obey() {
     for (const Command& c : todo) switch (c.kind) {
         case Command::Car: p_->preset = int(c.a[0]); demo_car(p_->preset); break;
         case Command::Upright: demo_upright(); break;
-        case Command::Reset: demo_init(p_->preset); attach(); ++p_->era; ++p_->pondEra; p_->known.clear(); p_->weak = 0; break;
+        case Command::Reset: demo_init(p_->preset); attach(); ++p_->era; p_->known.clear(); p_->slow = p_->easy = 0; break;
         case Command::Ball: demo_ball(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4], c.a[5]); break;
         case Command::Blast: demo_blast(); break;
         case Command::Crates: demo_crates(int(c.a[0])); break;
         case Command::Slow: p_->each = c.a[0] > 0 ? 4.0f : 1.0f; break;
-        case Command::Pond: demo_pond(c.a[0]); attach(); ++p_->pondEra; break;
+        case Command::Pond: demo_pond(c.a[0]); attach(); break;
         case Command::Place: demo_place(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4]); break;
         case Command::Quality: ::demo->sim.governor.params.fixed = int(c.a[0]); break;
     }
@@ -126,17 +152,15 @@ void Sim::obey() {
 void Sim::doStep(double due) {
     Impl& p = *p_;
     const double t0 = seconds();
-    Input in; bool water, forget;
-    { std::lock_guard<std::mutex> l(p.m); in = p.input; water = p.water; forget = p.forget; p.forget = false; }
+    Input in; bool water, forget, fields;
+    { std::lock_guard<std::mutex> l(p.m); in = p.input; water = p.water; fields = p.fields; forget = p.forget; p.forget = false; }
     const float most = 0.1f * p.each;   // full lock in a sixth of a second
     p.steer += std::clamp(in.steer - p.steer, -most, most);
     demo_input(in.gas, in.brake, p.steer, in.hand, in.nitro);
     demo_step();
     p.time += double(kDt);
     ++p.steps;
-    // physics that stays too slow: a pond with cells twice as large, a quarter of the work
-    p.weak = ::demo->sim.governor.rung() >= 4 ? p.weak + kDt : 0;
-    if (p.weak > 3 && ::demo->sim.water().nx() > 128) { demo_pond(0.25f); attach(); ++p.pondEra; p.weak = 0; }
+    grain(fields);
     const double t1 = seconds();
 
     Frame& f = p.pool[take()];
@@ -170,7 +194,14 @@ void Sim::doStep(double due) {
     f.waterN = ::demo->sim.water().nx();
     f.water = water;
     if (water) {
-        ::demo->sim.water().copyFlow(f.flow);
+        if (fields) {
+            constexpr double kLife = 2.4;   // s a pattern is carried before it starts anew
+            const double was = p.clock / kLife - std::floor(p.clock / kLife); p.clock += double(kDt);
+            const double now = p.clock / kLife - std::floor(p.clock / kLife), a = now + 0.5 - std::floor(now + 0.5), b = was + 0.5 - std::floor(was + 0.5);
+            const float* v = demo_fields(kDt, now < was ? 0.0f : 1.0f, a < b ? 0.0f : 1.0f, kPondLevel);
+            f.fields.assign(v, v + size_t(f.waterN) * size_t(f.waterN) * 12);
+            f.weight = float(1 - std::fabs(2 * now - 1));
+        } else { f.fields.clear(); ::demo->sim.water().copyFlow(f.flow); }
         const uint8_t* l = demo_look(); f.look.assign(l, l + size_t(f.waterN) * size_t(f.waterN) * 4);
     }
     demo_info();

@@ -28,7 +28,7 @@ struct HullMesh { int shape; std::vector<float> v; };    // 7 floats a corner
 struct Frame {
     uint64_t step = 0;
     int era = 0;              // changes when the scene is made anew
-    int pondEra = 0;          // changes when the pond is made anew: `bed` is valid in every frame
+    int pondEra = 0;          // changes when the pond is made anew: fetch bed() again
     double due = 0;           // s, the moment this step stands for
     double time = 0;          // s of physics since the start
     float each = 1 / 60.0f;   // s of real time between steps
@@ -41,6 +41,8 @@ struct Frame {
     int waterN = 0;                 // cells along a side
     std::vector<float> flow;        // 4 a cell
     std::vector<uint8_t> look;      // 4 a cell
+    std::vector<float> fields;      // instead of flow, for cards that cannot draw into fractions: demo_fields()
+    float weight = 0;               // of the first pattern in `fields`
     std::array<float, 8> ms{};      // of this step, per d3::phys::dim3::Part
     float stepMs = 0, copyMs = 0;
 };
@@ -76,6 +78,9 @@ public:
     void send(const Command& c);
     void input(const Input& in);
     void wantWater(bool on);
+    void wantFields(bool on);        // the processor prepares the water, on the coarse grid
+    void bed(std::vector<float>& out, int& n, int& pondEra);   // ground under the pond, n * n
+    std::vector<float> land() const; // kSide * kSide corners of 8 floats, demo_terrain(); does not touch the running scene
     void forgetHulls();              // the card lost them: send all again
     int threads() const { return threads_; }
     uint64_t hash();                 // by hand only
@@ -94,6 +99,7 @@ private:
     void obey();
     void runBench();
     void attach();
+    void grain(bool fields);
     int take();
     struct Impl;
     std::unique_ptr<Impl> p_;
