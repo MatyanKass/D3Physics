@@ -49,15 +49,16 @@ void Liquid::Data::init(const LiquidDesc& d) {
         vel[a].assign(n + 8, 0.0f);
         openStatic[a].assign(n, 0.0f);
     }
-    for (auto* v : {&roomStatic, &room, &full, &fullStatic, &wall, &fill, &press, &dir, &adir}) v->assign(n + 8, 0.0f);
-    kind.assign(n, 0);
+    for (auto* v : {&roomStatic, &room, &full, &fullStatic, &wall, &fill, &wet, &gap, &press, &dir, &adir}) v->assign(n + 8, 0.0f);
+    rowOn.assign(size_t(sy) * size_t(sz), 0);
+    rowWas = rowDeep = rowOn;
     marks.assign(n, 0);
     marks2.assign(n, 0);
     deep.assign(n, 0);
     dist.assign(n, 0);
     units.assign(n, 0);
     wanted.assign(n, 0);
-    for (int a = 0; a < 3; ++a) { now[a].assign(n + 8, 0.0f); ahead[a].assign(n + 8, 0.0f); drift[a].assign(n + 8, 0.0f); }
+    for (int a = 0; a < 3; ++a) { drift[a].assign(n + 8, 0.0f); }
     nearby.assign(n, 0);
     touchOf.assign(n, -1);
     rowWater.assign(size_t(sy) * size_t(sz) * 2, 0);
@@ -106,14 +107,15 @@ int Liquid::fill(const DVec3& lo, const DVec3& hi, const std::function<bool(cons
                 const DVec3 w = d.toWorld(g.x, g.y, g.z);
                 if (d.groundFn && w.y < d.groundFn(w.x, w.z)) continue;
                 if (inside && !inside(w)) continue;
-                if (int(d.grains.size()) >= d.desc.maxParticles) { d.count = int(d.grains.size()); return int(d.grains.size() - had); }
+                if (int(d.grains.size()) >= d.desc.maxParticles) { d.count = int(d.grains.size()); d.keyed = false; return int(d.grains.size() - had); }
                 Grain p{};
                 p.x = g.x; p.y = g.y; p.z = g.z;
                 p.tag = float(d.seeds++ & 0xFFFFFF);
-                if (velocity) { const Vec3 v = velocity(w); p.u[0] = v.x; p.v[0] = v.y; p.w[0] = v.z; }
+                if (velocity) { const Vec3 v = velocity(w); p.u = v.x; p.v = v.y; p.w = v.z; }
                 d.grains.push_back(p);
             }
     d.count = int32_t(d.grains.size());
+    d.keyed = false;
     d.stats.particles = d.count;
     return int(d.grains.size() - had);
 }
@@ -142,6 +144,7 @@ void Liquid::Data::setBand(int b) {
     }
     std::fill(dist.begin(), dist.end(), uint8_t(0));
     count = int32_t(grains.size());
+    keyed = false;
 }
 
 int64_t Liquid::Data::deepUnits() const {
@@ -161,14 +164,13 @@ void Liquid::step(float dt, World* world) {
     st.msSort = st.msToGrid = st.msSolid = st.msPressure = st.msToParticles = 0;
     st.iterations = 0;
     st.waterCells = 0;
-    float fastest = 0;
-    for (int i = 0; i < d.count; ++i) if (const Grain& g = d.grains[size_t(i)]; true) fastest = maxf(fastest, maxf(std::fabs(g.u[0]), maxf(std::fabs(g.v[0]), std::fabs(g.w[0]))));
+    const float fastest = d.fastest();
     st.maxSpeed = fastest;
     const float cells = (fastest + params.gravity * dt) * dt / d.h;
     const int n = std::clamp(int(std::ceil(cells / maxf(params.travel, 0.5f))), 1, std::max(1, params.maxSubsteps));
     const float ds = dt / float(n);
     st.substeps = n;
-    d.apicShare = 1.0f - clampf(params.flip, 0.0f, 1.0f);
+    d.flip = clampf(params.flip, 0.0f, 1.0f);
     d.setBand(params.band);
     d.gather(world);
     d.pose(world);
@@ -178,16 +180,11 @@ void Liquid::step(float dt, World* world) {
         d.predict(ds);
         st.msSolid += part.lap();
         d.sort();
+        d.findRows();
         st.msSort += part.lap();
-        d.toGridPass();
-        const float fall = -params.gravity * ds;
-        float* v = d.vel[1].data();
-        const float* w = d.pair[1].data();
-        d.jobs->range(int(d.cells()), 16384, [&](int b, int e, int) {
-            for (int c = b; c < e; ++c) if (w[2 * c + 1] > 0) v[c] += fall;
-        });
+        d.toGridPass(-params.gravity * ds);
         st.msToGrid += part.lap();
-        d.classify(params);
+        d.classify();
         d.touchCells();
         d.buildLevels();
         d.solve(params, ds);
@@ -210,7 +207,7 @@ void Liquid::step(float dt, World* world) {
 
 int Liquid::count() const { return d_->count; }
 DVec3 Liquid::position(int i) const { const Grain& g = d_->grains[size_t(i)]; return d_->toWorld(g.x, g.y, g.z); }
-Vec3 Liquid::velocity(int i) const { const Grain& g = d_->grains[size_t(i)]; return {g.u[0], g.v[0], g.w[0]}; }
+Vec3 Liquid::velocity(int i) const { const Grain& g = d_->grains[size_t(i)]; return {g.u, g.v, g.w}; }
 float Liquid::particleVolume() const { return d_->h * d_->h * d_->h * 0.125f; }
 float Liquid::fillAt(int i, int j, int k) const { return d_->fill[size_t(d_->at(i + kPad, j + kPad, k + kPad))]; }
 float Liquid::pressureAt(int i, int j, int k) const {
@@ -218,10 +215,10 @@ float Liquid::pressureAt(int i, int j, int k) const {
 }
 // fn(position in cells, velocity, units) for everything that stands for water
 template <class F> void Liquid::Data::eachPart(F&& fn) const {
-    for (int i = 0; i < count; ++i) { const Grain& g = grains[size_t(i)]; fn(Vec3{g.x, g.y, g.z}, Vec3{g.u[0], g.v[0], g.w[0]}, 1.0); }
+    for (int i = 0; i < count; ++i) { const Grain& g = grains[size_t(i)]; fn(Vec3{g.x, g.y, g.z}, Vec3{g.u, g.v, g.w}, 1.0); }
     for (int c = 0; c < int(cells()); ++c) {
         if (!deep[size_t(c)]) continue;
-        const Vec3 v{0.5f * (now[0][size_t(c)] + now[0][size_t(c + 1)]), 0.5f * (now[1][size_t(c)] + now[1][size_t(c + sx)]), 0.5f * (now[2][size_t(c)] + now[2][size_t(c + sx * sy)])};
+        const Vec3 v{0.5f * (vel[0][size_t(c)] + vel[0][size_t(c + 1)]), 0.5f * (vel[1][size_t(c)] + vel[1][size_t(c + sx)]), 0.5f * (vel[2][size_t(c)] + vel[2][size_t(c + sx * sy)])};
         fn(Vec3{float(c % sx) + 0.5f, float((c / sx) % sy) + 0.5f, float(c / (sx * sy)) + 0.5f}, v, double(units[size_t(c)]));
     }
 }
@@ -252,7 +249,7 @@ size_t Liquid::memoryBytes() const {
     const Data& d = *d_;
     size_t n = (d.grains.capacity() + d.sorted.capacity()) * sizeof(Grain) + (d.keys.capacity() + d.order.capacity() + d.cellStart.capacity() + d.touchOf.capacity()) * 4;
     for (int a = 0; a < 3; ++a) n += (d.pair[a].capacity() + d.vel[a].capacity() + d.open[a].capacity() + d.openStatic[a].capacity()) * 4;
-    n += d.press.capacity() * 9 * 4 + d.kind.capacity() * 3;
+    n += d.press.capacity() * 9 * 4 + d.deep.capacity() * 8;
     for (const Level& l : d.level) n += l.ax.capacity() * 8 * 4;
     return n;
 }
@@ -262,8 +259,7 @@ uint64_t Liquid::stateHash() const {
     s.u64(uint64_t(d_->count));
     s.u64(uint64_t(d_->ledger));
     for (int i = 0; i < d_->count; ++i) { const Grain& g = d_->grains[size_t(i)];
-        s.f32(g.x); s.f32(g.y); s.f32(g.z);
-        for (int k = 0; k < 4; ++k) { s.f32(g.u[k]); s.f32(g.v[k]); s.f32(g.w[k]); }
+        for (float v : {g.x, g.y, g.z, g.u, g.v, g.w}) s.f32(v);
     }
     for (float q : d_->press) s.f32(q);
     return s.value();

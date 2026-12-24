@@ -272,7 +272,7 @@ void Liquid::Data::touchCells() {
             // the lower cell loses what the body pushes through, the upper one gains it
             for (int side = 0; side < 2; ++side) {
                 const int c = side ? o.c : o.c - stride[o.axis];
-                if (kind[size_t(c)] != 1) continue;
+                if (wet[size_t(c)] <= 0) continue;
                 int32_t& slot = touchOf[size_t(c)];
                 if (slot < s.cell0) { slot = int32_t(touches.size()); touches.push_back({c, {}, {}}); }
                 Touch& to = touches[size_t(slot)];

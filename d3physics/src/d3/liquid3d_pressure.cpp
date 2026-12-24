@@ -23,133 +23,160 @@ void countLayers(Level& l) {
 }
 }  // namespace
 
-void Liquid::Data::classify(const LiquidParams&) {
-    const int sxy = sx * sy;
-    const float eighth = 1.0f / 48.0f;  // 6 faces, 8 particles
-    // how full
-    jobs->chunks(sz - 2, 4, [&](int, int b, int e, int) {
-        for (int k = b + 1; k < e + 1; ++k)
-            for (int j = 1; j < sy - 1; ++j) {
-                const int c0 = at(0, j, k);
-                const float *u = pair[0].data() + 2 * c0, *v = pair[1].data() + 2 * c0, *w = pair[2].data() + 2 * c0;
-                float* f = &fill[size_t(c0)];
-                const float* fu = &full[size_t(c0)];
-                for (int i = 0; i < sx; i += 4) {
-                    const F4 s = odds(loadu(u + 2 * i), loadu(u + 2 * i + 4)) + odds(loadu(u + 2 * i + 2), loadu(u + 2 * i + 6)) +
-                                 odds(loadu(v + 2 * i), loadu(v + 2 * i + 4)) + odds(loadu(v + 2 * (i + sx)), loadu(v + 2 * (i + sx) + 4)) +
-                                 odds(loadu(w + 2 * i), loadu(w + 2 * i + 4)) + odds(loadu(w + 2 * (i + sxy)), loadu(w + 2 * (i + sxy) + 4));
-                    const F4 g = loadu(fu + i);
-                    storeu(f + i, maskz(g > splat(0.05f), s * splat(eighth) / max(g, splat(0.05f))));
-                }
-            }
-    });
-    std::fill(kind.begin(), kind.end(), uint8_t(2));
-    jobs->chunks(sz - 2, 4, [&](int, int b, int e, int) {
-        for (int k = b + 1; k < e + 1; ++k)
-            for (int j = 1; j < sy - 1; ++j)
-                for (int i = 1; i < sx - 1; ++i) {
-                    const size_t c = size_t(at(i, j, k));
-                    if (dist[c] >= band) fill[c] = 1;
-                    if (room[c] >= 0.5f) kind[c] = fill[c] >= 0.5f ? 1 : 0;
-                }
-    });
-    // Cells more than half in a wall: water if water stands at an open face of theirs. Marked 3 first, so that the order
-    // of the cells does not matter.
-    jobs->chunks(sz - 2, 1, [&](int, int k0, int, int) {
-        const int k = k0 + 1;
-        for (int j = 1; j < sy - 1; ++j)
-            for (int i = 1; i < sx - 1; ++i) {
-                const int c = at(i, j, k);
-                if (kind[size_t(c)] != 2) continue;
-                bool wet = false;
-                for (int a = 0; a < 3; ++a) {
-                    wet = wet || (open[a][size_t(c)] > 0 && isRegularWater(c - stride[a]));
-                    wet = wet || (open[a][size_t(c + stride[a])] > 0 && isRegularWater(c + stride[a]));
-                }
-                marks[size_t(c)] = wet ? 1 : 0;
-            }
-    });
-    int64_t total = 0;
-    countRows.assign(size_t(sz), 0);
-    jobs->chunks(sz, 4, [&](int, int b, int e, int) {
-        for (int k = b; k < e; ++k) {
-            int32_t n = 0;
-            for (int j = 0; j < sy; ++j) {
-                int first = sx, last = -1;
-                for (int i = 0; i < sx; ++i) {
-                    const size_t c = size_t(at(i, j, k));
-                    if (marks[c]) { kind[c] = 1; fill[c] = maxf(fill[c], 0.75f); marks[c] = 0; }
-                    if (kind[c] != 1) press[c] = 0;
-                    if (kind[c] == 1) { if (first == sx) first = i; last = i; ++n; }
-                }
-                rowWater[size_t(j + sy * k) * 2] = first;
-                rowWater[size_t(j + sy * k) * 2 + 1] = last;
-            }
-            countRows[size_t(k)] = n;
+// Rows with particles or deep cells, and two more on every side. Rows that fall out are wiped: everything that looks at
+// its neighbours finds zeros there.
+void Liquid::Data::findRows() {
+    const int rows = sy * sz;
+    rowWas.swap(rowOn);
+    std::fill(rowOn.begin(), rowOn.end(), uint8_t(0));
+    for (int k = 1; k < sz - 1; ++k)
+        for (int j = 1; j < sy - 1; ++j) {
+            const int r = j + sy * k, c = r * sx;
+            if (!rowDeep[size_t(r)] && cellStart[size_t(c + sx)] == cellStart[size_t(c)]) continue;
+            for (int n = std::max(1, k - 2); n <= std::min(sz - 2, k + 2); ++n)
+                for (int m = std::max(1, j - 2); m <= std::min(sy - 2, j + 2); ++m) rowOn[size_t(m + sy * n)] = 1;
+        }
+    jobs->chunks(rows, 256, [&](int, int b, int e, int) {
+        for (int r = b; r < e; ++r) {
+            if (rowOn[size_t(r)] || !rowWas[size_t(r)]) continue;
+            const size_t c = size_t(r) * size_t(sx), n = size_t(sx) * sizeof(float);
+            for (auto* v : {&wet, &gap, &fill, &press, &vel[0], &vel[1], &vel[2], &drift[0], &drift[1], &drift[2]}) std::memset(v->data() + c, 0, n);
+            for (auto& p : pair) std::memset(p.data() + 2 * c, 0, 2 * n);
         }
     });
+}
+
+void Liquid::Data::classify() {
+    const int sxy = sx * sy;
+    const F4 half = splat(0.5f), one = splat(1.0f);
+    // how full; `gap` holds the cells of free water for a moment
+    eachRow([&](int c0, int) {
+        const float *u = pair[0].data() + 2 * c0, *v = pair[1].data() + 2 * c0, *w = pair[2].data() + 2 * c0;
+        const float *fu = &full[size_t(c0)], *ro = &room[size_t(c0)];
+        const uint8_t* d = &dist[size_t(c0)];
+        const F4 eighth = splat(1.0f / 48.0f), least = splat(0.05f);  // 6 faces, 8 particles
+        for (int i = 0; i < sx; i += 4) {
+            const F4 s = odds(loadu(u + 2 * i), loadu(u + 2 * i + 4)) + odds(loadu(u + 2 * i + 2), loadu(u + 2 * i + 6)) +
+                         odds(loadu(v + 2 * i), loadu(v + 2 * i + 4)) + odds(loadu(v + 2 * (i + sx)), loadu(v + 2 * (i + sx) + 4)) +
+                         odds(loadu(w + 2 * i), loadu(w + 2 * i + 4)) + odds(loadu(w + 2 * (i + sxy)), loadu(w + 2 * (i + sxy) + 4));
+            const F4 g = loadu(fu + i);
+            F4 f = maskz(g > least, s * eighth / max(g, least));
+            if (std::max(std::max(d[i], d[i + 1]), std::max(d[i + 2], d[i + 3])) >= band) {
+                float in[4];
+                for (int q = 0; q < 4; ++q) in[q] = d[i + q] >= band ? 1.0f : 0.0f;
+                f = select(loadu(in) > zero(), one, f);
+            }
+            storeu(&fill[size_t(c0 + i)], f);
+            storeu(&gap[size_t(c0 + i)], maskz((loadu(ro + i) >= half) & (f >= half), one));
+        }
+    });
+    // Cells more than half in a wall are water if free water stands at an open face of theirs.
+    countRows.assign(size_t(sz), 0);
+    eachRow([&](int c0, int k) {
+        int first = sx, last = -1, n = 0;
+        for (int c = c0; c < c0 + sx; c += 4) {
+            const F4 ro = loadu(&room[size_t(c)]), g = loadu(&gap[size_t(c)]);
+            F4 w = g;
+            const M4 inWall = ro < half;
+            if (any(inWall)) {
+                F4 near = zero();
+                for (int a = 0; a < 3; ++a) {
+                    if (c - stride[a] >= 0) near = max(near, maskz(loadu(&open[a][size_t(c)]) > zero(), loadu(&gap[size_t(c - stride[a])])));
+                    near = max(near, maskz(loadu(&open[a][size_t(c + stride[a])]) > zero(), loadu(&gap[size_t(c + stride[a])])));
+                }
+                near = maskz(inWall, near);
+                w = max(w, near);
+                storeu(&fill[size_t(c)], select(near > zero(), max(loadu(&fill[size_t(c)]), splat(0.75f)), loadu(&fill[size_t(c)])));
+            }
+            storeu(&wet[size_t(c)], w);
+            storeu(&press[size_t(c)], maskz(w > zero(), loadu(&press[size_t(c)])));
+            if (const int m = bits(w > zero())) {
+                for (int q = 0; q < 4; ++q) if (m >> q & 1) { ++n; first = std::min(first, c - c0 + q); last = c - c0 + q; }
+            }
+        }
+        rowWater[size_t(c0 / sx) * 2] = first;
+        rowWater[size_t(c0 / sx) * 2 + 1] = last;
+        countRows[size_t(k)] += n;
+    });
+    eachRow([&](int c0, int) {
+        for (int c = c0; c < c0 + sx; c += 4) storeu(&gap[size_t(c)], maskz((loadu(&room[size_t(c)]) >= half) & (loadu(&wet[size_t(c)]) == zero()), one));
+    });
+    int64_t total = 0;
     for (int32_t n : countRows) total += n;
     stats.waterCells = int(total);
+}
+
+// 1 / share of the way from the middle of water cells to the surface, towards the cells around; 0 where these are no air.
+D3_INLINE F4 Liquid::Data::stretch(F4 in, int c) const {
+    const F4 out = loadu(&fill[size_t(c)]);
+    return loadu(&gap[size_t(c)]) * min(splat(10.0f), (in - out) / max(in - splat(0.5f), splat(1e-6f)));
 }
 
 void Liquid::Data::buildLevels() {
     // the finest
     Level& l = level[0];
+    for (Level& o : level)
+        jobs->range(int(o.rows.size()), kRows, [&](int b, int e, int) {
+            for (int r = b; r < e; ++r)
+                for (auto* v : {&o.ax, &o.ay, &o.az, &o.diag, &o.inv, &o.q, &o.r, &o.t}) std::memset(v->data() + o.rows[size_t(r)].c, 0, size_t(o.rows[size_t(r)].n) * sizeof(float));
+        });
     l.rows.clear();
     for (int k = 1; k < sz - 1; ++k)
         for (int j = 1; j < sy - 1; ++j) {
+            if (!rowOn[size_t(j + sy * k)]) continue;
             const int32_t first = rowWater[size_t(j + sy * k) * 2], last = rowWater[size_t(j + sy * k) * 2 + 1];
             if (last < first) continue;
             const int b = first & ~3;
             l.rows.push_back({at(b, j, k), ((last - b) | 3) + 1});
         }
     countLayers(l);
-    std::fill(l.ax.begin(), l.ax.end(), 0.0f);
-    std::fill(l.ay.begin(), l.ay.end(), 0.0f);
-    std::fill(l.az.begin(), l.az.end(), 0.0f);
-    std::fill(l.diag.begin(), l.diag.end(), 0.0f);
-    std::fill(l.inv.begin(), l.inv.end(), 0.0f);
-    std::fill(l.r.begin(), l.r.end(), 0.0f);
-    std::fill(l.t.begin(), l.t.end(), 0.0f);
     std::vector<float>* lower[3] = {&l.ax, &l.ay, &l.az};
     jobs->chunks(int(l.rows.size()), kRows, [&](int, int b, int e, int) {
         for (int r = b; r < e; ++r)
-            for (int c = l.rows[size_t(r)].c, end = c + l.rows[size_t(r)].n; c < end; ++c) {
-                if (kind[size_t(c)] != 1) continue;
-                float d = 0;
-                for (int a = 0; a < 3; ++a)
-                    for (int side = 0; side < 2; ++side) {
-                        const int o = side ? c + stride[a] : c - stride[a];
-                        const float w = open[a][size_t(side ? o : c)];
-                        if (w <= 0) continue;
-                        if (kind[size_t(o)] == 1) {
-                            d += w;
-                            if (!side) (*lower[a])[size_t(c)] = w;
-                        } else if (kind[size_t(o)] == 0) d += w / surfaceShare(c, o);
-                    }
-                l.diag[size_t(c)] = d;
-                l.inv[size_t(c)] = d > 1e-6f ? 1.0f / d : 0.0f;
+            for (int c = l.rows[size_t(r)].c, end = c + l.rows[size_t(r)].n; c < end; c += 4) {
+                const F4 w = loadu(&wet[size_t(c)]), in = loadu(&fill[size_t(c)]);
+                F4 d = zero();
+                for (int a = 0; a < 3; ++a) {
+                    const int lo = c - stride[a], hi = c + stride[a];
+                    const F4 ol = loadu(&open[a][size_t(c)]), oh = loadu(&open[a][size_t(hi)]);
+                    const F4 joined = ol * loadu(&wet[size_t(lo)]) * w;
+                    storeu(&(*lower[a])[size_t(c)], joined);
+                    d += joined + w * (oh * (loadu(&wet[size_t(hi)]) + stretch(in, hi)) + ol * stretch(in, lo));
+                }
+                storeu(&l.diag[size_t(c)], d);
+                storeu(&l.inv[size_t(c)], maskz(d > splat(1e-6f), splat(1.0f) / max(d, splat(1e-6f))));
             }
     });
     // the coarser ones
     for (size_t n = 1; n < level.size(); ++n) {
         Level& f = level[n - 1];
         Level& o = level[n];
-        for (auto* v : {&o.ax, &o.ay, &o.az, &o.diag, &o.inv, &o.q, &o.r, &o.t}) std::fill(v->begin(), v->end(), 0.0f);
-        jobs->chunks(o.sz - 2, 1, [&](int, int k0, int, int) {
-            const int K = k0 + 1;
-            for (int k = 2 * (K - 1); k < std::min(2 * K, f.sz - 1); ++k)
-                for (int j = 1; j < f.sy - 1; ++j)
-                    for (int i = 1; i < f.sx - 1; ++i) {
-                        const size_t c = size_t(f.at(i, j, k));
-                        if (f.diag[c] <= 0) continue;
-                        const size_t C = size_t(o.at((i >> 1) + 1, (j >> 1) + 1, K));
-                        if (!(i & 1)) o.ax[C] += 0.5f * f.ax[c];
-                        if (!(j & 1)) o.ay[C] += 0.5f * f.ay[c];
-                        if (!(k & 1)) o.az[C] += 0.5f * f.az[c];
-                        const float in = f.ax[c] + f.ax[c + 1] + f.ay[c] + f.ay[c + size_t(f.sx)] + f.az[c] + f.az[c + size_t(f.sx) * size_t(f.sy)];
-                        o.diag[C] += 0.5f * maxf(f.diag[c] - in, 0.0f) + 1e-20f;
-                    }
+        const int fup = f.sx, fin = f.sx * f.sy;
+        jobs->chunks((f.sz + 1) / 2, 2, [&](int, int k0, int k1, int) {
+            const F4 half = splat(0.5f);
+            for (int r = f.first[size_t(2 * k0)], re = f.first[size_t(std::min(2 * k1, f.sz))]; r < re; ++r) {
+                const Row row = f.rows[size_t(r)];
+                const int i0 = row.c % fup, j = (row.c / fup) % f.sy, k = row.c / fin;
+                const int C0 = o.at((i0 >> 1) + 1, (j >> 1) + 1, (k >> 1) + 1);
+                for (int m = 0; m < row.n; m += 4) {
+                    const size_t c = size_t(row.c + m), C = size_t(C0 + (m >> 1));
+                    // pairs of fine cells -> two coarse ones
+                    auto give = [&](std::vector<float>& to, F4 v, bool first) {
+                        alignas(16) float t[4];
+                        store(t, v * half);
+                        to[C] += first ? t[0] : t[0] + t[1];
+                        to[C + 1] += first ? t[2] : t[2] + t[3];
+                    };
+                    const F4 ax = loadu(&f.ax[c]), ay = loadu(&f.ay[c]), az = loadu(&f.az[c]), d = loadu(&f.diag[c]);
+                    if (!any(d > zero())) continue;
+                    give(o.ax, ax, true);
+                    if (!(j & 1)) give(o.ay, ay, false);
+                    if (!(k & 1)) give(o.az, az, false);
+                    const F4 in = ax + loadu(&f.ax[c + 1]) + ay + loadu(&f.ay[c + size_t(fup)]) + az + loadu(&f.az[c + size_t(fin)]);
+                    const F4 rest = max(d - in, zero());
+                    give(o.diag, maskz(rest > d * splat(1e-5f), rest) + maskz(d > zero(), splat(1e-20f)), false);
+                }
+            }
         });
         o.rows.clear();
         const int up = o.sx, in = o.sx * o.sy;
@@ -313,7 +340,7 @@ void Liquid::Data::solve(const LiquidParams& p, float dt) {
     std::vector<float>& b = l.r;  // the residual lives where the cycle reads it
     const float g = p.gravity * dt, slow = maxf(dt, 1.0f / 240), spread = p.spread * h / slow, most = 0.25f * h / slow;
     auto inside = [&](int c) {  // water on all sides: a gap between particles there shall close
-        for (int a = 0; a < 3; ++a) if (kind[size_t(c - stride[a])] == 0 || kind[size_t(c + stride[a])] == 0) return false;
+        for (int a = 0; a < 3; ++a) if (gap[size_t(c - stride[a])] + gap[size_t(c + stride[a])] > 0) return false;
         return true;
     };
     jobs->range(n, kRows, [&](int r0, int r1, int) {
@@ -381,54 +408,73 @@ void Liquid::Data::solve(const LiquidParams& p, float dt) {
     stats.iterations += it;
     stats.residual = worst;
     pushBodies(q, nullptr);
-    // the new velocities, and what a particle reads: value and change
-    jobs->chunks(sz - 1, 2, [&](int, int k0, int k1, int) {
-        for (int k = std::max(1, k0); k < k1; ++k)
-            for (int j = 1; j < sy - 1; ++j)
-                for (int c = at(1, j, k), e = c + sx - 2; c < e; ++c)
-                    for (int a = 0; a < 3; ++a) {
-                        const int o = c - stride[a];
-                        const bool up = kind[size_t(c)] == 1, down = kind[size_t(o)] == 1;
-                        if (open[a][size_t(c)] <= 0 || !(up || down)) continue;
-                        float d;
-                        if (up && down) d = q[size_t(c)] - q[size_t(o)];
-                        else if (up) d = kind[size_t(o)] == 0 ? q[size_t(c)] / surfaceShare(c, o) : 0;
-                        else d = kind[size_t(c)] == 0 ? -q[size_t(o)] / surfaceShare(o, c) : 0;
-                        vel[a][size_t(c)] -= d;
-                    }
+    // the new velocities
+    eachRow([&](int c0, int) {
+        for (int c = c0; c < c0 + sx; c += 4) {
+            const F4 w = loadu(&wet[size_t(c)]), Q = loadu(&q[size_t(c)]), in = loadu(&fill[size_t(c)]);
+            for (int a = 0; a < 3; ++a) {
+                const int o = c - stride[a];
+                const F4 w1 = loadu(&wet[size_t(o)]);
+                const M4 on = (loadu(&open[a][size_t(c)]) > zero()) & (w + w1 > zero());
+                if (!any(on)) continue;
+                const F4 Q1 = loadu(&q[size_t(o)]), in1 = loadu(&fill[size_t(o)]);
+                // water on both sides: the difference; on one: as if q were 0 at the surface
+                const F4 d = w * w1 * (Q - Q1) + w * Q * stretch(in, o) - w1 * Q1 * stretch(in1, c);
+                storeu(&vel[a][size_t(c)], loadu(&vel[a][size_t(c)]) - maskz(on, d));
+            }
+        }
     });
 }
 
-// pair: weight -> (new velocity, change). Closed faces take what their open neighbours do: water slides along walls.
+// pair: (old velocity, weight) -> (new velocity, change). Closed faces take what their open neighbours do: water slides
+// along walls.
 void Liquid::Data::toPairs() {
-    jobs->chunks(sz - 2, 2, [&](int, int k0, int k1, int) {
-        for (int k = k0 + 1; k < k1 + 1; ++k)
-            for (int a = 0; a < 3; ++a) {
-                float* p = pair[a].data();
-                const float* v = vel[a].data();
-                const float* w = open[a].data();
-                for (int j = 1; j < sy - 1; ++j)
-                    for (int i = 1, c = at(1, j, k); i < sx - 1; ++i, ++c) {
-                        const float weight = p[2 * c + 1];
-                        if (!(weight > 0)) continue;
-                        const float old = p[2 * c] / weight;
-                        const int along = a == 0 ? i : (a == 1 ? j : k), size = a == 0 ? nx : (a == 1 ? ny : nz);
-                        if (along <= kPad || along >= kPad + size) { p[2 * c] = 0; p[2 * c + 1] = -old; continue; }  // the box itself
-                        if (w[c] > 0) { p[2 * c] = v[c]; p[2 * c + 1] = v[c] - old; continue; }
-                        float s = 0, n = 0;
-                        for (int o : {c - 1, c + 1, c - sx, c + sx, c - sx * sy, c + sx * sy})
-                            if (w[o] > 0 && v[o] != 0) { s += w[o] * v[o]; n += w[o]; }
-                        if (n == 0)  // in a corner
-                            for (int z = -sx * sy; z <= sx * sy; z += sx * sy)
-                                for (int y = -sx; y <= sx; y += sx)
-                                    for (int o = c + z + y - 1; o <= c + z + y + 1; ++o)
-                                        if (o >= 0 && o < int(cells()) && w[o] > 0 && v[o] != 0) { s += w[o] * v[o]; n += w[o]; }
-                        const float now = n > 0 ? s / n : old;
-                        p[2 * c] = now;
-                        p[2 * c + 1] = now - old;
-                    }
+    eachRow([&](int c0, int k) {
+        const int j = (c0 / sx) % sy;
+        for (int a = 0; a < 3; ++a) {
+            float* p = pair[a].data() + 2 * c0;
+            const float* w = open[a].data() + c0;
+            const float* v = vel[a].data() + c0;
+            for (int i = 0; i < sx; i += 4) {
+                const F4 l = loadu(p + 2 * i), r = loadu(p + 2 * i + 4);
+                const F4 old = evens(l, r), weight = odds(l, r), nv = loadu(v + i);
+                const M4 there = weight > zero();
+                const int closed = bits(there & (loadu(w + i) <= zero()));
+                F4 now4 = nv;
+                if (closed) {
+                    alignas(16) float t[4];
+                    store(t, nv);
+                    for (int q = 0; q < 4; ++q) if (closed >> q & 1) t[q] = alongWall(a, i + q, j, k, p[2 * (i + q)]);
+                    now4 = load(t);
+                                    }
+                const F4 change = maskz(there, now4 - old);
+                storeu(p + 2 * i, ziplo(now4, change));
+                storeu(p + 2 * i + 4, ziphi(now4, change));
             }
+        }
     });
+    // the closed faces join the flow only now: above, everybody must find the same
+    eachRow([&](int c0, int) {
+        for (int a = 0; a < 3; ++a)
+            for (int c = c0; c < c0 + sx; c += 4)
+                if (any(loadu(&open[a][size_t(c)]) <= zero())) storeu(&vel[a][size_t(c)], evens(loadu(&pair[a][size_t(2 * c)]), loadu(&pair[a][size_t(2 * c) + 4])));
+    });
+}
+
+float Liquid::Data::alongWall(int a, int i, int j, int k, float old) const {
+    const int along = a == 0 ? i : (a == 1 ? j : k), size = a == 0 ? nx : (a == 1 ? ny : nz);
+    if (along <= kPad || along >= kPad + size) return 0;  // the box itself
+    const float *w = open[a].data(), *v = vel[a].data();
+    const int c = at(i, j, k), sxy = sx * sy;
+    float s = 0, n = 0;
+    for (int o : {c - 1, c + 1, c - sx, c + sx, c - sxy, c + sxy})
+        if (o >= 0 && o < int(cells()) && w[o] > 0 && v[o] != 0) { s += w[o] * v[o]; n += w[o]; }
+    if (n == 0)  // in a corner
+        for (int z = -sxy; z <= sxy; z += sxy)
+            for (int y = -sx; y <= sx; y += sx)
+                for (int o = c + z + y - 1; o <= c + z + y + 1; ++o)
+                    if (o >= 0 && o < int(cells()) && w[o] > 0 && v[o] != 0) { s += w[o] * v[o]; n += w[o]; }
+    return n > 0 ? s / n : old;
 }
 
 }  // namespace d3::phys::dim3

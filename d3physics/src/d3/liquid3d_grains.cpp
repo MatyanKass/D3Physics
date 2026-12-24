@@ -11,7 +11,7 @@ using namespace liq;
 
 namespace {
 
-constexpr int kChunk = 8192;  // particles
+constexpr int kChunk = 8192;
 
 // Weights of one particle for one component: x is ready for pairs {node0, node0, node1, node1}.
 struct Spot { int32_t c; float fx, fy, fz; };
@@ -27,17 +27,16 @@ void Liquid::Data::sort() {
     const int n = count;
     const int slabs = (sz + kSlab - 1) / kSlab, chunks = (n + kChunk - 1) / kChunk;
     const int slabCells = sx * sy * kSlab;
-    keys.resize(size_t(n));
-    order.resize(size_t(n));
+    if (keys.size() < size_t(n)) keys.resize(size_t(n) + size_t(n) / 8);
+    if (order.size() < size_t(n)) order.resize(size_t(n) + size_t(n) / 8);
     counts.assign(size_t(chunks + 1) * size_t(slabs), 0);
     slabStart.assign(size_t(slabs) + 1, 0);
     jobs->chunks(n, kChunk, [&](int chunk, int b, int e, int) {
         int32_t* count = &counts[size_t(chunk) * size_t(slabs)];
         for (int a = b; a < e; ++a) {
             const Grain& g = grains[size_t(a)];
-            const int c = at(int(g.x), int(g.y), int(g.z));
-            keys[size_t(a)] = c;
-            ++count[c / slabCells];
+            if (!keyed) keys[size_t(a)] = at(int(g.x), int(g.y), int(g.z));
+            ++count[keys[size_t(a)] / slabCells];
         }
     });
     int32_t sum = 0;
@@ -70,6 +69,7 @@ void Liquid::Data::sort() {
     jobs->chunks(slabs, 1, [&](int, int s, int, int) {
         const int first = s * slabCells, last = std::min(first + slabCells, int(cells()));
         int32_t total = 0, given = 0;
+        std::fill(rowDeep.begin() + first / sx, rowDeep.begin() + last / sx, uint8_t(0));
         for (int c = first; c < last; ++c) {
             const int32_t have = cellStart[size_t(c)];
             int32_t want = have;
@@ -83,6 +83,7 @@ void Liquid::Data::sort() {
                 // the account: a deep cell stands for u particles that are not there
                 given += have + (deep[size_t(c)] ? u : 0) - want - (now ? u : 0);
                 deep[size_t(c)] = now;
+                if (now) rowDeep[size_t(c / sx)] = 1;
             }
             wanted[size_t(c)] = uint16_t(std::min(want, int32_t(65535)));
             if (want > 65535) given += want - 65535;
@@ -117,6 +118,8 @@ void Liquid::Data::sort() {
     slabStart = fresh;
     grains.swap(sorted);
     count = m;
+    if (keys.size() < size_t(m)) keys.resize(size_t(m) + size_t(m) / 8);
+    keyed = false;
 }
 
 // How many layers of cells lie between a cell and the nearest empty one: 0 .. band + 1.
@@ -182,198 +185,210 @@ void Liquid::Data::refill(int c, int32_t begin, int32_t have, int32_t end) {
 
 void Liquid::Data::sampleFlow(Grain& g) const {
     const float off[3][3] = {{0, 0.5f, 0.5f}, {0.5f, 0, 0.5f}, {0.5f, 0.5f, 0}};
-    const float keep = apicShare;
     for (int axis = 0; axis < 3; ++axis) {
         const Spot o = spot(g.x - off[axis][0], g.y - off[axis][1], g.z - off[axis][2], sx, sx * sy);
         const float* f = drift[axis].data() + o.c;
         const int u = sx, v = sx * sy;
         const float x00 = f[0] + o.fx * (f[1] - f[0]), x10 = f[u] + o.fx * (f[u + 1] - f[u]);
         const float x01 = f[v] + o.fx * (f[v + 1] - f[v]), x11 = f[u + v] + o.fx * (f[u + v + 1] - f[u + v]);
-        const float g0 = f[1] - f[0], g1 = f[u + 1] - f[u], g2 = f[v + 1] - f[v], g3 = f[u + v + 1] - f[u + v];
         const float y0 = x00 + o.fy * (x10 - x00), y1 = x01 + o.fy * (x11 - x01);
-        const float d0 = g0 + o.fy * (g1 - g0), d1 = g2 + o.fy * (g3 - g2);
-        float* c = axis == 0 ? g.u : (axis == 1 ? g.v : g.w);
-        c[0] = y0 + o.fz * (y1 - y0);
-        c[1] = keep * (d0 + o.fz * (d1 - d0));
-        c[2] = keep * ((x10 - x00) + o.fz * ((x11 - x01) - (x10 - x00)));
-        c[3] = keep * (y1 - y0);
+        (axis == 0 ? g.u : (axis == 1 ? g.v : g.w)) = y0 + o.fz * (y1 - y0);
     }
 }
 
-// The flow of the deep water carries itself: every face takes the velocity of the place its water comes from, with the
-// error of the way there and back taken off (MacCormack; Selle et al. 2008).
+// The flow of the deep water carries itself: every face takes the velocity of the place its water comes from, read from
+// the 19 values around it by a polynomial of second order (Lax & Wendroff 1964). Faces near the surface keep theirs.
 void Liquid::Data::driftPass(float dt) {
+    if (band >= 250) return;
     const int sxy = sx * sy;
     const float way = dt / h;
-    const bool deepWater = band < 250;
-    const float half[3][3] = {{0, 0.5f, 0.5f}, {0.5f, 0, 0.5f}, {0.5f, 0.5f, 0}};
-    auto sample = [&](const float* f, float x, float y, float z, float& lo, float& hi) {
-        const Spot o = spot(clampf(x, 1.0f, float(sx) - 2.01f), clampf(y, 1.0f, float(sy) - 2.01f), clampf(z, 1.0f, float(sz) - 2.01f), sx, sxy);
-        const float* q = f + o.c;
-        const F4 a = set(q[0], q[sx], q[sxy], q[sx + sxy]), b = set(q[1], q[sx + 1], q[sxy + 1], q[sx + sxy + 1]);
-        alignas(16) float t[4];
-        lo = -hmax(max(-a, -b)); hi = hmax(max(a, b));
-        store(t, a + (b - a) * splat(o.fx));
-        const float y0 = t[0] + o.fy * (t[1] - t[0]), y1 = t[2] + o.fy * (t[3] - t[2]);
-        return y0 + o.fz * (y1 - y0);
-    };
-    // velocity at a face, from the faces around
-    auto flowAt = [&](int a, int c) {
-        Vec3 u;
-        for (int b = 0; b < 3; ++b) {
-            const float* v = now[b].data();
-            if (b == a) { setAt(u, b, v[c]); continue; }
-            const int l = c - stride[a];
-            setAt(u, b, 0.25f * (v[c] + v[c + stride[b]] + v[l] + v[l + stride[b]]));
-        }
-        return u;
-    };
-    jobs->chunks(sz - 2, 2, [&](int, int k0, int k1, int) {
-        for (int k = k0 + 1; k < k1 + 1; ++k)
-            for (int j = 1; j < sy - 1; ++j)
-                for (int a = 0; a < 3; ++a) {
-                    const int c0 = at(0, j, k);
-                    const float* p = pair[a].data() + 2 * c0;
-                    float* to = now[a].data() + c0;
-                    for (int i = 0; i < sx; i += 4) store(to + i, evens(load(p + 2 * i), load(p + 2 * i + 4)));
+    const F4 W = splat(way), half = splat(0.5f), quarter = splat(0.25f);
+    eachRow([&](int c0, int k) {
+        const int j = (c0 / sx) % sy;
+        for (int a = 0; a < 3; ++a) {
+            const float* v = vel[a].data() + c0;
+            float* to = drift[a].data() + c0;
+            const uint8_t *d = &dist[size_t(c0)], *e = d - stride[a];
+            for (int i = 0; i < sx; i += 4) {
+                const F4 m = loadu(v + i);
+                int in = 0;
+                for (int q = 0; q < 4; ++q) in |= std::max(d[i + q], e[i + q]) >= band - 1 ? 1 << q : 0;
+                if (!in || i == 0 || i + 4 >= sx) { storeu(to + i, m); if (!in) continue; }
+                F4 u[3];
+                for (int b = 0; b < 3; ++b) {
+                    const float* w = vel[b].data() + c0 + i;
+                    const int l = -stride[a], up = stride[b];
+                    u[b] = b == a ? m * W : (loadu(w) + loadu(w + up) + loadu(w + l) + loadu(w + l + up)) * quarter * W;
                 }
+                const F4 sum = abs(u[0]) + abs(u[1]) + abs(u[2]);
+                if (any(sum > splat(1.0f))) {  // farther than the 19 values reach
+                    alignas(16) float t[3][4];
+                    for (int b = 0; b < 3; ++b) store(t[b], u[b]);
+                    for (int q = 0; q < 4; ++q) to[i + q] = in >> q & 1 ? mixed(vel[a].data(), float(i + q) - t[0][q], float(j) - t[1][q], float(k) - t[2][q]) : v[i + q];
+                    continue;
+                }
+                const float* p = v + i;
+                const F4 xm = loadu(p - 1), xp = loadu(p + 1), ym = loadu(p - sx), yp = loadu(p + sx), zm = loadu(p - sxy), zp = loadu(p + sxy);
+                const F4 two = m + m;
+                F4 r = m - half * (u[0] * (xp - xm - u[0] * (xp + xm - two)) + u[1] * (yp - ym - u[1] * (yp + ym - two)) + u[2] * (zp - zm - u[2] * (zp + zm - two)));
+                auto across = [&](int s, int t) { return (loadu(p + s + t) - loadu(p + s - t)) - (loadu(p - s + t) - loadu(p - s - t)); };
+                r = r + quarter * (u[0] * u[1] * across(1, sx) + u[0] * u[2] * across(1, sxy) + u[1] * u[2] * across(sx, sxy));
+                r = clamp(r, min(m, min(min(min(xm, xp), min(ym, yp)), min(zm, zp))), max(m, max(max(max(xm, xp), max(ym, yp)), max(zm, zp))));  // no new peaks
+                if (in == 15) { storeu(to + i, r); continue; }
+                alignas(16) float t[4], n[4];
+                store(t, r); store(n, m);
+                for (int q = 0; q < 4; ++q) to[i + q] = in >> q & 1 ? t[q] : n[q];
+            }
+        }
     });
-    if (!deepWater) return;
-    auto each = [&](int least, auto&& fn) {
-        jobs->chunks(sz - 2, 2, [&](int, int k0, int k1, int) {
-            for (int k = k0 + 1; k < k1 + 1; ++k)
-                for (int j = 1; j < sy - 1; ++j)
-                    for (int i = 1; i < sx - 1; ++i) {
-                        const int c = at(i, j, k);
-                        for (int a = 0; a < 3; ++a) fn(a, c, i, j, k, std::max(dist[size_t(c)], dist[size_t(c - stride[a])]) >= least);
-                    }
-        });
-    };
-    each(band - 2, [&](int a, int c, int i, int j, int k, bool in) {
-        if (!in) { ahead[a][size_t(c)] = now[a][size_t(c)]; return; }
-        const Vec3 u = flowAt(a, c);
-        float lo, hi;
-        ahead[a][size_t(c)] = sample(now[a].data(), float(i) - u.x * way, float(j) - u.y * way, float(k) - u.z * way, lo, hi);
-    });
-    each(band - 1, [&](int a, int c, int i, int j, int k, bool in) {
-        if (!in) { drift[a][size_t(c)] = ahead[a][size_t(c)]; return; }
-        const Vec3 u = flowAt(a, c);
-        float lo, hi, l2, h2;
-        const float back = sample(ahead[a].data(), float(i) + u.x * way, float(j) + u.y * way, float(k) + u.z * way, l2, h2);
-        const float one = sample(now[a].data(), float(i) - u.x * way, float(j) - u.y * way, float(k) - u.z * way, lo, hi);
-        drift[a][size_t(c)] = clampf(one + 0.5f * (now[a][size_t(c)] - back), lo, hi);
-    });
-    (void)half;
 }
 
-void Liquid::Data::toGridPass() {
+float Liquid::Data::mixed(const float* f, float x, float y, float z) const {  // trilinear, at a place in units of the array
+    const Spot o = spot(clampf(x, 1.0f, float(sx) - 2.01f), clampf(y, 1.0f, float(sy) - 2.01f), clampf(z, 1.0f, float(sz) - 2.01f), sx, sx * sy);
+    const float* q = f + o.c;
+    const int u = sx, v = sx * sy;
+    const float x00 = q[0] + o.fx * (q[1] - q[0]), x10 = q[u] + o.fx * (q[u + 1] - q[u]);
+    const float x01 = q[v] + o.fx * (q[v + 1] - q[v]), x11 = q[u + v] + o.fx * (q[u + v + 1] - q[u + v]);
+    const float y0 = x00 + o.fy * (x10 - x00), y1 = x01 + o.fy * (x11 - x01);
+    return y0 + o.fz * (y1 - y0);
+}
+
+void Liquid::Data::toGridPass(float fall) {
     const int slabs = (sz + kSlab - 1) / kSlab, sxy = sx * sy;
-    const size_t all = cells();
-    jobs->chunks(sz, kSlab, [&](int, int b, int e, int) {
-        for (auto& p : pair) std::memset(&p[size_t(b) * size_t(sxy) * 2], 0, size_t(e - b) * size_t(sxy) * 2 * sizeof(float));
+    eachRow([&](int c0, int) {
+        for (auto& p : pair) std::memset(&p[size_t(c0) * 2], 0, size_t(sx) * 2 * sizeof(float));
     });
-    const float off[3][3] = {{0, 0.5f, 0.5f}, {0.5f, 0, 0.5f}, {0.5f, 0.5f, 0}};
     for (int colour = 0; colour < 2; ++colour)
         jobs->chunks((slabs + 1 - colour) / 2, 1, [&](int, int half, int, int) {
             const int s = half * 2 + colour;
             const int b = slabStart[size_t(s)], e = slabStart[size_t(s) + 1];
-            const F4 one = set(0, 1, 0, 1), val = set(1, 0, 1, 0);
+            float* pu = pair[0].data();
+            float* pv = pair[1].data();
+            float* pw = pair[2].data();
+            const F4 shift = splat(0.5f);
             for (int a = b; a < e; ++a) {
                 const Grain& g = grains[size_t(a)];
-                for (int axis = 0; axis < 3; ++axis) {
-                    const Spot o = spot(g.x - off[axis][0], g.y - off[axis][1], g.z - off[axis][2], sx, sxy);
-                    const float* c = axis == 0 ? g.u : (axis == 1 ? g.v : g.w);
-                    float* to = pair[axis].data() + size_t(o.c) * 2;
-                    const float base = c[0] - c[2] * o.fy - c[3] * o.fz;
-                    const F4 a00 = set(base - c[1] * o.fx, 0, base + c[1] * (1.0f - o.fx), 0) + one;
-                    const F4 wx = set(1.0f - o.fx, 1.0f - o.fx, o.fx, o.fx);
-                    const F4 p00 = a00 * wx, dy = wx * val * splat(c[2]), dz = wx * val * splat(c[3]);
-                    const float wy = o.fy, wz = o.fz;
-                    float* r0 = to;
-                    float* r1 = to + 2 * sx;
-                    float* r2 = to + 2 * sxy;
-                    float* r3 = r2 + 2 * sx;
-                    storeu(r0, loadu(r0) + p00 * splat((1.0f - wy) * (1.0f - wz)));
-                    storeu(r1, loadu(r1) + (p00 + dy) * splat(wy * (1.0f - wz)));
-                    storeu(r2, loadu(r2) + (p00 + dz) * splat((1.0f - wy) * wz));
-                    storeu(r3, loadu(r3) + (p00 + dy + dz) * splat(wy * wz));
-                }
+                // where the particle is between the middles and between the corners of the cells
+                const F4 x = load(&g.x), y = x - shift;
+                const F4 ix = tofloat(trunc(x)), iy = tofloat(trunc(y));
+                alignas(16) float f[4], m[4], fi[4], mi[4];
+                store(f, x - ix); store(m, y - iy); store(fi, ix); store(mi, iy);
+                const int ci = int(fi[0]), cj = int(fi[1]), ck = int(fi[2]), mx = int(mi[0]), my = int(mi[1]), mz = int(mi[2]);
+                auto give = [&](float* p, int c, float vel1, float wx, float wy, float wz) {
+                    const F4 v = set((1.0f - wx) * vel1, 1.0f - wx, wx * vel1, wx);
+                    const F4 near = v * splat(1.0f - wz), far = v * splat(wz);
+                    const F4 lo = splat(1.0f - wy), hi = splat(wy);
+                    float* r = p + size_t(c) * 2;
+                    storeu(r, loadu(r) + near * lo);
+                    storeu(r + 2 * sx, loadu(r + 2 * sx) + near * hi);
+                    r += 2 * sxy;
+                    storeu(r, loadu(r) + far * lo);
+                    storeu(r + 2 * sx, loadu(r + 2 * sx) + far * hi);
+                };
+                give(pu, ci + sx * my + sxy * mz, g.u, f[0], m[1], m[2]);
+                give(pv, mx + sx * cj + sxy * mz, g.v, m[0], f[1], m[2]);
+                give(pw, mx + sx * my + sxy * ck, g.w, m[0], m[1], f[2]);
             }
         });
-    // next to deep water the grid itself is the missing neighbours
-    if (band < 250)
-        jobs->chunks(sz - 2, 2, [&](int, int k0, int k1, int) {
-            for (int c = (k0 + 1) * sxy; c < (k1 + 1) * sxy; ++c)
-                for (int axis = 0; axis < 3; ++axis) {
-                    if (std::max(dist[size_t(c)], dist[size_t(c - stride[axis])]) < band) continue;
-                    float* p = &pair[axis][size_t(c) * 2];
-                    const float missing = 8.0f - p[1];
-                    if (missing > 0) { p[0] += missing * drift[axis][size_t(c)]; p[1] = 8.0f; }
-                }
-        });
-    // momentum -> velocity; the weight stays where it is
-    jobs->chunks(int(all / 4), 4096, [&](int, int b, int e, int) {
+    // momentum -> velocity; next to deep water the grid itself is the missing neighbours
+    eachRow([&](int c0, int) {
+        const F4 eight = splat(8.0f);
         for (int axis = 0; axis < 3; ++axis) {
-            const float* p = pair[axis].data();
-            float* v = vel[axis].data();
-            for (int c = b * 4; c < e * 4; c += 4) {
-                const F4 l = load(p + 2 * c), r = load(p + 2 * c + 4);
-                const F4 m = evens(l, r), wt = odds(l, r);
-                store(v + c, maskz(wt > zero(), m / max(wt, splat(1e-12f))));
+            float* p = pair[axis].data() + 2 * c0;
+            const float* dr = drift[axis].data() + c0;
+            float* v = vel[axis].data() + c0;
+            const uint8_t *d = &dist[size_t(c0)], *e = d - stride[axis];
+            const F4 g = splat(axis == 1 ? fall : 0.0f);
+            for (int i = 0; i < sx; i += 4) {
+                const F4 l = loadu(p + 2 * i), r = loadu(p + 2 * i + 4);
+                F4 m = evens(l, r), w = odds(l, r);
+                if (band < 250) {
+                    int in = 0;
+                    for (int q = 0; q < 4; ++q) in |= std::max(d[i + q], e[i + q]) >= band ? 1 << q : 0;
+                    if (in) {
+                        const F4 on = set(float(in & 1), float(in >> 1 & 1), float(in >> 2 & 1), float(in >> 3 & 1));
+                        const F4 missing = on * max(eight - w, zero());
+                        m += missing * loadu(dr + i);
+                        w += missing;
+                    }
+                }
+                const F4 old = maskz(w > zero(), m / max(w, splat(1e-12f)));
+                storeu(p + 2 * i, ziplo(old, w));
+                storeu(p + 2 * i + 4, ziphi(old, w));
+                storeu(v + i, maskz(w > zero(), old + g));
             }
         }
     });
 }
 
+float Liquid::Data::fastest() {
+    tops.assign(size_t(count / kChunk + 1), 0.0f);
+    jobs->chunks(count, kChunk, [&](int chunk, int b, int e, int) {
+        F4 m = zero();
+        for (int a = b; a < e; ++a) m = max(m, abs(load(&grains[size_t(a)].u)));
+        tops[size_t(chunk)] = hmax(m);
+    });
+    float top = 0;
+    for (float t : tops) top = maxf(top, t);
+    return top;
+}
+
 void Liquid::Data::toGrainsPass(float dt) {
     const int n = count, sxy = sx * sy;
-    const float off[3][3] = {{0, 0.5f, 0.5f}, {0.5f, 0, 0.5f}, {0.5f, 0.5f, 0}};
-    const float flip = 1.0f - apicShare, toCells = dt / h;
+    const F4 toCells = splat(dt / h), keep = splat(flip), shift = splat(0.5f);
     const Vec3 lo{float(kPad) + 1e-3f, float(kPad) + 1e-3f, float(kPad) + 1e-3f};
     const Vec3 hi{float(kPad + nx) - 1e-3f, float(kPad + ny) - 1e-3f, float(kPad + nz) - 1e-3f};
+    const F4 least = set(lo.x, lo.y, lo.z, -1e30f), most = set(hi.x, hi.y, hi.z, 1e30f);
     jobs->chunks(n, kChunk / 4, [&](int, int b, int e, int) {
+        const float *pu = pair[0].data(), *pv = pair[1].data(), *pw = pair[2].data();
         for (int a = b; a < e; ++a) {
             Grain& g = grains[size_t(a)];
-            float* out[3] = {g.u, g.v, g.w};
-            float pic[3];
-            Vec3 grad[3];
-            for (int axis = 0; axis < 3; ++axis) {
-                const Spot o = spot(g.x - off[axis][0], g.y - off[axis][1], g.z - off[axis][2], sx, sxy);
-                const float* f = pair[axis].data() + size_t(o.c) * 2;
-                const F4 r00 = loadu(f), r10 = loadu(f + 2 * sx), r01 = loadu(f + 2 * sxy), r11 = loadu(f + 2 * sxy + 2 * sx);
-                const F4 fy = splat(o.fy), fz = splat(o.fz);
-                const F4 d0 = r10 - r00, d1 = r11 - r01;
-                const F4 a0 = r00 + d0 * fy, a1 = r01 + d1 * fy;
-                F4 gz = a1 - a0, s = a0 + gz * fz, gy = d0 + (d1 - d0) * fz, none = zero();
-                transpose(s, gy, gz, none);  // s: value, d/dy, d/dz at the left node; gy: the change there; gz, none: right node
-                const F4 left = s, change0 = gy, right = gz, change1 = none;
-                const F4 diff = right - left, at0 = left + diff * splat(o.fx);
-                alignas(16) float r[4];
-                store(r, at0);
-                const float slope = lane(diff, 0);
-                const float du = lane(change0 + (change1 - change0) * splat(o.fx), 0);
-                pic[axis] = r[0];
-                out[axis][0] = r[0] + flip * (out[axis][0] + du - r[0]);
-                grad[axis] = {slope, r[1], r[2]};
-                out[axis][1] = slope * (1 - flip);
-                out[axis][2] = r[1] * (1 - flip);
-                out[axis][3] = r[2] * (1 - flip);
+            const F4 x = load(&g.x), own = load(&g.u), y = x - shift;
+            const F4 ix = tofloat(trunc(x)), iy = tofloat(trunc(y));
+            alignas(16) float f[4], m[4], fi[4], mi[4], d[4];
+            store(f, x - ix); store(m, y - iy); store(fi, ix); store(mi, iy);
+            // half the way ahead, at most a cell: there the flow is read that carries the particle
+            const F4 half = clamp(own * toCells * shift, splat(-1.0f), splat(1.0f));
+            store(d, half);
+            const int ci = int(fi[0]), cj = int(fi[1]), ck = int(fi[2]), mx = int(mi[0]), my = int(mi[1]), mz = int(mi[2]);
+            // rows of {value, change} of two faces; the sum over y and z, and its growth on the way ahead
+            auto take = [&](const float* p, int c, float wy, float wz, F4& ahead) {
+                const float* r = p + size_t(c) * 2;
+                const F4 r00 = loadu(r), r10 = loadu(r + 2 * sx);
+                r += 2 * sxy;
+                const F4 r01 = loadu(r), r11 = loadu(r + 2 * sx);
+                const F4 fy = splat(wy), fz = splat(wz), d0 = r10 - r00, d1 = r11 - r01;
+                const F4 a0 = r00 + d0 * fy, gz = r01 + d1 * fy - a0;
+                ahead = (d0 + (d1 - d0) * fz) * splat(d[1]) + gz * splat(d[2]);
+                return a0 + gz * fz;
+            };
+            F4 au, av, aw, none = zero(), none2 = zero();
+            F4 su = take(pu, ci + sx * my + sxy * mz, m[1], m[2], au);
+            F4 sv = take(pv, mx + sx * cj + sxy * mz, f[1], m[2], av);
+            F4 sw = take(pw, mx + sx * my + sxy * ck, m[1], f[2], aw);
+            transpose(su, sv, sw, none);    // left value, left change, right value, right change, of the three directions
+            transpose(au, av, aw, none2);
+            const F4 fx = set(f[0], m[0], m[0], 0.0f);
+            const F4 across = sw - su;
+            const F4 pic = su + across * fx, change = sv + (none - sv) * fx;
+            const F4 bent = pic + across * splat(d[0]) + au + (aw - au) * fx;
+            store(&g.u, pic + keep * (own + change - pic));
+            F4 to = min(max(x + bent * toCells, least), most);
+            alignas(16) float q[4];
+            store(q, to);
+            int c = int(q[0]) + sx * int(q[1]) + sxy * int(q[2]);
+            if (nearby[size_t(c)]) {
+                Vec3 v{g.u, g.v, g.w};
+                const Vec3 o = vmin(vmax(pushedOut({q[0], q[1], q[2]}, &v), lo), hi);
+                g.u = v.x; g.v = v.y; g.w = v.z;
+                q[0] = o.x; q[1] = o.y; q[2] = o.z;
+                c = int(q[0]) + sx * int(q[1]) + sxy * int(q[2]);
             }
-            // along the flow, with its bend to second order
-            const float half = 0.5f * toCells;
-            const Vec3 v{pic[0], pic[1], pic[2]};
-            const float reach = toCells * maxf(std::fabs(v.x), maxf(std::fabs(v.y), std::fabs(v.z)));
-            const Vec3 mid = v + Vec3{dot(grad[0], v), dot(grad[1], v), dot(grad[2], v)} * (half * (reach > 1.0f ? 1.0f / reach : 1.0f));
-            Vec3 x{g.x + mid.x * toCells, g.y + mid.y * toCells, g.z + mid.z * toCells};
-            x = vmin(vmax(x, lo), hi);
-            if (nearby[size_t(at(int(x.x), int(x.y), int(x.z)))]) {
-                Vec3 own{g.u[0], g.v[0], g.w[0]};
-                x = vmin(vmax(pushedOut(x, &own), lo), hi);
-                g.u[0] = own.x; g.v[0] = own.y; g.w[0] = own.z;
-            }
-            g.x = x.x; g.y = x.y; g.z = x.z;
+            g.x = q[0]; g.y = q[1]; g.z = q[2];
+            keys[size_t(a)] = c;
         }
     });
+    keyed = true;
 }
 
 }  // namespace d3::phys::dim3

@@ -38,9 +38,9 @@ D3_INLINE F4 odds(F4 a, F4 b) {
 constexpr int kPad = 2;
 constexpr int kSlab = 4;
 
-struct alignas(16) Grain {   // a particle: one cache line
-    float x, y, z, tag;      // cells from the corner of the border; tag: number of the seed, for nobody but the user
-    float u[4], v[4], w[4];  // velocity and its three derivatives, m/s and m/s per cell
+struct alignas(16) Grain {   // a particle: half a cache line
+    float x, y, z, tag;   // cells from the corner of the border; tag: number of the seed, for nobody but the user
+    float u, v, w, spare; // m/s
 };
 
 struct Row { int32_t c, n; };  // cells c .. c + n - 1, n a multiple of 4
@@ -106,11 +106,13 @@ struct Liquid::Data {
     // letting the water swell a little.
     int band = 255;
     int64_t ledger = 0;
-    float apicShare = 0.05f;
+    float flip = 0.95f;
     std::vector<uint8_t> deep, dist, units, marks2;
     std::vector<uint16_t> wanted;
+    bool keyed = false;                           // keys hold the cells of the particles
+    std::vector<float> tops;                      // per chunk
     std::vector<int32_t> fresh, owed;
-    std::vector<float> now[3], ahead[3], drift[3];  // the flow after the pressure; carried by itself; the same, corrected
+    std::vector<float> drift[3];                  // the flow after the pressure, carried along by itself
     std::vector<int32_t> cellStart;               // cells + 1
     std::vector<int32_t> keys, order;
     std::vector<int32_t> counts;                  // chunks * slabs
@@ -124,7 +126,8 @@ struct Liquid::Data {
     std::vector<float> fullStatic, full;          // what a full neighbourhood would weigh
     std::vector<float> wall;                      // distance to the ground, cells (positive: outside); middle of the cell
     std::vector<float> fill;                      // 1: full of water
-    std::vector<uint8_t> kind;                    // 0 air, 1 water, 2 solid
+    std::vector<float> wet, gap;                  // 1: water (also cells in a wall with water at an open face); 1: air
+    std::vector<uint8_t> rowOn, rowWas, rowDeep;  // rows along x (j + sy k) with work in them
     std::vector<uint8_t> marks;
     std::vector<int32_t> countRows;
     std::vector<float> press, dir, adir;          // q of the last solve; CG
@@ -164,16 +167,21 @@ struct Liquid::Data {
     void touchCells();                                        // after classify
     Vec3 pushedOut(Vec3 x, Vec3* v = nullptr) const;          // of the ground and the bodies; v: loses what goes into them
     void sort();
-    void toGridPass();
-    void classify(const LiquidParams& p);
+    void toGridPass(float fall);
+    float fastest();
+    void classify();
     void solve(const LiquidParams& p, float dt);
     void toPairs();
-    bool isRegularWater(int c) const { return room[size_t(c)] >= 0.5f && fill[size_t(c)] >= 0.5f; }
-    // Where between the middle of a water cell and that of an air cell the surface is, 0..1.
-    float surfaceShare(int water, int air) const {
-        const float in = fill[size_t(water)], out = fill[size_t(air)];
-        return clampf((in - 0.5f) / maxf(in - out, 1e-6f), 0.1f, 1.0f);
+    void findRows();
+    template <class F> void eachRow(F&& fn) {     // fn(first cell, k) for the rows with work in them
+        jobs->chunks(sz, 2, [&](int, int b, int e, int) {
+            for (int k = b; k < e; ++k)
+                for (int j = 1; j < sy - 1; ++j)
+                    if (rowOn[size_t(j + sy * k)]) fn(at(0, j, k), k);
+        });
     }
+    liq::F4 stretch(liq::F4 in, int c) const;
+    float alongWall(int axis, int i, int j, int k, float old) const;
     void findBand();
     void setBand(int b);
     int64_t deepUnits() const;
@@ -181,6 +189,7 @@ struct Liquid::Data {
     void refill(int c, int32_t begin, int32_t have, int32_t end);
     void sampleFlow(liq::Grain& g) const;
     void driftPass(float dt);
+    float mixed(const float* f, float x, float y, float z) const;
     void toGrainsPass(float dt);
     void predict(float dt);                                   // the bodies without the push of the water
     void advance(World* world, float dt);                     // and with it, by one sub-step
