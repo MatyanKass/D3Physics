@@ -180,7 +180,7 @@ void WaterSurface::Data::dropNeighbours(const WaterParams& p, float dt) {
 
 // ---------------------------------------------------------------- one drop
 
-void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterParams& p, const Ocean& ocean, const World* world, const int32_t* shapes, int count, float dt) const {
+void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterParams& p, const Ocean& ocean, const World* world, const NearShape* shapes, int count, float dt) const {
     const World::Data* wd = world ? &world->data() : nullptr;
     d.velocity.y -= p.gravity * dt;
     {   // the air: exact for a steady fall, stable for any size
@@ -210,7 +210,6 @@ void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterPar
     Vec3 wall;
     float slow = 0;
     int i, j;
-    const bool overGrid = cellOf(from.x, from.z, i, j);
     if (!d.mist && wd && !(d.span > 0 && d.age < 0.002f)) {   // a sheet begins at the wall that throws it
         const float mass = float(double(d.units) * unitVolume()) * p.density;
         const Aabb box = Aabb{vmin({}, way), vmax({}, way)};
@@ -221,14 +220,14 @@ void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterPar
             int hit = -1;
             Vec3 normal, relative;
             for (int q = 0; q < count; ++q) {
-                const Shape& s = wd->shapes[size_t(shapes[q])];
+                const NearShape& near = shapes[q];
+                const Shape& s = wd->shapes[size_t(near.shape)];
                 const Body& b = wd->bodies[size_t(s.body)];
-                const bool moves = b.type != BodyType::Static && b.awake >= 0;
-                const Aabb& f = s.fat;
-                const float more = r + (moves ? (length(b.v) + length(b.w) * b.outer) * dt : 0.0f);
-                if (s.c.type != ShapeType::Plane) {
-                    if (b.type == BodyType::Static && !s.concave() && at.x > f.lo.x - dx && at.x < f.hi.x + dx && at.z > f.lo.z - dx && at.z < f.hi.z + dx) stony = true;
-                    if (at.x + box.lo.x > f.hi.x + more || at.x + box.hi.x < f.lo.x - more || at.y + box.lo.y > f.hi.y + more || at.y + box.hi.y < f.lo.y - more || at.z + box.lo.z > f.hi.z + more || at.z + box.hi.z < f.lo.z - more) continue;
+                const bool moves = near.moves;
+                if (near.bounded) {
+                    const Aabb& f = s.fat;
+                    if (near.still && at.x > f.lo.x - dx && at.x < f.hi.x + dx && at.z > f.lo.z - dx && at.z < f.hi.z + dx) stony = true;
+                    if (at.x + box.lo.x > near.hi.x || at.x + box.hi.x < near.lo.x || at.y + box.lo.y > near.hi.y || at.y + box.hi.y < near.lo.y || at.z + box.lo.z > near.hi.z || at.z + box.hi.z < near.lo.z) continue;
                 }
                 const Vec3 under = moves ? b.v + cross(b.w, between(b.x, from)) : Vec3{};
                 const Vec3 rel = way - under * dt;     // seen from the body
@@ -263,7 +262,7 @@ void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterPar
                 if (t < soonest) { soonest = t; hit = q; normal = rotate(pose.q, n1); relative = rel; }
             }
             if (hit < 0 || soonest > 1) break;
-            const Shape& s = wd->shapes[size_t(shapes[hit])];
+            const Shape& s = wd->shapes[size_t(shapes[hit].shape)];
             const Body& b = wd->bodies[size_t(s.body)];
             const Vec3 point = between(b.x, from) + way * soonest - normal * r, under = b.type != BodyType::Static && b.awake >= 0 ? b.v + cross(b.w, point) : Vec3{};
             const Vec3 v = d.velocity - under;
@@ -297,7 +296,7 @@ void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterPar
                 bool blocked = false;
                 for (int q = 0; q < count && !blocked; ++q) {
                     if (q == hit) continue;
-                    const Shape& s2 = wd->shapes[size_t(shapes[q])];
+                    const Shape& s2 = wd->shapes[size_t(shapes[q].shape)];
                     if (s2.concave()) continue;
                     const Body& b2 = wd->bodies[size_t(s2.body)];
                     const Seen pose = placeOf(s2, b2);
@@ -324,13 +323,14 @@ void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterPar
         if (d.position.y <= floor) o.end = kLost;
         return;
     }
-    (void)overGrid;
     const size_t c = at(i, j);
     float level = surfaceUnits(c);
+    const float high = float(d.position.y - desc.origin.y);
+    if (high > level + disp[c] + 0.1f + 2 * dx) return;   // far above it: no need to know better
     const bool deep = float(h[c]) * kMetre > kFilm;
     if (deep) { float y; if (levelAt(d.position.x, d.position.z, y)) level = y; }
     else if (stony) level -= maxf(1.5f * dx, 0.1f);    // the cell is as high as the middle of the stone: its real side decides
-    const float below = level - float(d.position.y - desc.origin.y);
+    const float below = level - high;
     if (below < 0) return;
     if (d.span > 0 && d.velocity.y > 0 && below < 0.5f) return;   // the root of a sheet may be under water; to move it would tear its row
     if (d.velocity.y > 0 && below < 0.5f && !d.mist) { d.position.y += double(below); return; }   // on its way up it stays on top of the water that rises with it
@@ -435,7 +435,8 @@ void WaterSurface::Data::liveDrops(const WaterParams& p, const Ocean& ocean, Wor
     }
     // ---- flight and walls. Drops that are neighbours ask for the shapes around them together.
     jobs->chunks(int(n), 24, [&](int, int from, int to, int) {
-        int32_t shapes[kNear];
+        int32_t found[kNear];
+        NearShape shapes[kNear];
         int count = 0;
         if (world) {
             const World::Data& wd = world->data();
@@ -453,7 +454,7 @@ void WaterSurface::Data::liveDrops(const WaterParams& p, const Ocean& ocean, Wor
             const auto take = [&](int si) {
                 const Shape& s = wd.shapes[size_t(si)];
                 if (s.sensor || count >= kNear || (!outside && (si == wd.groundShape || s.c.type == ShapeType::HeightField))) return;
-                shapes[count++] = si;
+                found[count++] = si;
             };
             if (any) {
                 const Vec3 more{0.05f + dx, 0.1f, 0.05f + dx};
@@ -461,7 +462,14 @@ void WaterSurface::Data::liveDrops(const WaterParams& p, const Ocean& ocean, Wor
                 wd.moving.query(around, take);
                 wd.still.query(around, take);
                 for (int si : wd.planes) take(si);
-                std::sort(shapes, shapes + count);
+                std::sort(found, found + count);
+                for (int q = 0; q < count; ++q) {
+                    const Shape& s = wd.shapes[size_t(found[q])];
+                    const Body& b = wd.bodies[size_t(s.body)];
+                    const bool moves = b.type != BodyType::Static && b.awake >= 0;
+                    const float grow = 0.021f + (moves ? (length(b.v) + length(b.w) * b.outer) * dt : 0.0f);
+                    shapes[q] = {found[q], moves, s.c.type != ShapeType::Plane, b.type == BodyType::Static && !s.concave(), s.fat.lo - Vec3{grow, grow, grow}, s.fat.hi + Vec3{grow, grow, grow}};
+                }
             }
         }
         for (int q = from; q < to; ++q) { const size_t k = size_t(work.order[size_t(q)]); moveDrop(drops[k], work.out[k], p, ocean, world, shapes, count, dt); }

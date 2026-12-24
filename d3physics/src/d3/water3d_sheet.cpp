@@ -182,6 +182,10 @@ void WaterSurface::Data::wheelSheets(const WaterParams& p, const DVec3& hub, Vec
     const int many = sheetStride(p.quality) > 1 ? 1 : 2;
     Edge* before = edgeOf(-1, hub, v, dt);
     if (before && many != before->many) { before->many = many; for (Vec3& t : before->threw) t = {}; }
+    if (before) {   // the water jumps up and down in the hole of a wheel, the root of its sheet does not: 2 m/s
+        if (std::fabs(level - before->level) < 0.5f) level = before->level + clampf(level - before->level, -2 * dt, 2 * dt);
+        before->level = level;
+    }
     for (int e = -1; e <= 1; e += 2) {
         const float s1 = float(e), off = 0.5f * width + 0.02f;
         // under the body it would only hit the body
