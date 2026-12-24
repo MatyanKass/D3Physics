@@ -223,7 +223,9 @@ void build(int preset) {
     {
         EnvParams ep; ep.cellSize = 0.25f; ep.maxBricks = 16;
         ep.wind = {1.0f, 0, 0.4f};
-        ep.stepsPerTick = 4; ep.maxSubsteps = 1; ep.pressureCycles = 2;   // a camp fire far away most of the time: a quarter of the cost
+        // One tick over four steps: a third of the cost, the same flame. Two cycles always: with the one that lower quality
+        // takes by itself the air gets faster and needs more sub-steps, and the whole costs more, not less.
+        ep.stepsPerTick = 4; ep.pressureCycles = 2;
         Environment& air = d.sim.air(ep);
         EnvSource gas; gas.position = {kFireX, 0.35, kFireZ}; gas.radius = 0.35f; gas.gas = "CH4"; gas.moles = 0.09f;   // about 70 kW
         air.addSource(gas);

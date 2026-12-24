@@ -401,6 +401,7 @@ D3_INLINE F4 fluxOf(F4 v, F4 ha, F4 hb, F4 za, F4 zb, F4 ba, F4 bb, F4 deepest) 
     const F4 bm = max(ba, bb);
     return v * max(zero(), min(select(v > zero(), min(ha, za - bm), min(hb, zb - bm)), deepest));
 }
+enum { kShallow, kDeep, kDeepLoaded };
 constexpr float kWet = 0.01f;  // m: with more water than this over every sill the short formula does
 struct FaceNumbers { F4 half, k, gk, cf, cf2, slow, dry, top, low, thin; };
 // New velocity of a face; the same for both kinds. v: across the face, q: along it. qa .. qr: twice the flow
@@ -434,7 +435,8 @@ D3_INLINE F4 faceVelocity(const FaceNumbers& f, F4 v, F4 vBack, F4 vAhead, F4 vL
     return maskz(max(za, zb) - bm > f.dry, clamp(now, f.low, f.top));
 }
 // The same where both cells and the sill between them are well under water: nothing to ask about dry ground.
-D3_INLINE F4 wetVelocity(const FaceNumbers& f, F4 v, F4 vBack, F4 vAhead, F4 vLeft, F4 vRight, F4 qa, F4 qb, F4 ql, F4 qr, F4 speedAlong, F4 ha, F4 hb, F4 ea, F4 eb) {
+// push: what presses from ahead less what presses from behind.
+D3_INLINE F4 wetVelocity(const FaceNumbers& f, F4 v, F4 vBack, F4 vAhead, F4 vLeft, F4 vRight, F4 qa, F4 qb, F4 ql, F4 qr, F4 speedAlong, F4 ha, F4 hb, F4 push) {
     const F4 nil = zero(), hh = (ha + hb) * f.half;
     qa = max(qa, nil);
     qb = max(-qb, nil);
@@ -446,7 +448,7 @@ D3_INLINE F4 wetVelocity(const FaceNumbers& f, F4 v, F4 vBack, F4 vAhead, F4 vLe
     const F4 brought = f.k * (qa * vBack + qb * vAhead + (ql * vLeft + qr * vRight));
     const F4 av = abs(v), aq = abs(speedAlong) * f.half;
     const F4 rub = max(av, aq) * f.cf + min(av, aq) * f.cf2;
-    return clamp(((hh + more - all) * v + brought - hh * f.gk * (eb - ea)) / (hh * f.slow + more + rub), f.low, f.top);
+    return clamp(((hh + more - all) * v + brought - hh * f.gk * push) / (hh * f.slow + more + rub), f.low, f.top);
 }
 }  // namespace
 
@@ -548,9 +550,13 @@ void WaterSurface::Data::velocityPass(const Run& r, float* s, const WaterParams&
                                     loadu(qu + i - 1) + loadu(quNext + i - 1), fu + loadu(quNext + i), ul + loadu(up + i), hc, hd, more...);
                     };
                     F4 un, wn;
-                    if constexpr (wet.value) {
-                        un = faceU([](auto... a) { return wetVelocity(a...); }, ec, er);
-                        wn = faceW([](auto... a) { return wetVelocity(a...); }, ec, ed);
+                    if constexpr (wet.value == kDeep) {
+                        un = faceU([](auto... a) { return wetVelocity(a...); }, er - ec);
+                        wn = faceW([](auto... a) { return wetVelocity(a...); }, ed - ec);
+                    } else if constexpr (wet.value == kDeepLoaded) {   // rounded as faceVelocity does
+                        const F4 bc = loadu(cur.b + i), bu = max(bc, loadu(cur.b + i + 1)), bw = max(bc, loadu(next.b + i));
+                        un = faceU([](auto... a) { return wetVelocity(a...); }, max(er - bu, nil) - max(ec - bu, nil));
+                        wn = faceW([](auto... a) { return wetVelocity(a...); }, max(ed - bw, nil) - max(ec - bw, nil));
                     } else {
                         const F4 z = loadu(cur.z + i), bc = loadu(cur.b + i);
                         un = faceU([](auto... a) { return faceVelocity(a...); }, z, loadu(cur.z + i + 1), bc, loadu(cur.b + i + 1), ec, er);
@@ -564,11 +570,13 @@ void WaterSurface::Data::velocityPass(const Run& r, float* s, const WaterParams&
             }
         };
         const bool loaded = cur.loaded || next.loaded;
-        auto isWet = [&](int t) { return !loaded && !any(min(loadu(deepU + 4 * t), loadu(deepW + 4 * t)) <= splat(kWet)); };
+        auto kindOf = [&](int t) { return any(min(loadu(deepU + 4 * t), loadu(deepW + 4 * t)) <= splat(kWet)) ? kShallow : loaded ? kDeepLoaded : kDeep; };
         for (int t = r.x0, end; t < r.x1; t = end) {
-            const bool wet = isWet(t);
-            for (end = t + 1; end < r.x1 && isWet(end) == wet;) ++end;
-            if (wet) tiles(std::true_type{}, t, end); else tiles(std::false_type{}, t, end);
+            const int kind = kindOf(t);
+            for (end = t + 1; end < r.x1 && kindOf(end) == kind;) ++end;
+            if (kind == kDeep) tiles(std::integral_constant<int, kDeep>{}, t, end);
+            else if (kind == kDeepLoaded) tiles(std::integral_constant<int, kDeepLoaded>{}, t, end);
+            else tiles(std::integral_constant<int, kShallow>{}, t, end);
         }
         if (x1 < nx) ur[x1 - 1] = 0;  // towards a sleeping tile
         if (j + 1 == j1)
@@ -753,7 +761,9 @@ void WaterSurface::Data::flowStep(const WaterParams& p, const Ocean& ocean, floa
     }
     if (anyFast) pool.chunks(int(limitRuns.size()), 1, [&](int, int from, int to, int worker) { for (int q = from; q < to; ++q) limitPass(limitRuns[size_t(q)], scratch[size_t(worker)].data(), dt, deepest); });
     saveEdges(h, edgeH);
-    eachRun([&](const Run& r, float* s) { anyFast ? depthPass<true>(r, s, dt, deepest) : depthPass<false>(r, s, dt, deepest); });
+    // limits of the run itself and of the cells around it count
+    auto limited = [&](const Run& r) { for (const Run& q : limitRuns) if (q.row >= r.row - 1 && q.row <= r.row + 1 && q.x0 <= r.x1 && q.x1 >= r.x0) return true; return false; };
+    eachRun([&](const Run& r, float* s) { limited(r) ? depthPass<true>(r, s, dt, deepest) : depthPass<false>(r, s, dt, deepest); });
     for (const Run& r : limitRuns) for (int j = r.row * kTile; j < (r.row + 1) * kTile; ++j) std::fill_n(limit.data() + at(r.x0 * kTile, j), (r.x1 - r.x0) * kTile, 1.0f);
     ++flowSteps;
     if (desc.edge == WaterDesc::Sea) seaEdges(ocean, dt);
@@ -1266,12 +1276,15 @@ template <class F> void inDisc(WaterSurface::Data& d, double x, double z, float 
     const auto cell = [&](double from, int n) { return int(std::clamp(std::floor(from / double(d.dx)), -1.0, double(n))); };  // far away: one beyond the edge
     const int i0 = std::max(0, cell(x - r - d.left(), d.nx)), i1 = std::min(d.nx - 1, cell(x + r - d.left(), d.nx));
     const int j0 = std::max(0, cell(z - r - d.top(), d.nz)), j1 = std::min(d.nz - 1, cell(z + r - d.top(), d.nz));
-    for (int j = j0; j <= j1; ++j)
+    const double left = d.left(), top = d.top(), dx = double(d.dx), rr = r * r;
+    for (int j = j0; j <= j1; ++j) {
+        const double b = top + (double(j) + 0.5) * dx - z, bb = b * b;
+        if (bb >= rr) continue;
         for (int i = i0; i <= i1; ++i) {
-            const double a = d.left() + (double(i) + 0.5) * double(d.dx) - x, b = d.top() + (double(j) + 0.5) * double(d.dx) - z;
-            const double s = 1.0 - (a * a + b * b) / (r * r);
-            if (s > 0) fn(i, j, float(s));
+            const double a = left + (double(i) + 0.5) * dx - x, aa = a * a + bb;
+            if (aa < rr) if (const double s = 1.0 - aa / rr; s > 0) fn(i, j, float(s));
         }
+    }
 }
 }  // namespace
 

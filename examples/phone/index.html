@@ -352,6 +352,7 @@ $('bTest').onclick = bench;
 
 // ---------------------------------------------------------------- every frame
 let last = 0, debt = 0, phys = 0, fps = 60, shown = 0;
+const parts = new Float32Array(11); // ms per step: rigid, debris, spray, water, particles, light, air, soft; water: bodies, flow, spray
 // A device that cannot keep up gives things up one by one and gets them back when it can. Drawing: the look of the water
 // (only near it), then pixels. Physics: the governor inside turns down first; if it stays low, the pond gets cells twice as
 // large, a quarter of the work. What was given back and had to go again soon is tried half as often.
@@ -391,13 +392,14 @@ function frame(now) {
   if (!slow && dt > .0145 && dt < .0190) { steps = 1; debt = 0; } else { debt = Math.min(debt + dt * 60 / each, 4); steps = Math.floor(debt); debt -= steps; }
   control(dt);
   const a = performance.now(); for (let k = 0; k < steps; k++) ex.demo_step(); simTime += steps / 60; const b = performance.now();
-  if (steps) { phys += ((b - a) / steps - phys) * .08; effects(); }
+  if (steps) { phys += ((b - a) / steps - phys) * .08; F(ex.demo_ms(), parts.length).forEach((v, k) => parts[k] += (v - parts[k]) * .08); effects(); }
   burn(dt / each); smokeStep(dt / each);
   const i = F(ex.demo_info(), 32).slice(); follow(i, dt); sound.engine(i[11], i[13], i[14]); draw();
   ease(dt, i[28]);
   if (now - shown > 200) {
     shown = now; $('kmh').textContent = Math.round(Math.abs(i[10]) * 3.6); $('gear').textContent = 'км/ч · ' + (i[12] < 0 ? 'R' : i[12] === 0 ? 'N' : i[12]); $('rpm').firstElementChild.style.transform = `scaleX(${Math.min(1, i[11] / i[22])})`;
-    $('stat').textContent = `${Math.round(fps)} кадров/с\nфизика ${phys.toFixed(1).replace('.', ',')} мс\nтел ${i[16]}, движутся ${i[17]}\nкусков ${i[18]}\nпамять ${i[20].toFixed(1).replace('.', ',')} МБ\nкачество ${10 - i[28]} из 10\nвода ${pond.W}×${pond.W}, вид ${waterQ + 1} из 3`;
+    const ms = (...k) => k.reduce((x, q) => x + parts[q], 0).toFixed(1).replace('.', ',');
+    $('stat').textContent = `${Math.round(fps)} кадров/с\nфизика ${phys.toFixed(1).replace('.', ',')} мс: вода ${ms(3)}, воздух ${ms(6)},\n  тела ${ms(0, 1)}, ткань ${ms(7)}\nтел ${i[16]}, движутся ${i[17]}\nкусков ${i[18]}\nпамять ${i[20].toFixed(1).replace('.', ',')} МБ\nкачество ${10 - i[28]} из 10\nвода ${pond.W}×${pond.W}, вид ${waterQ + 1} из 3`;
   }
 }
 (async () => {
