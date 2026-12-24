@@ -120,6 +120,7 @@ static void leftAlone() {
     heap(s, 1.5f);
     WaterSurface::Data& w = s.data();
     w.keepOut[0] = -6; w.keepOut[1] = -6; w.keepOut[2] = 0; w.keepOut[3] = 6;   // the left half
+    w.stands.assign(w.h.size(), 0.0f);   // as a step does
     std::vector<int32_t> before = w.h;
     w.breakCrests(s.params);
     int left = 0, right = 0;
