@@ -11,6 +11,7 @@
 #include <thread>
 #include <vector>
 
+namespace models { struct Library; }
 namespace app {
 
 double seconds();  // a clock that never jumps
@@ -19,6 +20,8 @@ struct Item {          // one shape to draw, see demo_items() in ../phone/demo.c
     int kind, shape;   // 0 box, 1 ball, 2 capsule, 3 hull, 4 wheel, 5 car body, 6 cabin
     float v[12];       // place, turn, size, look, seed: what the shader takes
     uint32_t birth;    // differs when a hull with the same number is another one
+    int model = -1;    // drawn as this model of the library where there is one,
+    float scale = 1;   // so much larger
 };
 struct Drop { float p[3], v[3], r; };                    // m, m/s, m
 struct Spark { float p[3], v[3], kind; };                // demo_sparks()
@@ -35,6 +38,8 @@ struct CarPose {
     float lift = 0;               // m, how much higher the body sits than that of the arcade car
     float brake = 0, back = 0;    // lamps, 0..1
 };
+// A thing that never moves: trees, fences, lamps. Its frame stands on the ground.
+struct Decor { int model; float place[3], yaw, scale; };
 // A surface that is made anew in every step, such as a volume of liquid: room for it, nothing fills it yet. Written on the
 // thread of the physics (its workers may share the work), read by the renderer; keeps its memory from step to step.
 struct Skin {
@@ -103,6 +108,10 @@ class Sim {
 public:
     explicit Sim(int threads = 0);   // 0: chosen from the processor
     ~Sim();
+    // Before the first step: collision shapes that fit the drawn models, the pickup, and scenery. Null: the scene of the
+    // web version, to the bit.
+    void useModels(const models::Library* l);
+    const std::vector<Decor>& decor() const { return decor_; }
     void start();                    // the thread; without it step() runs it by hand
     void step(int n = 1);            // by hand, for pictures and tests
     void pause(bool on);
@@ -137,6 +146,8 @@ private:
     struct Impl;
     std::unique_ptr<Impl> p_;
     int threads_;
+    const models::Library* library_ = nullptr;
+    std::vector<Decor> decor_;
     std::atomic<bool> hinted_{false};
 };
 

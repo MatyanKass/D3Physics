@@ -16,6 +16,7 @@ struct MeshItem {                         // one part of a model, see models/mod
     int model = 0, part = 0;
     float place[3], turn[4];
     bool mirror = false;                  // left to right
+    float scale = 1;
     float size = 1;                       // m, of the whole thing: chooses the level of detail
     float tint[4] = {1, 1, 1, 0};         // linear light, share
     float lamps[4] = {0, 0, 0, 0};        // head, brake, reverse, amber: 0..1
@@ -31,6 +32,8 @@ struct Scene {
     const std::vector<MeshItem>* meshes = nullptr;
     const std::vector<uint8_t>* dressed = nullptr;  // by Frame::cars: drawn as a model, not from its shapes
     float fire[4] = {0, -99, 0, 0};       // place and strength of its light
+    bool modelItems = false;              // the items and scenery that have a model are among the meshes
+    int coarser = 0;                      // steps of detail less for weak devices
     int waterLook = 2;                    // 0 cheap .. 2 full
     int width = 0, height = 0;            // of the picture before it is stretched to the window
 };
@@ -57,6 +60,8 @@ public:
     virtual bool countsTime() const = 0;
     virtual float waited() const = 0;                  // ms, for the card, in the last draw()
     virtual std::string card() const = 0;
+    virtual int triangles() const = 0;                 // of the models in the last picture, without shadows
+    virtual float loaded() const = 0;                  // 0..1, textures on the card
     const std::string& error() const { return error_; }
 protected:
     std::string error_;

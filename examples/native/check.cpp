@@ -6,6 +6,10 @@
 
 #include "sim.h"
 
+#if D3_DEMO_MODELS
+namespace app { const models::Library* modelLibrary(); }
+#endif
+
 int main(int argc, char** argv) {
     const int threads = argc > 1 ? std::atoi(argv[1]) : 0;
     const int steps = argc > 2 ? std::atoi(argv[2]) : 240;
@@ -27,6 +31,23 @@ int main(int argc, char** argv) {
         }
         if (h[0] != h[1]) { ++bad; std::printf("DIFFERENT\n"); }
     }
+#if D3_DEMO_MODELS
+    for (int car : {0, 7}) if (steps > 0) {   // with shapes that fit the models: hashes of their own
+        uint64_t h[2];
+        for (int k = 0; k < 2; ++k) {
+            app::Sim sim(k ? (threads ? threads : c.threads) : 1);
+            sim.useModels(app::modelLibrary());
+            sim.send({app::Command::Quality, {0}}); sim.send({app::Command::Car, {float(car)}});
+            app::Input in; in.gas = 1; in.steer = 0.1f; sim.input(in);
+            sim.step(steps / 2);
+            sim.send({app::Command::Blast}); sim.send({app::Command::Crates, {50}}); sim.send({app::Command::Place, {37, 0.1f, -70, 0, 14}});
+            sim.step(steps / 2);
+            h[k] = sim.hash();
+        }
+        bad += h[0] != h[1];
+        std::printf("scene with models, %s: %016llx %016llx %s\n", car ? "pickup" : "coupe", (unsigned long long)h[0], (unsigned long long)h[1], h[0] == h[1] ? "same" : "DIFFERENT");
+    }
+#endif
     for (int world = 1; world < app::kWorlds && steps > 0; ++world) {   // the heavier ones
         uint64_t h[2]; double ms[2];
         for (int k = 0; k < 2; ++k) {

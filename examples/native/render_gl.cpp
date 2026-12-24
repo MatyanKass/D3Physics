@@ -102,6 +102,20 @@ struct Frustum {
 
 class GlRenderer final : public Renderer {
 public:
+    int triangles() const override {
+#if D3_DEMO_MODELS
+        return library_ ? meshes_.triangles() : 0;
+#else
+        return 0;
+#endif
+    }
+    float loaded() const override {
+#if D3_DEMO_MODELS
+        return library_ ? meshes_.loaded() : 1.0f;
+#else
+        return 1;
+#endif
+    }
     void useModels(const models::Library* l, bool atOnce) override { library_ = l; atOnce_ = atOnce; }
     bool make(Sim& sim, int shadowSize) override;
     void drop(bool contextGone) override;
@@ -512,6 +526,7 @@ void GlRenderer::sort(const Scene& s) {
     }
     for (size_t k = 0; k < s.now->items.size(); ++k) {
         const Item& i = s.now->items[k];
+        if (i.model >= 0 && s.modelItems) continue;
         if (i.kind > 3 && s.dressed && size_t(i.shape) < s.dressed->size() && (*s.dressed)[size_t(i.shape)]) continue;
         const Item* was = nullptr;
         if (old && i.kind < 4) {
@@ -670,7 +685,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
             MeshPass::Lens lens;
             lens.eye = s.eye; lens.pixels = float(ht) / (2 * t);
             lens.sees = [&](const float* q, float r) { return see.sees(q, r); }; lens.lit = [&](const float* q, float r) { return light.sees(q, r); };
-            meshes_.sort(*s.meshes, lens, s.waterLook == 0 ? 1 : 0);
+            meshes_.sort(*s.meshes, lens, s.coarser);
             models = meshes_.any();
         }
 #endif

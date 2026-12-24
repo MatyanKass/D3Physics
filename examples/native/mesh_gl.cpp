@@ -15,7 +15,7 @@ namespace { constexpr int kFloats = 16; const void* at(size_t bytes) { return re
 struct MeshPass::Paint { bool wanted = false; std::atomic<bool> done{false}; Texture t; };
 
 MeshPass::MeshPass() = default;
-MeshPass::~MeshPass() { stop_ = true; if (painter_.joinable()) painter_.join(); }
+MeshPass::~MeshPass() { stop_ = true; for (std::thread& t : painters_) t.join(); }
 
 void MeshPass::upload(size_t k, bool real) {
     const uint8_t plain[] = {128, 128, 128, 255};
@@ -63,14 +63,24 @@ void MeshPass::make(const Library& l, bool finer, bool atOnce) {
     tex_.assign(used.size(), 0); up_.assign(used.size(), 0);
     if (paints_.empty()) {
         for (size_t k = 0; k < used.size(); ++k) { paints_.push_back(std::make_unique<Paint>()); paints_[k]->wanted = used[k] && k; }
-        painter_ = std::thread([this] {
-            raisePriority(5);   // the picture and the physics come first
-            for (size_t k = 0; k < paints_.size() && !stop_; ++k) if (paints_[k]->wanted) { paints_[k]->t = texture(TextureId(k)); paints_[k]->done.store(true, std::memory_order_release); }
+        for (const Texture& t : l.textures) if (used[size_t(t.id)]) { paints_[size_t(t.id)]->t = t; paints_[size_t(t.id)]->done = true; }
+        const int threads = std::clamp(int(std::thread::hardware_concurrency()) - 1, 1, 4);
+        for (int i = 0; i < threads; ++i) painters_.emplace_back([this] {
+            for (int k; !stop_ && (k = next_++) < int(paints_.size());) {
+                Paint& p = *paints_[size_t(k)];
+                if (p.wanted && !p.done) { p.t = texture(TextureId(k)); p.done.store(true, std::memory_order_release); }
+            }
         });
     }
-    if (atOnce && painter_.joinable()) painter_.join();
+    if (atOnce) { for (std::thread& t : painters_) t.join(); painters_.clear(); }
     glActiveTexture(GL_TEXTURE0);
     for (size_t k = 0; k < used.size(); ++k) if (used[k]) { glGenTextures(1, &tex_[k]); upload(k, paints_[k]->done.load(std::memory_order_acquire)); }
+}
+
+float MeshPass::loaded() const {
+    int all = 0, up = 0;
+    for (size_t k = 0; k < paints_.size() && k < up_.size(); ++k) if (paints_[k]->wanted) { ++all; up += up_[k]; }
+    return all ? float(up) / float(all) : 1.0f;
 }
 
 void MeshPass::drop(bool gone) {
@@ -85,16 +95,18 @@ void MeshPass::drop(bool gone) {
 void MeshPass::sort(const std::vector<MeshItem>& items, const Lens& lens, int coarser) {
     keys_.clear(); groups_.clear(); inst_.clear(); triangles_ = 0;
     if (!l_) return;
-    for (size_t k = 0; k < tex_.size(); ++k) if (tex_[k] && !up_[k] && paints_[k]->done.load(std::memory_order_acquire)) { glActiveTexture(GL_TEXTURE0); upload(k, true); break; }
+    int up = 0;
+    for (size_t k = 0; k < tex_.size() && up < 3; ++k) if (tex_[k] && !up_[k] && paints_[k]->done.load(std::memory_order_acquire)) { glActiveTexture(GL_TEXTURE0); upload(k, true); ++up; }
     for (const MeshItem& i : items) {
         const Part& p = l_->models[size_t(i.model)].parts[size_t(i.part)];
         const V3 a{p.lo[0], p.lo[1], p.lo[2]}, b{p.hi[0], p.hi[1], p.hi[2]}, m = (a + b) * 0.5f;
-        const float r = len(b - a) / 2;
-        const V3 c = V3{i.place[0], i.place[1], i.place[2]} + turn({i.turn[0], i.turn[1], i.turn[2], i.turn[3]}, {m.x * (i.mirror ? -1.0f : 1.0f), m.y, m.z});
+        const float r = len(b - a) / 2 * i.scale;
+        const V3 c = V3{i.place[0], i.place[1], i.place[2]} + turn({i.turn[0], i.turn[1], i.turn[2], i.turn[3]}, V3{m.x * (i.mirror ? -1.0f : 1.0f), m.y, m.z} * i.scale);
         const bool seen = lens.sees(&c.x, r);
         if (!seen && !lens.lit(&c.x, r)) continue;
         const float high = i.size * lens.pixels / std::max(0.1f, len(c - lens.eye));   // px of the whole thing
-        const int lod = std::min(2, (high > 250 ? 0 : high > 60 ? 1 : 2) + coarser);
+        if (p.kind == Part::Card && high < 4) continue;
+        const int lod = p.kind == Part::Card ? 0 : std::min(2, (high > 250 ? 0 : high > 60 ? 1 : 2) + coarser);
         if (lod >= int(p.lods.size())) continue;   // too small to be seen, like the brakes of a distant car
         keys_.push_back({i.model, i.part, lod, i.mirror, seen, &i});
     }
@@ -104,7 +116,7 @@ void MeshPass::sort(const std::vector<MeshItem>& items, const Lens& lens, int co
         if (groups_.empty() || groups_.back().model != k.model || groups_.back().part != k.part || groups_.back().lod != k.lod || groups_.back().mirror != k.mirror || groups_.back().seen != k.seen)
             groups_.push_back({k.model, k.part, k.lod, int(inst_.size() / kFloats), 0, k.mirror, k.seen});
         ++groups_.back().count;
-        inst_.insert(inst_.end(), i.place, i.place + 3); inst_.push_back(i.mirror ? -1.0f : 1.0f);
+        inst_.insert(inst_.end(), i.place, i.place + 3); inst_.push_back(i.mirror ? -i.scale : i.scale);
         inst_.insert(inst_.end(), i.turn, i.turn + 4); inst_.insert(inst_.end(), i.tint, i.tint + 4); inst_.insert(inst_.end(), i.lamps, i.lamps + 4);
         if (k.seen) triangles_ += int(l_->models[size_t(k.model)].parts[size_t(k.part)].lods[size_t(k.lod)].triangles());
     }

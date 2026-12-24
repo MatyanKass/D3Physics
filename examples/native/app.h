@@ -29,7 +29,7 @@ enum class Key { Up, Down, Left, Right, Hand, Nitro, Car, Ball, Blast, Crates, S
 
 class App {
 public:
-    App(int threads, bool byHand, int shadowSize);
+    App(int threads, bool byHand, int shadowSize, bool simple = false);   // simple: the plain shapes and the scene of the web version
     ~App();
     bool makeGl();                         // with a current context
     void dropGl(bool contextGone);
@@ -52,7 +52,8 @@ public:
     Sim& sim() { return sim_; }
     int waterLook = 2;
     float forceScale = 0;                  // of the picture against the window; 0: chosen by speed
-    bool showHud = true, plain = false;    // plain: the simple shapes instead of the models
+    bool showHud = true;
+    const bool plain;
     bool atOnce = false;                   // makeGl() waits for all textures: for pictures
     std::string error;
 

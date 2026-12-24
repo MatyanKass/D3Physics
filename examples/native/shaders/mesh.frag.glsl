@@ -14,7 +14,7 @@ vec3 share(vec3 f0, float rough, float nv){   // of the light around that is ref
 float glint(float nh, float rough){ float a = max(rough * rough, 0.003), q = nh * nh * (a * a - 1.0) + 1.0; return min(a * a / (3.14159 * q * q), 60.0); }
 void main(){
   vec4 t = texture(uTex, vUv); if (uKind.y > 0.5 && t.a < 0.5) discard;
-  vec3 n0 = normalize(vN) * (gl_FrontFacing ? 1.0 : -1.0), n = n0, d = normalize(vP - uEye);
+  vec3 n0 = normalize(vN) * (gl_FrontFacing || uKind.y > 0.5 ? 1.0 : -1.0)   /* leaves have the normals of the whole crown */, n = n0, d = normalize(vP - uEye);
   if (uSurf.w > 0.0) {   // the height in the texture as a slope, from the neighbours on the screen; gone in the distance
     vec3 px = dFdx(vP), py = dFdy(vP), a = cross(py, n0), b = cross(n0, px); float det = dot(px, a), hx = dFdx(t.a), hy = dFdy(t.a), far = length(vP - uEye);
     n = normalize(abs(det) * n0 - 0.004 * uSurf.w * exp(-far * 0.12) * sign(det) * (hx * a + hy * b) + n0 * 1e-9);

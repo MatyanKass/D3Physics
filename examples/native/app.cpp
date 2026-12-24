@@ -4,10 +4,14 @@
 #include <cstdio>
 #include <cstring>
 
+#ifndef D3_DEMO_MODELS
+#define D3_DEMO_MODELS 0
+#endif
+
 namespace app {
 namespace {
 
-const char* const kCars[] = {"Аркада", "Дрифт", "Ралли", "Грузовик", "Реалистичная", "Танк", "Мотоцикл"};
+const char* const kCars[] = {"Аркада", "Дрифт", "Ралли", "Грузовик", "Реалистичная", "Танк", "Мотоцикл", "Пикап"};
 const char* const kSceneNames[kScenes] = {"Куча, 200 тел", "Куча, 1000 тел", "Пирамида, 210", "20 машин", "12 манекенов", "Стена и ядра"};
 const char* const kWorldNames[kWorlds] = {"Двор", "300 тел", "1000 тел", "3000 тел", "Большая стена", "20 машин"};
 constexpr float kInk[4] = {0.949f, 0.941f, 0.918f, 1}, kDim[4] = {0.725f, 0.714f, 0.675f, 1}, kPanel[4] = {0.078f, 0.094f, 0.11f, 0.62f}, kHot[4] = {1, 0.541f, 0.239f, 1},
@@ -29,12 +33,15 @@ float away(V3 eye) { return std::hypot(eye.x - kPondX, eye.z - kPondZ); }
 
 }  // namespace
 
-App::App(int threads, bool byHand, int shadowSize) : sim_(threads), byHand_(byHand), shadowSize_(shadowSize) {
+App::App(int threads, bool byHand, int shadowSize, bool simple) : plain(simple), sim_(threads), byHand_(byHand), shadowSize_(shadowSize) {
     if (!font_.loadSystem()) logLine("no font with Russian letters found");
     else logLine("font: " + font_.path());
     buttons_ = {{kCars[0], Key::Car, {}, false}, {"Шар", Key::Ball, {}, false}, {"Взрыв", Key::Blast, {}, false}, {"Ящики", Key::Crates, {}, false}, {"Замедление", Key::Slow, {}, false},
                 {"Камера", Key::Cam, {}, false}, {"На колёса", Key::Upright, {}, false}, {"Заново", Key::Reset, {}, false}, {"Звук", Key::Sound, {}, false}, {"Тест скорости", Key::Test, {}, false}, {"Сцены", Key::Worlds, {}, false}};
     puffs_.reserve(600);
+#if D3_DEMO_MODELS
+    if (!plain) { const double t = seconds(); sim_.useModels(modelLibrary()); logLine("models: " + num((seconds() - t) * 1000, 0) + " ms"); }
+#endif
     if (!byHand) sim_.start();
 }
 App::~App() = default;
@@ -44,7 +51,7 @@ bool App::makeGl() {
         gl_ = makeGlRenderer();
 #if D3_DEMO_MODELS
         const models::Library* l = plain ? nullptr : modelLibrary();
-        wardrobe_.make(l); gl_->useModels(l, atOnce);
+        wardrobe_.make(l, &sim_.decor()); gl_->useModels(l, atOnce);
 #endif
     }
     ready_ = gl_->make(sim_, shadowSize_);
@@ -60,7 +67,7 @@ void App::advance(int n) { sim_.step(n); }
 
 void App::press(Key k) {
     switch (k) {
-        case Key::Car: preset_ = (preset_ + 1) % 7; buttons_[0].text = kCars[preset_]; sim_.send({Command::Car, {float(preset_)}}); break;
+        case Key::Car: preset_ = (preset_ + 1) % (D3_DEMO_MODELS && !plain ? 8 : 7); buttons_[0].text = kCars[preset_]; sim_.send({Command::Car, {float(preset_)}}); break;
         case Key::Ball: { const V3 f = unit(at_ - eye_), p = eye_ + f * 1.5f; sim_.send({Command::Ball, {p.x, p.y, p.z, f.x, f.y + 0.04f, f.z}}); break; }
         case Key::Blast: sim_.send({Command::Blast, {}}); break;
         case Key::Crates: sim_.send({Command::Crates, {50}}); break;
@@ -319,7 +326,7 @@ void App::frame(const View2D& win, double now) {
 
     Scene s;
     s.before = v.before; s.now = test_ == 1 || test_ == 2 ? nullptr : v.now; s.mix = mix;
-    s.eye = eye_; s.at = at_; s.hulls = &events_.hulls; s.dots = &dots_; std::copy(fire_, fire_ + 4, s.fire); s.waterLook = waterLook;
+    s.eye = eye_; s.at = at_; s.hulls = &events_.hulls; s.dots = &dots_; std::copy(fire_, fire_ + 4, s.fire); s.waterLook = waterLook; s.coarser = waterLook == 0 || level_ < 2 || sizeof(void*) == 4;
     const float scale = forceScale > 0 ? forceScale : std::min(1.0f, float(kSides[level_]) / float(std::min(win.w, win.h)));
     s.width = picW_ = std::max(2, int(std::lround(float(win.w) * scale))); s.height = picH_ = std::max(2, int(std::lround(float(win.h) * scale)));
 #if D3_DEMO_MODELS
@@ -473,7 +480,7 @@ void App::buildHud(const Sim::View& v) {
                 for (const std::string& s : {"  вода " + num(part_[3], 1) + ", воздух " + num(part_[6], 1), "  тела " + num(part_[0] + part_[1], 1) + ", ткань " + num(part_[7], 1),
                      g.known ? "видеокарта " + num(g.all, 1) + " мс" : "рисование " + num(cpuMs_, 1) + " мс",
                      say("тел %d, движутся %d", int(i[16]), int(i[17])), say("кусков %d", int(i[18])), "память " + num(i[20], 1) + " МБ",
-                     say("качество %d из 10", 10 - int(i[28])), say("вода %d×%d, вид %d из 3", v.now->waterN, v.now->waterN, waterLook + 1), say("картинка %d×%d", picW_, picH_)}) stat_.push_back(s);
+                     say("качество %d из 10", 10 - int(i[28])), say("вода %d×%d, вид %d из 3", v.now->waterN, v.now->waterN, waterLook + 1), say("модели: %d тыс. треугольников", gl_->triangles() / 1000), say("картинка %d×%d", picW_, picH_)}) stat_.push_back(s);
             }
         }
         const float x = std::max(12.0f, win_.inset[0] / u + 6), size = low ? 11.0f : 12.0f, step = size * 1.35f;
@@ -510,6 +517,12 @@ void App::buildHud(const Sim::View& v) {
             text(r.x + 14, r.y + r.h / 2 + 5, kWorldNames[i], 14, i == world_ ? kDark : kInk);
         }
         if (!v.now) text(W / 2, H / 2, "Загружаю физику…", 16, kInk, 0.5f);
+    }
+    if (const float share = gl_->loaded(); share < 1 && !byHand_ && !test_) {   // under a second, on the first start
+        static const float solid[4] = {0.078f, 0.094f, 0.11f, 1}, faint[4] = {1, 1, 1, 0.15f};
+        box({-20, -20, W + 40, H + 40}, 0, solid, false);
+        text(W / 2, H / 2 - 14, "Загрузка", 20, kInk, 0.5f);
+        box({W / 2 - 90, H / 2 + 6, 180, 6}, 3, faint, false); box({W / 2 - 90, H / 2 + 6, std::max(6.0f, 180 * share), 6}, 3, kHot, false);
     }
     if (test_) testTable();
     hud_.atlas = &font_.atlas(); hud_.atlasVersion = font_.version();

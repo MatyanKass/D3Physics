@@ -64,8 +64,8 @@ int pictures(const Options& o) {
     int bad = 0;
     {
         const bool live = o.live > 0;
-        App app(o.threads, !live, o.shadow);
-        app.plain = o.plain; app.atOnce = !live;
+        App app(o.threads, !live, o.shadow, o.plain);
+        app.atOnce = !live;
         if (!app.makeGl()) return 1;
         View2D win; win.w = o.w; win.h = o.h; win.density = o.density; win.touch = o.touch; win.device = "Linux, no window";
         app.waterLook = o.look; app.forceScale = o.scale; app.showHud = o.hud;
@@ -123,7 +123,7 @@ int window(const Options& o) {
     if (!eglMakeCurrent(d, s, s, ctx)) { std::fprintf(stderr, "no context: 0x%x\n", eglGetError()); return 1; }
     eglSwapInterval(d, 1);
     {
-        App app(o.threads, false, o.shadow);
+        App app(o.threads, false, o.shadow, o.plain);
         if (!app.makeGl()) return 1;
         View2D win; win.w = o.w; win.h = o.h; win.density = o.density; win.touch = o.touch; win.device = "Linux";
         const struct { KeySym sym; Key key; } map[] = {{XK_w, Key::Up}, {XK_Up, Key::Up}, {XK_s, Key::Down}, {XK_Down, Key::Down}, {XK_a, Key::Left}, {XK_Left, Key::Left}, {XK_d, Key::Right}, {XK_Right, Key::Right},
@@ -180,6 +180,7 @@ int main(int argc, char** argv) {
         else if (a == "--stat") o.stat = true;
         else if (a == "--menu") o.menu = true;
         else if (a == "--blast") o.commands.push_back({Command::Blast, {}});
+        else if (a == "--car") o.commands.push_back({Command::Car, {float(std::atof(next()))}});
         else if (a == "--crates") o.commands.push_back({Command::Crates, {50}});
         else if (a == "--coarse") o.commands.push_back({Command::Pond, {0.25f}});
         else if (a == "--place") { Command c{Command::Place, {}}; std::sscanf(next(), "%f,%f,%f,%f,%f", &c.a[0], &c.a[1], &c.a[2], &c.a[3], &c.a[4]); o.commands.push_back(c); }

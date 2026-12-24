@@ -18,13 +18,14 @@ public:
     using Uniform = std::function<GLint(const char*)>;
     enum Pass { Solid, Clear, ShadowOnly, ShadowHoles };
 
-    // finer: the card can filter along slanted views. Textures take a second to work out: another thread does it, plain
-    // grey stands in, and sort() puts up one a frame. atOnce: wait for them (pictures, tests).
+    // finer: the card can filter along slanted views. Textures take a second to work out: other threads do it, plain
+    // grey stands in, and sort() puts up a few a frame. atOnce: wait for them (pictures, tests).
     void make(const models::Library& l, bool finer, bool atOnce);
     void drop(bool contextGone);
     void sort(const std::vector<MeshItem>& items, const Lens& lens, int coarser);
     void draw(Pass pass, const Uniform& at);           // the program is in use; textures on unit 1
     bool any() const { return !groups_.empty(); }
+    float loaded() const;                              // 0..1, share of the textures that are up
     int triangles() const { return triangles_; }       // of the last sort(), without the shadow
 
 private:
@@ -41,7 +42,8 @@ private:
     std::vector<GLuint> tex_;
     std::vector<char> up_;                             // the real one is on the card
     std::vector<std::unique_ptr<Paint>> paints_;
-    std::thread painter_;
+    std::vector<std::thread> painters_;
+    std::atomic<int> next_{0};
     std::atomic<bool> stop_{false};
     bool finer_ = false;
     std::vector<Key> keys_;

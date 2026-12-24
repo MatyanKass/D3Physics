@@ -15,6 +15,10 @@
 #include <sched.h>
 #endif
 
+#if D3_DEMO_MODELS
+#include "fit.h"
+#endif
+
 namespace app {
 namespace {
 
@@ -31,7 +35,7 @@ CarPose poseOf(const Vehicle& car, int preset, int colour) {
         const float v[] = {float(h.x), float(h.y), float(h.z), t.x, t.y, t.z, t.w}; std::copy(v, v + 7, c.wheel[i]);
         c.steer[i] = car.wheel(i).steer; c.right[i] = car.def.wheels[size_t(i)].position.x < 0;
     }
-    c.lift = car.def.chassis.offset.y - ChassisDef{}.offset.y;
+    c.lift = preset > 6 ? 0 : car.def.chassis.offset.y - ChassisDef{}.offset.y;
     const float speed = car.state().speed;
     c.brake = car.input.brake > 0.05f && speed > 0.3f ? 1.0f : 0.0f; c.back = car.state().gear < 0 ? 1.0f : 0.0f;
     return c;
@@ -75,8 +79,10 @@ void makeMore(int world) {
             const Quat q = axisAngle({0, 1, 0}, headingTo(at, next));
             if (i == 19) { placeCar(d, d.preset, at + Vec3{0, 0.2f, 0}, q); break; }
             VehicleDef def = vehiclePreset(VehiclePreset(kinds[i % 4]));
+            BodyDef where; where.position = at + Vec3{0, 0.2f, 0}; where.rotation = q;
+            const int body = fit.car ? fit.car(d.w, def, kinds[i % 4], where) : -1;
             def.surfaces = d.car.def.surfaces;
-            more.rivals.push_back({Vehicle(d.w, def, at + Vec3{0, 0.2f, 0}, q), kinds[i % 4]});
+            more.rivals.push_back({body >= 0 ? Vehicle(d.w, def, body) : Vehicle(d.w, def, at + Vec3{0, 0.2f, 0}, q), kinds[i % 4]});
         }
     }
 }
@@ -176,6 +182,24 @@ struct Sim::Impl {
     int bedN = 0;
 };
 
+// The yard, then what stands around it.
+void makeYard(int preset, const models::Library* l, const std::vector<Decor>& decor) {
+#if D3_DEMO_MODELS
+    fitShapes(l);
+    demo_init(preset);
+    if (l) standScenery(::demo->w, decor);
+#else
+    (void)l; (void)decor;
+    demo_init(preset);
+#endif
+}
+void Sim::useModels(const models::Library* l) {
+    library_ = l;
+#if D3_DEMO_MODELS
+    if (l) decor_ = plant(*l); else decor_.clear();
+#endif
+}
+
 Sim::Sim(int threads) : p_(std::make_unique<Impl>()) {
     const Cores c = findCores();
     threads_ = threads > 0 ? threads : c.threads;
@@ -265,7 +289,7 @@ void Sim::begin() {
     ids[0] = threadId();
     for (auto& i : ids) while (i == 0 && threadId() != 0) std::this_thread::yield();
     for (auto& i : ids) p_->ids.push_back(i);
-    demo_init(p_->preset);
+    makeYard(p_->preset, library_, decor_);
     p_->beds[0].assign(demo_bed(128), demo_bed(128) + 128 * 128);
     attach(); quality();
 }
@@ -277,7 +301,7 @@ void Sim::obey() {
         case Command::Car: p_->preset = int(c.a[0]); demo_car(p_->preset); break;
         case Command::Upright: demo_upright(); break;
         case Command::World: p_->world = std::clamp(int(c.a[0]), 0, kWorlds - 1); [[fallthrough]];
-        case Command::Reset: more.rivals.clear(); demo_init(p_->preset); makeMore(p_->world); attach(); quality(); ++p_->era; p_->known.clear(); p_->slow = p_->easy = 0; break;
+        case Command::Reset: more.rivals.clear(); makeYard(p_->preset, library_, decor_); makeMore(p_->world); attach(); quality(); ++p_->era; p_->known.clear(); p_->slow = p_->easy = 0; break;
         case Command::Ball: demo_ball(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4], c.a[5]); break;
         case Command::Blast: demo_blast(); break;
         case Command::Crates: demo_crates(int(c.a[0])); break;
@@ -328,6 +352,16 @@ void Sim::doStep(double due) {
         const float* a = &::items[i];
         Item it; it.kind = int(a[0]); it.shape = int(a[1]); it.birth = 0;
         std::memcpy(it.v, a + 2, sizeof it.v);
+#if D3_DEMO_MODELS
+        if (library_ && (it.kind == 0 || it.kind == 3)) {
+            Fitted m;
+            if (it.kind == 0) m = shapes.box(it.v);
+            else if (::demo->w.shape(it.shape, view)) { const auto k = shapes.of.find(view.hull); if (k != shapes.of.end()) m = k->second; }
+            if (m.model == -2) continue;
+            it.model = m.model; it.scale = m.scale;
+            if (it.model >= 0) { f.items.push_back(it); continue; }   // no need for the triangles of its hull
+        }
+#endif
         if (it.kind == 3) {
             if (size_t(it.shape) >= p.known.size()) p.known.resize(size_t(it.shape) * 2 + 64);
             Impl::Known& k = p.known[size_t(it.shape)];

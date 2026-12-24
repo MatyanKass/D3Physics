@@ -1,0 +1,141 @@
+// The scene with the drawn models: collision shapes made from them, and trees, fences and lamps along the track.
+// Part of sim.cpp. Without a library everything stays as in the browser, bit for bit.
+#pragma once
+#include <map>
+#include <string>
+
+#include "vehicles.h"
+
+namespace app {
+
+// Which model stands for a shape. Hulls live as long as the program, so their address names them.
+struct Fitted { int model = -1; float scale = 1; };   // model -2: seen already, as part of something else
+struct Shapes {
+    const models::Library* l = nullptr;
+    std::map<const Hull*, Fitted> of;
+    std::map<std::string, std::shared_ptr<const Hull>> made;
+    int stones = 0;
+    int crate[2] = {-1, -1}, plank = -1, raft = -1, pole = -1, brick[4] = {-1, -1, -1, -1};
+
+    int find(const std::string& n) const { for (size_t i = 0; l && i < l->models.size(); ++i) if (l->models[i].name == n && !l->models[i].parts.empty()) return int(i); return -1; }
+    // Hull k of a model, larger or smaller.
+    std::shared_ptr<const Hull> hull(int model, size_t k, float scale, Fitted drawn) {
+        const models::Model& m = l->models[size_t(model)];
+        if (k >= m.hulls.size()) return nullptr;
+        std::shared_ptr<const Hull>& h = made[m.name + "/" + std::to_string(k) + "/" + std::to_string(int(std::lround(scale * 4096))) + "/" + std::to_string(drawn.model)];
+        if (!h) {
+            std::vector<Vec3> p;
+            const std::vector<float>& q = m.hulls[k].points;
+            for (size_t i = 0; i + 2 < q.size(); i += 3) p.push_back(Vec3{q[i], q[i + 1], q[i + 2]} * scale);
+            h = buildHull(p.data(), int(p.size()), Hull::kMaxVerts);
+            if (h) of[h.get()] = drawn;
+        }
+        return h;
+    }
+    // Boxes are known by their size and look.
+    Fitted box(const float* v) const {   // Item::v
+        const float x = v[7], y = v[8], z = v[9], seed = v[11];
+        auto is = [&](float a, float b, float c) { return std::fabs(x - a) < 0.002f && std::fabs(y - b) < 0.002f && std::fabs(z - c) < 0.002f; };
+        const int look = int(v[10]);
+        if (look == kBox) {
+            if (x == y && y == z && x > 0.2f && x < 0.7f) return {crate[seed > 0.6f], x / 0.4f};
+            if (is(0.1f, 0.8f, 0.4f)) return {plank, 1};
+            if (is(1.5f, 0.15f, 1)) return {raft, 1};
+        } else if (look == kBrick) { if (is(0.125f, 0.055f, 0.06f)) return {brick[int(seed * 3.99f)], 1}; }
+        else if (look == kMetal) { if (is(0.05f, 2.2f, 0.05f)) return {pole, 1}; }
+        return {};
+    }
+} shapes;
+
+constexpr int kPickup = 7;   // after the presets of the engine
+
+int fitCar(World& w, VehicleDef& def, int preset, const BodyDef& at) {
+    const int model = shapes.find(preset == kPickup ? "pickup" : preset <= 2 || preset == 4 ? "coupe" : "none");
+    if (model < 0) return -1;
+    if (preset == kPickup) { def = models::pickupDef(); return models::makeBody(w, shapes.l->models[size_t(model)], def.chassis, at); }
+    models::Model m; m.hulls = shapes.l->models[size_t(model)].hulls;   // the rally car stands higher
+    const float lift = def.chassis.offset.y - ChassisDef{}.offset.y;
+    for (models::Hull& h : m.hulls) for (size_t i = 1; i < h.points.size(); i += 3) h.points[i] += lift;
+    return models::makeBody(w, m, def.chassis, at);
+}
+std::shared_ptr<const Hull> fitHull(const char* what, float size) {
+    std::string name = what;
+    if (name == "stone") { name += " " + std::to_string(shapes.stones % 5 + 1); ++shapes.stones; }
+    const int model = shapes.find(name);
+    return model < 0 ? nullptr : shapes.hull(model, 0, size, {model, size});
+}
+
+// Things that never move. The same list for the physics and for the picture.
+std::vector<Decor> plant(const models::Library& l) {
+    std::vector<Decor> out;
+    Shapes s; s.l = &l;
+    uint32_t seed = 11;
+    auto rnd = [&seed](float lo, float hi) { seed = seed * 1664525u + 1013904223u; return lo + (hi - lo) * float(seed >> 8) / 16777216.0f; };
+    auto put = [&](int model, float x, float z, float yaw, float scale, float deeper = 0) { if (model >= 0) out.push_back({model, {x, bedAt(double(x), double(z)) - deeper, z}, yaw, scale}); };
+    const int tree[3] = {s.find("tree oak"), s.find("tree birch"), s.find("tree pine")}, bush = s.find("bush"), grass = s.find("grass");
+    const int fence = s.find("fence"), lamp = s.find("lamp post"), gate = s.find("start gate"), barrier = s.find("barrier"), stack = s.find("tyre stack"), wall = s.find("tyre wall");
+    const float turnAll = 6.2831853f;
+    auto spot = [](float a, float side) { const float r = lineAt(a) + side; return Vec3{r * det::cos(a), 0, r * det::sin(a)}; };
+    auto heading = [&](float a) { const Vec3 p = spot(a - 0.01f, 0), q = spot(a + 0.01f, 0); return det::atan2(q.x - p.x, q.z - p.z); };
+    const float start = 104 / lineAt(0);   // before the grid of the race
+    if (gate >= 0) { const Vec3 p = spot(start, 0); put(gate, p.x, p.z, heading(start), 1); }
+    // lamps outside of the track, the arm over it
+    if (lamp >= 0) {
+        const models::Part& p = l.models[size_t(lamp)].parts[0];
+        const float way = p.lo[2] + p.hi[2] > 0 ? 1.0f : -1.0f;
+        for (int i = 0; i < 18; ++i) {
+            const float a = turnAll * (float(i) + 0.5f) / 18; const Vec3 at = spot(a, 9.6f), road = spot(a, 0);
+            put(lamp, at.x, at.z, det::atan2((road.x - at.x) * way, (road.z - at.z) * way), 1);
+        }
+    }
+    // fences, barriers and tyres where the track bends
+    for (int k = 0; k < 4; ++k) for (int i = 0; i < 12; ++i) {
+        const float a0 = 0.45f + turnAll * float(k) / 4, a = a0 + 2.5f * (float(i) - 5.5f) / (lineAt(a0) + 11.5f); const Vec3 p = spot(a, 11.5f);
+        put(fence, p.x, p.z, heading(a) - turnAll / 4, 1, 0.05f);
+    }
+    for (int k = 0; k < 2; ++k) for (int i = 0; i < 6; ++i) {
+        const float a0 = 2.1f + 3.0f * float(k), a = a0 + 3.3f * (float(i) - 2.5f) / (lineAt(a0) + 9.4f); const Vec3 p = spot(a, 9.4f);
+        put(k ? wall : barrier, p.x, p.z, heading(a) - turnAll / 4, 1, 0.03f);
+    }
+    for (float side : {-6.2f, 6.2f}) { const Vec3 p = spot(start, side); put(stack, p.x, p.z, 0, 1); }
+    // trees, bushes and grass on both sides, thin near the road
+    for (int i = 0; i < 90; ++i) {
+        const float a = turnAll * (float(i) + rnd(0, 1)) / 90, side = rnd(0, 1) < 0.65f ? rnd(17, 48) : rnd(-24, -15); const Vec3 p = spot(a, side);
+        if (std::hypot(p.x, p.z) < 72) continue;
+        put(tree[int(rnd(0, 2.99f))], p.x, p.z, rnd(0, turnAll), rnd(0.8f, 1.25f), 0.1f);
+        if (i % 2 == 0) put(bush, p.x + rnd(2, 4), p.z + rnd(-3, 3), rnd(0, turnAll), rnd(0.7f, 1.2f), 0.05f);
+    }
+    for (int i = 0; i < 150; ++i) { const float a = rnd(0, turnAll); const Vec3 p = spot(a, (i % 2 ? 1.0f : -1.0f) * rnd(9, 15)); if (std::hypot(p.x, p.z) > 68) put(grass, p.x, p.z, rnd(0, turnAll), rnd(0.8f, 1.6f), 0.02f); }
+    // around the pond, not in the way to the ramp and not on the beach where the waves run up
+    for (int i = 0; i < 80; ++i) {
+        const float a = rnd(0, turnAll), r = rnd(18.5f, 27), x = kPondX + r * det::cos(a), z = kPondZ + r * det::sin(a);
+        const bool tall = std::hypot(x, z) > 68 && r > 20.5f;
+        if ((std::fabs(x - (kPondX + 3)) < 6 && z < kPondZ) || (x < kPondX - 8 && std::fabs(z - kPondZ) < 14)) continue;
+        if (tall && i % 3 == 0) put(tree[int(rnd(0, 2.99f))], x, z, rnd(0, turnAll), rnd(0.7f, 1.0f), 0.1f);
+        else if (tall && i % 3 == 1) put(bush, x, z, rnd(0, turnAll), rnd(0.6f, 1.1f), 0.05f);
+        else if (r < 21 || tall) put(grass, x, z, rnd(0, turnAll), rnd(0.8f, 1.5f), 0.02f);
+    }
+    return out;
+}
+
+// Before demo_init(): the shapes it asks for. After it: the bodies of the scenery.
+void fitShapes(const models::Library* l) {
+    if (shapes.l != l) { shapes = {}; shapes.l = l; }
+    shapes.stones = 0;
+    if (!l) { fit = {}; return; }
+    shapes.crate[0] = shapes.find("crate"); shapes.crate[1] = shapes.find("crate 2"); shapes.plank = shapes.find("plank"); shapes.raft = shapes.find("raft"); shapes.pole = shapes.find("flag pole");
+    for (int i = 0; i < 4; ++i) shapes.brick[i] = shapes.find("brick " + std::to_string(i + 1));
+    fit.car = fitCar; fit.hull = fitHull;
+}
+void standScenery(World& w, const std::vector<Decor>& all) {
+    for (const Decor& d : all) {
+        const size_t n = shapes.l->models[size_t(d.model)].hulls.size();
+        if (n == 0) continue;
+        BodyDef b; b.type = BodyType::Static; b.position = {double(d.place[0]), double(d.place[1]), double(d.place[2])}; b.rotation = axisAngle({0, 1, 0}, d.yaw);
+        const int body = w.createBody(b);
+        ShapeDef s; s.material = kMetal; s.friction = 0.6f;
+        for (size_t k = 0; k < n; ++k) if (const auto h = shapes.hull(d.model, k, d.scale, {-2, 1})) w.attachHull(body, s, h);
+    }
+}
+
+}  // namespace app
