@@ -27,7 +27,7 @@ struct Reader {
 std::vector<uint8_t> save(const Library& l) {
     Writer w; w.u(kMagic); w.u(kVersion); w.u(uint32_t(l.models.size()));
     for (const Model& m : l.models) {
-        w.s(m.name); w.list(m.vertices); w.list(m.indices); w.u(uint32_t(m.hulls.size()));
+        w.s(m.name); w.raw(m.paint, 12); w.list(m.vertices); w.list(m.indices); w.u(uint32_t(m.hulls.size()));
         for (const Hull& h : m.hulls) w.list(h.points);
         w.u(uint32_t(m.parts.size()));
         for (const Part& p : m.parts) {
@@ -44,7 +44,7 @@ bool load(Library& out, const uint8_t* bytes, size_t size) {
     if (r.u() != kMagic || r.u() != kVersion) return false;
     const uint32_t n = r.count(16);
     for (uint32_t i = 0; i < n && r.ok; ++i) {
-        Model m; m.name = r.s(); r.list(m.vertices); r.list(m.indices);
+        Model m; m.name = r.s(); r.raw(m.paint, 12); r.list(m.vertices); r.list(m.indices);
         m.hulls.resize(r.count(4)); for (Hull& h : m.hulls) r.list(h.points);
         m.parts.resize(r.count(60));
         for (Part& p : m.parts) {

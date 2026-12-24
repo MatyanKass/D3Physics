@@ -13,7 +13,7 @@
 using namespace models;
 
 namespace {
-struct T { F3 n[3]; float uv[3][2], ao[3]; MaterialId m; F3 g; };
+struct T { F3 tint; F3 n[3]; float uv[3][2], ao[3]; MaterialId m; F3 g; };
 std::vector<T> tris;
 Bvh bvh;
 std::map<TextureId, Texture> tex;
@@ -75,6 +75,7 @@ F3 radiance(F3 o, F3 d, Rng& r, int depth, bool mirror) {
             if (behind) { n = n * -1; g = g * -1; }
             if (dot(n, d) > 0) n = unit(n - d * (dot(n, d) * 1.02f));
             base = {m.colour[0] * q[0], m.colour[1] * q[1], m.colour[2] * q[2]};
+            if (m.tint && t.tint.x + t.tint.y + t.tint.z > 0) base = {t.tint.x * q[0], t.tint.y * q[1], t.tint.z * q[2]};
             rough = m.roughness; metal = m.metal; coat = m.coat;
             if (m.detail > 0 && !m.cutout && m.texture != TextureId::None && tex.count(m.texture)) {   // bump from the height
                 const float e = 1.0f / float(tex[m.texture].width); float qu[4], qv[4]; sample(m.texture, u + e, v, qu); sample(m.texture, u, v + e, qv);
@@ -168,7 +169,7 @@ int main(int argc, char** argv) {
                         t.n[c3] = unit(turn({float(w.n[0]), float(w.n[1]), float(w.n[2])}));
                         t.uv[c3][0] = float(w.uv[0]) / 32767 * kUvSpan; t.uv[c3][1] = float(w.uv[1]) / 32767 * kUvSpan; t.ao[c3] = float(w.ao) / 32767;
                     }
-                    t.m = r.material; t.g = unit(cross(v[1] - v[0], v[2] - v[0]));
+                    t.m = r.material; t.tint = {m.paint[0], m.paint[1], m.paint[2]}; t.g = unit(cross(v[1] - v[0], v[2] - v[0]));
                     bvh.add(v[0], v[1], v[2], int(tris.size())); tris.push_back(t);
                     const TextureId id = material(t.m).texture; if (id != TextureId::None && !tex.count(id)) tex[id] = texture(id);
                 }

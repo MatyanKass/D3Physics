@@ -1,6 +1,6 @@
 // The sports coupe. An own design around the arcade car of the physics: wheels at x 0.82, z 1.35, radius 0.34,
 // 4.2 m long, 1.35 m high.
-#include "parts.h"
+#include "skin.h"
 
 namespace models {
 using namespace kit;
@@ -58,7 +58,7 @@ struct Shape {
     }
 };
 
-enum Label { kPaint, kGlassSide, kGlassFront, kGlassRear, kTrim, kGapA, kGapB, kGrille, kLamp, kTail, kLowerBlack, kFloor, kHole, kCowl, kVent, kPlate, kRoofBlack, kTailLit };
+enum Label { kPaint, kGlassSide, kGlassFront, kGlassRear, kTrim, kGapA, kGapB, kGrille, kLamp, kTail, kLowerBlack, kFloor, kHole, kCowl, kVent, kPlate, kTailLit };
 
 // Things on both sides, x > 0 only
 void details(Out& o, const Field& F, int l) {
@@ -193,22 +193,7 @@ void cabin(Out& o, const Shape& shape, const Field& F, const Outline& windows, c
     drop(d, [](int k) { return k == 9; });
     thin(d, 0.008, &dash, 0.6);
     put(h, d, MaterialId::InteriorDark, dash, boxUv(3));
-    // a seat
-    const Field seat = [](V p0) {
-        const V p{std::fabs(p0.x - 0.355), p0.y, p0.z};
-        const double cushion = boxField(turnX(-0.16) * (p - V{0, 0.385, -0.12}), {0.235, 0.085, 0.27}, 0.055);
-        const V b = turnX(0.36) * (p - V{0, 0.70, -0.49});
-        double back = boxField(b, {0.225 - 0.10 * step(0.1, 0.36, b.y), 0.33, 0.065}, 0.05);
-        const double wing = capsuleField(b, {0.205, -0.22, 0.045}, {0.190, 0.14, 0.055}, 0.045), wing2 = capsuleField(p, {0.215, 0.435, -0.30}, {0.215, 0.445, 0.08}, 0.048);
-        back = smin(back, wing, 0.05);
-        const double head = boxField(b - V{0, 0.375, 0.012}, {0.115, 0.085, 0.045}, 0.04);
-        return smin(smin(smin(cushion, wing2, 0.05), back, 0.03), head, 0.04);
-    };
-    Mesh s = net(seat, {0.05, 0.24, -0.85}, {0.68, 1.16, 0.22}, 0.026);
-    relabel(s, [](V p, int) { return std::fabs(p.x - 0.355) < 0.135 ? 1 : 0; });
-    thin(s, 0.009, &seat, 0.4);
-    put(h, take(s, [](int k) { return k == 1; }), MaterialId::Leather, seat, boxUv(4));
-    put(h, take(s, [](int k) { return k == 0; }), MaterialId::InteriorDark, seat, boxUv(4));
+    put(h, seat(0.355, 0, 0, 0.009), {}, {});
     mirror(h);
     // the hood over the dials, middle mirror
     const Field hood = [](V p) { return boxField(turnX(0.25) * (p - V{0.355, 0.852, 0.60}), {0.155, 0.030, 0.085}, 0.028); };
@@ -216,18 +201,6 @@ void cabin(Out& o, const Shape& shape, const Field& F, const Outline& windows, c
     block(h, MaterialId::InteriorDark, {0, 1.165, 0.24}, {0.105, 0.028, 0.012}, 0.006, turnX(0.15));
     block(h, MaterialId::GlassTint, {0, 0.742, 0.463}, {0.10, 0.055, 0.004}, 0, turnX(0.12));    // screen
     put(o, h, {}, {});
-}
-
-Out steeringWheel() {   // turns about Z
-    Out o;
-    std::vector<Turned> ring; for (int i = 0; i <= 8; ++i) { const double t = 2 * kPi * i / 8; ring.push_back({0.170 + 0.0155 * std::cos(t), 0.0155 * std::sin(t)}); }
-    std::reverse(ring.begin(), ring.end()); for (Turned& t : ring) t.a = -t.a; std::reverse(ring.begin(), ring.end());
-    Out r; turnedX(r, MaterialId::InteriorDark, ring, 24, 4);
-    put(o, r, turnY(-kPi / 2), {});
-    block(o, MaterialId::InteriorDark, {0, -0.005, 0.012}, {0.058, 0.045, 0.018}, 0.012);
-    for (int i = -1; i <= 1; i += 2) block(o, MaterialId::RimDark, {0.108 * i, 0.0, 0.006}, {0.055, 0.014, 0.006}, 0.004);
-    block(o, MaterialId::RimDark, {0, -0.105, 0.006}, {0.014, 0.055, 0.006}, 0.004);
-    return o;
 }
 
 }  // namespace
@@ -253,7 +226,8 @@ Model makeCoupe() {
     for (int l = 0; l < 3; ++l) {
         const bool fine = l == 0;
         Out half;
-        Mesh m = net(F, {0, 0.10, -2.2}, {1.02, 1.40, 2.2}, cell[l], true);
+        Skin s{net(F, {0, 0.10, -2.2}, {1.02, 1.40, 2.2}, cell[l], true), F, half, l};
+        Mesh& m = s.m;
         const double sideX = 0.42;
         auto isSide = [&](V p) { return p.x > sideX && p.z > -1.75 && p.z < 1.72; };
         const Field arch = [](V p) { return std::hypot(p.z - std::copysign(kWheelZ, p.z), p.y - kWheelY) - kArch; };
@@ -309,12 +283,7 @@ Model makeCoupe() {
         if (l < 2) cut(m, F, [&](V p) { double e = 0; shape.lower(p, &e); return e; }, [](V p) { return p.z < -1.95 && p.y > 0.86; });
         // gaps between the panels
         if (fine) {
-            const double w = 0.0028;
-            auto gap = [&](const Field& g, const std::function<bool(V)>& where) {
-                const Field a = [&g, w](V p) { return g(p) - w; }, b = [&g, w](V p) { return g(p) + w; };
-                cut(m, F, g, where); cut(m, F, a, where); cut(m, F, b, where);
-                relabel(m, [&](V p, int k) { return k == kPaint && where(p) && std::fabs(g(p)) < w ? (g(p) < 0 ? int(kGapA) : int(kGapB)) : k; });
-            };
+            auto gap = [&](const Field& g, const std::function<bool(V)>& where) { s.gap(g, where, kPaint, kGapA, kGapB); };
             gap([&](V p) { return door(p.z, p.y); }, [&](V p) { return isSide(p) && p.y > 0.24 && p.y < 1.0 && dlo(p) > -0.004; });
             gap([&](V p) { return bonnet(p.x, p.z); }, [&](V p) { return p.z > 0.9 && p.y > 0.55 && p.x < 0.66 && gradient(F, p).y > 0.35; });
             gap([&](V p) { return boot(p.x, p.y); }, [&](V p) { return p.z < -1.55 && gradient(F, p).x < 0.62; });
@@ -325,78 +294,30 @@ Model makeCoupe() {
         thin(m, err[l], &F, fine ? 0.30 : 0.6, 0, fine ? 0.0011 : err[l]);
 
         // sort into materials
-        auto one = [&](std::initializer_list<int> ks) { return take(m, [&](int k) { for (int q : ks) if (q == k) return true; return false; }); };
-        const Uv skin = [](V p, V) -> std::array<double, 2> { return {p.z * 2, (p.y - p.x) * 2}; };
-        const Uv ahead = [](V p, V) -> std::array<double, 2> { return {p.x * 12, p.y * 12}; };
-        put(half, one({kPaint}), MaterialId::Paint, F, skin);
-        put(half, one({kLowerBlack, kCowl}), MaterialId::PlasticBlack, F, skin);
-        put(half, one({kFloor}), MaterialId::Underbody, F, skin);
-        put(half, one({kTrim, kRoofBlack}), MaterialId::PaintDark, F, skin);
-        if (fine) {   // the middle line of a gap goes in: a groove
-            Mesh g = one({kGapA, kGapB});
-            std::vector<int> a(g.p.size(), 0);
-            for (const Tri& t : g.t) for (int v : t.v) a[size_t(v)] |= t.label == kGapA ? 1 : 2;
-            for (size_t i = 0; i < g.p.size(); ++i) if (a[i] == 3) g.p[i] = g.p[i] - unit(gradient(F, g.p[i])) * 0.007;
-            put(half, g, MaterialId::GapDark, 0.6);
-        }
-        // panes sit a little deeper than the bands around them
-        auto inset = [&](int label, double deep, MaterialId mat, MaterialId wall) {
-            Mesh g = one({label}), side;
-            const Field in = [&, deep](V p) { return F(p) + deep; };
-            sink(g, [&](V p) { return project(in, p - unit(gradient(F, p)) * deep); }, fine ? &side : nullptr);
-            put(half, g, mat, F, skin); put(half, side, wall, 0.5);
-        };
+        s.put({kPaint}, MaterialId::Paint);
+        s.put({kLowerBlack, kCowl}, MaterialId::PlasticBlack);
+        s.put({kFloor}, MaterialId::Underbody);
+        s.put({kTrim}, MaterialId::PaintDark);
+        if (fine) s.putGaps(kGapA, kGapB);
         const MaterialId pane = fine ? MaterialId::Glass : MaterialId::GlassTint;
-        inset(kGlassSide, fine ? 0.006 : 0, pane, MaterialId::PaintDark);
-        inset(kGlassFront, fine ? 0.003 : 0, pane, MaterialId::PaintDark);
-        inset(kGlassRear, fine ? 0.003 : 0, pane, MaterialId::PaintDark);
-        put(half, one({kTail}), MaterialId::LampRed, F, skin);
-        put(half, one({kTailLit}), MaterialId::LampBrake, F, skin);
-        // openings: walls that go in, and a back
-        auto hollow = [&](int label, V go, double shrink, V mid, MaterialId back, MaterialId wall) {
-            Mesh g = one({label}), side;
-            sink(g, [&](V p) { V q = p + go; q.x = p.x == 0 ? 0 : lerp(q.x, mid.x, shrink); q.y = lerp(q.y, mid.y, shrink); return q; }, &side);
-            put(half, side, wall, 0.7, ahead); put(half, g, back, 1.2, ahead);
-        };
+        s.inset(kGlassSide, fine ? 0.006 : 0, pane, MaterialId::PaintDark);
+        s.inset(kGlassFront, fine ? 0.003 : 0, pane, MaterialId::PaintDark);
+        s.inset(kGlassRear, fine ? 0.003 : 0, pane, MaterialId::PaintDark);
+        s.put({kTail}, MaterialId::LampRed);
+        s.put({kTailLit}, MaterialId::LampBrake);
+        // openings
         if (l < 2) {
-            hollow(kGrille, {0, 0, -0.085}, 0.10, {0, 0.32, 0}, MaterialId::Mesh, MaterialId::PlasticBlack);
-            hollow(kVent, {-0.02, 0, -0.075}, 0.12, {0.73, 0.33, 0}, MaterialId::Mesh, MaterialId::PlasticBlack);
-            hollow(kPlate, {0, 0, 0.022}, 0, {0, 0.545, 0}, MaterialId::PlasticBlack, MaterialId::PaintDark);
-            if (fine) put(half, one({kLamp}), MaterialId::LampGlass, F, skin);
-            hollow(kLamp, {-0.028, -0.004, -0.075}, 0.12, {0.64, 0.62, 0}, fine ? MaterialId::PaintDark : MaterialId::LampHead, MaterialId::PaintDark);
+            s.hollow(kGrille, {0, 0, -0.085}, 0.10, {0, 0.32, 0}, MaterialId::Mesh, MaterialId::PlasticBlack);
+            s.hollow(kVent, {-0.02, 0, -0.075}, 0.12, {0.73, 0.33, 0}, MaterialId::Mesh, MaterialId::PlasticBlack);
+            s.hollow(kPlate, {0, 0, 0.022}, 0, {0, 0.545, 0}, MaterialId::PlasticBlack, MaterialId::PaintDark);
+            if (fine) s.put({kLamp}, MaterialId::LampGlass);
+            s.hollow(kLamp, {-0.028, -0.004, -0.075}, 0.12, {0.64, 0.62, 0}, fine ? MaterialId::PaintDark : MaterialId::LampHead, MaterialId::PaintDark);
         } else {
-            put(half, one({kGrille, kVent}), MaterialId::PlasticBlack, F, skin);
-            put(half, one({kLamp}), MaterialId::LampHead, F, skin);
+            s.put({kGrille, kVent}, MaterialId::PlasticBlack);
+            s.put({kLamp}, MaterialId::LampHead);
         }
 
-        // edge of the wheel openings and the wells behind them
-        const int bow = l == 0 ? 22 : l == 1 ? 12 : 6;
-        if (l < 2) {
-            Mesh lip;
-            for (const auto& r : rims(m)) for (size_t i = 1; i < r.size(); ++i) {
-                const V a = m.p[size_t(r[i - 1])], b = m.p[size_t(r[i])];
-                if (std::fabs(arch(a)) > 0.004 || std::fabs(arch(b)) > 0.004 || a.x < 0.6 || b.x < 0.6 || a.y < 0.18) continue;
-                const V in{-0.028, 0, 0};
-                lip.quad(lip.add(a), lip.add(b), lip.add(b + in), lip.add(a + in));
-            }
-            put(half, lip, MaterialId::PlasticBlack, 0.8);
-        }
-        for (double c : {kWheelZ, -kWheelZ}) {
-            Mesh w; std::vector<std::array<int, 4>> ring;
-            const double from = -0.47, to = kPi + 0.47;
-            for (int i = 0; i <= bow; ++i) {
-                const double t = lerp(from, to, double(i) / bow), rr = 0.392, up = std::sin(t);
-                const V q{0, kWheelY + rr * up * (up > 0 ? 1.15 : 1), c + rr * std::cos(t)};
-                const double in = 0.385 / rr; const V hit = reach(F, {1.05, kWheelY + (q.y - kWheelY) / (up > 0 ? 1.15 : 1) * in, c + (q.z - c) * in}, {-1, 0, 0}, 0.5);
-                const double out = std::min(hit.x, 0.95) - 0.024;
-                double yo = q.y, yi = q.y;       // under the skin
-                if (q.y > 0.6) for (int k = 0; k < 40; ++k) { if (F({out, yo, q.z}) > -0.018) yo -= 0.004; if (F({0.55, yi, q.z}) > -0.018) yi -= 0.004; }
-                const V edge{out, kWheelY + 0.385 * up, c + 0.385 * std::cos(t)};
-                ring.push_back({w.add({out, yo, q.z}), w.add({0.55, yi, q.z}), w.add({0.55, std::min(q.y, 0.34), c}), w.add(edge)});
-            }
-            for (int i = 0; i < bow; ++i) { const auto &a = ring[size_t(i)], &b = ring[size_t(i + 1)]; w.quad(a[3], a[0], b[0], b[3]); w.quad(a[0], a[1], b[1], b[0]); w.tri(a[1], a[2], b[1]); }
-            put(half, w, MaterialId::Underbody, 0.9);
-        }
+        for (double c : {kWheelZ, -kWheelZ}) s.arch(kWheelY, c, kArch, 0.55, 0.450, 0.47, MaterialId::PlasticBlack);
 
         if (l < 2) details(half, F, l);
         mirror(half);
@@ -405,21 +326,8 @@ Model makeCoupe() {
         body.lods.push_back(half); body.errors.push_back(err[l]);
     }
 
-    const WheelLook look;
-    PartIn w; w.name = "wheel"; w.kind = Part::Wheel;
-    PartIn c; c.name = "caliper"; c.kind = Part::Caliper;
-    for (int i = 0; i < 4; ++i) for (double q : {i & 1 ? -0.82 : 0.82, 0.34, i < 2 ? kWheelZ : -kWheelZ}) { w.places.push_back(float(q)); c.places.push_back(float(q)); }
-    for (int l = 0; l < 3; ++l) { w.lods.push_back(wheel(look, l)); w.errors.push_back(err[l]); }
-    c.lods.push_back(caliper(look, 0, true)); c.errors.push_back(0);
-    PartIn t; t.name = "steering wheel"; t.kind = Part::SteeringWheel; t.pivot = {0.355, 0.815, 0.415}; t.lods.push_back(steeringWheel()); t.errors.push_back(0);
-    Out around;     // the wheels darken the body and the body the wheels
-    for (size_t i = 0; i < 4; ++i) { const V at{double(w.places[i * 3]), double(w.places[i * 3 + 1]), double(w.places[i * 3 + 2])}; put(around, w.lods[1], at.x < 0 ? turnY(kPi) : M3{}, at); }
-    Occlusion how; how.rays = 40;
-    occlude({&body}, how, {{&around, V{}}});
-    const V front{double(w.places[0]), double(w.places[1]), double(w.places[2])};
-    occlude({&w, &c}, how, {{&body.lods[1], -front}});
-    occlude({&t}, how, {{&body.lods[0], V{}}});
-    Model r; r.name = "coupe";
+    const std::vector<V> hubs{{0.82, 0.34, kWheelZ}, {-0.82, 0.34, kWheelZ}, {0.82, 0.34, -kWheelZ}, {-0.82, 0.34, -kWheelZ}};
+    Model r = assemble("coupe", std::move(body), WheelLook{}, hubs, err, {0.355, 0.815, 0.415}, 0.38);
     // two convex shapes for the physics: everything below the windows, and the cabin
     {
         std::vector<V> low, high;
@@ -428,9 +336,6 @@ Model makeCoupe() {
         for (const V& p : b.p) if (shape.upper(p) < 0.004) high.push_back(p);
         r.hulls = {fit(low, 48), fit(high, 40)};
     }
-    finish(r, {body, w, c, t});
-    const double lean = 0.38 / 2;      // the column goes up to the driver
-    r.parts.back().turn[0] = float(std::sin(lean)); r.parts.back().turn[3] = float(std::cos(lean));
     return r;
 }
 

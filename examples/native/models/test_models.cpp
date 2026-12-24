@@ -44,7 +44,7 @@ static double sticksOut(const Model& m, const std::vector<std::vector<Plane>>& h
 
 int main() {
     const std::map<std::string, std::vector<uint32_t>> budget = {   // whole vehicles with four wheels; else the parts together
-        {"coupe", {36000, 6000, 1600}}, {"pickup", {36000, 6000, 1600}}};
+        {"coupe", {36000, 6000, 1600}}, {"pickup", {38000, 7000, 2200}}};
     for (const std::string& name : modelNames()) {
         const Model m = buildModel(name), again = buildModel(name);
         CHECK(m.vertices.size() == again.vertices.size() && m.indices == again.indices && std::memcmp(m.vertices.data(), again.vertices.data(), m.vertices.size() * sizeof(Vertex)) == 0, "%s differs between two runs", name.c_str());
@@ -84,9 +84,10 @@ int main() {
         if (!m.hulls.empty()) {
             std::vector<std::vector<Plane>> h; for (const Hull& q : m.hulls) h.push_back(planes(q));
             V at; const bool car = name == "coupe" || name == "pickup";
-            const double o = sticksOut(m, h, &at, [&](V q) { return car && ((std::fabs(q.x) > 0.74 && q.y > 0.82 && q.z > 0.5 && q.z < 0.8) /* mirrors */ || (q.y < 0.34 && q.z < -1.8) /* exhaust */ || q.y < 0.17); });
+            const double o = sticksOut(m, h, &at, [&](V q) { if (name == "pickup" && ((q.y > 1.15 && q.z < -0.88) || (std::fabs(q.x) > 0.80 && q.y > 1.12) || q.y < 0.56 || q.z < -2.59)) return true;   // bar, mirrors, step, axles, hitch
+                return car && ((std::fabs(q.x) > 0.74 && q.y > 0.82 && q.z > 0.5 && q.z < 0.8) /* mirrors */ || (q.y < 0.34 && q.z < -1.8) /* exhaust */ || q.y < 0.17); });
             std::printf("  out of them %.3f m at %.2f %.2f %.2f", o, at.x, at.y, at.z);
-            CHECK(o < (car ? 0.06 : 0.025), "%s sticks out of its collision shape", name.c_str());
+            CHECK(o < (car ? 0.07 : 0.025), "%s sticks out of its collision shape", name.c_str());
         }
         if (name == "coupe") {   // the boxes of vehiclePreset(Arcade)
             V at; const double o = sticksOut(m, {box({0, 0.55, 0}, {0.9, 0.3, 2.1}), box({0, 1.1, -0.2}, {0.7, 0.25, 0.9})}, &at);

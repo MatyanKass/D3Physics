@@ -87,6 +87,7 @@ struct Model {
     std::vector<Vertex> vertices;
     std::vector<uint16_t> indices;            // counted from Lod::firstVertex
     std::vector<Part> parts;
+    float paint[3] = {0, 0, 0};               // colour for `tint` materials that suits it; all 0: that of the material
     std::vector<Hull> hulls;                  // collision shapes that fit the drawing
     const Part* part(const char* n) const { for (const Part& p : parts) if (p.name == n) return &p; return nullptr; }
 };
