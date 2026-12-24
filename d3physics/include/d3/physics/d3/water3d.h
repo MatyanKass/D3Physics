@@ -154,8 +154,8 @@ struct SprayDrop {
     float held = 0;               // s it has been resting on a body
     float strain = 0;             // 1: the wind has torn it
     bool mist = false;            // a puff of fine droplets: collides with nothing, gives its water back when it is gone
-    // A piece of a sheet, if span > 0: a flat parallelogram around the position with the half edges `wide` and `along`.
-    // It thins as it opens and ends as a handful of drops.
+    // A piece of a sheet, if span > 0: a flat parallelogram: `wide` to both sides of the position, and from there on by twice
+    // `along`, to the piece thrown before it. It thins as it opens and ends as a handful of drops.
     float span = 0;               // s, half the time between it and the next piece of its row
     Vec3 wide;                    // m
     Vec3 along;                   // m, half the way to the piece thrown before it

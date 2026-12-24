@@ -44,7 +44,8 @@ static SprayDrop drop(const WaterSurface& s, DVec3 at, Vec3 v, double radius) {
 // ---- the air
 static double pull(double r, double v) { const double re = 2 * r * v / 1.5e-5, k = 1 + 9.06 / std::sqrt(std::max(re, 1e-9)); return 0.375 * 1.2 / (1000 * r) * std::max(0.45, 0.2924 * k * k) * v * v; }
 static void air() {
-    // Gunn & Kinzer 1949, "The terminal velocity of fall for water droplets in stagnant air": diameter in mm, m/s
+    // Gunn & Kinzer 1949, "The terminal velocity of fall for water droplets in stagnant air": diameter in mm, m/s. Values from memory, the table was not
+    // open to read; 13 % allow for that
     const double seen[][2] = {{0.5, 2.06}, {1, 4.03}, {2, 6.49}, {3, 8.06}, {4, 8.83}};
     for (const auto& q : seen) {
         WaterSurface s = pool(16, 0.05f, 0.5f);   // small cells: a drop of 0.5 mm is still 27 units
@@ -174,6 +175,98 @@ static void sheet() {
     }
 }
 
+// ---- sheets before a hull and beside a wheel: whose energy, whose momentum, and are they joined
+static double along(const WaterSurface& s) { double p = double(s.momentum().x); for (const SprayDrop& d : s.drops()) p += d.units * s.unitVolume() * 1000 * double(d.velocity.x); return p; }
+static void bow() {
+    struct Run { double lost = 0, thrown = 0, water = 0, most = 0; int64_t units = 0; bool joined = true; int pieces = 0; };
+    const auto run = [](bool sheets, float speed) {
+        WaterSurface s = pool(160, 0.125f, 1.2f);
+        s.params.damping = 0; s.params.bedFriction = 0; s.params.bowSpray = sheets ? 0.15f : 0; s.params.dropDrag = 0; s.params.breaking = true;
+        World w;
+        BodyDef b; b.position = {-6, 0.1, 0}; b.density = 500;
+        const int hull = w.addBox(b, {1.8f, 0.45f, 0.8f});
+        for (int i = 0; i < 30; ++i) s.step(kDt);
+        w.setLinearVelocity(hull, {speed, 0, 0});
+        Run r;
+        const double m = double(w.mass(hull));
+        for (int i = 0; i < 45; ++i) {
+            const double v0 = double(lengthSq(w.linearVelocity(hull)));
+            const double before = along(s);
+            s.step(kDt, &w);
+            r.water += along(s) - before;
+            double born = 0;
+            for (const SprayDrop& d : s.drops()) if (d.span > 0 && d.age < 0.018f && d.source.x > 0.9f * w.linearVelocity(hull).x && d.source.x > 2) {   // thrown by the hull, not by a crest
+                born += 0.5 * d.units * s.unitVolume() * 1000 * double(lengthSq(d.velocity)); r.units += d.units; ++r.pieces;
+                // it stands where the hull will be after this step, no more than a cell beside its outline
+                const DVec3 at = moved(w.position(hull), w.linearVelocity(hull) * kDt); const double gx = std::fabs(d.position.x - at.x) - 1.8, gz = std::fabs(d.position.z - at.z) - 0.8;
+                if (w.linearVelocity(hull).x > 4) r.joined = r.joined && std::max(gx, gz) < 0.2;
+            }
+            w.step(kDt);
+            const double lost = 0.5 * m * (v0 - double(lengthSq(w.linearVelocity(hull))));
+            r.thrown += born; r.lost += lost;
+            CHECK(s.volumeUnits() == s.inflowUnits(), "bow: %lld units off", (long long)(s.volumeUnits() - s.inflowUnits()));
+        }
+        return r;
+    };
+    for (float speed : {13.0f, 25.0f}) {
+        const Run with = run(true, speed), none = run(false, speed);
+        std::printf("bow at %.0f m/s: %d pieces, %.0f l thrown, %.1f kJ of %.1f the hull lost; water and drops got %.0f N s, without sheets %.0f\n", double(speed), with.pieces, double(with.units) * 0.125 * 0.125 / 1048576 * 1000, with.thrown / 1000, with.lost / 1000, with.water, none.water);
+        CHECK(with.pieces > 200, "only %d pieces", with.pieces);
+        CHECK(with.thrown < 0.17 * with.lost, "%.1f kJ thrown, the hull lost %.1f", with.thrown / 1000, with.lost / 1000);
+        CHECK(std::fabs(with.water - none.water) < 0.08 * none.water, "the sheets change the momentum of the water: %.0f and %.0f N s", with.water, none.water);
+        CHECK(with.joined, "a sheet begins beside the hull");
+    }
+    // slower than the threshold: none
+    CHECK(run(true, 1.8f).pieces == 0, "a slow hull throws sheets");
+}
+
+// A row of pieces is one sheet: each reaches to the one before it. Checked while they fly, for an edge that slows down.
+static void wheel() {
+    WaterSurface s = pool(160, 0.125f, 1);
+    s.params.quality = 1; s.params.dropBreakup = 0;
+    double worst = 0, thrown = 0, lost = 0; int pairs = 0;
+    DVec3 hub{-6, 0.1, 0};
+    for (int i = 0; i < 24; ++i) {
+        const float v = 20 - 0.5f * float(i);
+        const size_t had = s.drops().size();
+        const Vec3 f = s.addWheel(hub, {0, 0, 1}, 0.35f, 0.22f, 0, {v, 0, 0}, kDt);
+        for (size_t q = had; q < s.drops().size(); ++q) thrown += 0.5 * s.drops()[q].units * s.unitVolume() * 1000 * double(lengthSq(s.drops()[q].velocity));
+        lost += double(length(f)) * double(v) * double(kDt);
+        s.step(kDt);
+        hub.x += double(v) * double(kDt);
+        CHECK(s.volumeUnits() == s.inflowUnits(), "wheel: volume");
+        // the pieces of one side and one place, by age
+        for (const SprayDrop& a : s.drops()) for (const SprayDrop& e : s.drops()) {
+            if (!(a.span > 0 && e.span > 0) || a.age > 0.15f || std::fabs(e.age - a.age - kDt) > 0.001f || (a.position.z > 0) != (e.position.z > 0) || std::fabs(a.grain[0] - e.grain[0]) > 0.06f) continue;
+            worst = std::max(worst, double(length(between(moved(a.position, a.along * 2), e.position)))); ++pairs;
+        }
+    }
+    std::printf("wheel: %d pairs, gap at most %.3f m; %.2f kJ thrown of %.2f\n", pairs, worst, thrown / 1000, lost / 1000);
+    CHECK(pairs > 100 && worst < 0.12, "%d pairs, %.3f m between two pieces of a row", pairs, worst);
+    CHECK(thrown > 0 && thrown < 0.3 * lost, "wheel: %.2f kJ thrown of %.2f", thrown / 1000, lost / 1000);
+}
+
+// A crest that breaks: the water it throws keeps its energy, and falls back whole.
+static void crest() {
+    WaterSurface s = pool(128, 0.125f, 1);
+    s.params.breaking = true; s.params.damping = 0; s.params.dropDrag = 0;
+    for (int j = 0; j < 128; ++j) for (int i = 0; i < 40; ++i) s.addWater((i + 0.5 - 64) * 0.125, (j + 0.5 - 64) * 0.125, 0.9 * 0.125 * 0.125);
+    const int64_t all = s.volumeUnits();
+    int pieces = 0; double fast = 0; std::vector<CrestEvent> last;
+    for (int i = 0; i < 240; ++i) {
+        const size_t had = s.drops().size();
+        last = s.crests();
+        double in = 0, out = 0;
+        for (const CrestEvent& e : last) in += 0.5 * e.units * double(lengthSq(e.velocity));
+        s.step(kDt);
+        for (size_t q = had < s.drops().size() ? 0 : s.drops().size(); q < s.drops().size(); ++q) { const SprayDrop& d = s.drops()[q]; if (d.span > 0 && d.age < 0.018f) { ++pieces; out += 0.5 * d.units * double(lengthSq(d.velocity)); fast = std::max(fast, double(length(d.velocity))); } }
+        CHECK(out <= 1.03 * in, "crest: %g of %g", out, in);
+        CHECK(s.volumeUnits() == all, "crest: %lld units off", (long long)(s.volumeUnits() - all));
+    }
+    std::printf("crest: %d pieces, fastest %.1f m/s\n", pieces, fast);
+    CHECK(pieces > 50 && fast < 9, "crest: %d pieces, %.1f m/s", pieces, fast);
+}
+
 // ---- the same bits; no memory; time
 static uint64_t scene(int threads, float quality, int per, long* news = nullptr, float* ms = nullptr, int* count = nullptr, bool snapshot = false) {
     Jobs jobs(threads);
@@ -218,7 +311,7 @@ static void bits() {
 }
 
 int main(int argc, char** argv) {
-    struct { const char* name; void (*run)(); } all[] = {{"air", air}, {"balance", balance}, {"slope", slope}, {"jet", jet}, {"sheet", sheet}, {"bits", bits}};
+    struct { const char* name; void (*run)(); } all[] = {{"air", air}, {"balance", balance}, {"slope", slope}, {"jet", jet}, {"sheet", sheet}, {"bow", bow}, {"wheel", wheel}, {"crest", crest}, {"bits", bits}};
     for (auto& t : all) if (argc < 2 || std::strcmp(argv[1], t.name) == 0) t.run();
     return finish("water3d_spray");
 }

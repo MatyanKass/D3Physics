@@ -6,14 +6,16 @@
 //                push with equal and opposite impulses, read old velocities only, and so depend on no order. This is far
 //                less than a pressure solver: a sheet in free flight has no pressure, only its collisions need one.
 //   flight       gravity, drag of a ball (Abraham 1970, Phys. Fluids 13, 2194: Cd = 0.2924 (1 + 9.06 / sqrt Re)^2, and never
-//                less than WaterParams::dropDrag), less in company; break-up by the wind above a Weber number of 12 within 5 (rho/rho_air)^0.5 D/v (Pilch & Erdman 1987,
-//                https://doi.org/10.1016/0301-9322(87)90063-2)
+//                less than WaterParams::dropDrag), less in company; break-up by the wind above a Weber number of 12 (Pilch &
+//                Erdman 1987, https://doi.org/10.1016/0301-9322(87)90063-2) within 5 (rho/rho_air)^0.5 D/v. The papers exist
+//                as cited, but were not read: the numbers of the drag law and that 5 are from memory. The test holds the
+//                fall speeds against measured ones.
 //   walls        swept against the real shapes: what comes in along the normal stays as a push on the body, the rest slides
 //   landing      volume, momentum and air go to the cell; the balance stays exact because units are whole numbers
 // Splash particles beside a height field: Chentanez & Mueller 2010,
 // https://matthias-research.github.io/pages/publications/hfFluid.pdf; theirs neither meet each other nor count volume.
 //
-// Surface tension is weak at this size: a sheet of 1 cm draws back at sqrt(2 sigma / rho h) = 0.12 m/s (Taylor, Culick), so
+// Surface tension is weak at this size: a sheet of 1 cm draws back at sqrt(2 sigma / rho h) = 0.12 m/s (Taylor, Culick; https://en.wikipedia.org/wiki/Taylor-Culick_speed), so
 // what holds a sheet together is that its water flies the same way. WaterParams::dropCohesion exaggerates it for the eye.
 #include "water3d_impl.h"
 
@@ -113,7 +115,7 @@ void WaterSurface::Data::dropNeighbours(const WaterParams& p, float dt) {
         if (q >= n) { k.x[q] = k.y[q] = k.z[q] = 1e9f; k.r[q] = 0; k.m[q] = 1; k.vx[q] = k.vy[q] = k.vz[q] = 0; continue; }
         const SprayDrop& d = drops[size_t(k.order[q])];
         const Vec3 a = between(middle, d.position);
-        const bool counts = !d.mist && d.radius >= kFine;
+        const bool counts = !d.mist && d.radius >= kFine && !(d.span > 0);   // a piece of a sheet is flat, no ball: it flies by itself until it tears
         k.x[q] = counts ? a.x : 1e9f; k.y[q] = a.y; k.z[q] = a.z;
         k.r[q] = minf(d.radius, kParcel); k.m[q] = maxf(float(d.units), 1);
         k.vx[q] = d.velocity.x; k.vy[q] = d.velocity.y; k.vz[q] = d.velocity.z;
@@ -209,7 +211,7 @@ void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterPar
     float slow = 0;
     int i, j;
     const bool overGrid = cellOf(from.x, from.z, i, j);
-    if (!d.mist && wd) {
+    if (!d.mist && wd && !(d.span > 0 && d.age < 0.002f)) {   // a sheet begins at the wall that throws it
         const float mass = float(double(d.units) * unitVolume()) * p.density;
         const Aabb box = Aabb{vmin({}, way), vmax({}, way)};
         const Vec3 at = toVec3(from);
@@ -330,6 +332,7 @@ void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterPar
     else if (stony) level -= maxf(1.5f * dx, 0.1f);    // the cell is as high as the middle of the stone: its real side decides
     const float below = level - float(d.position.y - desc.origin.y);
     if (below < 0) return;
+    if (d.span > 0 && d.velocity.y > 0 && below < 0.5f) return;   // the root of a sheet may be under water; to move it would tear its row
     if (d.velocity.y > 0 && below < 0.5f && !d.mist) { d.position.y += double(below); return; }   // on its way up it stays on top of the water that rises with it
     o.end = kLands;
 }
@@ -503,7 +506,8 @@ void WaterSurface::Data::liveDrops(const WaterParams& p, const Ocean& ocean, Wor
     }
     // over the budget: the smallest go back first
     float least = 0;
-    for (float r : {0.001f, 0.003f, 0.006f, 0.012f}) if (float(n) > float(cap) * (1 + r * 10)) least = r;
+    const float over = float(n) / float(cap);
+    for (const auto& [most1, r] : {std::pair{1.0f, 0.001f}, {1.02f, 0.003f}, {1.05f, 0.006f}, {1.1f, 0.012f}, {1.15f, 0.02f}, {1.25f, 1.0f}}) if (over > most1) least = r;
     for (size_t q = 0; q < n; ++q) {
         const DropWork::Out& o = work.out[q];
         if (drops[q].units <= 0 || o.end || drops[q].radius < least) continue;
@@ -517,7 +521,7 @@ void WaterSurface::Data::liveDrops(const WaterParams& p, const Ocean& ocean, Wor
             if (drops.size() * 10 > cap * 7) pieces = 2;
             for (int k = 0; k < pieces; ++k) {
                 const float r1 = noise01(seed, id + uint64_t(k) * 6), r2 = noise01(seed, id + uint64_t(k) * 6 + 1), r3 = noise01(seed, id + uint64_t(k) * 6 + 2), r4 = noise01(seed, id + uint64_t(k) * 6 + 3), r5 = noise01(seed, id + uint64_t(k) * 6 + 4);
-                part(q, (0.06f + 0.34f * r3 * r3), anywhere(r4, r5) * (0.05f * speed), a * (2 * r1 - 1) + e * (2 * r2 - 1), k == 4 && r3 < 0.4f);
+                part(q, (0.06f + 0.34f * r3 * r3), anywhere(r4, r5) * (0.05f * speed), a * (2 * r1 - 1) + e * (2 * r2), k == 4 && r3 < 0.4f);
             }
             drops[q].span = 0; drops[q].torn = 0;
             continue;

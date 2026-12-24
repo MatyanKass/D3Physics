@@ -55,7 +55,7 @@ int WaterSurface::Data::sheetStride(float quality) const {
     return std::min(4, (quality > 0.7f ? 1 : quality > 0.35f ? 2 : 3) + (full > 0.75f ? 2 : full > 0.45f ? 1 : 0));
 }
 int WaterSurface::Data::dropRoom(float quality) const {
-    return std::max(std::min(desc.maxDrops, 64), int(float(desc.maxDrops) * (0.16f + 0.84f * clampf(quality, 0, 1))));
+    return std::max(std::min(desc.maxDrops, 64), int(float(desc.maxDrops) * (0.12f + 0.88f * clampf(quality, 0, 1))));
 }
 
 // One piece out of cell (i, j). Its water and its momentum come from there.
@@ -74,6 +74,7 @@ bool WaterSurface::Data::throwPiece(int i, int j, const SprayDrop& piece, double
     d.radius = det::cbrt(float(double(units) * unitVolume() * 0.2387324146));
     if (!foam.empty()) d.air = minf(1, d.air + foam[c]);
     d.along = (d.velocity - d.source) * d.span;
+    d.position = moved(d.position, d.along * -2.0f);   // after its first step it stands where the edge is then: joined to it
     drops.push_back(d);
     return true;
 }
@@ -250,6 +251,7 @@ void WaterSurface::Data::crestSheets(const WaterParams& p) {
             d.grain[0] = s0; d.grain[1] = float(double(steps % 4096) / 60);
             d.air = foam.empty() ? 0.15f : minf(1, 0.15f + foam[at(i, j)]);
             d.along = (d.velocity - d.source) * d.span;
+            d.position = moved(d.position, d.along * -2.0f);
             drops.push_back(d);
         }
     }
@@ -280,7 +282,7 @@ void WaterSurface::Data::crownSheet(const WaterParams& p, const SplashEvent& e, 
         d.span = 0.5f * height / maxf(length(d.velocity), 0.1f);
         d.wide = Vec3{-s, 0, c} * (3.6f * ring / float(many));
         d.open = out / maxf(ring, 0.05f);
-        d.position = moved(e.position, Vec3{c * ring, 0.4f * height, s * ring});
+        d.position = moved(e.position, Vec3{c * ring, 0.01f, s * ring});
         d.grain[0] = turn * 6.2831853f * ring; d.grain[1] = 0;
         d.air = 0.1f;
         d.along = d.velocity * d.span;
