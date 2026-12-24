@@ -227,6 +227,30 @@ static uint64_t lookHash(int threads) {
     CHECK(s.airBalance().born > 0 && balanced(s), "the scene has air");
     return s.stateHash();
 }
+// Wheels without bodies: drag as computed by hand, water thrown backwards from the tread, none lost.
+static void wheels() {
+    WaterSurface s = pool(96, 96, 0.125f, 0.3f);
+    s.params.damping = 0;
+    const Vec3 left{1, 0, 0};
+    const auto roll = [&](double z, float spin, float v) { return s.addWheel({0, -0.3 + 0.35, z}, left, 0.35f, 0.2f, spin, {0, 0, v}, kDt); };
+    CHECK(length(s.addWheel({0, 0.4, 0}, left, 0.35f, 0.2f, 20, {0, 0, 7}, kDt)) == 0 && s.drops().empty(), "a wheel in the air feels water");
+    CHECK(length(roll(0, 0, 0)) == 0 && s.drops().empty() && s.airBalance().born == 0, "a wheel at rest stirs the water");
+    const int64_t v0 = s.volumeUnits();
+    const Vec3 f = roll(-4, 5 / 0.35f, 5);   // rolls without slip: only its outline counts, 0.2 m * 0.3 m
+    CHECK(std::fabs(f.z + 0.5f * 1000 * 0.8f * 0.2f * 0.3f * 25) < 1, "drag %g N", double(f.z));
+    for (int i = 0; i < 60; ++i) { roll(-4 + i / 12.0, 5 / 0.35f, 5); s.step(kDt); }
+    CHECK(s.drops().size() > 10 && s.airBalance().born > 0 && balanced(s), "a rolling wheel throws no water");
+    CHECK(s.volumeUnits() == v0, "wheels lose water");
+    WaterSurface t = pool(96, 96, 0.125f, 0.3f);
+    s = t;
+    for (int i = 0; i < 20; ++i) roll(0, 40, 0);   // spins on the spot
+    float back = 0;
+    int n = 0;
+    for (const SprayDrop& d : s.drops()) { back += d.velocity.z; ++n; }
+    CHECK(n > 5 && back / float(n) < -2, "a spinning wheel throws %d drops at %g m/s", n, double(back / float(std::max(n, 1))));
+    CHECK(s.velocity(48, 46).z < 0, "a spinning wheel drives the water ahead");
+}
+
 static void determinism() {
     const uint64_t one = lookHash(1);
     CHECK(one == lookHash(2) && one == lookHash(4), "the number of threads changes the air");
@@ -251,9 +275,10 @@ static void nonsense() {
     CHECK(balanced(s) && s.airBalance().there == 0, "clear");
     s.params.air = false; s.step(kDt);
     CHECK(s.airBalance().born == 0 && s.air(8, 8) == 0 && s.foam(8, 8) == 0, "off again");
+    CHECK(length(s.addWheel({0, 0, 0}, {std::nanf(""), 0, 0}, 0.3f, 0.2f, 1, {}, kDt)) == 0 && length(s.addWheel({std::nanf(""), 0, 0}, {1, 0, 0}, 0.3f, 0.2f, 1, {}, kDt)) == 0 && length(s.addWheel({0, 0, 0}, {1, 0, 0}, 0.3f, 0.2f, 1, {}, std::nanf(""))) == 0, "a wheel of nonsense");
 }
 
 int main() {
-    rise(); foamLife(); current(); calm(); bores(); impacts(); bowSpray(); falls(); shore(); determinism(); nonsense();
+    rise(); foamLife(); current(); calm(); bores(); impacts(); bowSpray(); falls(); shore(); wheels(); determinism(); nonsense();
     return finish("water3d_air");
 }

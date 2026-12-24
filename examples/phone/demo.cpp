@@ -301,6 +301,14 @@ EX(demo_step) void demo_step() {
         const float t = float(d.tide), p = 1500 * det::sin(1.9f * t) * (0.75f + 0.25f * det::sin(0.37f * t));
         for (int i = -2; i <= 2; ++i) d.sim.water().pressure(double(kPondX + 10.5f - 0.25f * float(i * i)), double(kPondZ + 3.6f * float(i)), 2.6f, p);
     }
+    if (d.sim.has(Part::Water)) for (int i = 0; i < d.car.wheelCount(); ++i) {
+        const WheelDef& def = d.car.def.wheels[size_t(i)];
+        DVec3 hub; Quat turn;
+        d.car.wheelPose(d.w, i, hub, turn);
+        const Vec3 arm = toVec3(hub) - toVec3(d.w.position(d.car.body())), v = d.w.linearVelocity(d.car.body()) + cross(d.w.angularVelocity(d.car.body()), arm);
+        const Vec3 f = d.sim.water().addWheel(hub, rotate(turn, {1, 0, 0}), def.radius, def.width, d.car.wheel(i).spin, v, kDt);
+        if (lengthSq(f) > 0) d.w.applyForce(d.car.body(), f, hub);
+    }
     d.sim.step(kDt);
     for (const EnvEvent& e : d.sim.air().events()) if (e.kind == EnvEvent::BodyBurnedOut && d.w.alive(e.body)) {
         const float v[] = {float(e.position.x), float(e.position.y), float(e.position.z), 0, 0, 0, 6};

@@ -194,6 +194,11 @@ public:
     void setSourceRate(int source, float rate);
     void push(double x, double z, float radius, Vec3 velocityChange);       // stir: adds a horizontal velocity
     void pressure(double x, double z, float radius, float pascal);          // on the surface, during the next step: wind gusts, blasts, hovercraft
+    // A wheel for the next dt seconds, for vehicles whose wheels are no bodies: it stirs the water, throws drops from its
+    // tread and to both sides, and tears in air (params.air). hub, velocity: of its middle; axle: unit, to the left when it
+    // rolls ahead; spin: rad/s, ahead positive. Returns the force of the water on it, N, at the hub. It displaces nothing:
+    // the few litres of a tyre are left out. Coefficients of drag and spray are tuned by eye.
+    Vec3 addWheel(const DVec3& hub, Vec3 axle, float radius, float width, float spin, Vec3 velocity, float dt);
     void clear();                                                           // no water, no motion
 
     // Moves the grid so that its middle is near the point (whole tiles only, origin.y stays). What leaves

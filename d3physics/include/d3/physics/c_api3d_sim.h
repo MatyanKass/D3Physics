@@ -84,6 +84,8 @@ int d3p3_water_heights(const d3p3_sim* s, float* out, int capacity);  /* above t
 void d3p3_water_air(d3p3_sim* s, int on);
 int d3p3_water_look(const d3p3_sim* s, float* out, int capacity);
 void d3p3_water_add_air(d3p3_sim* s, double x, double z, float radius, float cubic_metres);
+/* a wheel in the water for the next dt seconds; hub 3, axle 3 (unit, left), velocity 3; force_out 3 (N, may be null). See WaterSurface::addWheel. */
+void d3p3_water_add_wheel(d3p3_sim* s, const double* hub, const float* axle, float radius, float width, float spin, const float* velocity, float dt, float* force_out);
 int d3p3_water_drops(const d3p3_sim* s, float* xyzr, int capacity);   /* 4 floats each */
 float d3p3_water_submerged(const d3p3_sim* s, int body);              /* 0..1 */
 

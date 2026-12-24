@@ -60,6 +60,7 @@ int main() {
         std::vector<float> h(size_t(nx * nz)); CHECK(d3p3_water_heights(s, h.data(), nx * nz) == nx * nz && h[500] > 0.8f, "heights");
         CHECK(d3p3_water_look(s, h.data(), nx * nz) == 0, "no air yet");
         { d3p3_water_air(s, 1); for (int i = 0; i < 3; ++i) d3p3_sim_step(s, 1 / 60.0f); d3p3_water_add_air(s, -15, 2, 1, 0.05f); std::vector<float> look(size_t(nx * nz * 3)); float air = 0; CHECK(d3p3_water_look(s, look.data(), nx * nz * 3) == nx * nz * 3, "look"); for (int i = 0; i < nx * nz; ++i) air += look[size_t(3 * i)] * cell * cell; CHECK(air > 0.04f && air < 0.06f && look[3 * 500 + 2] == 1, "%g m^3 of air", double(air)); }
+        { const double hub[3]{-15, 0.2, 2}; const float axle[3]{1, 0, 0}, v[3]{0, 0, 5}; float f[3]{9, 9, 9}; d3p3_water_add_wheel(s, hub, axle, 0.35f, 0.2f, 0, v, 1 / 60.0f, f); CHECK(f[2] <= 0, "wheel: %g %g N", double(f[0]), double(f[2])); d3p3_water_add_wheel(s, nullptr, axle, 0.35f, 0.2f, 0, v, 1 / 60.0f, f); CHECK(f[2] == 0, "wheel without a place"); d3p3_water_add_wheel(nullptr, hub, axle, 1, 1, 1, v, 1, nullptr); }
         std::vector<float> xyz(3000); std::vector<uint8_t> kind(1000);
         const int n = d3p3_particles_read(s, xyz.data(), kind.data(), 1000);
         CHECK(n > 150 && kind[0] == D3P3_WATER && std::fabs(xyz[0]) < 5, "%d particles", n);
