@@ -375,7 +375,7 @@ void GlRenderer::drop(bool gone) {
 
 void GlRenderer::target(int w, int h) {
     if (tgt_.w == w && tgt_.h == h) return;
-    if (tgt_.w) { const GLuint t[] = {tgt_.color, tgt_.copy}, f[] = {tgt_.fb, tgt_.fb2}; glDeleteTextures(2, t); glDeleteFramebuffers(2, f); glDeleteRenderbuffers(1, &tgt_.rb); }
+    if (tgt_.w) { const GLuint t[] = {tgt_.color, tgt_.copy, tgt_.depth}, f[] = {tgt_.fb, tgt_.fb2}; glDeleteTextures(3, t); glDeleteFramebuffers(2, f); glDeleteRenderbuffers(1, &tgt_.rb); }
     tgt_ = {};
     if (!w) return;
     tgt_.w = w; tgt_.h = h;
@@ -383,7 +383,9 @@ void GlRenderer::target(int w, int h) {
     tgt_.copy = texture(w, h, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, GL_LINEAR);
     glGenRenderbuffers(1, &tgt_.rb); glBindRenderbuffer(GL_RENDERBUFFER, tgt_.rb); glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
     tgt_.fb = aim({tgt_.color}); glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, tgt_.rb);
-    tgt_.fb2 = aim({tgt_.copy});
+    tgt_.depth = texture(w, h, GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, GL_NEAREST);
+    tgt_.fb2 = aim({tgt_.copy}); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, tgt_.depth, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) error_ = "no target with depths";
 }
 
 // ---------------------------------------------------------------- the pond

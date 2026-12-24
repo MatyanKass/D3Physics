@@ -206,6 +206,7 @@ void Sim::attach() {
     s.soft().setJobs(p_->jobs.get());
     s.water().setJobs(p_->jobs.get());
     s.air().setJobs(p_->jobs.get());
+    if (threads_ > 2) s.governor.params.budgetMs = 12;   // ms: the picture is drawn by another thread
     const int n = s.water().nx();
     const float* b = demo_bed(n);
     std::lock_guard<std::mutex> l(p_->m);
