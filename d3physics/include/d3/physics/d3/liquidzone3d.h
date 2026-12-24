@@ -28,6 +28,8 @@ struct LiquidZoneDesc {
     float sizeX = 7.5f, height = 3, sizeZ = 7.5f;  // m; sizeX and sizeZ become whole cells of the height field
     float cell = 0.125f;        // m; becomes a whole part of a cell of the height field
     int rim = 0;                // width of the rim in cells of the height field, 0: about 8 cells of liquid
+    int every = 1;              // 2: the liquid steps in every second call, twice as far: half the work. It is one call ahead
+                                // then; surface() takes the vertices back by their velocity
 };
 
 class LiquidZone {

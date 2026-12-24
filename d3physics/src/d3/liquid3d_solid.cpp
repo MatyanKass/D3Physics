@@ -223,8 +223,15 @@ void Liquid::Data::cutCells() {
     const Vec3 off[4] = {{0, 0.5f, 0.5f}, {0.5f, 0, 0.5f}, {0.5f, 0.5f, 0}, {0.5f, 0.5f, 0.5f}};
     for (Swimmer& s : swimmers) {
         s.face0 = int32_t(skin.size());
-        for (int k = s.box[2]; k <= s.box[5]; ++k)
-            for (int j = s.box[1]; j <= s.box[4]; ++j)
+        const int layers = s.box[5] - s.box[2] + 1;
+        if (skinParts.size() < size_t((layers + 1) / 2)) skinParts.resize(size_t((layers + 1) / 2));
+        jobs->chunks(layers, 2, [&](int part2, int k0, int k1, int) {
+            std::vector<SkinFace>& mine = skinParts[size_t(part2)];
+            mine.clear();
+            const size_t need = size_t(s.box[3] - s.box[0] + 1) * size_t(s.box[4] - s.box[1] + 1) * 6;
+            if (mine.capacity() < need) mine.reserve(2 * need);  // it turns and grows: not every step anew
+            for (int k = s.box[2] + k0; k < s.box[2] + k1; ++k)
+              for (int j = s.box[1]; j <= s.box[4]; ++j)
                 for (int i = s.box[0]; i <= s.box[3]; ++i) {
                     const int c = at(i, j, k);
                     // one question for the middle: far from the skin the answer holds for the faces too
@@ -245,9 +252,11 @@ void Liquid::Data::cutCells() {
                         part = minf(part, have);
                         have -= part;
                         if (have < 1e-3f) have = 0;
-                        if (a < 3 && part > 0) skin.push_back({c, a, part});
+                        if (a < 3 && part > 0) mine.push_back({c, a, part});
                     }
                 }
+        });
+        for (int q = 0; q < (layers + 1) / 2; ++q) skin.insert(skin.end(), skinParts[size_t(q)].begin(), skinParts[size_t(q)].end());
         s.face1 = int32_t(skin.size());
     }
     for (const Swimmer& s : swimmers) {
@@ -334,6 +343,17 @@ void Liquid::Data::advance(World* world, float dt) {
         s.q = integrate(s.q, s.w * dt);
     }
     pose(world);
+}
+
+void Liquid::Data::hold(World* world) {
+    if (!world || !(lastDt > 0)) return;
+    World::Data& wd = world->data();
+    for (const Swimmer& s : swimmers) {
+        if (!s.moves || !wd.valid(s.id) || !world->isAwake(s.id)) continue;
+        Body& b = wd.bodies[size_t(s.slot)];
+        b.force += s.push * (1.0f / lastDt);
+        b.torque += s.twist * (1.0f / lastDt);
+    }
 }
 
 void Liquid::Data::release(World* world, float dt) {

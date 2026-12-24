@@ -36,7 +36,7 @@ struct LiquidParams {
     float density = 1000.0f;        // kg/m^3
     float flip = 0.95f;             // share of the motion finer than the grid that particles keep per step; 0: calm, 1: lively
     int iterations = 12;            // of the pressure, at most
-    float tolerance = 2e-3f;        // stop when no cell gains or loses more than this share of what gravity moves in a step
+    float tolerance = 4e-3f;        // stop when no cell gains or loses more than this share of what gravity moves in a step
     float travel = 3.0f;            // cells a particle may fly per sub-step
     int maxSubsteps = 4;
     int band = 3;                   // cells: only so near to the surface and to bodies there are particles; 0: everywhere

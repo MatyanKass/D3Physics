@@ -80,6 +80,29 @@ static void wavePasses() {
     std::printf("wave of 8 m: back %.3f, through %.3f\n", std::sqrt(back / all), std::sqrt(through / allPast));
 }
 
+static void halfSteps() {
+    // With every = 2 a floating box floats as before, the liquid steps half as often and no water is lost.
+    WaterSurface w = pond(64, 32, 0.5f, 1.5);
+    World world;
+    BodyDef b;
+    b.position = {0, 0.1, 0};
+    b.density = 400;
+    const int id = world.addBox(b, {0.6f, 0.3f, 0.6f});
+    LiquidZoneDesc d;
+    d.centre = {0, -1.5, 0};
+    d.height = 2.5f; d.sizeX = 6; d.sizeZ = 5; d.every = 2;
+    LiquidZone z(w, d);
+    const int64_t v0 = z.volumeUnits();
+    double y = 0;
+    for (int s = 0; s < 480; ++s) {
+        z.step(kDt, &world);
+        world.step(kDt);
+        if (s >= 240) y += world.position(id).y / 240;
+    }
+    CHECK(z.volumeUnits() == v0, "the box changed the volume");
+    CHECK(std::fabs(y - (0.3 - 0.24)) < 0.03, "the box floats at %g m, not 0.06", y);
+}
+
 static uint64_t carDrives(int threads, double* worst = nullptr) {
     // A box is thrown into a sea with a slope, the zone runs after it, a spring adds water outside.
     Jobs jobs(threads);
@@ -136,7 +159,7 @@ static void driving() {
 }
 
 int main(int argc, char** argv) {
-    struct { const char* name; void (*run)(); } all[] = {{"still", still}, {"wave", wavePasses}, {"driving", driving}};
+    struct { const char* name; void (*run)(); } all[] = {{"still", still}, {"wave", wavePasses}, {"half", halfSteps}, {"driving", driving}};
     for (auto& t : all) if (argc < 2 || std::strcmp(argv[1], t.name) == 0) t.run();
     return finish("liquid3d_zone");
 }

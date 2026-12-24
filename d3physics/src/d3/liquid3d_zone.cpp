@@ -148,6 +148,7 @@ struct LiquidZone::Data {
     std::vector<float> surfaceBefore;
     std::vector<SprayDrop> flown;
     float ms = 0;
+    int turn = 0;               // calls since the liquid stepped
 
     WaterSurface::Data& w() { return water->data(); }
     const WaterSurface::Data& w() const { return static_cast<const WaterSurface&>(*water).data(); }
@@ -156,7 +157,8 @@ struct LiquidZone::Data {
     int top() const { return int(std::floor((liquid.desc().origin.z - w().top()) / double(w().dx) + 0.5)); }
     bool isCore(int i, int k) const { return i >= rim && k >= rim && i < ni - rim && k < nk - rim; }
 
-    std::vector<float> depths;           // of the same columns, in cells of the liquid
+    std::vector<float> depths, depthsBefore;  // of the same columns, in cells of the liquid: after its last step and before
+    int every = 1;
     void countColumns();
     void findDepths();
     int64_t outside() const;    // units the height field holds for itself
@@ -310,11 +312,11 @@ void LiquidZone::Data::copyBack() {
     const int i0 = left(), k0 = top();
     const double toUnits = double(l.h) * double(kUnits);
     int64_t gained = 0;
-    findDepths();
+    const float now = depthsBefore.size() == depths.size() ? float(turn + 1) / float(every) : 1.0f;  // the liquid may be ahead
     for (int k = rim; k < nk - rim; ++k)
         for (int i = rim; i < ni - rim; ++i) {
             const size_t c = s.at(i0 + i, k0 + k);
-            const int64_t want = int64_t(double(depths[size_t(i + ni * k)]) * toUnits);
+            const int64_t want = int64_t(double(now >= 1 ? depths[size_t(i + ni * k)] : depthsBefore[size_t(i + ni * k)] + now * (depths[size_t(i + ni * k)] - depthsBefore[size_t(i + ni * k)])) * toUnits);
             const int32_t h = int32_t(want);
             gained += int64_t(h) - int64_t(s.h[c]);
             s.h[c] = std::max(h, 0);
@@ -366,7 +368,7 @@ void LiquidZone::Data::edgeDepths() {
     edges.resize(size_t(2 * (ni + nk - 4 * rim)));
     eachEdge([&](int q, int a, int i, int k, bool) {
         const size_t c = s.at(i0 + i, k0 + k), up = c + (a == 0 ? 1 : size_t(s.stride));
-        edges[size_t(q)] = {float(s.h[c]) * kMetre, float(s.h[up]) * kMetre, 0};
+        edges[size_t(q)] = {float(s.h[c]) * kMetre, float(s.h[up]) * kMetre, 0.0f};
     });
 }
 void LiquidZone::Data::edgeFlows(float dt) {
@@ -483,6 +485,7 @@ LiquidZone::LiquidZone(WaterSurface& water, const LiquidZoneDesc& desc) : d_(std
     Data& d = *d_;
     d.water = &water;
     d.desc = desc;
+    d.every = std::clamp(desc.every, 1, 4);
     WaterSurface::Data& s = water.data();
     d.part = std::clamp(int(s.dx / maxf(desc.cell, 1e-3f) + 0.5f), 1, 16);
     const float cell = s.dx / float(d.part);
@@ -518,6 +521,7 @@ LiquidZone::LiquidZone(WaterSurface& water, const LiquidZoneDesc& desc) : d_(std
     d.lead(0);
     d.pour(std::vector<uint8_t>(size_t(d.ni * d.nk), 1));
     d.countColumns();
+    d.findDepths();
     d.copyBack();
     d.owed = d.total - d.outside() - d.inside() * d.per;
     d.keepOut();
@@ -538,13 +542,22 @@ void LiquidZone::step(float dt, World* world) {
     d.edgeDepths();
     d.water->step(dt, world);
     d.edgeFlows(dt);
-    d.settle();
-    d.lead(dt);
-    d.liquid.setJobs(d.w().jobs);
-    d.liquid.step(dt, world);
-    d.countColumns();
+    // The liquid goes first and covers the calls to come: dt of this one, as often as `every` says.
+    if (d.turn == 0) {
+        const float all = dt * float(d.every);
+        d.settle();
+        d.lead(all);
+        d.liquid.setJobs(d.w().jobs);
+        d.liquid.step(all, world);
+        d.countColumns();
+        d.depthsBefore.swap(d.depths);
+        d.findDepths();
+    } else {
+        d.liquid.data().hold(world);
+    }
     d.reflux(dt);
     d.copyBack();
+    d.turn = (d.turn + 1) % d.every;
     d.ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
@@ -568,13 +581,25 @@ bool LiquidZone::moveTo(double x, double z) {
     d.pour(fresh);
     d.lead(0);
     d.countColumns();
+    d.depths.clear();  // of other columns
+    d.depthsBefore.clear();
+    d.turn = 0;
     d.keepOut();
     return true;
 }
 
 Liquid& LiquidZone::liquid() { return d_->liquid; }
 const Liquid& LiquidZone::liquid() const { return d_->liquid; }
-void LiquidZone::surface(LiquidMesh& out) { d_->liquid.surface(out); }
+void LiquidZone::surface(LiquidMesh& out) {
+    d_->liquid.surface(out);
+    // d_->turn calls have passed since the liquid stepped `every` of them ahead
+    const int ahead = d_->turn == 0 ? 0 : d_->every - d_->turn;
+    if (ahead == 0) return;
+    const float back = float(ahead) * d_->liquid.data().lastDt / float(d_->every);
+    for (size_t v = 0; v + LiquidMesh::kFloats <= out.vertices.size(); v += LiquidMesh::kFloats)
+        for (size_t a = 0; a < 3; ++a) out.vertices[v + a] -= back * out.vertices[v + 6 + a];
+    out.time -= double(back);
+}
 LiquidZone::Rect LiquidZone::rect() const {
     const DVec3 o = d_->liquid.desc().origin;
     const double wide = double(d_->w().dx), e = 0.5 * d_->rim * wide;

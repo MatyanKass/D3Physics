@@ -143,6 +143,7 @@ struct Liquid::Data {
     std::vector<Sleeper> sleepers, sleepersBefore;  // bodies asleep in the water, and the push that holds them, N
     std::vector<liq::Hull1> hulls;
     std::vector<liq::SkinFace> skin;
+    std::vector<std::vector<liq::SkinFace>> skinParts;  // per chunk
     std::vector<liq::Touch> touches;
     std::vector<uint8_t> nearby;                  // cells where a particle must ask for walls: 1 ground, 2 bodies
     std::vector<int32_t> touchOf;                 // per cell, scratch, -1
@@ -237,6 +238,7 @@ struct Liquid::Data {
     void predict(float dt);                                   // the bodies without the push of the water
     void advance(World* world, float dt);                     // and with it, by one sub-step
     void release(World* world, float dt);
+    void hold(World* world);                                  // the push of the last step once more
     // pressure
     void buildLevels();
     void smooth(liq::Level& l, const std::vector<float>& b, int sweeps, bool fromZero);
