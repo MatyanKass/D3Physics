@@ -1,5 +1,6 @@
 // Drops that live: fall through air against measured speeds and an own integration, water and momentum counted over the
 // whole way, running down a slope, a jet against a plate, a sheet over a gap, the same bits with any number of threads.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cinttypes>
@@ -7,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <vector>
 
 #include "check.h"
 #include "d3/core/jobs.h"
@@ -181,7 +183,7 @@ static uint64_t scene(int threads, float quality, int per, long* news = nullptr,
     World w; w.setJobs(&jobs);
     for (int i = 0; i < 12; ++i) { BodyDef b; b.position = {-1.5 + 0.7 * (i % 5), 0.3 + 0.4 * (i % 2), -1.5 + 1.1 * (i / 4)}; b.rotation = axisAngle({1, 0.3f, 0}, float(i)); b.density = 400; if (i % 2) w.addBox(b, {0.3f, 0.2f, 0.3f}); else w.addSphere(b, 0.25f); }
     { BodyDef b; b.type = BodyType::Static; b.position = {1.5, 0.3, 0}; b.rotation = axisAngle({0, 0, 1}, 0.4f); w.addBox(b, {0.4f, 0.3f, 1.5f}); }
-    double total = 0; int64_t many = 0; int timed = 0;
+    std::vector<float> each; int64_t many = 0; int timed = 0;
     for (int i = 0; i < 240; ++i) {
         for (int k = 0; k < per; ++k) {
             const int a = (i * per + k) * 37 % 97, b = (i * per + k) * 61 % 89;
@@ -192,12 +194,13 @@ static uint64_t scene(int threads, float quality, int per, long* news = nullptr,
         const long before = g_news;
         s.step(kDt, &w);
         if (news && i >= 150) *news += g_news - before;
-        if (i >= 60) { total += double(s.stats().msSpray); many += s.stats().drops; ++timed; }
+        if (i >= 60) { each.push_back(s.stats().msSpray); many += s.stats().drops; ++timed; }
         w.step(kDt);
         if (snapshot && i == 100) { WaterSurface copy(s); World wc(w); s.step(kDt, &w); s = copy; s.setJobs(&jobs); w = wc; w.setJobs(&jobs); }
     }
     CHECK(s.volumeUnits() == s.inflowUnits(), "scene: %lld units off", (long long)(s.volumeUnits() - s.inflowUnits()));
-    if (ms) *ms = float(total / timed);
+    std::sort(each.begin(), each.end());
+    if (ms) *ms = each[each.size() / 10];   // the machine may be busy: what the quickest steps take
     if (count) *count = int(many / timed);
     return s.stateHash() ^ (w.stateHash() * 31);
 }
@@ -205,9 +208,12 @@ static void bits() {
     long news = 0; float ms = 0; int count = 0;
     const uint64_t one = scene(1, 1, 24, &news, &ms, &count);
     std::printf("spray hash 0x%016" PRIx64 ": %d drops, %.2f ms\n", one, count, double(ms));
+    CHECK(one == 0xfb42661cc3fffae9ULL, "golden hash changed: 0x%016" PRIx64, one);   // the same with gcc on x64 and clang on WebAssembly
     CHECK(one == scene(2, 1, 24) && one == scene(4, 1, 24), "the number of threads changes the drops");
     CHECK(one == scene(1, 1, 24, nullptr, nullptr, nullptr, true), "a snapshot does not continue like the original");
     CHECK(news == 0, "%ld allocations in 90 steps", news);
+    scene(1, 1, 60, nullptr, &ms, &count);
+    std::printf("full: %d drops, %.2f ms\n", count, double(ms));
     for (float q : {0.6f, 0.3f, 0.1f}) { const uint64_t h = scene(1, q, 24, nullptr, &ms, &count); CHECK(h == scene(3, q, 24), "quality %g: threads", double(q)); std::printf("quality %.1f: %d drops, %.2f ms\n", double(q), count, double(ms)); }
 }
 
