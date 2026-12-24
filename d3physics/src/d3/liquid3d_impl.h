@@ -146,6 +146,15 @@ struct Liquid::Data {
     std::vector<int32_t> touchOf;                 // per cell, scratch, -1
 
     std::function<double(double, double)> groundFn;
+    // drawing (liquid3d_mesh.cpp)
+    std::vector<float> field, fieldTmp;
+    std::vector<uint8_t> meshRow;
+    std::vector<int32_t> vertexOf, layerFirst;
+    std::vector<std::vector<float>> layerVerts;
+    std::vector<std::vector<uint32_t>> layerIndex;
+    void drawnField();
+    void mesh(LiquidMesh& out);
+
     float lastDt = 0, lastSub = 0;
     LiquidStats stats;
     std::vector<double> sums;                     // per chunk

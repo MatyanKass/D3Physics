@@ -13,6 +13,12 @@ namespace d3::phys::dim3 {
 using namespace liq;
 
 namespace {
+constexpr float kJitter = 0.1f;    // cells
+// -1 .. 1 from a number
+float spread01(uint32_t x) {
+    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+    return float(x >> 8) * (1.0f / 8388608.0f) - 1.0f;
+}
 struct Clock {
     std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now();
     float lap() {
@@ -109,8 +115,10 @@ int Liquid::fill(const DVec3& lo, const DVec3& hi, const std::function<bool(cons
                 if (inside && !inside(w)) continue;
                 if (int(d.grains.size()) >= d.desc.maxParticles) { d.count = int(d.grains.size()); d.keyed = false; return int(d.grains.size() - had); }
                 Grain p{};
-                p.x = g.x; p.y = g.y; p.z = g.z;
-                p.tag = float(d.seeds++ & 0xFFFFFF);
+                // a little out of line: rows of particles would tear sheets into bands
+                const uint32_t seed = d.seeds++;
+                p.x = g.x + kJitter * spread01(seed * 3); p.y = g.y + kJitter * spread01(seed * 3 + 1); p.z = g.z + kJitter * spread01(seed * 3 + 2);
+                p.tag = float(seed & 0xFFFFFF);
                 if (velocity) { const Vec3 v = velocity(w); p.u = v.x; p.v = v.y; p.w = v.z; }
                 d.grains.push_back(p);
             }

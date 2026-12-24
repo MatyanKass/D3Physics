@@ -50,6 +50,17 @@ struct LiquidStats {
     float msSort = 0, msToGrid = 0, msSolid = 0, msPressure = 0, msToParticles = 0, msTotal = 0;
 };
 
+// The surface for any renderer. It ends in the walls and is open at the sides of the box. To draw between two steps,
+// move the vertices by their velocity.
+struct LiquidMesh {
+    static constexpr int kFloats = 10;   // per vertex: position from `origin` in m, normal out of the water, velocity of the
+                                         // water in m/s, and how much water is behind the surface straight in, m (at most 16 cells)
+    std::vector<float> vertices;
+    std::vector<uint32_t> indices;       // triangles, counter-clockwise seen from the air
+    DVec3 origin;
+    double time = 0;
+};
+
 class Liquid {
 public:
     LiquidParams params;
@@ -83,6 +94,7 @@ public:
     double volume() const { return double(volumeUnits()) * double(particleVolume()); }
     float fillAt(int i, int j, int k) const;         // share of water in a cell, about; > 0.5 is inside
     float pressureAt(int i, int j, int k) const;     // Pa, of the last step
+    void surface(LiquidMesh& out);                   // of the last step
     Vec3 momentum() const;                           // N s
     double kineticEnergy() const;                    // J
     double potentialEnergy(double worldLevel) const; // J
