@@ -182,6 +182,7 @@ struct WaterSurface::Data {
         std::vector<Out> out;
         std::vector<Vec3> dv;                           // by drop
     } work;
+    std::vector<std::pair<int32_t, Vec3>> sleepers;     // bodies asleep that drops hit in this step
     void liveDrops(const WaterParams& p, const Ocean& ocean, World* world, float dt);
     void dropNeighbours(const WaterParams& p, float dt);
     void moveDrop(SprayDrop& d, DropWork::Out& o, const WaterParams& p, const Ocean& ocean, const World* world, const int32_t* shapes, int count, float dt) const;

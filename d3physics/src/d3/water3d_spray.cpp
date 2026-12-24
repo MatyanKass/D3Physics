@@ -5,8 +5,8 @@
 //   neighbours   parcels that touch share their motion, make room for each other and pull a little when they part. Pairs
 //                push with equal and opposite impulses, read old velocities only, and so depend on no order. This is far
 //                less than a pressure solver: a sheet in free flight has no pressure, only its collisions need one.
-//   flight       gravity, drag of a ball (F. M. White, Viscous Fluid Flow: Cd = 24/Re + 6/(1 + sqrt Re) + 0.4), less in
-//                company; break-up by the wind above a Weber number of 12 within 5 (rho/rho_air)^0.5 D/v (Pilch & Erdman 1987,
+//   flight       gravity, drag of a ball (Abraham 1970, Phys. Fluids 13, 2194: Cd = 0.2924 (1 + 9.06 / sqrt Re)^2, and never
+//                less than WaterParams::dropDrag), less in company; break-up by the wind above a Weber number of 12 within 5 (rho/rho_air)^0.5 D/v (Pilch & Erdman 1987,
 //                https://doi.org/10.1016/0301-9322(87)90063-2)
 //   walls        swept against the real shapes: what comes in along the normal stays as a push on the body, the rest slides
 //   landing      volume, momentum and air go to the cell; the balance stays exact because units are whole numbers
@@ -182,8 +182,8 @@ void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterPar
     const World::Data* wd = world ? &world->data() : nullptr;
     d.velocity.y -= p.gravity * dt;
     {   // the air: exact for a steady fall, stable for any size
-        const float v = length(d.velocity), re = 2 * d.radius * v / kAirViscosity;
-        const float cdv = 12 * kAirViscosity / d.radius + (6 / (1 + std::sqrt(re)) + p.dropDrag) * v;
+        const float v = length(d.velocity), a = std::sqrt(v) + 9.06f * std::sqrt(kAirViscosity / (2 * d.radius));
+        const float cdv = maxf(p.dropDrag * v, 0.2924f * a * a * minf(1, p.dropDrag * 1e6f));   // 0: no air at all
         const float pull = 0.375f * kAirDensity / (maxf(1.0f, p.density) * d.radius) * cdv * (1 - 0.8f * d.crowd);
         d.velocity = d.velocity * (1 / (1 + dt * pull));
         const float weber = kAirDensity * v * v * 2 * d.radius * (1 - d.crowd) / kTension;
@@ -370,6 +370,7 @@ void WaterSurface::Data::liveDrops(const WaterParams& p, const Ocean& ocean, Wor
         work.out.reserve(most); work.dv.reserve(most);
     }
     if (pressed.capacity() < 2048) pressed.reserve(2048);
+    if (sleepers.capacity() < 64) sleepers.reserve(64);
     const double unit = unitVolume();
     const uint64_t seed = steps * 1000003u + 77;
     // A part of drop q flies on by itself; what it gains in momentum the drop loses.
@@ -392,11 +393,13 @@ void WaterSurface::Data::liveDrops(const WaterParams& p, const Ocean& ocean, Wor
     for (size_t q = 0, n = drops.size(); q < n; ++q) {
         if (drops[q].age > 0) continue;
         drops[q].age = 1e-3f;
+        if (int i, j; drops[q].air <= 0 && !foam.empty() && cellOf(drops[q].position.x, drops[q].position.z, i, j)) drops[q].air = minf(1, foam[at(i, j)] + 8 * float(air[at(i, j)]) / kAirUnits);   // as white as the water it comes from
         if (drops[q].radius < 0.004f) continue;
-        for (int k = 0; k < 6 && drops[q].radius > 1.05f * kParcel; ++k) {
+        const float size = kParcel * (0.45f + 0.6f * noise01(seed, uint64_t(q) * 64 + 51));
+        for (int k = 0; k < 6 && drops[q].radius > size && (drops.size() * 10 < cap * 8 || drops[q].radius > 1.05f * kParcel); ++k) {
             const uint64_t id = uint64_t(q) * 64 + uint64_t(k) * 2;
             const float a = noise01(seed, id), e = noise01(seed, id + 1);
-            const float half = kParcel * kParcel * kParcel / (drops[q].radius * drops[q].radius * drops[q].radius);
+            const float half = size * size * size / (drops[q].radius * drops[q].radius * drops[q].radius);
             part(q, minf(0.5f, half * (0.5f + 0.5f * a)), {}, anywhere(e, a) * (drops[q].radius * 1.2f), false);
         }
         const float speed = length(drops[q].velocity);
@@ -456,16 +459,23 @@ void WaterSurface::Data::liveDrops(const WaterParams& p, const Ocean& ocean, Wor
     size_t kept = 0;
     if (world) {
         World::Data& wd = world->data();
+        // Sleepers wake when all that hits them in this step would move them; until then the ground takes it.
+        sleepers.clear();
+        for (size_t q = 0; q < n; ++q) {
+            const DropWork::Out& o = work.out[q];
+            if (o.body < 0 || wd.bodies[size_t(o.body)].awake >= 0) continue;
+            size_t k = 0;
+            while (k < sleepers.size() && sleepers[k].first != o.body) ++k;
+            if (k == sleepers.size()) { if (k == sleepers.capacity()) continue; sleepers.push_back({o.body, {}}); }
+            sleepers[k].second += o.push;
+        }
+        for (const auto& k : sleepers) if (wd.bodies[size_t(k.first)].awake < 0 && lengthSq(k.second * wd.bodies[size_t(k.first)].invMass) > 0.03f * 0.03f) wd.wakeBody(k.first);
         for (size_t q = 0; q < n; ++q) {
             const DropWork::Out& o = work.out[q];
             if (o.body < 0) continue;
             Body* body = &wd.bodies[size_t(o.body)];
+            if (body->awake < 0) continue;
             const Vec3 dv = o.push * body->invMass, dw = mul(turnedDiagonal(body->R, body->invI), cross(o.arm, o.push));
-            if (body->awake < 0) {
-                if (lengthSq(dv) < 0.03f * 0.03f && lengthSq(dw) * body->outer * body->outer < 0.03f * 0.03f) continue;   // the ground takes it
-                wd.wakeBody(o.body);
-                body = &wd.bodies[size_t(o.body)];
-            }
             const auto unlocked = [](Vec3 v, uint8_t locks) { return Vec3{(locks & 1) ? 0 : v.x, (locks & 2) ? 0 : v.y, (locks & 4) ? 0 : v.z}; };
             body->v += unlocked(dv, body->lockLinear); body->w += unlocked(dw, body->lockAngular);
         }

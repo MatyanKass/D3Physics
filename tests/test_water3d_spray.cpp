@@ -40,7 +40,7 @@ static SprayDrop drop(const WaterSurface& s, DVec3 at, Vec3 v, double radius) {
 }
 
 // ---- the air
-static double pull(double r, double v) { const double re = 2 * r * v / 1.5e-5; return re > 0 ? 0.375 * 1.2 / (1000 * r) * (24 / re + 6 / (1 + std::sqrt(re)) + 0.45) * v * v : 0; }
+static double pull(double r, double v) { const double re = 2 * r * v / 1.5e-5, k = 1 + 9.06 / std::sqrt(std::max(re, 1e-9)); return 0.375 * 1.2 / (1000 * r) * std::max(0.45, 0.2924 * k * k) * v * v; }
 static void air() {
     // Gunn & Kinzer 1949, "The terminal velocity of fall for water droplets in stagnant air": diameter in mm, m/s
     const double seen[][2] = {{0.5, 2.06}, {1, 4.03}, {2, 6.49}, {3, 8.06}, {4, 8.83}};
@@ -116,9 +116,9 @@ static void jet() {
     WaterSurface s = pool(64, 0.25f, 0.5f);
     s.params.gravity = 0;
     World w; w.params.gravity = {};
-    BodyDef b; b.position = {1, 5, 0}; b.density = 500000;   // it hardly gives way
+    BodyDef b; b.position = {1, 5, 0}; b.density = 50000; b.allowSleep = false;   // it hardly gives way
     const int plate = w.addBox(b, {0.05f, 0.6f, 0.6f});
-    const double M = 500000 * 0.1 * 1.2 * 1.2, area = 0.01, speed = 6;   // m^2, m/s
+    const double M = 50000 * 0.1 * 1.2 * 1.2, area = 0.01, speed = 6;   // m^2, m/s
     int64_t sent = 0;
     int steps = 0;
     double start = 0; int from = 0;
