@@ -46,7 +46,7 @@ bool App::makeGl() {
     return ready_;
 }
 void App::dropGl(bool gone) { if (gl_ && ready_) gl_->drop(gone); ready_ = false; }
-void App::pause(bool on) { paused_ = on; sim_.pause(on || test_ == 4); if (on) letGo(); last_ = 0; }
+void App::pause(bool on) { paused_ = on; sim_.pause(on || test_ == 4); if (on) letGo(); sound(soundOn_ && !on); last_ = 0; }
 void App::advance(int n) { sim_.step(n); }
 
 // ---------------------------------------------------------------- hands
@@ -61,7 +61,7 @@ void App::press(Key k) {
         case Key::Cam: mode_ = (mode_ + 1) % 3; break;
         case Key::Upright: sim_.send({Command::Upright, {}}); break;
         case Key::Reset: sim_.send({Command::Reset, {}}); break;
-        case Key::Sound: soundOn_ = !soundOn_; buttons_[8].on = soundOn_; break;
+        case Key::Sound: soundOn_ = !soundOn_; sound(soundOn_); break;
         case Key::Test: startTest(); break;
         case Key::Back: if (test_ == 4) { test_ = 0; sim_.pause(paused_); } break;
         default: break;
@@ -70,6 +70,13 @@ void App::press(Key k) {
 void App::key(Key k, bool down) {
     if (int(k) < int(Key::Car)) { keys_[int(k)] = down; return; }
     if (down && (test_ == 0 || k == Key::Back)) press(k);
+}
+// Off: the speaker is given back altogether, so it costs nothing.
+void App::sound(bool on) {
+    if (on && !speaker_) speaker_ = openSpeaker(synth_);
+    else if (!on) speaker_.reset();
+    if (on && !speaker_) soundOn_ = false;
+    buttons_[8].on = soundOn_;
 }
 void App::letGo() { fingers_.clear(); for (bool& k : keys_) k = false; }
 
@@ -152,7 +159,9 @@ void App::smoke(float dt) {
 void App::effects(const Events& e) {
     static const float dust[] = {0.72f, 0.68f, 0.62f}, crack[] = {0.70f, 0.66f, 0.60f}, flash[] = {1, 0.62f, 0.22f}, skid[] = {0.82f, 0.82f, 0.80f};
     int i = 0;
+    float loud = 0;
     for (const Spark& s : e.sparks) {
+        loud = std::max(loud, std::fabs(s.kind));
         const V3 at{s.p[0], s.p[1], s.p[2]};
         ++i;
         if (s.kind < 0) continue;
@@ -169,6 +178,7 @@ void App::effects(const Events& e) {
         V3 p{s.p[0], s.p[1] + 0.15f, s.p[2]}, v{0, 0.5f, 0}; p.x += spread(0.1f); p.z += spread(0.1f); v.x = spread(0.4f); v.z = spread(0.4f);
         puff(p, v, 0.8f, 0.9f, skid, 0.25f * s.much);
     }
+    if (loud > 1 && speaker_ && last_ - lastBang_ > 0.03) { lastBang_ = last_; synth_.bang(loud, random()); }
 }
 // Where it burns and how much soot there is comes from the cells of the air; the tongues of flame are particles.
 void App::burn(const Frame& f, float dt) {
@@ -285,8 +295,10 @@ void App::frame(const View2D& win, double now) {
         effects(events_); burn(f, slow); smoke(slow);
         if (test_ != 2 && test_ != 3) follow(v, mix, dt);
         dots(v, mix);
+        synth_.set(f.info[11], f.info[13], f.info[14]);
         seenStep_ = f.step;
     }
+    if (speaker_) speaker_->tick();
     test(v, dt);
     ease(dt);
 
@@ -305,6 +317,7 @@ void App::frame(const View2D& win, double now) {
 void App::startTest() {
     if (test_ || byHand_) return;
     letGo();
+    soundOn_ = false; sound(false);
     pond_ = {}; pond_.thermalBefore = win_.thermal; frameTimes_.clear();
     test_ = 1;
     sim_.bench();
@@ -508,14 +521,14 @@ void App::testTable() {
             lines.push_back(line);
         }
         const float need = 1.7f * size + 7 * size * 1.55f + float(lines.size()) * size * 1.35f + size;
-        if (need <= bottom - top - 40 && font_.width("Куча, 1000 тел", px) / u + 4 * 4.4f * size + 5.5f * size <= width) break;
+        if (need <= bottom - top - 40 && font_.width("Куча, 1000 тел", px) / u + 4 * 3.9f * size + 7.2f * size <= width) break;
     }
     float y = top + size * 1.3f;
     text(l, y, test_ == 4 ? "Тест скорости, мс на шаг физики" : "Тест скорости", size * 1.25f, kInk);
     close_ = {r - 92, top, 92, 34};
     if (test_ == 4) { box(close_, 10, kPanel, true); text(close_.x + 46, close_.y + 22, "Закрыть", 13, kInk, 0.5f); }
     y += std::max(size * 1.9f, test_ == 4 ? 34.0f : 0.0f);
-    const float name = font_.width("Куча, 1000 тел", std::max(6, int(std::lround(size * u)))) / u + size, hash = 5 * size, cell = std::min(9 * size, (width - name - hash) / 4);
+    const float name = font_.width("Куча, 1000 тел", std::max(6, int(std::lround(size * u)))) / u + size, hash = 6.2f * size, cell = std::min(6.5f * size, (width - name - hash) / 4);
     const float x[] = {l + name + cell, l + name + 2 * cell, l + name + 3 * cell, l + name + 4 * cell, l + name + 4 * cell + hash};
     const std::string many = say("%d пот.", sim_.threads());
     const std::string heads[] = {"1 поток", "худшее", many, "худшее", "отпечаток"};

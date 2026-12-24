@@ -7,6 +7,7 @@
 #include "font.h"
 #include "render.h"
 #include "sim.h"
+#include "sound.h"
 
 namespace app {
 
@@ -36,6 +37,7 @@ public:
     void pause(bool on);
     void finger(int id, bool down, float x, float y);   // pressed or lifted
     void move(int id, float x, float y);
+    void sound(bool on);
     void letGo();                          // all fingers and keys
     void key(Key k, bool down);
     bool testing() const { return test_ != 0; }
@@ -107,6 +109,9 @@ private:
     std::vector<Puff> puffs_;
     std::vector<Dot> dots_;
     std::vector<std::pair<float, int>> far_;
+    Synth synth_;
+    std::unique_ptr<Speaker> speaker_;   // after what it plays
+    double lastBang_ = 0;
     float fire_[4] = {0, -99, 0, 0};
     uint32_t seed_ = 12345;
     uint64_t seenStep_ = 0;
