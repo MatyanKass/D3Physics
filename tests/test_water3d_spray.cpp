@@ -73,7 +73,7 @@ static void air() {
 // ---- water and momentum, all the way
 static void balance() {
     WaterSurface s = pool(128, 0.25f, 1);
-    s.params.damping = 0; s.params.bedFriction = 0;
+    s.params.damping = 0; s.params.bedFriction = 0; s.params.dropBreakup = 0;   // whole balls: droplets would leave a good part to the air
     const int64_t before = s.volumeUnits() - s.inflowUnits();
     double arrived = 0, sum = 0;
     const double kg = s.unitVolume() * 1000;
@@ -246,13 +246,47 @@ static void wheel() {
     CHECK(thrown > 0 && thrown < 0.3 * lost, "wheel: %.2f kJ thrown of %.2f", thrown / 1000, lost / 1000);
 }
 
+// A sheet in the wind: when it is through, against the growth of the fastest wave; what it leaves, against its own energy.
+static void tearing() {
+    double before = 1e9;
+    for (const float v : {6.0f, 12.0f, 20.0f, 30.0f}) {
+        WaterSurface s = pool(256, 0.25f, 0.5f);
+        s.params.gravity = 0;
+        const float thick = 0.004f, half = 0.05f;
+        SprayDrop d;
+        d.units = int32_t(4.0 * half * half * thick / s.unitVolume());
+        d.radius = std::cbrt(float(d.units * s.unitVolume() * 0.2387324146));
+        d.position = {-10, 8, 0}; d.velocity = {v, 0, 0}; d.span = half / v; d.wide = {0, 0, half}; d.along = {half, 0, 0};
+        const int64_t all = s.volumeUnits() - s.inflowUnits();
+        s.addDrop(d);
+        const auto energy = [&] { double e = 0; for (const SprayDrop& q : s.drops()) e += 0.5 * q.units * double(lengthSq(q.velocity)); return e; };
+        double was = energy(), torn = 0; int most = 0;
+        for (int i = 0; i < 240 && torn == 0; ++i) {
+            s.step(1 / 240.0f);
+            const double now = energy();
+            CHECK(now <= was * 1.000001, "tearing at %g m/s: energy %g of %g", v, now, was);
+            was = now; bool whole = false;
+            for (const SprayDrop& q : s.drops()) { whole |= q.span > 0; most += q.fine > 0; }
+            if (!whole) torn = (i + 1) / 240.0;
+        }
+        CHECK(s.volumeUnits() - s.inflowUnits() == all, "tearing: %lld units off", (long long)(s.volumeUnits() - s.inflowUnits() - all));
+        // 12 / rate, with the 0.55 of its speed that the sheet feels; other causes only make it sooner
+        const double wind = 0.55 * v, t = 12 * std::sqrt(2 * 0.072 * 1000 * thick) / (1.2 * wind * wind);
+        CHECK(torn > 0 && torn < t + 0.02 && torn > 1 / (1 / t + 1.9) - 0.01 && torn < before, "tearing at %g m/s: %.3f s, formula %.3f", v, torn, t);
+        CHECK(most >= 2, "tearing: %d clouds", most);
+        double fine = 0; for (const SprayDrop& q : s.drops()) fine = std::max(fine, double(q.fine));
+        std::printf("sheet of 4 mm at %.0f m/s: torn after %.3f s, by the wind alone %.3f; droplets up to %.1f mm\n", v, torn, t, 1000 * fine);
+        before = torn;
+    }
+}
+
 // A crest that breaks: the water it throws keeps its energy, and falls back whole.
 static void crest() {
     WaterSurface s = pool(128, 0.125f, 1);
     s.params.breaking = true; s.params.damping = 0; s.params.bedFriction = 0; s.params.dropDrag = 0;
     const auto total = [&] { double e = s.kineticEnergy() + s.potentialEnergy(0); for (const SprayDrop& d : s.drops()) e += 1000 * s.unitVolume() * d.units * (0.5 * double(lengthSq(d.velocity)) + 9.81 * d.position.y); for (const CrestEvent& d : s.crests()) e += 1000 * s.unitVolume() * d.units * (0.5 * double(lengthSq(d.velocity)) + 9.81 * d.position.y); return e; };
     for (int j = 0; j < 128; ++j) for (int i = 0; i < 40; ++i) s.addWater((i + 0.5 - 64) * 0.125, (j + 0.5 - 64) * 0.125, 0.9 * 0.125 * 0.125);
-    const int64_t all = s.volumeUnits();
+    const int64_t all = s.volumeUnits() - s.inflowUnits();   // now and then a droplet leaves over the rim
     const double first = total(); double was = first, rise = 0;
     int pieces = 0; double fast = 0; std::vector<CrestEvent> last;
     for (int i = 0; i < 240; ++i) {
@@ -264,7 +298,7 @@ static void crest() {
         for (size_t q = had < s.drops().size() ? 0 : s.drops().size(); q < s.drops().size(); ++q) { const SprayDrop& d = s.drops()[q]; if (d.span > 0 && d.age < 0.018f) { ++pieces; out += 0.5 * d.units * double(lengthSq(d.velocity)); fast = std::max(fast, double(length(d.velocity))); } }
         CHECK(out <= 1.03 * in, "crest: %g of %g", out, in);
         const double now = total(); rise = std::max(rise, now - was); was = now;
-        CHECK(s.volumeUnits() == all, "crest: %lld units off", (long long)(s.volumeUnits() - all));
+        CHECK(s.volumeUnits() - s.inflowUnits() == all, "crest: %lld units off", (long long)(s.volumeUnits() - s.inflowUnits() - all));
     }
     std::printf("crest: %d pieces, fastest %.1f m/s; energy left %.1f %%, most gained in one step %.2f %%\n", pieces, fast, 100 * was / first, 100 * rise / first);
     CHECK(rise < 0.004 * first && was < first, "crest: %g of the energy gained in one step", rise / first);   // the flow alone: 0.3 % (test_water3d_crest)
@@ -305,7 +339,7 @@ static void bits() {
     long news = 0; float ms = 0; int count = 0;
     const uint64_t one = scene(1, 1, 24, &news, &ms, &count);
     std::printf("spray hash 0x%016" PRIx64 ": %d drops, %.2f ms\n", one, count, double(ms));
-    CHECK(one == 0xb6dd0edc9033e47eULL, "golden hash changed: 0x%016" PRIx64, one);   // the same with gcc on x64 and clang on WebAssembly
+    CHECK(one == 0x52cea2611579a5daULL, "golden hash changed: 0x%016" PRIx64, one);   // the same with gcc on x64 and clang on WebAssembly
     CHECK(one == scene(2, 1, 24) && one == scene(4, 1, 24), "the number of threads changes the drops");
     CHECK(one == scene(1, 1, 24, nullptr, nullptr, nullptr, true), "a snapshot does not continue like the original");
     CHECK(news == 0, "%ld allocations in 90 steps", news);
@@ -315,7 +349,7 @@ static void bits() {
 }
 
 int main(int argc, char** argv) {
-    struct { const char* name; void (*run)(); } all[] = {{"air", air}, {"balance", balance}, {"slope", slope}, {"jet", jet}, {"sheet", sheet}, {"bow", bow}, {"wheel", wheel}, {"crest", crest}, {"bits", bits}};
+    struct { const char* name; void (*run)(); } all[] = {{"air", air}, {"balance", balance}, {"slope", slope}, {"jet", jet}, {"sheet", sheet}, {"bow", bow}, {"wheel", wheel}, {"tearing", tearing}, {"crest", crest}, {"bits", bits}};
     for (auto& t : all) if (argc < 2 || std::strcmp(argv[1], t.name) == 0) t.run();
     return finish("water3d_spray");
 }

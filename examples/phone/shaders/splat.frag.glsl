@@ -14,6 +14,6 @@ void main(){
       vec4 a = texture(uTile, vS * 1.1), b = texture(uTile, vS * 0.47 + 0.41); float full = smoothstep(0.004, 0.02, fA.x);
       t *= mix(2.2 * max(1.0 - smoothstep(0.60, 0.85, a.b), 0.8 * a.r * b.r) + 0.15, 1.0, full) * (0.6 + 0.8 * b.a); air = 1.0;
     } else { float n = texture(uTile, vS * 1.4).r; t *= 0.4 + 1.5 * n; air = min(1.0, air + 0.5); }
-  } else air = min(1.0, air + (fB.y > 0.5 ? 0.6 * fB.z : 0.45));
+  } else { air = min(1.0, air + (fB.y > 0.5 ? 0.6 * fB.z : 0.45)); if (fA.w > 0.5) { float b = texture(uTile, vS * 0.7).b; t *= mix(2.0 * (1.0 - smoothstep(0.55, 0.9, b)) + 0.15, 1.0, smoothstep(0.004, 0.02, fA.x)); } }
   o = vec4(t * uGain, t * air * uGain, 0.0, 1.0 / max(here, 1.0));
 }

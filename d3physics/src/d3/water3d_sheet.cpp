@@ -235,7 +235,7 @@ void WaterSurface::Data::wheelSheets(const WaterParams& p, const DVec3& hub, Vec
                 if (lengthSq(last) > 0) d.stretch = (last - d.velocity) * 0.5f; else alone = true;
             }
             d.wide = ahead * (0.6f * chord / float(many));
-            d.open = d.wide * 0.5f + Vec3{0, 0.05f * go, 0};   // a fan: the front of the wheel throws higher
+            d.open = d.wide * 0.5f;
             d.position = {hub.x + double(from.x), desc.origin.y + double(level), hub.z + double(from.z)};
             d.grain[0] = at1; d.grain[1] = before ? before->run : 0; d.grain[2] = before ? 0.5f * before->ran : 0;
             d.torn = 0.3f * (1 - minf(thick, 1));
