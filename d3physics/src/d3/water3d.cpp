@@ -132,6 +132,7 @@ void WaterSurface::Data::init(const WaterDesc& d) {
 void WaterSurface::Data::makeRoom() {
     runs.reserve(active.size());
     airRuns.reserve(airy.size());
+    limitRuns.reserve(active.size());
     drops.reserve(size_t(desc.maxDrops));
     splashes.reserve(kSplashes);
     touched.reserve(1024);
@@ -157,7 +158,19 @@ int64_t WaterSurface::Data::give(int i, int j, int64_t units) {
     return v;
 }
 
-// Tiles to work on: the awake ones and their neighbours.
+// Whether a tile has water, or could get some in the next step.
+bool WaterSurface::Data::waterNear(int x, int z) const {
+    const int i0 = std::max(0, x * kTile - 2), i1 = std::min(nx, (x + 1) * kTile + 2), j0 = std::max(0, z * kTile - 2), j1 = std::min(nz, (z + 1) * kTile + 2);
+    for (int j = j0; j < j1; ++j) {
+        const int32_t* r = h.data() + at(0, j);
+        int32_t any = 0;
+        for (int i = i0; i < i1; ++i) any |= r[i];
+        if (any != 0) return true;
+    }
+    return false;
+}
+
+// Tiles to work on: the awake ones and their neighbours, as far as there is water.
 void WaterSurface::Data::findRuns() {
     runs.clear();
     stats.tiles = tx * tz;
@@ -169,6 +182,7 @@ void WaterSurface::Data::findRuns() {
             for (int q = std::max(0, z - 1); q <= std::min(tz - 1, z + 1) && !on; ++q)
                 for (int p = std::max(0, x - 1); p <= std::min(tx - 1, x + 1); ++p) on = on || active[size_t(q * tx + p)];
             const size_t t = size_t(z * tx + x);
+            on = on && waterNear(x, z);
             if (process[t] && !on) {  // falls asleep: no motion left behind
                 for (int j = z * kTile; j < (z + 1) * kTile; ++j) {
                     std::fill_n(u.begin() + std::ptrdiff_t(at(x * kTile, j)), kTile, 0.0f);
@@ -719,12 +733,28 @@ void WaterSurface::Data::flowStep(const WaterParams& p, const Ocean& ocean, floa
     // cells that could be drained: only where |v| dt / dx is large
     const float risky = 0.24f * dx / dt;
     auto fast = [&](const Run& r) { for (int t = r.x0; t < r.x1; ++t) if (speed[size_t(r.row * tx + t)] > risky) return true; return false; };
+    // Elsewhere no cell can give more than 0.96 of what it has, and the limit is 1. A cell has faces of its own tile and of
+    // the ones before it.
     bool anyFast = false;
-    for (const Run& r : runs) anyFast = anyFast || fast(r);
-    if (anyFast) eachRun([&](const Run& r, float* s) { limitPass(r, s, dt, deepest); });
+    limitRuns.clear();
+    for (const Run& r : runs) {
+        if (!fast(r) && !(r.row > 0 && fast({r.row - 1, r.x0, r.x1}))) continue;
+        anyFast = true;
+        const auto near = [&](int t) {
+            const size_t q = size_t(r.row * tx + t);
+            return speed[q] > risky || (t > 0 && speed[q - 1] > risky) || (r.row > 0 && speed[q - size_t(tx)] > risky);
+        };
+        for (int t = r.x0, end; t < r.x1; t = end) {
+            end = t + 1;
+            if (!near(t)) continue;
+            while (end < r.x1 && near(end)) ++end;
+            limitRuns.push_back({r.row, t, end});
+        }
+    }
+    if (anyFast) pool.chunks(int(limitRuns.size()), 1, [&](int, int from, int to, int worker) { for (int q = from; q < to; ++q) limitPass(limitRuns[size_t(q)], scratch[size_t(worker)].data(), dt, deepest); });
     saveEdges(h, edgeH);
     eachRun([&](const Run& r, float* s) { anyFast ? depthPass<true>(r, s, dt, deepest) : depthPass<false>(r, s, dt, deepest); });
-    if (anyFast) std::fill(limit.begin(), limit.end(), 1.0f);
+    for (const Run& r : limitRuns) for (int j = r.row * kTile; j < (r.row + 1) * kTile; ++j) std::fill_n(limit.data() + at(r.x0 * kTile, j), (r.x1 - r.x0) * kTile, 1.0f);
     ++flowSteps;
     if (desc.edge == WaterDesc::Sea) seaEdges(ocean, dt);
 }
@@ -733,7 +763,7 @@ void WaterSurface::Data::sleepTiles(const WaterParams& p, float dt) {
     const int patience = std::max(1, int(1.0f / std::max(dt, 1e-4f)));
     float top = 0;
     for (size_t t = 0; t < active.size(); ++t) {
-        if (!process[t]) continue;
+        if (!process[t]) { if (active[t] && ++quiet[t] >= patience) { active[t] = 0; quiet[t] = 0; } continue; }
         top = maxf(top, speed[t]);
         if (flow[t] > p.calmFlow) { active[t] = 1; quiet[t] = 0; }
         else if (active[t] && ++quiet[t] >= patience) { active[t] = 0; quiet[t] = 0; }
@@ -906,9 +936,17 @@ void WaterSurface::Data::drawn(float* out, size_t step) const {
 }
 
 // What the dispersion took off the pressure head of a cell in the last step (velocityPass does the same in rows).
-float WaterSurface::Data::correctionAt(size_t c, float& blurred) const {
+float WaterSurface::Data::correctionAt(size_t c, float& blurred) {
     blurred = 0;
     if (levels == 0 || !corrected || h[c] <= 0) return 0;
+    if (known.size() != h.size()) known.assign(h.size(), {});
+    Known& o = known[c];
+    if (o.step != knownStep) learn(c, o);
+    blurred = o.blurred;
+    return o.share * (surfaceUnits(c) + load[c] - rest[c]) - blurred;
+}
+// What of it does not change while the bodies are coupled.
+void WaterSurface::Data::learn(size_t c, Known& o) const {
     const int stride1 = stride, j = int(c / size_t(stride1)) - 1, i = int(c % size_t(stride1)) - 4;
     const float ground = float(b[c]) * kMetre, x = (rest[c] - ground) / dx;
     const float t = clampf((x - 0.3f) * 2, 0, 1) * (1 - kW0 / maxf(x, kW0));
@@ -917,8 +955,7 @@ float WaterSurface::Data::correctionAt(size_t c, float& blurred) const {
     static const float even[3] = {3, 4, 1}, odd[3] = {1, 4, 3};
     for (int q = 0; q < 3; ++q) for (int k = 0; k < 3; ++k) blur += ((j & 1) ? odd : even)[q] * ((i & 1) ? odd : even)[k] * l.acc[l.at(i / 2 + k - 1, j / 2 + q - 1)];
     blur *= 1.0f / 64.0f;
-    blurred = part[c] * blur;
-    return t * (surfaceUnits(c) + load[c] - rest[c]) - blurred;
+    o = {part[c] * blur, t, knownStep};
 }
 
 // Slope of the pressure head at a cell, central differences; dry neighbours count as level.
@@ -1442,7 +1479,7 @@ size_t WaterSurface::memoryBytes() const {
     size_t s = sizeof(Data);
     auto add = [&](const auto& v) { s += v.capacity() * sizeof(v[0]); };
     add(d.b); add(d.h); add(d.u); add(d.w); add(d.rest); add(d.rest1); add(d.ground); add(d.headShare); add(d.part); add(d.disp); add(d.load); add(d.limit); add(d.touched); add(d.active); add(d.process); add(d.quiet);
-    add(d.speed); add(d.flow); add(d.runs); add(d.edgeU); add(d.edgeW); add(d.edgeH); add(d.sources); add(d.drops); add(d.splashes); add(d.floaters); add(d.floaters2); add(d.columns); add(d.carried); add(d.visits); add(d.heads);
+    add(d.speed); add(d.flow); add(d.runs); add(d.edgeU); add(d.edgeW); add(d.edgeH); add(d.sources); add(d.drops); add(d.splashes); add(d.floaters); add(d.floaters2); add(d.columns); add(d.carried); add(d.visits); add(d.heads); add(d.humpCells); add(d.known); add(d.limitRuns);
     add(d.air); add(d.foam); add(d.seen); add(d.airy); add(d.airSums); add(d.airRuns); add(d.edgeAir); add(d.edgeFoam);
     for (int l = 0; l < d.levels; ++l) { add(d.level[l].c); add(d.level[l].acc); add(d.level[l].depth); add(d.level[l].weight); }
     for (const auto& v : d.scratch) add(v);

@@ -223,6 +223,7 @@ void build(int preset) {
     {
         EnvParams ep; ep.cellSize = 0.25f; ep.maxBricks = 16;
         ep.wind = {1.0f, 0, 0.4f};
+        ep.stepsPerTick = 4; ep.maxSubsteps = 1; ep.pressureCycles = 2;   // a camp fire far away most of the time: a quarter of the cost
         Environment& air = d.sim.air(ep);
         EnvSource gas; gas.position = {kFireX, 0.35, kFireZ}; gas.radius = 0.35f; gas.gas = "CH4"; gas.moles = 0.09f;   // about 70 kW
         air.addSource(gas);
@@ -540,6 +541,15 @@ EX(demo_cloth) const float* demo_cloth() {
     info[26] = float(out.size() / 7);
     return out.data();
 }
+// ms of the last step: one per Part (governor.h), then of the water: bodies, flow, spray.
+EX(demo_ms) const float* demo_ms() {
+    static float out[kParts + 3];
+    std::copy(demo->sim.stats().ms.begin(), demo->sim.stats().ms.end(), out);
+    const WaterStats& w = demo->sim.water().stats();
+    out[kParts] = w.msBodies; out[kParts + 1] = w.msFlow; out[kParts + 2] = w.msSpray;
+    return out;
+}
+EX(demo_rung) void demo_rung(int rung) { demo->sim.governor.params.fixed = rung; }   // -1: by itself
 EX(demo_buffer) float* demo_buffer() { static float b[64]; return b; }
 
 EX(demo_car) void demo_car(int preset) {
