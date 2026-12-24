@@ -62,6 +62,10 @@ void WaterSurface::Data::breakCrests(const WaterParams& p) {
     for (int row = 0; row < tz; ++row)
         for (int t = 0; t < tx; ++t) { const size_t q = size_t(row * tx + t); steep[q] = process[q] || active[q]; more = more || steep[q]; }
     int blocks = 0;
+    // The water in there is a copy of a Liquid, which breaks by itself: as steep as it is.
+    const auto cellAt = [&](double from, int n) { return int(std::clamp(std::ceil(from / double(dx) - 0.5), 0.0, double(n))); };
+    const int ka = cellAt(keepOut[0] - left(), nx), kb = cellAt(keepOut[2] - left(), nx), kc = cellAt(keepOut[1] - top(), nz), kd = cellAt(keepOut[3] - top(), nz);
+    const auto copied = [&](int i, int j) { return i >= ka && i < kb && j >= kc && j < kd; };
     // Pairs of cells, every one levelled a little below the limit; what that does to the pairs beside it is for the next round.
     for (int round = 0; more && round < kRounds; ++round) {
         std::fill(steep2.begin(), steep2.end(), uint8_t(0));
@@ -84,6 +88,7 @@ void WaterSurface::Data::breakCrests(const WaterParams& p) {
                             if (!(pairs >> i & 1)) continue;
                             const int ci = t * kTile + i, cj = row * kTile + j;
                             if (across ? cj + 1 >= nz : ci + 1 >= nx) continue;
+                            if (copied(ci, cj) || (across ? copied(ci, cj + 1) : copied(ci + 1, cj))) continue;
                             const size_t c = at(ci, cj), n = c + next;
                             const float yc = surfaceUnits(c) + disp[c], yn = surfaceUnits(n) + disp[n], fall = std::fabs(yc - yn) - drop;
                             if (!(fall > most - drop)) continue;

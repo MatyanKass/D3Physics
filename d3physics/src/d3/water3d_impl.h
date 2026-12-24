@@ -129,6 +129,8 @@ struct WaterSurface::Data {
     bool corrected = false;  // the last step had dispersion
     int64_t inflow = 0;
     WaterStats stats;
+    // Bodies with their middle in here are carried by somebody else (LiquidZone): x0, z0, x1, z1 in the world; empty: none.
+    double keepOut[4] = {0, 0, 0, 0};
     std::function<double(double, double)> groundFn;
 
     size_t at(int i, int j) const { return size_t(j + 1) * size_t(stride) + size_t(i + 4); }

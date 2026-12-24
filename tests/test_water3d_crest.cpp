@@ -8,6 +8,7 @@
 #include "d3/physics/d3/water3d.h"
 #include "d3/physics/d3/world.h"
 #include "check.h"
+#include "../d3physics/src/d3/water3d_impl.h"
 
 using namespace d3;
 using namespace d3::phys::dim3;
@@ -111,6 +112,23 @@ static void rest(float cell) {
     CHECK(late[1] < 1.05 * late[0], "with breaking the water is rougher after 25 s: %g J, without %g J", late[1], late[0]);
 }
 
+// Where the grid only shows a Liquid (LiquidZone::keepOut) nothing breaks and nothing is thrown; around it all does.
+static void leftAlone() {
+    WaterDesc d; d.cell = 0.25f; d.nx = d.nz = 48;
+    WaterSurface s(d);
+    s.params.breaking = true;
+    heap(s, 1.5f);
+    WaterSurface::Data& w = s.data();
+    w.keepOut[0] = -6; w.keepOut[1] = -6; w.keepOut[2] = 0; w.keepOut[3] = 6;   // the left half
+    std::vector<int32_t> before = w.h;
+    w.breakCrests(s.params);
+    int left = 0, right = 0;
+    for (int j = 0; j < s.nz(); ++j) for (int i = 0; i < s.nx(); ++i) if (w.h[w.at(i, j)] != before[w.at(i, j)]) ++(i < 24 ? left : right);
+    bool there = false;
+    for (const CrestEvent& e : s.crests()) there = there || e.position.x < 0;
+    CHECK(left == 0 && !there && right > 20, "%d cells of the copy changed, %d outside", left, right);
+}
+
 static uint64_t hashWith(int threads) {
     Jobs jobs(threads);
     WaterDesc d; d.cell = 0.25f; d.nx = d.nz = 64;
@@ -148,6 +166,7 @@ int main() {
     std::printf("crest hash 0x%llx\n", static_cast<unsigned long long>(one));
     CHECK(one == 0x984fe8e3e0ace64cULL, "golden hash changed");
     for (float cell : {0.25f, 0.125f}) { energy(cell); rest(cell); }
+    leftAlone();
     hulls();
     return finish("water3d_crest");
 }
