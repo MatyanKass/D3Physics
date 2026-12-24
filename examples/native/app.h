@@ -24,7 +24,7 @@ struct View2D {
     bool touch = true;                   // show the pads
 };
 
-enum class Key { Up, Down, Left, Right, Hand, Nitro, Car, Ball, Blast, Crates, Slow, Cam, Upright, Reset, Sound, Test, Back };
+enum class Key { Up, Down, Left, Right, Hand, Nitro, Car, Ball, Blast, Crates, Slow, Cam, Upright, Reset, Sound, Test, Worlds, Back };
 
 class App {
 public:
@@ -46,6 +46,7 @@ public:
 
     // for pictures
     void advance(int steps);
+    void showAll() { statLong_ = true; }
     void fix(V3 eye, V3 at) { fixed_ = true; eye_ = eye; at_ = at; }
     Sim& sim() { return sim_; }
     int waterLook = 2;
@@ -57,7 +58,7 @@ private:
     struct Puff { V3 p, v; float size, life, age; float rgb[3]; bool flame; float a; };
     struct Rect { float x, y, w, h; bool has(float px, float py, float grow = 0) const { return px >= x - grow && px < x + w + grow && py >= y - grow && py < y + h + grow; } };
     struct Button { const char* text; Key key; Rect at; bool on; };
-    enum Role { Nothing, Camera, Stick, Gas, Brake, Hand, Nitro, Press };
+    enum Role { Nothing, Camera, Used, Stick, Gas, Brake, Hand, Nitro, Press };
     struct Finger { int id; Role role; float x, y; int button; };
 
     void layout();
@@ -100,6 +101,9 @@ private:
     std::vector<Button> buttons_;
     std::vector<Finger> fingers_;
     Rect stick_{}, pedal_[4]{}, close_{};
+    Rect statRect_{}, menu_[8]{};
+    bool menuOpen_ = false, statLong_ = false;
+    int world_ = 0;
     float statY_ = 0, speedY_ = 0;
     bool keys_[8] = {};
     int preset_ = 0;

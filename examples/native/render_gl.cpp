@@ -11,7 +11,7 @@
 namespace app {
 namespace {
 
-constexpr float kPondX = 34, kPondZ = -38, kPondSize = 32, kPondLevel = -0.3f, kSunHalf = 30, kLife = 2.4f;
+constexpr float kPondX = 34, kPondZ = -38, kPondSize = 32, kPondLevel = -0.3f, kSunHalf = 30, kLife = 2.4f, kNear = 0.15f, kFar = 900;
 constexpr int kLand = 257, kBed = 129, kTile = 512, kMaxDots = 1500;
 const V3 kSun = unit({0.48f, 0.72f, -0.5f});
 
@@ -128,7 +128,7 @@ private:
     void things(const std::vector<Batch>& batches, const std::vector<Loose>& loose, const Program& p, const Frustum& see);
     void drawCloth(const Program& p);
     void common(const Program& p, const M4& pv, const M4& sun, const Scene& s);
-    void copy();
+    void copy(bool depth);
     void hud(const Hud& h, int w, int ht);
     void section(int which);
 
@@ -145,7 +145,7 @@ private:
     GLuint ib_ = 0, landVao_ = 0, landVb_ = 0, landIb_ = 0, empty_ = 0, shadowFb_ = 0, shadowTex_ = 0, dotVao_ = 0, dotVb_ = 0, hudVao_ = 0, hudVb_ = 0, atlas_ = 0;
     Mesh cloth_;
     int landN_ = 0, shadowSize_ = 1024, atlasVersion_ = -1;
-    struct { int w = 0, h = 0; GLuint color = 0, copy = 0, rb = 0, fb = 0, fb2 = 0; } tgt_;
+    struct { int w = 0, h = 0; GLuint color = 0, copy = 0, depth = 0, rb = 0, fb = 0, fb2 = 0; } tgt_;
     struct {
         int W = 0, era = -1, n = 0, bedN = 0, turn = 0;
         GLuint field = 0, look = 0, ground = 0, fill = 0, wave = 0, go[2] = {}, fbFill[2] = {}, fbWave = 0, vao = 0, ib = 0, bedVao = 0, bedIb = 0, tile = 0, ripple = 0;
@@ -451,7 +451,7 @@ void GlRenderer::bind(const Program& p, std::initializer_list<std::pair<const ch
     glActiveTexture(GL_TEXTURE0);
 }
 void GlRenderer::pondUse(const Program& p, const Scene& s) {
-    bind(p, {{"uBehind", tgt_.copy}, {"uFill", pond_.fill}, {"uWave", pond_.wave}, {"uGo", pond_.go[pond_.turn]}, {"uTile", pond_.tile}, {"uRipple", pond_.ripple}, {"uLook", pond_.look}});
+    bind(p, {{"uBehind", tgt_.copy}, {"uDepth", tgt_.depth}, {"uFill", pond_.fill}, {"uWave", pond_.wave}, {"uGo", pond_.go[pond_.turn]}, {"uTile", pond_.tile}, {"uRipple", pond_.ripple}, {"uLook", pond_.look}});
     glUniform4f(p["uGrid"], kPondX - kPondSize / 2, kPondZ - kPondSize / 2, kPondSize, kPondLevel);
     glUniform4f(p["uPhase"], 0, 0, pond_.weight, 0);
     glUniform1f(p["uTime"], float(std::fmod(s.now->time - double((1 - s.mix) / 60), 1000.0)));
@@ -569,9 +569,9 @@ void GlRenderer::common(const Program& p, const M4& pv, const M4& sun, const Sce
     glUniformMatrix4fv(p["uMat"], 1, GL_FALSE, pv.m); glUniformMatrix4fv(p["uSunMat"], 1, GL_FALSE, sun.m);
     glUniform3f(p["uEye"], s.eye.x, s.eye.y, s.eye.z); glUniform1i(p["uShadow"], 0); glUniform4fv(p["uFire"], 1, s.fire);
 }
-void GlRenderer::copy() {
+void GlRenderer::copy(bool depth) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, tgt_.fb); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, tgt_.fb2);
-    glBlitFramebuffer(0, 0, tgt_.w, tgt_.h, 0, 0, tgt_.w, tgt_.h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBlitFramebuffer(0, 0, tgt_.w, tgt_.h, 0, 0, tgt_.w, tgt_.h, GL_COLOR_BUFFER_BIT | (depth ? GL_DEPTH_BUFFER_BIT : 0), GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, tgt_.fb);
 }
 void GlRenderer::section(int which) {   // -1 ends the last one
@@ -627,7 +627,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         pond(*s.now); pondPass(*s.now);
         const int w = tgt_.w, ht = tgt_.h;
         const float aspect = float(w) / float(ht), fov = aspect > 1 ? 1.0f : 1.35f, t = std::tan(fov / 2);
-        const M4 pv = mul(perspective(fov, aspect, 0.15f, 900), lookAt(s.eye, s.at));
+        const M4 pv = mul(perspective(fov, aspect, kNear, kFar), lookAt(s.eye, s.at));
         const V3 f = unit(s.at - s.eye), side = unit(cross(f, {0, 1, 0})), up = cross(side, f), mid = s.at + V3{f.x, 0, f.z} * 12;
         const float step = 2 * kSunHalf / float(shadowSize_) * 8;
         const V3 c{std::round(mid.x / step) * step, std::round(mid.y / step) * step, std::round(mid.z / step) * step};
@@ -657,7 +657,8 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         glDepthFunc(GL_LEQUAL); glBindVertexArray(empty_); glDrawArrays(GL_TRIANGLES, 0, 3); glDepthFunc(GL_LESS);
         section(3);
         if (pond_.W && std::hypot(s.eye.x - kPondX, s.eye.z - kPondZ) < 160) {
-            copy(); common(P[Pond], pv, sun, s); pondUse(P[Pond], s);
+            copy(s.waterLook > 0); common(P[Pond], pv, sun, s); pondUse(P[Pond], s);
+            glUniform2f(P[Pond]["uLens"], (kFar + kNear) / (kNear - kFar), 2 * kFar * kNear / (kNear - kFar)); glUniform3f(P[Pond]["uRise"], f.y, side.y * t * aspect, up.y * t);
             glBindVertexArray(pond_.vao); glDrawElements(GL_TRIANGLES, pond_.n, GL_UNSIGNED_INT, nullptr);
         }
         const int dots = s.dots ? std::min(int(s.dots->size()), kMaxDots) : 0;
@@ -669,7 +670,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
             glDepthMask(GL_TRUE); glDisable(GL_BLEND);
         }
         if (!clear_.empty() || !clearHulls_.empty()) {
-            copy(); common(P[Glass], pv, sun, s); glUniformMatrix4fv(P[Glass]["uView"], 1, GL_FALSE, pv.m);
+            copy(false); common(P[Glass], pv, sun, s); glUniformMatrix4fv(P[Glass]["uView"], 1, GL_FALSE, pv.m);
             bind(P[Glass], {{"uBehind", tgt_.copy}}); glBindTexture(GL_TEXTURE_2D, shadowTex_);
             things(clear_, clearHulls_, P[Glass], see);
         }

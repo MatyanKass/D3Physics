@@ -33,7 +33,7 @@ bool closing = false;
 struct Bind { int scan; Key key; };   // by place on the keyboard: works with a Russian layout, too
 const Bind kKeys[] = {{0x11, Key::Up}, {0x148, Key::Up}, {0x1F, Key::Down}, {0x150, Key::Down}, {0x1E, Key::Left}, {0x14B, Key::Left}, {0x20, Key::Right}, {0x14D, Key::Right},
     {0x39, Key::Hand}, {0x2A, Key::Nitro}, {0x2E, Key::Car}, {0x21, Key::Ball}, {0x30, Key::Blast}, {0x2D, Key::Crates}, {0x14, Key::Slow}, {0x2F, Key::Cam}, {0x13, Key::Upright},
-    {0x31, Key::Reset}, {0x32, Key::Sound}, {0x3B, Key::Test}, {0x01, Key::Back}};
+    {0x31, Key::Reset}, {0x32, Key::Sound}, {0x3B, Key::Test}, {0x3C, Key::Worlds}, {0x01, Key::Back}};
 
 LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
     switch (m) {

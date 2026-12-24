@@ -57,7 +57,7 @@ struct Events {            // since the last look
 struct Input { float gas = 0, brake = 0, steer = 0, hand = 0, nitro = 0; };
 
 struct Command {
-    enum Kind { Car, Upright, Reset, Ball, Blast, Crates, Slow, Pond, Place, Quality } kind;
+    enum Kind { World, Car, Upright, Reset, Ball, Blast, Crates, Slow, Pond, Place, Quality } kind;
     float a[6] = {};
 };
 
@@ -65,6 +65,8 @@ struct BenchRow {
     double oneMs = 0, oneWorst = 0, manyMs = 0, manyWorst = 0;
     uint32_t one = 0, many = 0;   // fingerprints on one thread and on all
 };
+// What Command::World makes: the yard as it is, or the yard with more in it, to look for the limit of a device.
+constexpr int kWorlds = 6;     // yard, 300, 1000 and 3000 bodies, a large wall, 20 cars
 constexpr int kScenes = 6;
 extern const uint32_t kExpected[kScenes];   // the fingerprints of the web version
 

@@ -24,6 +24,7 @@ using namespace app;
 namespace {
 
 struct Options {
+    bool stat = false, menu = false;
     std::string shot;
     int w = 1280, h = 720, steps = 60, threads = 0, look = 2, shadow = 2048;
     float density = 1, scale = 0, live = 0;
@@ -69,6 +70,8 @@ int pictures(const Options& o) {
         app.waterLook = o.look; app.forceScale = o.scale; app.showHud = o.hud;
         if (o.fixed) app.fix(o.eye, o.at);
         for (const Command& k : o.commands) app.sim().send(k);
+        if (o.stat) app.showAll();
+        if (o.menu) app.key(Key::Worlds, true);
         if (live) {   // as it runs in the hand, with fingers, a lost context and a pause
             const double from = seconds();
             int n = 0;
@@ -124,7 +127,7 @@ int window(const Options& o) {
         View2D win; win.w = o.w; win.h = o.h; win.density = o.density; win.touch = o.touch; win.device = "Linux";
         const struct { KeySym sym; Key key; } map[] = {{XK_w, Key::Up}, {XK_Up, Key::Up}, {XK_s, Key::Down}, {XK_Down, Key::Down}, {XK_a, Key::Left}, {XK_Left, Key::Left}, {XK_d, Key::Right}, {XK_Right, Key::Right},
             {XK_space, Key::Hand}, {XK_Shift_L, Key::Nitro}, {XK_c, Key::Car}, {XK_f, Key::Ball}, {XK_b, Key::Blast}, {XK_x, Key::Crates}, {XK_t, Key::Slow}, {XK_v, Key::Cam}, {XK_r, Key::Upright},
-            {XK_n, Key::Reset}, {XK_m, Key::Sound}, {XK_F1, Key::Test}, {XK_Escape, Key::Back}};
+            {XK_n, Key::Reset}, {XK_m, Key::Sound}, {XK_F1, Key::Test}, {XK_F2, Key::Worlds}, {XK_Escape, Key::Back}};
         for (bool run = true; run;) {
             while (XPending(x)) {
                 XEvent e; XNextEvent(x, &e);
@@ -171,6 +174,9 @@ int main(int argc, char** argv) {
         else if (a == "--no-hud") o.hud = false;
         else if (a == "--touch") o.touch = true;
         else if (a == "--full") o.commands.push_back({Command::Quality, {0}});
+        else if (a == "--world") o.commands.push_back({Command::World, {float(std::atof(next()))}});
+        else if (a == "--stat") o.stat = true;
+        else if (a == "--menu") o.menu = true;
         else if (a == "--blast") o.commands.push_back({Command::Blast, {}});
         else if (a == "--crates") o.commands.push_back({Command::Crates, {50}});
         else if (a == "--coarse") o.commands.push_back({Command::Pond, {0.25f}});

@@ -6,6 +6,7 @@
 
 #include "sim.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <deque>
@@ -15,6 +16,111 @@
 #endif
 
 namespace app {
+namespace {
+
+// ---------------------------------------------------------------- more in the yard
+
+struct Rival { Vehicle car; float stuck = 0; };
+struct More {
+    int world = 0;
+    std::vector<Rival> rivals;
+} more;
+
+// On the centre line of the track, metres further on than the direction a.
+Vec3 onTrack(float a, float further, float side) {
+    a += further / lineAt(a);
+    const float r = lineAt(a) + side;
+    return {r * det::cos(a), roadHeight(a), r * det::sin(a)};
+}
+float headingTo(Vec3 from, Vec3 to) { return det::atan2(to.x - from.x, to.z - from.z); }
+
+void makeMore(int world) {
+    ::Demo& d = *::demo;
+    more.rivals.clear(); more.world = world;
+    if (world >= 1 && world <= 3) {   // a block of boxes, balls and capsules falls down beside the slab
+        const int n = world == 1 ? 300 : world == 2 ? 1000 : 3000, nx = world == 3 ? 20 : 10, nz = world == 1 ? 5 : 10;
+        for (int i = 0; i < n; ++i) {
+            BodyDef b; b.density = 300;
+            b.position = {4 + 0.9 * (i % nx - nx / 2) + 0.03 * (i % 7), 1.0 + 0.95 * (i / (nx * nz)), 50 + 0.9 * (i / nx % nz - nz / 2) + 0.03 * (i % 5)};
+            b.material = uint8_t(i % 3 == 0 ? kBox : i % 3 == 1 ? kBall : kDummy);
+            if (i % 3 == 0) d.w.addBox(b, {0.4f, 0.4f, 0.4f}); else if (i % 3 == 1) d.w.addSphere(b, 0.4f); else d.w.addCapsule(b, 0.2f, 0.25f);
+        }
+        placeCar(d, d.preset, {-24, 0.05f, 50}, axisAngle({0, 1, 0}, 1.5707963f));
+    } else if (world == 4) {          // about 1100 bricks
+        BodyDef b; b.type = BodyType::Static; b.position = {4, 0, 50}; b.rotation = axisAngle({0, 1, 0}, 1.5707963f); b.material = kBrick;
+        d.f->params.maxDebris = 1200;
+        d.f->addBrickWall(b, 20, 6, {0.25f, 0.11f, 0.12f}, d.f->brickWork());
+        placeCar(d, d.preset, {-24, 0.05f, 50}, axisAngle({0, 1, 0}, 1.5707963f));
+    } else if (world == 5) {          // a race: 19 that find their way, and the player behind them
+        const int kinds[] = {0, 1, 2, 4};
+        for (int i = 0; i < 20; ++i) {
+            const float ahead = 9.0f * float(i / 2) + 12, side = i % 2 ? 2.5f : -2.5f, a = i == 19 ? 0.0f : ahead / lineAt(0);
+            const Vec3 at = i == 19 ? onTrack(0, 0, 0) : onTrack(0, ahead, side), next = onTrack(a, 6, i == 19 ? 0.0f : side);
+            const Quat q = axisAngle({0, 1, 0}, headingTo(at, next));
+            if (i == 19) { placeCar(d, d.preset, at + Vec3{0, 0.2f, 0}, q); break; }
+            VehicleDef def = vehiclePreset(VehiclePreset(kinds[i % 4]));
+            def.surfaces = d.car.def.surfaces;
+            more.rivals.push_back({Vehicle(d.w, def, at + Vec3{0, 0.2f, 0}, q)});
+        }
+    }
+}
+
+void stepMore() {
+    ::Demo& d = *::demo;
+    for (size_t i = 0; i < more.rivals.size(); ++i) {
+        Rival& r = more.rivals[i];
+        const Vec3 at = d.w.position(r.car.body()), ahead = rotate(d.w.rotation(r.car.body()), {0, 0, 1}), up = rotate(d.w.rotation(r.car.body()), {0, 1, 0});
+        const float a = det::atan2(at.z, at.x), speed = r.car.state().speed, side = float(int(i % 3) - 1) * 2.6f;
+        const Vec3 aim = onTrack(a, 9 + 0.6f * std::fabs(speed), side);
+        float off = headingTo(at, aim) - det::atan2(ahead.x, ahead.z);
+        if (off > 3.1415927f) off -= 6.2831853f; else if (off < -3.1415927f) off += 6.2831853f;
+        const float want = 17 + 0.5f * float(i % 8) - 9 * std::min(1.0f, std::fabs(off) * 1.5f);
+        VehicleInput& in = r.car.input;
+        in.steer = std::clamp(off * -1.8f, -1.0f, 1.0f);   // off grows to the left, the steering to the right
+        in.throttle = speed < want ? std::min(1.0f, (want - speed) * 0.3f + 0.2f) : 0.0f; in.brake = speed > want + 4 ? 0.6f : 0.0f;
+        r.stuck = std::fabs(speed) < 1 || up.y < 0.3f ? r.stuck + kDt : 0;
+        if (r.stuck > 4) {   // set back on the track, facing along it
+            const Vec3 p = onTrack(a, 0, side);
+            d.w.setTransform(r.car.body(), p + Vec3{0, 0.5f, 0}, axisAngle({0, 1, 0}, headingTo(p, onTrack(a, 6, side))));
+            d.w.setLinearVelocity(r.car.body(), {}); d.w.setAngularVelocity(r.car.body(), {});
+            r.car.reset(); r.stuck = 0;
+        }
+        r.car.update(d.w, kDt);
+    }
+}
+
+// demo_items() knows one car; the others are there as the plain shapes of their bodies: drawn as cars instead.
+void moreItems() {
+    if (more.rivals.empty()) return;
+    ::Demo& d = *::demo;
+    static std::vector<float> all;
+    static std::vector<int> theirs;
+    theirs.clear(); all.clear();
+    for (const Rival& r : more.rivals) for (int s : d.w.shapes(r.car.body())) theirs.push_back(s);
+    std::sort(theirs.begin(), theirs.end());
+    size_t own = 0;
+    while (own < ::items.size() && ::items[own] < 4) own += 14;
+    for (size_t i = 0; i < own; i += 14) if (!std::binary_search(theirs.begin(), theirs.end(), int(::items[i + 1]))) all.insert(all.end(), &::items[i], &::items[i] + 14);
+    const std::vector<float> car(::items.begin() + std::ptrdiff_t(own), ::items.end());
+    ::items.clear();
+    for (const Rival& r : more.rivals) {
+        const VehicleDef& def = r.car.def;
+        const Vec3 at = d.w.position(r.car.body());
+        const Quat q = d.w.rotation(r.car.body());
+        const float kind = float((&r - more.rivals.data()) % 7);
+        ::item(5, 0, at + rotate(q, def.chassis.offset), q, def.chassis.half, 20, kind);
+        if (def.chassis.cabinHalf.x > 0) ::item(6, 0, at + rotate(q, def.chassis.cabinOffset), q, def.chassis.cabinHalf, 21, kind);
+        for (int i = 0; i < r.car.wheelCount(); ++i) {
+            DVec3 p; Quat t; r.car.wheelPose(d.w, i, p, t);
+            const WheelDef& w = def.wheels[size_t(i)];
+            ::item(4, 0, toVec3(p), t, {w.width * 0.5f, w.radius, w.radius}, 22, 0);
+        }
+    }
+    all.insert(all.end(), ::items.begin(), ::items.end()); all.insert(all.end(), car.begin(), car.end());
+    ::items.swap(all);
+}
+
+}  // namespace
 
 const uint32_t kExpected[kScenes] = {0xec256084, 0x0dc61eb0, 0x025cee5b, 0x890af18b, 0xfb2dd913, 0xf3210d55};
 
@@ -36,7 +142,7 @@ struct Sim::Impl {
     // of the thread that steps
     std::unique_ptr<Jobs> jobs;
     uint64_t mask = 0, steps = 0;
-    int era = 0, pondEra = 0, preset = 0;
+    int era = 0, pondEra = 0, preset = 0, world = 0;
     double time = 0;
     float steer = 0, each = 1;
     struct Known { const void* hull = nullptr; uint32_t birth = 0; uint64_t seen = 0; };
@@ -61,7 +167,7 @@ Sim::~Sim() {
         p_->wake.notify_all();
         p_->thread.join();
     }
-    ::demo.reset(); ::bench.reset();
+    more.rivals.clear(); ::demo.reset(); ::bench.reset();
 }
 void Sim::start() { p_->thread = std::thread([this] { loop(); }); }
 void Sim::pause(bool on) { { std::lock_guard<std::mutex> l(p_->m); p_->paused = on; } p_->wake.notify_all(); }
@@ -141,7 +247,8 @@ void Sim::obey() {
     for (const Command& c : todo) switch (c.kind) {
         case Command::Car: p_->preset = int(c.a[0]); demo_car(p_->preset); break;
         case Command::Upright: demo_upright(); break;
-        case Command::Reset: demo_init(p_->preset); attach(); ++p_->era; p_->known.clear(); p_->slow = p_->easy = 0; break;
+        case Command::World: p_->world = std::clamp(int(c.a[0]), 0, kWorlds - 1); [[fallthrough]];
+        case Command::Reset: more.rivals.clear(); demo_init(p_->preset); makeMore(p_->world); attach(); ++p_->era; p_->known.clear(); p_->slow = p_->easy = 0; break;
         case Command::Ball: demo_ball(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4], c.a[5]); break;
         case Command::Blast: demo_blast(); break;
         case Command::Crates: demo_crates(int(c.a[0])); break;
@@ -160,6 +267,7 @@ void Sim::doStep(double due) {
     const float most = 0.1f * p.each;   // full lock in a sixth of a second
     p.steer += std::clamp(in.steer - p.steer, -most, most);
     demo_input(in.gas, in.brake, p.steer, in.hand, in.nitro);
+    stepMore();
     demo_step();
     p.time += double(kDt);
     ++p.steps;
@@ -168,7 +276,7 @@ void Sim::doStep(double due) {
 
     Frame& f = p.pool[take()];
     f.step = p.steps; f.era = p.era; f.pondEra = p.pondEra; f.due = due; f.time = p.time; f.each = kDt * p.each;
-    demo_items();
+    demo_items(); moreItems();
     f.items.clear();
     if (forget) p.known.clear();
     p.fresh.clear();

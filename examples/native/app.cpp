@@ -9,6 +9,7 @@ namespace {
 
 const char* const kCars[] = {"Аркада", "Дрифт", "Ралли", "Грузовик", "Реалистичная", "Танк", "Мотоцикл"};
 const char* const kSceneNames[kScenes] = {"Куча, 200 тел", "Куча, 1000 тел", "Пирамида, 210", "20 машин", "12 манекенов", "Стена и ядра"};
+const char* const kWorldNames[kWorlds] = {"Двор", "300 тел", "1000 тел", "3000 тел", "Большая стена", "20 машин"};
 constexpr float kInk[4] = {0.949f, 0.941f, 0.918f, 1}, kDim[4] = {0.725f, 0.714f, 0.675f, 1}, kPanel[4] = {0.078f, 0.094f, 0.11f, 0.62f}, kHot[4] = {1, 0.541f, 0.239f, 1},
                 kDark[4] = {0.106f, 0.071f, 0.031f, 1}, kBad[4] = {1, 0.35f, 0.3f, 1}, kGood[4] = {0.55f, 0.9f, 0.55f, 1};
 constexpr float kPondX = 34, kPondZ = -38;
@@ -32,7 +33,7 @@ App::App(int threads, bool byHand, int shadowSize) : sim_(threads), byHand_(byHa
     if (!font_.loadSystem()) logLine("no font with Russian letters found");
     else logLine("font: " + font_.path());
     buttons_ = {{kCars[0], Key::Car, {}, false}, {"Шар", Key::Ball, {}, false}, {"Взрыв", Key::Blast, {}, false}, {"Ящики", Key::Crates, {}, false}, {"Замедление", Key::Slow, {}, false},
-                {"Камера", Key::Cam, {}, false}, {"На колёса", Key::Upright, {}, false}, {"Заново", Key::Reset, {}, false}, {"Звук", Key::Sound, {}, false}, {"Тест скорости", Key::Test, {}, false}};
+                {"Камера", Key::Cam, {}, false}, {"На колёса", Key::Upright, {}, false}, {"Заново", Key::Reset, {}, false}, {"Звук", Key::Sound, {}, false}, {"Тест скорости", Key::Test, {}, false}, {"Сцены", Key::Worlds, {}, false}};
     puffs_.reserve(600);
     if (!byHand) sim_.start();
 }
@@ -63,7 +64,8 @@ void App::press(Key k) {
         case Key::Reset: sim_.send({Command::Reset, {}}); break;
         case Key::Sound: soundOn_ = !soundOn_; sound(soundOn_); break;
         case Key::Test: startTest(); break;
-        case Key::Back: if (test_ == 4) { test_ = 0; sim_.pause(paused_); } break;
+        case Key::Worlds: menuOpen_ = !menuOpen_; buttons_[10].on = menuOpen_; break;
+        case Key::Back: if (menuOpen_) press(Key::Worlds); if (test_ == 4) { test_ = 0; sim_.pause(paused_); } break;
         default: break;
     }
 }
@@ -85,6 +87,11 @@ void App::finger(int id, bool down, float px, float py) {
     fingers_.erase(std::remove_if(fingers_.begin(), fingers_.end(), [&](const Finger& f) { return f.id == id; }), fingers_.end());
     if (!down) return;
     if (test_) { if (test_ == 4 && close_.has(x, y, 8)) press(Key::Back); return; }
+    if (menuOpen_ && !buttons_[10].at.has(x, y, 2)) {   // a choice, or a touch beside it that closes it
+        for (int i = 0; i < kWorlds; ++i) if (menu_[i].has(x, y)) { world_ = i; sim_.send({Command::World, {float(i)}}); }
+        press(Key::Worlds);
+        return;
+    }
     Finger f{id, Camera, x, y, -1};
     if (win_.touch) {
         const Role roles[] = {Nitro, Hand, Brake, Gas};
@@ -92,6 +99,7 @@ void App::finger(int id, bool down, float px, float py) {
         if (stick_.has(x, y, 12)) f.role = Stick;
     }
     for (size_t i = 0; i < buttons_.size(); ++i) if (buttons_[i].at.has(x, y, 2)) { f.role = Press; f.button = int(i); }
+    if (f.role == Camera && statRect_.has(x, y, 6)) { statLong_ = !statLong_; shownAt_ = 0; f.role = Used; }
     fingers_.push_back(f);
     if (f.role == Press) press(buttons_[size_t(f.button)].key);
 }
@@ -317,6 +325,7 @@ void App::frame(const View2D& win, double now) {
 void App::startTest() {
     if (test_ || byHand_) return;
     letGo();
+    if (menuOpen_) press(Key::Worlds);
     soundOn_ = false; sound(false);
     pond_ = {}; pond_.thermalBefore = win_.thermal; frameTimes_.clear();
     test_ = 1;
@@ -327,7 +336,7 @@ void App::test(const Sim::View& v, float) {
         test_ = 2; testFrom_ = 0;
         sim_.pause(false);
         sim_.send({Command::Slow, {0}}); slow_ = false; buttons_[4].on = false;
-        sim_.send({Command::Quality, {0}}); sim_.send({Command::Reset, {}}); sim_.send({Command::Place, {37, 0.1f, -70, 0, 14}});
+        sim_.send({Command::Quality, {0}}); sim_.send({Command::World, {0}}); world_ = 0; sim_.send({Command::Place, {37, 0.1f, -70, 0, 14}});
         pond_.seen = v.now ? uint64_t(v.now->era) : 0;
         logLine("test: scenes done, now the pond");
     } else if (test_ == 2 && v.now && uint64_t(v.now->era) != pond_.seen) {
@@ -406,6 +415,12 @@ void App::layout() {
         x += w + gap;
     }
     statY_ = y + high + 8;
+    {   // the list hangs under its button
+        const Rect& b0 = buttons_[10].at;
+        const int columns = low ? 2 : 1;
+        const float w = 150, x0 = std::clamp(b0.x, l, std::max(l, r - float(columns) * (w + gap)));
+        for (int i = 0; i < kWorlds; ++i) menu_[i] = {x0 + float(i % columns) * (w + gap), b0.y + high + gap + float(i / columns) * (high + gap), w, high};
+    }
     const bool narrow = W < 500;
     const float bottom = H - b, row = low ? 50.0f : 58.0f, big = low ? 68.0f : 78.0f, wide = narrow ? 74.0f : 84.0f;
     const float px = r - 4 - 2 * wide - 8, py = bottom - (low ? 12.0f : 22.0f) - big - 8 - row;
@@ -436,16 +451,19 @@ void App::buildHud(const Sim::View& v) {
             gear_ = "км/ч · " + (i[12] < 0 ? std::string("R") : i[12] == 0 ? std::string("N") : say("%d", int(i[12])));
             rpm_ = std::clamp(i[11] / std::max(1.0f, i[22]), 0.0f, 1.0f);
             const GpuTimes g = gl_->times();
-            stat_ = {say("%d кадров/с", int(std::lround(fps_))) + (win_.hz > 0 ? say(" из %d", int(std::lround(win_.hz))) : ""),
-                     "физика " + num(phys_, 1) + " мс, потоков " + say("%d", sim_.threads()),
-                     "  вода " + num(part_[3], 1) + ", воздух " + num(part_[6], 1), "  тела " + num(part_[0] + part_[1], 1) + ", ткань " + num(part_[7], 1),
+            stat_ = {say("%d кадров/с", int(std::lround(fps_))) + (win_.hz > 0 ? say(" из %d", int(std::lround(win_.hz))) : ""), "физика " + num(phys_, 1) + " мс"};
+            if (statLong_) {
+                stat_[1] += say(", потоков %d", sim_.threads());
+                for (const std::string& s : {"  вода " + num(part_[3], 1) + ", воздух " + num(part_[6], 1), "  тела " + num(part_[0] + part_[1], 1) + ", ткань " + num(part_[7], 1),
                      g.known ? "видеокарта " + num(g.all, 1) + " мс" : "рисование " + num(cpuMs_, 1) + " мс",
                      say("тел %d, движутся %d", int(i[16]), int(i[17])), say("кусков %d", int(i[18])), "память " + num(i[20], 1) + " МБ",
-                     say("качество %d из 10", 10 - int(i[28])), say("вода %d×%d, вид %d из 3", v.now->waterN, v.now->waterN, waterLook + 1), say("картинка %d×%d", picW_, picH_)};
+                     say("качество %d из 10", 10 - int(i[28])), say("вода %d×%d, вид %d из 3", v.now->waterN, v.now->waterN, waterLook + 1), say("картинка %d×%d", picW_, picH_)}) stat_.push_back(s);
+            }
         }
         const float x = std::max(12.0f, win_.inset[0] / u + 6), size = low ? 11.0f : 12.0f, step = size * 1.35f;
         // next to the pads there is little room in height: two columns there
-        const size_t rows = low ? (stat_.size() + 1) / 2 : stat_.size();
+        const size_t rows = low && statLong_ ? (stat_.size() + 1) / 2 : stat_.size();
+        statRect_ = {x, statY_, rows < stat_.size() ? 320.0f : 160.0f, float(std::max(size_t(2), rows)) * step + 4};
         for (size_t k = 0; k < stat_.size(); ++k) text(x + (k / rows ? 160.0f : 0.0f), statY_ + size + float(k % rows) * step, stat_[k], size, kInk, 0, true);
         const float big = W < 500 ? 32.0f : low ? 26.0f : 42.0f;
         text(W / 2, speedY_ - 28, speed_, big, kInk, 0.5f, true);
@@ -468,6 +486,12 @@ void App::buildHud(const Sim::View& v) {
                 box(r, 10, on[i] ? kHot : kPanel, true);
                 text(r.x + r.w / 2, r.y + r.h / 2 + 5, names[i], i < 2 ? 13.0f : 16.0f, on[i] ? kDark : kInk, 0.5f);
             }
+        }
+        if (menuOpen_) for (int i = 0; i < kWorlds; ++i) {
+            static const float solid[4] = {0.078f, 0.094f, 0.11f, 0.92f};
+            const Rect& r = menu_[i];
+            box(r, 10, i == world_ ? kHot : solid, true);
+            text(r.x + 14, r.y + r.h / 2 + 5, kWorldNames[i], 14, i == world_ ? kDark : kInk);
         }
         if (!v.now) text(W / 2, H / 2, "Загружаю физику…", 16, kInk, 0.5f);
     }

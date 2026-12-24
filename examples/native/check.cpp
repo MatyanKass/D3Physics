@@ -27,6 +27,19 @@ int main(int argc, char** argv) {
         }
         if (h[0] != h[1]) { ++bad; std::printf("DIFFERENT\n"); }
     }
+    for (int world = 1; world < app::kWorlds && steps > 0; ++world) {   // the heavier ones
+        uint64_t h[2]; double ms[2];
+        for (int k = 0; k < 2; ++k) {
+            app::Sim sim(k ? (threads ? threads : c.threads) : 1);
+            sim.send({app::Command::World, {float(world)}}); sim.send({app::Command::Quality, {0}});
+            app::Input in; in.gas = 1; sim.input(in);
+            const double t = app::seconds();
+            sim.step(steps);
+            h[k] = sim.hash(); ms[k] = (app::seconds() - t) * 1000 / steps;
+        }
+        bad += h[0] != h[1];
+        std::printf("world %d: %016llx %016llx %s, %.2f and %.2f ms a step with the snapshot\n", world, (unsigned long long)h[0], (unsigned long long)h[1], h[0] == h[1] ? "same" : "DIFFERENT", ms[0], ms[1]);
+    }
     app::Sim sim(threads);
     sim.pause(true);
     sim.start();
