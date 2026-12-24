@@ -20,7 +20,23 @@ namespace {
 
 // ---------------------------------------------------------------- more in the yard
 
-struct Rival { Vehicle car; float stuck = 0; };
+CarPose poseOf(const Vehicle& car, int preset, int colour) {
+    const World& w = ::demo->w;
+    CarPose c;
+    c.preset = preset; c.colour = colour; c.wheels = std::min(car.wheelCount(), 8);
+    const Vec3 p = w.position(car.body()); const Quat q = w.rotation(car.body());
+    const float b[] = {p.x, p.y, p.z, q.x, q.y, q.z, q.w}; std::copy(b, b + 7, c.body);
+    for (int i = 0; i < c.wheels; ++i) {
+        DVec3 h; Quat t; car.wheelPose(w, i, h, t);
+        const float v[] = {float(h.x), float(h.y), float(h.z), t.x, t.y, t.z, t.w}; std::copy(v, v + 7, c.wheel[i]);
+        c.steer[i] = car.wheel(i).steer; c.right[i] = car.def.wheels[size_t(i)].position.x < 0;
+    }
+    c.lift = car.def.chassis.offset.y - ChassisDef{}.offset.y;
+    const float speed = car.state().speed;
+    c.brake = car.input.brake > 0.05f && speed > 0.3f ? 1.0f : 0.0f; c.back = car.state().gear < 0 ? 1.0f : 0.0f;
+    return c;
+}
+struct Rival { Vehicle car; int preset; float stuck = 0; };
 struct More {
     int world = 0;
     std::vector<Rival> rivals;
@@ -60,7 +76,7 @@ void makeMore(int world) {
             if (i == 19) { placeCar(d, d.preset, at + Vec3{0, 0.2f, 0}, q); break; }
             VehicleDef def = vehiclePreset(VehiclePreset(kinds[i % 4]));
             def.surfaces = d.car.def.surfaces;
-            more.rivals.push_back({Vehicle(d.w, def, at + Vec3{0, 0.2f, 0}, q)});
+            more.rivals.push_back({Vehicle(d.w, def, at + Vec3{0, 0.2f, 0}, q), kinds[i % 4]});
         }
     }
 }
@@ -108,12 +124,12 @@ void moreItems() {
         const Vec3 at = d.w.position(r.car.body());
         const Quat q = d.w.rotation(r.car.body());
         const float kind = float((&r - more.rivals.data()) % 7);
-        ::item(5, 0, at + rotate(q, def.chassis.offset), q, def.chassis.half, 20, kind);
-        if (def.chassis.cabinHalf.x > 0) ::item(6, 0, at + rotate(q, def.chassis.cabinOffset), q, def.chassis.cabinHalf, 21, kind);
+        ::item(5, float(&r - more.rivals.data()) + 1, at + rotate(q, def.chassis.offset), q, def.chassis.half, 20, kind);
+        if (def.chassis.cabinHalf.x > 0) ::item(6, float(&r - more.rivals.data()) + 1, at + rotate(q, def.chassis.cabinOffset), q, def.chassis.cabinHalf, 21, kind);
         for (int i = 0; i < r.car.wheelCount(); ++i) {
             DVec3 p; Quat t; r.car.wheelPose(d.w, i, p, t);
             const WheelDef& w = def.wheels[size_t(i)];
-            ::item(4, 0, toVec3(p), t, {w.width * 0.5f, w.radius, w.radius}, 22, 0);
+            ::item(4, float(&r - more.rivals.data()) + 1, toVec3(p), t, {w.width * 0.5f, w.radius, w.radius}, 22, 0);
         }
     }
     all.insert(all.end(), ::items.begin(), ::items.end()); all.insert(all.end(), car.begin(), car.end());
@@ -299,6 +315,9 @@ void Sim::doStep(double due) {
         }
         f.items.push_back(it);
     }
+    f.cars.clear();
+    f.cars.push_back(poseOf(::demo->car, ::demo->preset, ::demo->preset));
+    for (size_t i = 0; i < more.rivals.size(); ++i) f.cars.push_back(poseOf(more.rivals[i].car, more.rivals[i].preset, int(i) % 7));
     const float* cloth = demo_cloth(); f.cloth.assign(cloth, cloth + size_t(info[26]) * 7);
     const float* fire = demo_fire(); f.fire.assign(fire, fire + size_t(info[25]) * 6);
     f.drops.clear();

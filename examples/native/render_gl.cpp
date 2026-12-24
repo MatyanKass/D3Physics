@@ -5,6 +5,9 @@
 #include <unordered_map>
 
 #include "gl.h"
+#if D3_DEMO_MODELS
+#include "mesh_gl.h"
+#endif
 #include "render.h"
 #include "shaders.gen.h"
 
@@ -99,6 +102,7 @@ struct Frustum {
 
 class GlRenderer final : public Renderer {
 public:
+    void useModels(const models::Library* l) override { library_ = l; }
     bool make(Sim& sim, int shadowSize) override;
     void drop(bool contextGone) override;
     void draw(const Scene& s, const Hud& hud, int windowW, int windowH) override;
@@ -108,7 +112,7 @@ public:
     float waited() const override { return waited_; }
 
 private:
-    enum { Thing, Land, Glass, Shadow, DotP, Sky, Last, Pond, Bed, Fill, Wave, Tile, HudP, kPrograms };
+    enum { Thing, Land, Glass, Shadow, DotP, Sky, Last, Pond, Bed, Fill, Wave, Tile, HudP, MeshP, MeshS, MeshH, kPrograms };
     struct Batch { int kind, first, count; };                      // of instances in ib_
     struct Loose { const HullPiece* piece; float v[12]; };
 
@@ -132,6 +136,11 @@ private:
     void hud(const Hud& h, int w, int ht);
     void section(int which);
 
+    const models::Library* library_ = nullptr;
+#if D3_DEMO_MODELS
+    MeshPass meshes_;
+#endif
+    void meshes(int pass, int program);
     Sim* sim_ = nullptr;
     Program P[kPrograms];
     Mesh geo_[7];
@@ -272,6 +281,9 @@ bool GlRenderer::make(Sim& sim, int shadowSize) {
         || !program(Last, "full.vert", "last.frag") || !program(Pond, "pond.vert", "pond.frag") || !program(Bed, "bed.vert", "bed.frag")
         || !program(Fill, "full.vert", "fill.frag") || !program(Wave, "full.vert", "wave.frag") || !program(Tile, "full.vert", "tile.frag")
         || !program(HudP, "hud.vert", "hud.frag")) return false;
+#if D3_DEMO_MODELS
+    if (library_ && (!program(MeshP, "mesh.vert", "mesh.frag") || !program(MeshS, "mesh.vert", "none.frag") || !program(MeshH, "mesh.vert", "holes.frag"))) return false;
+#endif
 
     fractions_ = has("GL_EXT_color_buffer_float") || has("GL_EXT_color_buffer_half_float");
     if (fractions_) {   // believe it only when it works: two at once, as the water needs
@@ -354,12 +366,27 @@ bool GlRenderer::make(Sim& sim, int shadowSize) {
     }
     grid(kBed, false, pond_.bedVao, pond_.bedIb, pond_.bedN);
     sim.forgetHulls();
+#if D3_DEMO_MODELS
+    if (library_) meshes_.make(*library_, has("GL_EXT_texture_filter_anisotropic"));
+#endif
     const GLenum e = glGetError();
     if (e != GL_NO_ERROR) { char b[40]; std::snprintf(b, sizeof b, "OpenGL error 0x%04x", e); error_ = b; return false; }
     return true;
 }
 
+void GlRenderer::meshes(int pass, int which) {
+#if D3_DEMO_MODELS
+    const Program& p = P[which];
+    meshes_.draw(MeshPass::Pass(pass), [&p](const char* n) { return p[n]; });
+#else
+    (void)pass; (void)which;
+#endif
+}
+
 void GlRenderer::drop(bool gone) {
+#if D3_DEMO_MODELS
+    meshes_.drop(gone);
+#endif
     if (!gone) {
         for (GLsync f : fence_) if (f) glDeleteSync(f);
         pondFree(); target(0, 0);
@@ -484,6 +511,7 @@ void GlRenderer::sort(const Scene& s) {
     }
     for (size_t k = 0; k < s.now->items.size(); ++k) {
         const Item& i = s.now->items[k];
+        if (i.kind > 3 && s.dressed && size_t(i.shape) < s.dressed->size() && (*s.dressed)[size_t(i.shape)]) continue;
         const Item* was = nullptr;
         if (old && i.kind < 4) {
             const int at = size_t(i.shape) < lastOf_.size() ? lastOf_[size_t(i.shape)] : -1;
@@ -635,17 +663,29 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         const V3 c{std::round(mid.x / step) * step, std::round(mid.y / step) * step, std::round(mid.z / step) * step};
         const M4 sun = mul(orthographic(kSunHalf, 1, 140), lookAt(c + kSun * 70, c));
         const Frustum see(pv), light(sun);
+        bool models = false;
+#if D3_DEMO_MODELS
+        if (library_ && s.meshes) {
+            MeshPass::Lens lens;
+            lens.eye = s.eye; lens.pixels = float(ht) / (2 * t);
+            lens.sees = [&](const float* q, float r) { return see.sees(q, r); }; lens.lit = [&](const float* q, float r) { return light.sees(q, r); };
+            meshes_.sort(*s.meshes, lens, s.waterLook == 0 ? 1 : 0);
+            models = meshes_.any();
+        }
+#endif
         glEnable(GL_DEPTH_TEST); glEnable(GL_CULL_FACE);
         section(1);
         glBindFramebuffer(GL_FRAMEBUFFER, shadowFb_); glViewport(0, 0, shadowSize_, shadowSize_); glClear(GL_DEPTH_BUFFER_BIT);
         glUseProgram(P[Shadow].id); glUniformMatrix4fv(P[Shadow]["uMat"], 1, GL_FALSE, sun.m);
         glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(1.5f, 2);
         things(bag_, bagHulls_, P[Shadow], light); drawCloth(P[Shadow]);
+        if (models) for (int which : {MeshS, MeshH}) { glUseProgram(P[which].id); glUniformMatrix4fv(P[which]["uMat"], 1, GL_FALSE, sun.m); meshes(which == MeshS ? 2 : 3, which); }
         glDisable(GL_POLYGON_OFFSET_FILL);
         section(2);
         glBindFramebuffer(GL_FRAMEBUFFER, tgt_.fb); glViewport(0, 0, w, ht); glClear(GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT);
         glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, shadowTex_);
         common(P[Thing], pv, sun, s); things(bag_, bagHulls_, P[Thing], see); drawCloth(P[Thing]);
+        if (models) { common(P[MeshP], pv, sun, s); meshes(0, MeshP); }
         common(P[Land], pv, sun, s); glBindVertexArray(landVao_); glDrawElements(GL_TRIANGLES, landN_, GL_UNSIGNED_INT, nullptr);
         if (pond_.W) {
             common(P[Bed], pv, sun, s); pondUse(P[Bed], s);
@@ -662,6 +702,12 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
             copy(s.waterLook > 0); common(P[Pond], pv, sun, s); pondUse(P[Pond], s);
             glUniform2f(P[Pond]["uLens"], (kFar + kNear) / (kNear - kFar), 2 * kFar * kNear / (kNear - kFar)); glUniform3f(P[Pond]["uRise"], f.y, side.y * t * aspect, up.y * t);
             glBindVertexArray(pond_.vao); glDrawElements(GL_TRIANGLES, pond_.n, GL_UNSIGNED_INT, nullptr);
+        }
+        if (models) {
+            common(P[MeshP], pv, sun, s);
+            glEnable(GL_BLEND); glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(GL_FALSE);
+            meshes(1, MeshP);
+            glDepthMask(GL_TRUE); glDisable(GL_BLEND);
         }
         const int dots = s.dots ? std::min(int(s.dots->size()), kMaxDots) : 0;
         if (dots) {

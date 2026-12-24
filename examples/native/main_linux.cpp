@@ -24,7 +24,7 @@ using namespace app;
 namespace {
 
 struct Options {
-    bool stat = false, menu = false;
+    bool stat = false, plain = false, menu = false;
     std::string shot;
     int w = 1280, h = 720, steps = 60, threads = 0, look = 2, shadow = 2048;
     float density = 1, scale = 0, live = 0;
@@ -65,6 +65,7 @@ int pictures(const Options& o) {
     {
         const bool live = o.live > 0;
         App app(o.threads, !live, o.shadow);
+        app.plain = o.plain;
         if (!app.makeGl()) return 1;
         View2D win; win.w = o.w; win.h = o.h; win.density = o.density; win.touch = o.touch; win.device = "Linux, no window";
         app.waterLook = o.look; app.forceScale = o.scale; app.showHud = o.hud;
@@ -175,6 +176,7 @@ int main(int argc, char** argv) {
         else if (a == "--touch") o.touch = true;
         else if (a == "--full") o.commands.push_back({Command::Quality, {0}});
         else if (a == "--world") o.commands.push_back({Command::World, {float(std::atof(next()))}});
+        else if (a == "--plain") o.plain = true;
         else if (a == "--stat") o.stat = true;
         else if (a == "--menu") o.menu = true;
         else if (a == "--blast") o.commands.push_back({Command::Blast, {}});

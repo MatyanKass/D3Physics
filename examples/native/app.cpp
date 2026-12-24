@@ -40,7 +40,13 @@ App::App(int threads, bool byHand, int shadowSize) : sim_(threads), byHand_(byHa
 App::~App() = default;
 
 bool App::makeGl() {
-    if (!gl_) gl_ = makeGlRenderer();
+    if (!gl_) {
+        gl_ = makeGlRenderer();
+#if D3_DEMO_MODELS
+        const models::Library* l = plain ? nullptr : modelLibrary();
+        wardrobe_.make(l); gl_->useModels(l);
+#endif
+    }
     ready_ = gl_->make(sim_, shadowSize_);
     if (!ready_) { error = gl_->error(); logLine("renderer: " + error); }
     else logLine("renderer: " + gl_->card() + (gl_->countsTime() ? ", counts its time" : ", does not count its time"));
@@ -315,6 +321,9 @@ void App::frame(const View2D& win, double now) {
     s.eye = eye_; s.at = at_; s.hulls = &events_.hulls; s.dots = &dots_; std::copy(fire_, fire_ + 4, s.fire); s.waterLook = waterLook;
     const float scale = forceScale > 0 ? forceScale : std::min(1.0f, float(kSides[level_]) / float(std::min(win.w, win.h)));
     s.width = picW_ = std::max(2, int(std::lround(float(win.w) * scale))); s.height = picH_ = std::max(2, int(std::lround(float(win.h) * scale)));
+#if D3_DEMO_MODELS
+    wardrobe_.dress(s);
+#endif
     buildHud(v);
     gl_->draw(s, hud_, win.w, win.h);
     cpuMs_ = float((seconds() - now) * 1000) - gl_->waited();

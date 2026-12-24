@@ -24,6 +24,24 @@ struct Spark { float p[3], v[3], kind; };                // demo_sparks()
 struct Skid { float p[3], much; };
 struct HullMesh { int shape; std::vector<float> v; };    // 7 floats a corner
 
+// A car as a whole, for those that are drawn as models. The shapes of the same car are among the items, too: kinds 4..6,
+// `shape` = its place in Frame::cars.
+struct CarPose {
+    int preset = 0, colour = 0, wheels = 0;
+    float body[7], wheel[8][7];   // place, turn
+    float steer[8];               // rad, left is positive
+    bool right[8];                // side of the car
+    float lift = 0;               // m, how much higher the body sits than that of the arcade car
+    float brake = 0, back = 0;    // lamps, 0..1
+};
+// A surface that is made anew in every step, such as a volume of liquid: room for it, nothing fills it yet. Written on the
+// thread of the physics (its workers may share the work), read by the renderer; keeps its memory from step to step.
+struct Skin {
+    enum Look { Water } look = Water;
+    std::vector<float> v;         // 6 floats a corner: place, normal
+    std::vector<uint32_t> index;  // triangles, counter-clockwise from outside
+};
+
 // Everything the picture needs of one step.
 struct Frame {
     uint64_t step = 0;
@@ -34,6 +52,8 @@ struct Frame {
     float each = 1 / 60.0f;   // s of real time between steps
     std::array<float, 32> info{};
     std::vector<Item> items;
+    std::vector<CarPose> cars;      // the player's first
+    std::vector<Skin> skins;
     std::vector<float> cloth;       // 7 floats a corner
     std::vector<float> fire;        // demo_fire()
     std::vector<Drop> drops;

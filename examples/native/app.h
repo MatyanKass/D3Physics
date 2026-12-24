@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "dress.h"
 #include "font.h"
 #include "render.h"
 #include "sim.h"
@@ -51,7 +52,7 @@ public:
     Sim& sim() { return sim_; }
     int waterLook = 2;
     float forceScale = 0;                  // of the picture against the window; 0: chosen by speed
-    bool showHud = true;
+    bool showHud = true, plain = false;    // plain: the simple shapes instead of the models
     std::string error;
 
 private:
@@ -84,6 +85,7 @@ private:
     bool byHand_;
     int shadowSize_;
     std::unique_ptr<Renderer> gl_;
+    Wardrobe wardrobe_;
     bool ready_ = false, paused_ = false;
     Font font_{kAtlas};
     Hud hud_;
