@@ -94,7 +94,8 @@ struct WaterSurface::Data {
     std::vector<Floater> floaters2;
     struct Column { float x, z, lo, hi, level; };
     std::vector<Column> columns;
-    std::vector<std::pair<int32_t, int32_t>> carried;  // cell and units, of the dip that goes along with a body
+    struct Carry { int32_t cell, units; float weight, kinetic; };
+    std::vector<Carry> carried;  // cell and units, of the dip that goes along with a body
     struct Box { int i0, i1, j0, j1; };
     Box boxOf(const Hump& u) const {
         return {std::max(0, int(std::floor((u.x - double(u.reachX) - left()) / double(dx)))), std::min(nx - 1, int(std::floor((u.x + double(u.reachX) - left()) / double(dx)))),
@@ -110,7 +111,9 @@ struct WaterSurface::Data {
                 if (s > 0 && h[c] > 0) fn(c, j, s * s);
             }
     }
-    struct Visit { int32_t slot, old, first, last; bool moves; Aabb box; float volume, cell, y0, ax, az; Hump hump; };
+    struct Under { int32_t cell; float weight; };
+    std::vector<Under> humpCells;    // cells below all humps, one after the other
+    struct Visit { int32_t slot, old, first, last; bool moves; Aabb box; float volume, cell, y0, ax, az; Hump hump; int32_t firstUnder = 0, lastUnder = 0; };
     std::vector<Visit> visits;
     bool corrected = false;  // the last step had dispersion
     int64_t inflow = 0;
@@ -133,7 +136,7 @@ struct WaterSurface::Data {
     std::vector<float> foam, edgeFoam, seen;  // cover 0..1; when it was last under water, s
     std::vector<uint8_t> airy;                // tiles with air or foam
     std::vector<int64_t> airSums;             // born and risen, per tile
-    std::vector<Run> airRuns;
+    std::vector<Run> airRuns, limitRuns;
     int64_t airBorn = 0, airRisen = 0, airGone = 0;
     float airOwed = 0;                        // s the air is behind the flow
     int airTurn = 0;                          // which rows look whether they are wet
@@ -154,6 +157,7 @@ struct WaterSurface::Data {
 
     // the flow (water3d.cpp)
     void findRuns();
+    bool waterNear(int tileX, int tileZ) const;
     void refresh();
     void coarseWeights(int slice, int slices);
     void balance(int rounds);
@@ -172,7 +176,11 @@ struct WaterSurface::Data {
     int64_t give(int i, int j, int64_t units);  // to one cell, whole units; returns what fitted
     // surface with the hump of displaced water, bilinear over wet cells; false: dry or outside
     bool levelAt(double x, double z, float& y) const;
-    float correctionAt(size_t c, float& blurred) const;
+    float correctionAt(size_t c, float& blurred);
+    struct Known { float blurred = 0, share = 0; uint32_t step = 0; };
+    std::vector<Known> known;            // of cells under bodies, for the present step
+    uint32_t knownStep = 1;
+    void learn(size_t c, Known& o) const;
     void drawn(float* out, size_t step) const;   // one value every `step` floats
     // heads and slopes of the cells under a hump
     struct Head { float y, blurred; };
@@ -184,7 +192,7 @@ struct WaterSurface::Data {
 
     // bodies (water3d_bodies.cpp)
     void clearLoads();
-    void carryDip(const Hump& from, const Hump& to, float share, float g);
+    void carryDip(const Hump& from, const Visit& v, float share, float g);
     void addLoad(double x, double z, float volumeDisplaced, float headVolume);
     void coupleBodies(const WaterParams& p, const Ocean& ocean, World& world, float dt);
     void splashStep(const WaterParams& p, World* world, float dt);
