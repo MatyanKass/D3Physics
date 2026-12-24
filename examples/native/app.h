@@ -119,7 +119,7 @@ private:
 
     // time
     double last_ = 0, clock_ = 0;
-    float fps_ = 60, phys_ = 0, cost_ = 0, cpuMs_ = 0;
+    float fps_ = 60, phys_ = 0, cost_ = 0, cpuMs_ = 0, part_[8] = {};
     double shownAt_ = 0;
     std::vector<std::string> stat_;
     std::string speed_ = "0", gear_ = "км/ч";

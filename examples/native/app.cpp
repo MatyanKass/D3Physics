@@ -286,7 +286,7 @@ void App::frame(const View2D& win, double now) {
     if (v.now) {
         const Frame& f = *v.now;
         if (f.era != seenEra_) { seenEra_ = f.era; puffs_.clear(); snap_ = true; }
-        if (f.step != seenStep_) { phys_ += (f.stepMs - phys_) * 0.08f; cost_ += (f.stepMs + f.copyMs - cost_) * (f.stepMs + f.copyMs > cost_ ? 0.3f : 0.02f); }
+        if (f.step != seenStep_) { phys_ += (f.stepMs - phys_) * 0.08f; for (size_t k = 0; k < 8; ++k) part_[k] += (f.ms[k] - part_[k]) * 0.08f; cost_ += (f.stepMs + f.copyMs - cost_) * (f.stepMs + f.copyMs > cost_ ? 0.3f : 0.02f); }
         if (v.before && !byHand_) {   // one step behind, plus what a step takes: then the next one is always there in time
             const double late = double(f.each) + std::min(double(cost_) * 0.00125, double(f.each)), t = clock_ - late;
             mix = f.due > v.before->due ? float(std::clamp((t - v.before->due) / (f.due - v.before->due), 0.0, 1.0)) : 1.0f;
@@ -396,7 +396,7 @@ float App::text(float x, float y, const std::string& s, float size, const float*
 void App::layout() {
     const float u = win_.density, W = float(win_.w) / u, H = float(win_.h) / u;
     const float l = std::max(10.0f, win_.inset[0] / u + 4), t = std::max(10.0f, win_.inset[1] / u + 4), r = W - std::max(10.0f, win_.inset[2] / u + 4), b = win_.inset[3] / u;
-    const bool low = H < 400;
+    const bool low = H < 430;
     const float high = low ? 34.0f : 40.0f, size = low ? 12.0f : 14.0f, pad = low ? 9.0f : 13.0f, gap = low ? 4.0f : 6.0f;
     float x = l, y = low ? std::max(6.0f, win_.inset[1] / u + 2) : t;
     for (Button& k : buttons_) {
@@ -420,7 +420,7 @@ void App::buildHud(const Sim::View& v) {
     hud_.v.clear();
     const float u = win_.density, W = float(win_.w) / u, H = float(win_.h) / u;
     if (showHud && !test_) {
-        const bool low = H < 400;
+        const bool low = H < 430;
         for (size_t i = 0; i < buttons_.size(); ++i) {
             const Button& k = buttons_[i];
             bool hot = k.on;
@@ -438,6 +438,7 @@ void App::buildHud(const Sim::View& v) {
             const GpuTimes g = gl_->times();
             stat_ = {say("%d кадров/с", int(std::lround(fps_))) + (win_.hz > 0 ? say(" из %d", int(std::lround(win_.hz))) : ""),
                      "физика " + num(phys_, 1) + " мс, потоков " + say("%d", sim_.threads()),
+                     "  вода " + num(part_[3], 1) + ", воздух " + num(part_[6], 1), "  тела " + num(part_[0] + part_[1], 1) + ", ткань " + num(part_[7], 1),
                      g.known ? "видеокарта " + num(g.all, 1) + " мс" : "рисование " + num(cpuMs_, 1) + " мс",
                      say("тел %d, движутся %d", int(i[16]), int(i[17])), say("кусков %d", int(i[18])), "память " + num(i[20], 1) + " МБ",
                      say("качество %d из 10", 10 - int(i[28])), say("вода %d×%d, вид %d из 3", v.now->waterN, v.now->waterN, waterLook + 1), say("картинка %d×%d", picW_, picH_)};
