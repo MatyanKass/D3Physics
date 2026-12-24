@@ -156,7 +156,7 @@ void WaterSurface::Data::hullSheets(const WaterParams& p, const World& world, fl
             const float thick = rough(seed, s * 3.1f + 100, t * 6), quick = rough(seed + 1, s * 2.6f + 100, t * 3);
             // along the hull it keeps its speed, the part across turns up and a little away from it
             d.velocity = water + n * (in * (1.08f + 0.12f * quick)) + Vec3{0, in * (0.32f + 0.24f * quick), 0};
-            d.source = q.velocity;
+            d.source = {q.velocity.x, 0, q.velocity.z};   // the edge is where the hull cuts the water, it does not fall with the hull
             d.span = 0.5f * dt;
             d.stretch = (n * dot(dv, n) + Vec3{0, 0.45f * dot(dv, n), 0}) * -0.5f;
             d.wide = side * (0.5f * width);
@@ -200,8 +200,8 @@ void WaterSurface::Data::wheelSheets(const WaterParams& p, const DVec3& hub, Vec
             const float thick = rough(seed, float(q) * 0.7f, t * 8), quick = rough(seed + 1, float(q) * 0.4f, t * 4);
             SprayDrop d;
             // seen from the wheel: no faster than the water comes, turned out and up
-            d.velocity = v * 0.45f + side * (s1 * go * (0.38f + 0.10f * quick)) + Vec3{0, go * (0.20f + 0.14f * quick - 0.05f * float(q)), 0};
-            d.source = v;
+            d.velocity = Vec3{v.x, 0, v.z} * 0.45f + side * (s1 * go * (0.38f + 0.10f * quick)) + Vec3{0, go * (0.20f + 0.14f * quick - 0.05f * float(q)), 0};
+            d.source = {v.x, 0, v.z};
             d.span = 0.5f * dt;
             if (before) {   // as fast as the piece before it was thrown; a gap where that one is missing
                 Vec3& last = before->threw[(e + 1) + q];

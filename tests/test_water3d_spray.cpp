@@ -229,7 +229,7 @@ static void wheel() {
     for (int i = 0; i < 24; ++i) {
         const float v = 20 - 0.5f * float(i);
         const size_t had = s.drops().size();
-        const Vec3 f = s.addWheel(hub, {0, 0, 1}, 0.35f, 0.22f, 0, {v, 0, 0}, kDt);
+        const Vec3 f = s.addWheel(hub, {0, 0, 1}, 0.35f, 0.22f, 0, {v, -3, 0}, kDt);   // it falls in: the sheet still begins on the water
         for (size_t q = had; q < s.drops().size(); ++q) thrown += 0.5 * s.drops()[q].units * s.unitVolume() * 1000 * double(lengthSq(s.drops()[q].velocity));
         lost += double(length(f)) * double(v) * double(kDt);
         s.step(kDt);
@@ -242,7 +242,7 @@ static void wheel() {
         }
     }
     std::printf("wheel: %d pairs, gap at most %.3f m; %.2f kJ thrown of %.2f\n", pairs, worst, thrown / 1000, lost / 1000);
-    CHECK(pairs > 100 && worst < 0.12, "%d pairs, %.3f m between two pieces of a row", pairs, worst);
+    CHECK(pairs > 100 && worst < 0.06, "%d pairs, %.3f m between two pieces of a row", pairs, worst);
     CHECK(thrown > 0 && thrown < 0.3 * lost, "wheel: %.2f kJ thrown of %.2f", thrown / 1000, lost / 1000);
 }
 
