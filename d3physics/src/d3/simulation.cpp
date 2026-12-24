@@ -198,6 +198,7 @@ void Simulation::step(float dt) {
     if (!(dt > 1e-6f) || !std::isfinite(dt)) return;
     dt = minf(dt, 1);  // as the world does
     using Clock = std::chrono::steady_clock;
+    const Jobs::Step awake(world.jobs());   // the parts share the workers in general; those of others wake up by themselves
     Parts& p = *p_;
     stats_.ms.fill(0);
     auto timed = [&](Part part, auto&& work) {
