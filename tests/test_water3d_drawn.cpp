@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <utility>
 #include <vector>
 
 #include "d3/physics/d3/water3d.h"
@@ -63,6 +64,39 @@ static void rest(const char* what, float cell, float density, Vec3 half, float b
     CHECK(r.onLand < 0.002f, "%s: %g m of water drawn on land", what, double(r.onLand));
 }
 
+// A box as heavy as a car is dragged nose down through the water: the drawing puts no hill on it. Where
+// nothing but the drawing lifts the surface it must stay below the highest real water in and around the place. The real
+// water itself may stand high behind the box: that is the business of the flow, printed here and not judged.
+static void plough(float cell, float speed) {
+    WaterDesc d; d.cell = cell; d.nx = int(32 / cell) / 16 * 16; d.nz = int(16 / cell) / 16 * 16;
+    WaterSurface s(d);
+    s.setGround([](double, double) { return -1.6; }); s.fillLake(0, 0, 0);
+    World w;
+    BodyDef b; b.density = 700; b.position = {-10, 0.1, 0}; b.rotation = axisAngle({0, 0, 1}, -0.25f);
+    const int id = w.addBox(b, {2.1f, 0.3f, 0.9f});
+    std::vector<float> z;
+    float worst = -1, crest = 0, stern = 0;
+    for (int i = 0; i < int(16 / speed * 60); ++i) {
+        w.setTransform(id, {-10 + double(speed * float(i) * kDt), 0.1, 0}, b.rotation); w.setLinearVelocity(id, {speed, 0, 0}); w.setAngularVelocity(id, {});
+        s.step(kDt, &w); w.step(kDt);
+        if (i < 30) continue;
+        s.copyHeights(z);
+        const float x = float(w.position(id).x);
+        float around = -9;   // real water within 1.2 m of the box
+        std::vector<std::pair<float, float>> on;   // drawn and real over the box
+        for (int j = 0; j < s.nz(); ++j) for (int k = 0; k < s.nx(); ++k) {
+            const float px = std::fabs((float(k) + 0.5f - 0.5f * float(s.nx())) * cell - x), pz = std::fabs((float(j) + 0.5f - 0.5f * float(s.nz())) * cell), y = z[size_t(j * s.nx() + k)];
+            if (px < 2.0f && pz < 0.9f) on.push_back({y, float(s.ground(k, j)) + s.depth(k, j)});
+            else if (px > 2.6f && px < 3.6f && pz < 2.2f) around = std::max(around, float(s.ground(k, j)) + s.depth(k, j));
+            else if (px <= 2.6f && pz > 1.4f && pz < 2.2f) around = std::max(around, float(s.ground(k, j)) + s.depth(k, j));
+        }
+        for (const auto& [seen, real] : on) { worst = std::max(worst, seen - std::max(around, real)); stern = std::max(stern, real); }
+        crest = std::max(crest, around);
+    }
+    std::printf("box at %.1f m/s, cells of %.3f m: water around up to %.2f m, real water where the box is up to %.2f m (v^2/2g = %.2f m), the drawing adds %+.3f m\n", double(speed), double(cell), double(crest), double(stern), double(speed * speed / 19.62f), double(worst));
+    CHECK(worst < 0.03f, "the drawing puts a hill of %g m on a moving box", double(worst));
+}
+
 // A real hole is deeper than what the body displaces, and stays visible.
 static void cavity() {
     WaterDesc d; d.cell = 0.125f; d.nx = d.nz = 96;
@@ -85,6 +119,7 @@ int main() {
         rest("sunken box", cell, 2500, {0.5f, 0.3f, 0.5f}, -1.5f, 0, false);
         rest("car on the shore", cell, 700, {2.1f, 0.3f, 0.9f}, -0.15f, 0.1f, true);
     }
+    for (float cell : {0.25f, 0.125f}) { plough(cell, 2.2f); plough(cell, 5); }
     cavity();
     return finish("water3d_drawn");
 }

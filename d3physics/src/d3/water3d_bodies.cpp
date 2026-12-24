@@ -162,6 +162,36 @@ void WaterSurface::Data::clearLoads() {
 }
 
 // Volumes in m^3, spread over the four nearest cells: a moving body never jumps from cell to cell.
+void WaterSurface::Data::clearHulls() {
+    for (const HullCell& q : hulls) hullAt[at(q.i, q.j)] = -1;
+    hulls.clear();
+}
+
+// The columns of a body, gathered in the cells of the grid.
+void WaterSurface::Data::addHull(const Visit& v, const World& world) {
+    const World::Data& wd = world.data();
+    const Body& b = wd.bodies[size_t(v.slot)];
+    if (hullAt.empty()) hullAt.assign(h.size(), -1);
+    const float yc = float(b.x.y - desc.origin.y), part = v.cell / (dx * dx);
+    const int32_t id = wd.bodyId(v.slot);
+    const size_t mine = hulls.size();
+    for (int32_t q = v.first; q < v.last; ++q) {
+        const Column& c = columns[size_t(q)];
+        int i, j;
+        if (!cellOf(b.x.x + double(c.x), b.x.z + double(c.z), i, j)) continue;
+        int32_t& k = hullAt[at(i, j)];
+        if (k < 0) {
+            k = int32_t(hulls.size());
+            const Vec3 r{float(left() + (double(i) + 0.5) * double(dx) - b.x.x), 0.5f * (c.lo + c.hi), float(top() + (double(j) + 0.5) * double(dx) - b.x.z)};
+            hulls.push_back({i, j, yc + c.lo, yc + c.hi, 0, b.v + cross(b.w, r), id});
+        }
+        HullCell& o = hulls[size_t(k)];
+        if (size_t(k) < mine && o.share < part) { o.body = id; o.velocity = b.v; }
+        o.bottom = minf(o.bottom, yc + c.lo); o.top = maxf(o.top, yc + c.hi);
+        o.share = minf(1.0f, o.share + part);
+    }
+}
+
 void WaterSurface::Data::addLoad(double x, double z, float volume, float headVolume) {
     const double fx = (x - left()) / double(dx) - 0.5, fz = (z - top()) / double(dx) - 0.5;
     if (!(fx > -1 && fz > -1 && fx < double(nx) && fz < double(nz))) return;
@@ -800,6 +830,8 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
     }
     list.clear();
     clearLoads();
+    clearHulls();
+    for (const Visit& v : visits) addHull(v, world);
     if (p.pushWater)
         for (Visit& v : visits) {
             // Displaced is what is below the slow mean level, not below the waves: the hump then depends on the
@@ -826,7 +858,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             if (!(sum > 0)) continue;
             // The water next to a body gives way at once (pressure, not gravity, moves it): the hump is wider than
             // the body, and the deeper the body the wider.
-            const float k = 1.0f / sum, margin = 1.5f * dx + maxf(0.0f, level - v.box.hi.y);
+            const float k = 1.0f / sum, over = maxf(0.0f, level - v.box.hi.y), margin = 1.5f * dx + over;
             mx *= k; mz *= k;
             xx = 6 * (xx * k - mx * mx) + margin * margin; zz = 6 * (zz * k - mz * mz) + margin * margin; xz = 6 * (xz * k - mx * mz);
             const float det = 1.0f / maxf(xx * zz - xz * xz, 1e-12f);
@@ -834,6 +866,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             u.x = b.x.x + double(mx); u.z = b.x.z + double(mz);
             u.reachX = std::sqrt(maxf(xx, 0.0f)); u.reachZ = std::sqrt(maxf(zz, 0.0f));
             u.xx = zz * det; u.zz = xx * det; u.xz = -xz * det;
+            u.near = clampf(1.5f - 2 * over / maxf(minf(v.box.hi.x - v.box.lo.x, v.box.hi.z - v.box.lo.z), 1e-3f), 0.0f, 1.0f);
             float all = 0;
             v.firstUnder = int32_t(humpCells.size());
             eachUnder(u, [&](size_t c, int, float s) { all += s; humpCells.push_back({int32_t(c), s}); });

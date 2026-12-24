@@ -191,10 +191,10 @@ function pondPass() {
   gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE);
 }
 function pondUse(pr) {
-  bind(pr, [['uBehind', tgt.copy], ['uFill', pond.fill], ['uWave', pond.wave], ['uGo', pond.go[pond.turn]], ['uTile', pond.tile], ['uRipple', pond.ripple], ['uLook', pond.look]]);
-  gl.uniform4f(pr.u.uGrid, PONDX - PONDS / 2, PONDZ - PONDS / 2, PONDS, PONDY); gl.uniform4f(pr.u.uPhase, 0, 0, pond.weight, 0); if (pr.u.uTime) gl.uniform1f(pr.u.uTime, simTime % 1000); if (pr.u.uQ) gl.uniform1i(pr.u.uQ, waterQ);
+  bind(pr, [['uBehind', tgt.copy], ['uDepth', tgt.depth], ['uFill', pond.fill], ['uWave', pond.wave], ['uGo', pond.go[pond.turn]], ['uTile', pond.tile], ['uRipple', pond.ripple], ['uLook', pond.look]]);
+  gl.uniform4f(pr.u.uGrid, PONDX - PONDS / 2, PONDZ - PONDS / 2, PONDS, PONDY); gl.uniform4f(pr.u.uPhase, 0, 0, pond.weight, 0); if (pr.u.uTime) gl.uniform1f(pr.u.uTime, simTime % 1000); if (pr.u.uQ) gl.uniform1i(pr.u.uQ, waterQ); if (pr.u.uLens) gl.uniform2f(pr.u.uLens, (FAR + NEAR) / (NEAR - FAR), 2 * FAR * NEAR / (NEAR - FAR));
 }
-let simTime = 0, waterQ = 2;
+let simTime = 0, waterQ = 2; const NEAR = .15, FAR = 900;
 function waves() {
   const p = ex.demo_cloth(), n = F(ex.demo_info(), 32)[26]; cloth.n = n; gl.bindBuffer(gl.ARRAY_BUFFER, cloth.vb); gl.bufferData(gl.ARRAY_BUFFER, F(p, n * 7), gl.STREAM_DRAW);
 }
@@ -271,7 +271,7 @@ function things(set, pr, first) {
 function draw() {
   size(); sort(); upload(); waves(); pondPass();
   const { w, h } = tgt, asp = w / h, fov = asp > 1 ? 1.0 : 1.35;
-  const view = look(cam.eye, cam.at), pv = mul4(persp(fov, asp, 0.15, 900), view), f = V.norm(V.sub(cam.at, cam.eye)), s = V.norm(V.cross(f, [0, 1, 0])), u = V.cross(s, f), t = Math.tan(fov / 2);
+  const view = look(cam.eye, cam.at), pv = mul4(persp(fov, asp, NEAR, FAR), view), f = V.norm(V.sub(cam.at, cam.eye)), s = V.norm(V.cross(f, [0, 1, 0])), u = V.cross(s, f), t = Math.tan(fov / 2);
   const mid = V.add(cam.at, V.mul([f[0], 0, f[2]], 12)), step = 2 * SHR / SH * 8, c = mid.map(x => Math.round(x / step) * step), sun = mul4(ortho(SHR, 1, 140), look(V.add(c, V.mul(SUN, 70)), c));
   gl.bindFramebuffer(gl.FRAMEBUFFER, shadow.fb); gl.viewport(0, 0, SH, SH); gl.clear(gl.DEPTH_BUFFER_BIT); gl.useProgram(P.shadow.p); gl.uniformMatrix4fv(P.shadow.u.uMat, false, sun); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 2); things(bag, P.shadow, true); cloths(P.shadow); gl.disable(gl.POLYGON_OFFSET_FILL);
   gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); gl.viewport(0, 0, w, h); gl.clear(gl.DEPTH_BUFFER_BIT | gl.COLOR_BUFFER_BIT);
@@ -283,8 +283,8 @@ function draw() {
   gl.useProgram(P.sky.p); gl.uniform3fv(P.sky.u.uF, f); gl.uniform3fv(P.sky.u.uS, V.mul(s, t * asp)); gl.uniform3fv(P.sky.u.uU, V.mul(u, t)); gl.depthFunc(gl.LEQUAL); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.depthFunc(gl.LESS);
   const seePond = Math.hypot(cam.eye[0] - PONDX, cam.eye[2] - PONDZ) < 160;
   if (seePond) {
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); common(P.pond); pondUse(P.pond); gl.bindVertexArray(pond.vao); gl.drawElements(gl.TRIANGLES, pond.n, gl.UNSIGNED_INT, 0);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT | (waterQ > 0 ? gl.DEPTH_BUFFER_BIT : 0), gl.NEAREST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); common(P.pond); pondUse(P.pond); gl.uniform3f(P.pond.u.uRise, f[1], s[1] * t * asp, u[1] * t); gl.bindVertexArray(pond.vao); gl.drawElements(gl.TRIANGLES, pond.n, gl.UNSIGNED_INT, 0);
   }
   drops(pv, common, f, s, u, t, asp);
   const n = smokeOut(); if (n) { gl.useProgram(P.dot.p); gl.uniformMatrix4fv(P.dot.u.uMat, false, pv); gl.uniform1f(P.dot.u.uH, h / t); gl.bindVertexArray(dots.vao); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.drawArrays(gl.POINTS, 0, n); gl.depthMask(true); gl.disable(gl.BLEND); }

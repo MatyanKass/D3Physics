@@ -75,8 +75,15 @@ struct WaterSurface::Data {
     std::vector<Source> sources;
     std::vector<SprayDrop> drops;
     std::vector<SplashEvent> splashes;  // at most kSplashes
+    std::vector<CrestEvent> crests;
+    struct CrestSum { int64_t units = 0; double x = 0, z = 0, y = 0, vx = 0, vz = 0; };
+    std::vector<CrestSum> crestSums;    // 4 x 4 cells each
+    std::vector<int32_t> crestAt;       // of a tile, -1 none
+    std::vector<uint8_t> steep, steep2; // tiles to look at, now and in the next round
+    std::vector<HullCell> hulls;
+    std::vector<int32_t> hullAt;        // of a cell: index into hulls, -1 none
     // Where the displaced water goes: an ellipse around the body, weight norm (1 - d' M d)^2.
-    struct Hump { double x = 0, z = 0; float xx = 0, xz = 0, zz = 0, reachX = 0, reachZ = 0, norm = 0, head = 0; };  // head * weight: metres of water
+    struct Hump { double x = 0, z = 0; float xx = 0, xz = 0, zz = 0, reachX = 0, reachZ = 0, norm = 0, head = 0, near = 0; };  // head * weight: metres of water; near: 1 at the surface, 0 deep under it
     struct Floater {
         Hump hump;
         int32_t body = -1;        // slot
@@ -188,6 +195,7 @@ struct WaterSurface::Data {
     void moveDrop(SprayDrop& d, DropWork::Out& o, const WaterParams& p, const Ocean& ocean, const World* world, const int32_t* shapes, int count, float dt) const;
     int64_t landDrop(const SprayDrop& d, const WaterParams& p, float dt);   // units that found no place
     int64_t give(int i, int j, int64_t units);  // to one cell, whole units; returns what fitted
+    int64_t giveSpread(int i, int j, int64_t units);
     // surface with the hump of displaced water, bilinear over wet cells; false: dry or outside
     bool levelAt(double x, double z, float& y) const;
     float correctionAt(size_t c, float& blurred);
@@ -211,6 +219,12 @@ struct WaterSurface::Data {
     void coupleBodies(const WaterParams& p, const Ocean& ocean, World& world, float dt);
     void splashStep(const WaterParams& p, World* world, float dt);
     void throwDrops(const DVec3& at, float spread, Vec3 mean, float jitter, int64_t units, int count, uint64_t seed, float tip);
+    void addHull(const Visit& v, const World& world);
+    void clearHulls();
+    // breaking crests (water3d_crest.cpp)
+    uint32_t tooSteep(int tileX, int tileZ, float drop) const;
+    void breakCrests(const WaterParams& p);
+    void crestsToDrops();
     int64_t takeAround(double x, double z, float radius, int64_t units);
 };
 
