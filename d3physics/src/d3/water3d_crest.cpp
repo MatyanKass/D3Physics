@@ -123,7 +123,25 @@ void WaterSurface::Data::crestsToDrops() {
     for (size_t q = 0; q < crests.size(); ++q) {
         const CrestEvent& e = crests[q];
         const float size = det::cbrt(float(double(e.units) * unitVolume()));   // m, of a cube with that volume
-        throwDrops(e.position, 0.4f * e.width, e.velocity, 0.1f, e.units, std::clamp(int(size * 40), 1, 6), steps * 64 + q, 0);
+        const int count = std::min(std::clamp(int(size * 40), 1, 6), desc.maxDrops - int(drops.size()));
+        const float speed = std::sqrt(e.velocity.x * e.velocity.x + e.velocity.z * e.velocity.z), turn = speed > 0 ? 1 / speed : 0.0f;
+        const Vec3 ahead{e.velocity.x * turn, 0, e.velocity.z * turn}, side{-ahead.z, 0, ahead.x};
+        int32_t left = e.units;
+        // They start on the crest itself, side by side, and none is faster than the crest was: no energy is added.
+        for (int k = 0; k < count; ++k) {
+            SprayDrop s;
+            s.units = k + 1 < count ? e.units / count : left;
+            left -= s.units;
+            if (s.units <= 0) continue;
+            const uint64_t seed = steps * 64 + q;
+            const float a = noise01(seed, uint64_t(k) * 3), b2 = noise01(seed, uint64_t(k) * 3 + 1), r = noise01(seed, uint64_t(k) * 3 + 2), v = speed * (0.6f + 0.4f * a);
+            const Vec3 way = normalize(ahead + side * (0.5f * b2 - 0.25f) + Vec3{0, 0.6f * r, 0});
+            s.radius = det::cbrt(float(double(s.units) * unitVolume() * 0.2387324146));
+            s.position = moved(e.position, side * (e.width * ((float(k) + 0.5f) / float(count) - 0.5f)));
+            s.velocity = way * v;
+            drops.push_back(s);
+        }
+        if (left > 0) { int i, j; inflow -= left - (cellOf(e.position.x, e.position.z, i, j) ? giveSpread(i, j, left) : 0); }
     }
     crests.clear();
 }

@@ -29,7 +29,7 @@ void main(){
   if (uQ > 0) {
     // the straight view always ends behind the water; a bent one may hit what stands before or above it: then less bent
     float r0 = max(room(uv).x, 0.0), slant = far * gl_FragCoord.w; touch = smoothstep(0.0, 0.04, r0);
-    vec2 bend = n.xz * vec2(1.0, -1.0) * min(min(way, 1.5), 1.5 * r0) * 0.14 * smoothstep(0.0, 0.08, min(uv, 1.0 - uv)), u1 = uv + bend, u2 = uv + 0.4 * bend;
+    vec2 bend = n.xz / (1.0 + 2.5 * length(n.xz)) * vec2(1.0, -1.0) * min(min(way, 1.5), 1.5 * r0) * 0.14 * smoothstep(0.0, 0.08, min(uv, 1.0 - uv)), u1 = uv + bend, u2 = uv + 0.4 * bend;
     vec2 r1 = room(u1), r2 = room(u2); float k1 = reached(r1), k2 = reached(r2);
     if (k2 > 0.0) bed = mix(bed, untone(textureLod(uBehind, u2, 0.0).rgb), k2);
     if (k1 * k2 > 0.0) bed = mix(bed, untone(textureLod(uBehind, u1, 0.0).rgb), k1 * k2);
@@ -38,7 +38,7 @@ void main(){
   vec3 dye = vec3(0.95, 0.20, 0.17), through = exp(-dye * way * 1.25), lightIn = vec3(0.34,0.42,0.54) + vec3(1.55,1.38,1.12) * SUN.y * sun;
   vec3 c = bed * through + vec3(0.012, 0.085, 0.095) * (1.0 - through) * lightIn;
   // a crest with the sun behind it glows green
-  c += vec3(0.02, 0.22, 0.14) * smoothstep(0.08, 0.35, depth) * smoothstep(1.6, 0.8, length(m.xy)) * smoothstep(0.02, 0.22, vP.y - uGrid.w) * pow(max(dot(normalize(d.xz + 1e-5), normalize(SUN.xz)), 0.0), 3.0) * sun * smoothstep(0.02, 0.25, length(m.xy));
+  c += vec3(0.02, 0.22, 0.14) * smoothstep(0.08, 0.35, depth) * smoothstep(1.6, 0.8, length(m.xy)) * smoothstep(0.02, 0.22, vP.y - uGrid.w) * pow(max(dot(normalize(d.xz + 1e-5), normalize(SUN.xz)), 0.0), 3.0) * sun * (0.6 + 0.4 * smoothstep(0.02, 0.25, length(m.xy)));   // not 0 on the crest, where the slope is
   // milk: bubbles of 1.5 mm scatter; 150 / m of what they scatter does not go on forwards
   float wisp = mix(texture(uRipple, pb / 1.7).b, texture(uRipple, pa / 1.7).b, uPhase.z), cloud = f.b * 150.0 / down * way / max(full, 1e-3); cloud *= smoothstep(0.0, 1.0, 0.35 * cloud + 2.6 * (wisp - 0.5) + 0.45 + 0.5 * (texture(uTile, pa / 5.1).a - 0.5)) * 1.3; float milk = cloud / (1.0 + cloud);
   c = mix(c, vec3(0.86, 0.95, 0.93) * lightIn * 0.62 * exp(-dye * min(depth, 0.5) * 0.9), milk * edge);

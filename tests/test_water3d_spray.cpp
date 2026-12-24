@@ -249,9 +249,11 @@ static void wheel() {
 // A crest that breaks: the water it throws keeps its energy, and falls back whole.
 static void crest() {
     WaterSurface s = pool(128, 0.125f, 1);
-    s.params.breaking = true; s.params.damping = 0; s.params.dropDrag = 0;
+    s.params.breaking = true; s.params.damping = 0; s.params.bedFriction = 0; s.params.dropDrag = 0;
+    const auto total = [&] { double e = s.kineticEnergy() + s.potentialEnergy(0); for (const SprayDrop& d : s.drops()) e += 1000 * s.unitVolume() * d.units * (0.5 * double(lengthSq(d.velocity)) + 9.81 * d.position.y); for (const CrestEvent& d : s.crests()) e += 1000 * s.unitVolume() * d.units * (0.5 * double(lengthSq(d.velocity)) + 9.81 * d.position.y); return e; };
     for (int j = 0; j < 128; ++j) for (int i = 0; i < 40; ++i) s.addWater((i + 0.5 - 64) * 0.125, (j + 0.5 - 64) * 0.125, 0.9 * 0.125 * 0.125);
     const int64_t all = s.volumeUnits();
+    const double first = total(); double was = first, rise = 0;
     int pieces = 0; double fast = 0; std::vector<CrestEvent> last;
     for (int i = 0; i < 240; ++i) {
         const size_t had = s.drops().size();
@@ -261,9 +263,11 @@ static void crest() {
         s.step(kDt);
         for (size_t q = had < s.drops().size() ? 0 : s.drops().size(); q < s.drops().size(); ++q) { const SprayDrop& d = s.drops()[q]; if (d.span > 0 && d.age < 0.018f) { ++pieces; out += 0.5 * d.units * double(lengthSq(d.velocity)); fast = std::max(fast, double(length(d.velocity))); } }
         CHECK(out <= 1.03 * in, "crest: %g of %g", out, in);
+        const double now = total(); rise = std::max(rise, now - was); was = now;
         CHECK(s.volumeUnits() == all, "crest: %lld units off", (long long)(s.volumeUnits() - all));
     }
-    std::printf("crest: %d pieces, fastest %.1f m/s\n", pieces, fast);
+    std::printf("crest: %d pieces, fastest %.1f m/s; energy left %.1f %%, most gained in one step %.2f %%\n", pieces, fast, 100 * was / first, 100 * rise / first);
+    CHECK(rise < 0.004 * first && was < first, "crest: %g of the energy gained in one step", rise / first);   // the flow alone: 0.3 % (test_water3d_crest)
     CHECK(pieces > 50 && fast < 9, "crest: %d pieces, %.1f m/s", pieces, fast);
 }
 

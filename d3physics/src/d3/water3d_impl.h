@@ -108,6 +108,9 @@ struct WaterSurface::Data {
         return {std::max(0, int(std::floor((u.x - double(u.reachX) - left()) / double(dx)))), std::min(nx - 1, int(std::floor((u.x + double(u.reachX) - left()) / double(dx)))),
                 std::max(0, int(std::floor((u.z - double(u.reachZ) - top()) / double(dx)))), std::min(nz - 1, int(std::floor((u.z + double(u.reachZ) - top()) / double(dx))))};
     }
+    // Depth of the calm water, m. What a body displaces is spread by this and not by the water of the moment: cells that it
+    // pushed dry would drop out, the push would jump to the wet half, dry that, and so on to and fro for ever.
+    float calmDepth(size_t c) const { return rest[c] - float(b[c]) * kMetre; }
     template <class F> void eachUnder(const Hump& u, F&& fn) const {
         const auto [i0, i1, j0, j1] = boxOf(u);
         for (int j = j0; j <= j1; ++j)
@@ -115,7 +118,7 @@ struct WaterSurface::Data {
                 const float a = float(left() + (double(i) + 0.5) * double(dx) - u.x), b2 = float(top() + (double(j) + 0.5) * double(dx) - u.z);
                 const float s = 1.0f - (u.xx * a * a + 2 * u.xz * a * b2 + u.zz * b2 * b2);
                 const size_t c = at(i, j);
-                if (s > 0 && h[c] > 0) fn(c, j, s * s);
+                if (s > 0 && calmDepth(c) > 0) fn(c, j, s * s);
             }
     }
     struct Under { int32_t cell; float weight; };

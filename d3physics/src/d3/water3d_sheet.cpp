@@ -243,11 +243,7 @@ void WaterSurface::Data::crestSheets(const WaterParams& p) {
             d.source = dir * (0.35f * speed);     // the crest runs on behind it
             d.span = 1 / 60.0f;
             d.wide = side * (0.55f * e.width / float(many));
-            d.position = from;
-            float y;
-            if (levelAt(from.x, from.z, y)) d.position.y = maxf(float(from.y - desc.origin.y), y);
-            else d.position.y -= desc.origin.y;
-            d.position.y += desc.origin.y + 0.01;
+            d.position = from;     // on the crest and no higher
             d.grain[0] = s0; d.grain[1] = float(double(steps % 4096) / 60);
             d.air = foam.empty() ? 0.15f : minf(1, 0.15f + foam[at(i, j)]);
             d.along = (d.velocity - d.source) * d.span;

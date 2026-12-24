@@ -62,6 +62,55 @@ static void crest(bool on, bool take, float cell) {
     if (on) CHECK(slope < 1.5f * s.params.breakSlope, "a front of %g", double(slope));
 }
 
+// Breaking may only take energy away: that of the water, of thrown crests and of drops together, in a closed basin without
+// friction, 25 s after a heap of water fell down in it. The flow alone (breaking off) gains up to 0.3 % in single steps.
+static double total(const WaterSurface& s) {
+    double e = s.kineticEnergy() + s.potentialEnergy(0);
+    const double kg = 1000 * s.unitVolume();
+    for (const SprayDrop& q : s.drops()) e += kg * q.units * (0.5 * double(lengthSq(q.velocity)) + 9.81 * q.position.y);
+    for (const CrestEvent& q : s.crests()) e += kg * q.units * (0.5 * double(lengthSq(q.velocity)) + 9.81 * q.position.y);
+    return e;
+}
+static void energy(float cell) {
+    double end[2];
+    for (int on = 0; on < 2; ++on) {
+        WaterDesc d; d.cell = cell; d.nx = d.nz = int(12 / cell) / 16 * 16;
+        WaterSurface s(d);
+        s.params.breaking = on != 0; s.params.damping = 0; s.params.bedFriction = 0; s.params.dropDrag = 0;
+        heap(s, 1.5f);
+        const double first = total(s);
+        double before = first, rise = 0, top = first;
+        for (int i = 0; i < 1500; ++i) { s.step(kDt); const double now = total(s); rise = std::max(rise, now - before); top = std::max(top, now); before = now; }
+        end[on] = before / first;
+        std::printf("heap, cells of %.3f m, breaking %s: %.1f %% of the energy left after 25 s, most gained in one step %.2f %%\n", double(cell), on ? "on" : "off", 100 * end[on], 100 * rise / first);
+        CHECK(top <= first * 1.001 && rise < 0.004 * first, "energy: up to %g of the first, %g gained in one step", top / first, rise / first);
+    }
+    CHECK(end[1] <= end[0], "breaking leaves more energy (%g) than there is without it (%g)", end[1], end[0]);
+}
+
+// The same with a heavy hull: it falls in, stands on the ground of a shallow pond, half under water, and is at rest. (The
+// push of the body once jumped between its two halves at every step, and pumped.)
+static void rest(float cell) {
+    double late[2], most[2];
+    for (int on = 0; on < 2; ++on) {
+        WaterDesc d; d.cell = cell; d.nx = d.nz = int(16 / cell) / 16 * 16;
+        WaterSurface s(d);
+        s.params.breaking = on != 0; s.params.bowWave = float(on);
+        s.setGround([](double x, double) { return -1.0 - 0.05 * x; });
+        s.fillLake(0, 0, 0);
+        World w;
+        BodyDef bed; bed.type = BodyType::Static; bed.position = {0, -1, 0};
+        w.addPlane(bed, normalize(Vec3{0.05f, 1, 0}));
+        BodyDef b; b.density = 1500; b.position = {0, 1.0, 0}; b.linearVelocity = {3, 0, 0};
+        const int id = w.addBox(b, {2.1f, 0.4f, 0.9f});
+        most[on] = late[on] = 0;
+        for (int i = 0; i < 1560; ++i) { s.step(kDt, &w); w.step(kDt); double& q = i < 1500 ? most[on] : late[on]; q = std::max(q, s.kineticEnergy()); }
+        std::printf("hull on the ground, cells of %.3f m, breaking %s: water moves with %.0f J at most, %.0f J after 25 s; the hull with %.3f m/s\n", double(cell), on ? "on" : "off", most[on], late[on], double(length(w.linearVelocity(id))));
+        CHECK(late[on] < 0.2 * most[on], "the water does not come to rest: %g J of %g J", late[on], most[on]);
+    }
+    CHECK(late[1] < 1.05 * late[0], "with breaking the water is rougher after 25 s: %g J, without %g J", late[1], late[0]);
+}
+
 static uint64_t hashWith(int threads) {
     Jobs jobs(threads);
     WaterDesc d; d.cell = 0.25f; d.nx = d.nz = 64;
@@ -97,6 +146,7 @@ int main() {
     const uint64_t one = hashWith(1);
     CHECK(one == hashWith(2) && one == hashWith(4), "threads change the result");
     std::printf("crest hash 0x%llx\n", static_cast<unsigned long long>(one));
+    for (float cell : {0.25f, 0.125f}) { energy(cell); rest(cell); }
     hulls();
     return finish("water3d_crest");
 }
