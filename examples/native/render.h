@@ -49,7 +49,7 @@ struct GpuTimes { bool known = false; float water = 0, shadow = 0, solid = 0, cl
 class Renderer {
 public:
     virtual ~Renderer() = default;
-    virtual void useModels(const models::Library* l) = 0; // before make(); stays the caller's
+    virtual void useModels(const models::Library* l, bool atOnce) = 0; // before make(); stays the caller's
     virtual bool make(Sim& sim, int shadowSize) = 0;   // with a context; false: error() says why
     virtual void drop(bool contextGone) = 0;           // frees everything, or forgets it if the context is gone
     virtual void draw(const Scene& s, const Hud& hud, int windowW, int windowH) = 0;

@@ -102,7 +102,7 @@ struct Frustum {
 
 class GlRenderer final : public Renderer {
 public:
-    void useModels(const models::Library* l) override { library_ = l; }
+    void useModels(const models::Library* l, bool atOnce) override { library_ = l; atOnce_ = atOnce; }
     bool make(Sim& sim, int shadowSize) override;
     void drop(bool contextGone) override;
     void draw(const Scene& s, const Hud& hud, int windowW, int windowH) override;
@@ -137,6 +137,7 @@ private:
     void section(int which);
 
     const models::Library* library_ = nullptr;
+    bool atOnce_ = false;
 #if D3_DEMO_MODELS
     MeshPass meshes_;
 #endif
@@ -367,7 +368,7 @@ bool GlRenderer::make(Sim& sim, int shadowSize) {
     grid(kBed, false, pond_.bedVao, pond_.bedIb, pond_.bedN);
     sim.forgetHulls();
 #if D3_DEMO_MODELS
-    if (library_) meshes_.make(*library_, has("GL_EXT_texture_filter_anisotropic"));
+    if (library_) meshes_.make(*library_, has("GL_EXT_texture_filter_anisotropic"), atOnce_);
 #endif
     const GLenum e = glGetError();
     if (e != GL_NO_ERROR) { char b[40]; std::snprintf(b, sizeof b, "OpenGL error 0x%04x", e); error_ = b; return false; }

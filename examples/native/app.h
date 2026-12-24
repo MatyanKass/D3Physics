@@ -53,6 +53,7 @@ public:
     int waterLook = 2;
     float forceScale = 0;                  // of the picture against the window; 0: chosen by speed
     bool showHud = true, plain = false;    // plain: the simple shapes instead of the models
+    bool atOnce = false;                   // makeGl() waits for all textures: for pictures
     std::string error;
 
 private:

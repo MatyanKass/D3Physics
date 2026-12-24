@@ -5,14 +5,35 @@
 #include <tuple>
 
 #include "models.h"
+#include "sim.h"
 
 namespace app {
 
 using namespace models;
 namespace { constexpr int kFloats = 16; const void* at(size_t bytes) { return reinterpret_cast<const void*>(bytes); } }
 
-void MeshPass::make(const Library& l, bool finer) {
-    l_ = &l;
+struct MeshPass::Paint { bool wanted = false; std::atomic<bool> done{false}; Texture t; };
+
+MeshPass::MeshPass() = default;
+MeshPass::~MeshPass() { stop_ = true; if (painter_.joinable()) painter_.join(); }
+
+void MeshPass::upload(size_t k, bool real) {
+    const uint8_t plain[] = {128, 128, 128, 255};
+    const Texture* t = real && !paints_[k]->t.bytes.empty() ? &paints_[k]->t : nullptr;
+    const uint8_t* b = t ? t->bytes.data() : plain;
+    int w = t ? t->width : 1, h = t ? t->height : 1;
+    const int n = t ? t->mips : 1;
+    glBindTexture(GL_TEXTURE_2D, tex_[k]);
+    for (int i = 0; i < n; ++i) { glTexImage2D(GL_TEXTURE_2D, i, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, b); b += size_t(w) * size_t(h) * 4; w = std::max(1, w / 2); h = std::max(1, h / 2); }
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, n - 1);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, n > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    if (finer_) glTexParameterf(GL_TEXTURE_2D, 0x84FE, 4);
+    up_[k] = real;
+}
+
+void MeshPass::make(const Library& l, bool finer, bool atOnce) {
+    l_ = &l; finer_ = finer;
     glGenBuffers(1, &ib_);
     std::vector<bool> used(size_t(TextureId::Count), false);
     used[0] = true;
@@ -39,21 +60,17 @@ void MeshPass::make(const Library& l, bool finer) {
         shapes_.push_back(std::move(s));
     }
     glBindVertexArray(0);
-    tex_.assign(used.size(), 0);
-    glActiveTexture(GL_TEXTURE0);
-    for (size_t k = 0; k < used.size(); ++k) if (used[k]) {
-        const uint8_t plain[] = {128, 128, 128, 255};
-        Texture t;
-        if (k) t = texture(TextureId(k));
-        glGenTextures(1, &tex_[k]); glBindTexture(GL_TEXTURE_2D, tex_[k]);
-        const uint8_t* b = t.bytes.empty() ? plain : t.bytes.data();
-        int w = std::max(1, t.width), h = std::max(1, t.height); const int n = t.bytes.empty() ? 1 : t.mips;
-        for (int i = 0; i < n; ++i) { glTexImage2D(GL_TEXTURE_2D, i, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, b); b += size_t(w) * size_t(h) * 4; w = std::max(1, w / 2); h = std::max(1, h / 2); }
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, n - 1);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, n > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-        if (finer) glTexParameterf(GL_TEXTURE_2D, 0x84FE, 4);
+    tex_.assign(used.size(), 0); up_.assign(used.size(), 0);
+    if (paints_.empty()) {
+        for (size_t k = 0; k < used.size(); ++k) { paints_.push_back(std::make_unique<Paint>()); paints_[k]->wanted = used[k] && k; }
+        painter_ = std::thread([this] {
+            raisePriority(5);   // the picture and the physics come first
+            for (size_t k = 0; k < paints_.size() && !stop_; ++k) if (paints_[k]->wanted) { paints_[k]->t = texture(TextureId(k)); paints_[k]->done.store(true, std::memory_order_release); }
+        });
     }
+    if (atOnce && painter_.joinable()) painter_.join();
+    glActiveTexture(GL_TEXTURE0);
+    for (size_t k = 0; k < used.size(); ++k) if (used[k]) { glGenTextures(1, &tex_[k]); upload(k, paints_[k]->done.load(std::memory_order_acquire)); }
 }
 
 void MeshPass::drop(bool gone) {
@@ -68,6 +85,7 @@ void MeshPass::drop(bool gone) {
 void MeshPass::sort(const std::vector<MeshItem>& items, const Lens& lens, int coarser) {
     keys_.clear(); groups_.clear(); inst_.clear(); triangles_ = 0;
     if (!l_) return;
+    for (size_t k = 0; k < tex_.size(); ++k) if (tex_[k] && !up_[k] && paints_[k]->done.load(std::memory_order_acquire)) { glActiveTexture(GL_TEXTURE0); upload(k, true); break; }
     for (const MeshItem& i : items) {
         const Part& p = l_->models[size_t(i.model)].parts[size_t(i.part)];
         const V3 a{p.lo[0], p.lo[1], p.lo[2]}, b{p.hi[0], p.hi[1], p.hi[2]}, m = (a + b) * 0.5f;

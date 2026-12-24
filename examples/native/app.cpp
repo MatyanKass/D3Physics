@@ -44,7 +44,7 @@ bool App::makeGl() {
         gl_ = makeGlRenderer();
 #if D3_DEMO_MODELS
         const models::Library* l = plain ? nullptr : modelLibrary();
-        wardrobe_.make(l); gl_->useModels(l);
+        wardrobe_.make(l); gl_->useModels(l, atOnce);
 #endif
     }
     ready_ = gl_->make(sim_, shadowSize_);

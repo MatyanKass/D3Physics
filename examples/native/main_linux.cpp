@@ -65,7 +65,7 @@ int pictures(const Options& o) {
     {
         const bool live = o.live > 0;
         App app(o.threads, !live, o.shadow);
-        app.plain = o.plain;
+        app.plain = o.plain; app.atOnce = !live;
         if (!app.makeGl()) return 1;
         View2D win; win.w = o.w; win.h = o.h; win.density = o.density; win.touch = o.touch; win.device = "Linux, no window";
         app.waterLook = o.look; app.forceScale = o.scale; app.showHud = o.hud;

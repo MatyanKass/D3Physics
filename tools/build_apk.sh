@@ -14,9 +14,14 @@ JAR=$(ls -d "$SDK"/platforms/android-3[5-9]*/android.jar | sort -V | head -1)
 ABIS=${ABIS:-arm64-v8a armeabi-v7a}
 SRC=examples/native/android
 OUT=build/apk; mkdir -p $OUT; rm -rf $OUT/tree $OUT/java $OUT/res.zip $OUT/*.apk; mkdir -p $OUT/tree $OUT/java
+# the models are made once, by a program for this machine
+cmake -S examples/native/models -B $OUT/models -G Ninja -DCMAKE_BUILD_TYPE=Release > $OUT/models.cmake.log
+cmake --build $OUT/models --target models_bake -j "${J:-2}"
+$OUT/models/models_bake $OUT/models/models.bin $OUT/models/models.new.h
+cmp -s $OUT/models/models.new.h $OUT/models/models.gen.h || cp $OUT/models/models.new.h $OUT/models/models.gen.h
 for abi in $ABIS; do
   cmake -S examples/native -B $OUT/$abi -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
-    -DANDROID_ABI=$abi -DANDROID_PLATFORM=android-21 -DANDROID_STL=c++_static > $OUT/$abi.cmake.log
+    -DANDROID_ABI=$abi -DANDROID_PLATFORM=android-21 -DANDROID_STL=c++_static -DD3_MODELS_H="$PWD/$OUT/models/models.gen.h" > $OUT/$abi.cmake.log
   cmake --build $OUT/$abi --target d3physicsdemo -j "${J:-2}"
   mkdir -p $OUT/tree/lib/$abi
   "$NDK"/toolchains/llvm/prebuilt/*/bin/llvm-strip --strip-unneeded -o $OUT/tree/lib/$abi/libd3physicsdemo.so $OUT/$abi/libd3physicsdemo.so

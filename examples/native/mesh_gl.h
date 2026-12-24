@@ -1,6 +1,9 @@
 // Finished models (models/models.h) on the card: one buffer per model, instances sorted by part and level of detail.
 #pragma once
+#include <atomic>
 #include <functional>
+#include <memory>
+#include <thread>
 #include <vector>
 
 #include "gl.h"
@@ -11,10 +14,13 @@ namespace app {
 class MeshPass {
 public:
     struct Lens { V3 eye; float pixels = 1; std::function<bool(const float*, float)> sees, lit; };   // pixels: height of a thing of 1 m, 1 m away
+    MeshPass(); ~MeshPass();
     using Uniform = std::function<GLint(const char*)>;
     enum Pass { Solid, Clear, ShadowOnly, ShadowHoles };
 
-    void make(const models::Library& l, bool finer);   // finer: the card can filter along slanted views
+    // finer: the card can filter along slanted views. Textures take a second to work out: another thread does it, plain
+    // grey stands in, and sort() puts up one a frame. atOnce: wait for them (pictures, tests).
+    void make(const models::Library& l, bool finer, bool atOnce);
     void drop(bool contextGone);
     void sort(const std::vector<MeshItem>& items, const Lens& lens, int coarser);
     void draw(Pass pass, const Uniform& at);           // the program is in use; textures on unit 1
@@ -27,10 +33,17 @@ private:
     struct Group { int model, part, lod, first, count; bool mirror, seen; };
     struct Key { int model, part, lod; bool mirror, seen; const MeshItem* item; };
     void attributes(size_t first) const;
+    struct Paint;                                      // one texture: its bytes outlive a lost context
+    void upload(size_t k, bool real);
 
     const models::Library* l_ = nullptr;
     std::vector<Shape> shapes_;
     std::vector<GLuint> tex_;
+    std::vector<char> up_;                             // the real one is on the card
+    std::vector<std::unique_ptr<Paint>> paints_;
+    std::thread painter_;
+    std::atomic<bool> stop_{false};
+    bool finer_ = false;
     std::vector<Key> keys_;
     std::vector<Group> groups_;
     std::vector<float> inst_;
