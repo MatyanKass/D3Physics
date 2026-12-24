@@ -1,0 +1,102 @@
+// D3 Physics 3D: a body of liquid. Waves that overturn, jets, sheets, splashes, a box filled by a hose.
+//
+// Where WaterSurface keeps one height per column, a Liquid fills space: particles carry the water and its motion, a
+// grid makes it incompressible. The transfer between the two is the affine one of Jiang et al. 2015 ("The affine
+// particle-in-cell method"), which keeps rotation, mixed with a share of FLIP (Zhu & Bridson 2005), which keeps energy.
+// Walls and bodies cut the cells by the share of volume they fill, the way of Batty, Bertails & Bridson 2007 ("A fast
+// variational framework for accurate solid-fluid coupling"), and the motion of bodies is solved together with the
+// pressure, so a light ball and a heavy car float alike. The surface sits between the cells (ghost fluid pressure).
+//
+// Units: SI. Y is up. Same input, same bits, on every CPU and with any number of threads.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <vector>
+
+#include "d3/physics/d3/geometry.h"
+#include "d3/physics/d3/math3.h"
+
+namespace d3 { class Jobs; }
+
+namespace d3::phys::dim3 {
+
+class World;
+
+struct LiquidDesc {
+    DVec3 origin;                   // the lower corner
+    int nx = 64, ny = 32, nz = 64;  // cells
+    float cell = 0.125f;            // m
+    int maxParticles = 1 << 20;
+};
+
+struct LiquidParams {
+    float gravity = 9.81f;          // m/s^2
+    float density = 1000.0f;        // kg/m^3
+    float flip = 0.95f;             // share of the motion finer than the grid that particles keep per step; 0: calm, 1: lively
+    int iterations = 12;            // of the pressure, at most
+    float tolerance = 1e-3f;        // stop when no cell gains or loses more than this share of what gravity moves in a step
+    float travel = 3.0f;            // cells a particle may fly per sub-step
+    int maxSubsteps = 4;
+    int band = 4;                   // cells: only so near to the surface and to bodies there are particles; 0: everywhere
+    float spread = 0.1f;            // share per step by which cells with too many particles expand: keeps the volume
+};
+
+struct LiquidStats {
+    int particles = 0, waterCells = 0, substeps = 0, iterations = 0, bodies = 0;
+    float residual = 0;             // m/s, worst cell after the last solve
+    float maxSpeed = 0;             // m/s
+    float msSort = 0, msToGrid = 0, msSolid = 0, msPressure = 0, msToParticles = 0, msTotal = 0;
+};
+
+class Liquid {
+public:
+    LiquidParams params;
+
+    explicit Liquid(const LiquidDesc& desc = {});
+    ~Liquid();
+    Liquid(Liquid&&) noexcept;
+    Liquid& operator=(Liquid&&) noexcept;
+
+    void setJobs(Jobs* jobs);
+    const LiquidDesc& desc() const;
+
+    // Call before world.step(dt): it leaves the push of the water in the bodies.
+    void step(float dt, World* world = nullptr);
+
+    void setGround(std::function<double(double x, double z)> height);  // world heights, m
+
+    // Water in every place `inside` says yes to, 8 particles per cell. Returns how many were added.
+    int fill(const DVec3& lo, const DVec3& hi, const std::function<bool(const DVec3&)>& inside = {},
+             const std::function<Vec3(const DVec3&)>& velocity = {});
+    void clear();
+
+    int count() const;
+    DVec3 position(int index) const;
+    Vec3 velocity(int index) const;
+    float particleVolume() const;                    // m^3
+    // The account of water, in particles: what is drawn (particles and full cells) plus what is owed to it. Only fill()
+    // and clear() change it.
+    int64_t volumeUnits() const;
+    int64_t owedUnits() const;                       // the part that is not in the picture at the moment, + or -
+    double volume() const { return double(volumeUnits()) * double(particleVolume()); }
+    float fillAt(int i, int j, int k) const;         // share of water in a cell, about; > 0.5 is inside
+    float pressureAt(int i, int j, int k) const;     // Pa, of the last step
+    Vec3 momentum() const;                           // N s
+    double kineticEnergy() const;                    // J
+    double potentialEnergy(double worldLevel) const; // J
+    bool bodyPush(int body, Vec3& force, Vec3& torque) const;  // N and N m about the centre of mass, mean of the last step
+    const LiquidStats& stats() const;
+    size_t memoryBytes() const;
+    uint64_t stateHash() const;
+
+    struct Data;
+    Data& data() { return *d_; }
+    const Data& data() const { return *d_; }
+
+private:
+    std::unique_ptr<Data> d_;
+};
+
+}  // namespace d3::phys::dim3

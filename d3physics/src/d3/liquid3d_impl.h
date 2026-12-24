@@ -1,0 +1,199 @@
+// D3 Physics 3D: what a Liquid is made of. Internal; the public side is d3/physics/d3/liquid3d.h.
+//
+// A box of cells with a border of two on every side. Lengths are in cells, velocities in m/s, pressure q = p dt / (rho h)
+// in m/s, so the velocity of a face changes by a plain difference of q. Face (a, c) is the lower face of cell c along a.
+//
+// The particles are sorted by cell in every step. Slabs of kSlab layers in z are the unit of work of the transfers:
+// a slab writes at most one layer beyond itself, so first all even slabs work, then all odd ones, and the sums come out
+// in the same order with any number of threads.
+#pragma once
+
+#include <functional>
+#include <memory>
+#include <vector>
+
+#include "d3/core/jobs.h"
+#include "d3/core/simd.h"
+#include "d3/physics/d3/liquid3d.h"
+#include "d3/physics/d3/world.h"
+#include "simd_more.h"
+
+namespace d3::phys::dim3::liq {
+
+using namespace d3::simd;
+
+// a1 a3 b1 b3
+D3_INLINE F4 odds(F4 a, F4 b) {
+#if D3_SIMD_SSE2
+    return {_mm_shuffle_ps(a.v, b.v, 0xDD)};
+#elif D3_SIMD_NEON
+    return {vuzp2q_f32(a.v, b.v)};
+#elif D3_SIMD_WASM
+    return {wasm_i32x4_shuffle(a.v, b.v, 1, 3, 5, 7)};
+#else
+    return {{{a.v.f[1], a.v.f[3], b.v.f[1], b.v.f[3]}}};
+#endif
+}
+
+constexpr int kPad = 2;
+constexpr int kSlab = 4;
+
+struct alignas(16) Grain {   // a particle: one cache line
+    float x, y, z, tag;      // cells from the corner of the border; tag: number of the seed, for nobody but the user
+    float u[4], v[4], w[4];  // velocity and its three derivatives, m/s and m/s per cell
+};
+
+struct Row { int32_t c, n; };  // cells c .. c + n - 1, n a multiple of 4
+
+struct Level {
+    int sx = 0, sy = 0, sz = 0;
+    std::vector<float> ax, ay, az;  // of the lower faces: 0 unless water on both sides
+    std::vector<float> diag, inv;
+    std::vector<float> q, r, t;
+    std::vector<Row> rows;
+    std::vector<int32_t> first;     // row of every layer in z
+    size_t cells() const { return size_t(sx) * size_t(sy) * size_t(sz); }
+    int at(int i, int j, int k) const { return i + sx * (j + sy * k); }
+};
+
+// A body of the World as the water sees it in this step.
+struct Hull1 {                      // one convex shape, in cells relative to the grid
+    ShapeType type;
+    Vec3 p; Mat3 R;                 // pose
+    Vec3 half; float radius = 0;
+    const Vec3* normals = nullptr; const float* offsets = nullptr; int faces = 0;  // in metres
+    Vec3 lo, hi;                    // bounds, cells
+};
+struct Swimmer {
+    int32_t slot = -1, id = -1;
+    Quat q;                         // principal axes
+    Vec3 x;                         // centre of mass, cells
+    Vec3 v, w;                      // expected without the water, m/s and rad/s
+    float invMass = 0; Sym3 invI{}; // world axes
+    float mass = 0;
+    int32_t hull0 = 0, hull1 = 0;
+    int32_t face0 = 0, face1 = 0;   // into faces
+    int32_t cell0 = 0, cell1 = 0;   // into touches
+    int box[6] = {};                // i0 j0 k0 i1 j1 k1, inclusive
+    Vec3 dv, dw, gain, gainTurn;    // given by the water in this sub-step: velocities, N s and N m s
+    Vec3 force, torque;             // of everything else, m/s^2 and rad/s^2
+    Vec3 push, twist;               // of the water, sum over the step, N s and N m s
+    bool moves = false;
+};
+struct SkinFace { int32_t c; int32_t axis; float part; };          // share of the face volume the body fills
+struct Touch { int32_t c; Vec3 f, t; };                            // d(outflow of cell c) / d(velocity of the body)
+
+}  // namespace d3::phys::dim3::liq
+
+namespace d3::phys::dim3 {
+
+struct Liquid::Data {
+    LiquidDesc desc;
+    Jobs* jobs = nullptr;
+    std::unique_ptr<Jobs> own;
+    int nx = 0, ny = 0, nz = 0, sx = 0, sy = 0, sz = 0;
+    int stride[3] = {};
+    float h = 0.125f;
+    double time = 0;
+    uint64_t steps = 0;
+    uint32_t seeds = 0;
+
+    std::vector<liq::Grain> grains, sorted;       // the first `count` count
+    int32_t count = 0;
+    // Deep water needs no particles: a cell more than `band` layers away from any empty cell or body is deep, full by
+    // definition, and its flow lives on the grid alone. The account of water stays exact: particles + units of the deep
+    // cells + ledger never changes by itself. The ledger is what the picture owes to the account, and is paid back by
+    // letting the water swell a little.
+    int band = 255;
+    int64_t ledger = 0;
+    float apicShare = 0.05f;
+    std::vector<uint8_t> deep, dist, units, marks2;
+    std::vector<uint16_t> wanted;
+    std::vector<int32_t> fresh, owed;
+    std::vector<float> now[3], ahead[3], drift[3];  // the flow after the pressure; carried by itself; the same, corrected
+    std::vector<int32_t> cellStart;               // cells + 1
+    std::vector<int32_t> keys, order;
+    std::vector<int32_t> counts;                  // chunks * slabs
+    std::vector<int32_t> slabStart;
+    std::vector<std::vector<int32_t>> histo;      // per thread
+
+    std::vector<float> pair[3];                   // momentum and weight, later new velocity and change
+    std::vector<float> vel[3];
+    std::vector<float> openStatic[3], open[3];    // free share of the volume around a face
+    std::vector<float> roomStatic, room;          // free share of a cell
+    std::vector<float> fullStatic, full;          // what a full neighbourhood would weigh
+    std::vector<float> wall;                      // distance to the ground, cells (positive: outside); middle of the cell
+    std::vector<float> fill;                      // 1: full of water
+    std::vector<uint8_t> kind;                    // 0 air, 1 water, 2 solid
+    std::vector<uint8_t> marks;
+    std::vector<int32_t> countRows;
+    std::vector<float> press, dir, adir;          // q of the last solve; CG
+    std::vector<liq::Level> level;
+    std::vector<int32_t> rowWater;                // per row: first and last water cell
+
+    std::vector<liq::Swimmer> swimmers, before;
+    std::vector<liq::Hull1> hulls;
+    std::vector<liq::SkinFace> skin;
+    std::vector<liq::Touch> touches;
+    std::vector<uint8_t> nearby;                  // cells where a particle must ask for walls: 1 ground, 2 bodies
+    std::vector<int32_t> touchOf;                 // per cell, scratch, -1
+
+    std::function<double(double, double)> groundFn;
+    float lastDt = 0, lastSub = 0;
+    LiquidStats stats;
+    std::vector<double> sums;                     // per chunk
+
+    size_t cells() const { return size_t(sx) * size_t(sy) * size_t(sz); }
+    int at(int i, int j, int k) const { return i + sx * (j + sy * k); }  // with border
+    Vec3 toGrid(const DVec3& p) const {
+        return {float((p.x - desc.origin.x) / double(h)) + float(liq::kPad), float((p.y - desc.origin.y) / double(h)) + float(liq::kPad),
+                float((p.z - desc.origin.z) / double(h)) + float(liq::kPad)};
+    }
+    DVec3 toWorld(float x, float y, float z) const {
+        return {desc.origin.x + (double(x) - liq::kPad) * double(h), desc.origin.y + (double(y) - liq::kPad) * double(h),
+                desc.origin.z + (double(z) - liq::kPad) * double(h)};
+    }
+
+    void init(const LiquidDesc& d);
+    void bakeGround();
+    void convolveRoom(const int* box);
+    // one sub-step
+    void gather(World* world);         // once per step: which bodies are here
+    void pose(World* world);                                  // their shapes at the present place
+    void cutCells();                                          // open, room, full
+    void touchCells();                                        // after classify
+    Vec3 pushedOut(Vec3 x) const;                             // of the ground and the bodies
+    void sort();
+    void toGridPass();
+    void classify(const LiquidParams& p);
+    void solve(const LiquidParams& p, float dt);
+    void toPairs(float fall);
+    bool isRegularWater(int c) const { return room[size_t(c)] >= 0.5f && fill[size_t(c)] >= 0.5f; }
+    // Where between the middle of a water cell and that of an air cell the surface is, 0..1.
+    float surfaceShare(int water, int air) const {
+        const float in = fill[size_t(water)], out = fill[size_t(air)];
+        return clampf((in - 0.5f) / maxf(in - out, 1e-6f), 0.1f, 1.0f);
+    }
+    void findBand();
+    void setBand(int b);
+    int64_t deepUnits() const;
+    template <class F> void eachPart(F&& fn) const;
+    void refill(int c, int32_t begin, int32_t have, int32_t end);
+    void sampleFlow(liq::Grain& g) const;
+    void driftPass(float dt);
+    void toGrainsPass(float dt);
+    void predict(float dt);                                   // the bodies without the push of the water
+    void advance(World* world, float dt);                     // and with it, by one sub-step
+    void release(World* world, float dt);
+    // pressure
+    void buildLevels();
+    void smooth(liq::Level& l, const std::vector<float>& b, int sweeps, bool fromZero);
+    void vcycle(size_t n);
+    void applyA(const std::vector<float>& x, std::vector<float>& out);
+    void pushBodies(const std::vector<float>& q, std::vector<float>* out);  // out: outflow it causes; none: keep dv, dw
+    float impulseUnit = 0;                                    // N s per m/s of q on one cell
+    double dotRows(const std::vector<float>& a, const std::vector<float>& b);
+    float maxRows(const std::vector<float>& a);
+};
+
+}  // namespace d3::phys::dim3
