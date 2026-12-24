@@ -236,6 +236,14 @@ int d3p3_water_heights(const d3p3_sim* s, float* o, int capacity) {
     if (o && capacity > 0) { std::vector<float> h; w->copyHeights(h); std::copy_n(h.begin(), std::min(size_t(capacity), h.size()), o); }
     return w->nx() * w->nz();
 }
+void d3p3_water_air(d3p3_sim* s, int on) { if (WaterSurface* w = waterOf(s)) w->params.air = on != 0; }
+int d3p3_water_look(const d3p3_sim* s, float* o, int capacity) {
+    const WaterSurface* w = waterOf(s);
+    if (!w || !w->params.air) return 0;
+    if (o && capacity > 0) { std::vector<float> h; w->copyLook(h); std::copy_n(h.begin(), std::min(size_t(capacity), h.size()), o); }
+    return w->nx() * w->nz() * 3;
+}
+void d3p3_water_add_air(d3p3_sim* s, double x, double z, float radius, float m3) { if (WaterSurface* w = waterOf(s)) w->addAir(x, z, radius, m3); }
 int d3p3_water_drops(const d3p3_sim* s, float* o, int capacity) {
     const WaterSurface* w = waterOf(s);
     if (!w) return 0;

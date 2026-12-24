@@ -29,6 +29,7 @@ constexpr int kLevels = 8;
 constexpr size_t kSplashes = 16;              // cavities at a time
 constexpr float kDry = 1e-4f;                // m: faces with less water above them are closed
 constexpr float kDeepest = 120.0f;           // cells
+constexpr float kAirUnits = 16777216.0f;     // per metre of air
 
 struct WaterSurface::Data {
     WaterDesc desc;
@@ -123,6 +124,25 @@ struct WaterSurface::Data {
     }
     double unitVolume() const { return double(dx) * double(dx) / 1048576.0; }
     float surfaceUnits(size_t c) const { return float(b[c] + h[c]) * kMetre; }  // m above origin.y
+    // air, foam, wet ground (water3d_air.cpp); empty while WaterParams::air is off
+    std::vector<int32_t> air, edgeAir;        // 2^-24 m of air under a square metre
+    std::vector<float> foam, edgeFoam, seen;  // cover 0..1; when it was last under water, s
+    std::vector<uint8_t> airy;                // tiles with air or foam
+    std::vector<int64_t> airSums;             // born and risen, per tile
+    std::vector<Run> airRuns;
+    int64_t airBorn = 0, airRisen = 0, airGone = 0;
+    float airOwed = 0;                        // s the air is behind the flow
+    int airTurn = 0;                          // which rows look whether they are wet
+    float airLayer() const;                   // m: how deep a breaker reaches
+    void airOn(bool on);
+    void findAirRuns();
+    void airSteps(const WaterParams& p, float fastest);
+    void airStep(const WaterParams& p, float dt);
+    void airAlong(const Run& r, float* s, float dt);
+    void airAcross(const Run& r, float* s, const WaterParams& p, float dt);
+    int64_t giveAir(int i, int j, int64_t units);
+    void giveAirAround(double x, double z, float radius, float volume);
+
     void init(const WaterDesc& d);
     void makeRoom();
     void wakeTile(int i, int j);      // of this cell

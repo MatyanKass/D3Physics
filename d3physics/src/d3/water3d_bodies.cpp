@@ -689,6 +689,15 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
                 if (h[q - size_t(stride)] > 0) w[q - size_t(stride)] += dw;
             }
         }
+        // ---- the air it tears in: a share of the power of its drag, against buoyancy over 30 cm. Below 0.8 m/s the surface stays whole.
+        if (!air.empty() && moves && under > 0) {
+            const float speed = length(rel0), across = std::sqrt(maxf(crossSection, 1e-8f)), below = maxf(0.0f, y0 - box.hi.y) / across;
+            const float power = -dot(hydro, rel0) * clampf((speed - 0.8f) * 1.25f, 0.0f, 1.0f) / (1.0f + 16 * below * below);
+            const float volumeOfAir = 0.3f * p.airShare * power * dt / (maxf(rho * g, 1e-3f) * 0.3f * float(mineCount));
+            const int64_t each = power > 0 ? int64_t(minf(volumeOfAir / (dx * dx), 1.0f) * kAirUnits) : 0;
+            int i, j;
+            if (each > 0) for (size_t q = 0; q < mineCount; ++q) if (cellOf(b.x.x + double(mine[q].x), b.x.z + double(mine[q].z), i, j)) giveAir(i, j, each);
+        }
         // ---- falling in
         const float entry = -dot(rel0, n);
         if (p.splashes && moves && entry > 1.0f && (!old || !old->found) && f.share < 0.95f && splashes.size() < kSplashes) {
@@ -885,6 +894,7 @@ void WaterSurface::Data::splashStep(const WaterParams& p, World* world, float dt
             const float vol = 0.03f * p.crown * area * e.size * minf(1.0f, fr * 0.2f);
             const int64_t got = takeAround(e.position.x, e.position.z, 0.5f * e.size + dx, int64_t(double(vol) * toUnit));
             throwDrops(e.position, 0.55f * e.size, {0, 0.55f * e.speed, 0}, 0.3f * e.speed, got, int(8 + 40 * p.quality * minf(1.0f, fr * 0.1f)), seed, 0);
+            giveAirAround(e.position.x, e.position.z, 0.8f * e.size + dx, p.airShare * 0.4f * area * e.size * minf(1.0f, fr * 0.2f));
         }
         ++e.age;
         const float age = float(e.age) * dt;
@@ -928,6 +938,7 @@ void WaterSurface::Data::splashStep(const WaterParams& p, World* world, float dt
             float y;
             if (levelAt(from.x, from.z, y)) from.y = desc.origin.y + double(y);
             throwDrops(from, 0.5f * e.size, {0, 1, 0}, 0.06f, got, count, seed ^ 0x5bd1e995u, tip);
+            giveAirAround(e.position.x, e.position.z, e.size, p.airShare * e.cavityVolume);  // the cavity shuts over a part of its air
             e.jetSpeed = tip;
             e.jetVolume = float(double(got) * unitVolume());
             e.thrown = true;

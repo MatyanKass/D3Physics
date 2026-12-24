@@ -110,6 +110,14 @@ struct WaterParams {
     float jetEnergy = 0.3f;       // share of the energy of the cavity that ends in the jet (tuned)
     float crown = 1.0f;           // amount of water in the first splash (tuned)
     float dropDrag = 0.45f;       // drag coefficient of drops in air
+    // Air in the water, foam on it and wet ground, for pictures: the flow does not feel them. Off: costs nothing.
+    bool air = false;
+    float airShare = 0.25f;       // of the energy lost in a breaking front that drags bubbles down (tuned)
+    float bubbleSpeed = 0.27f;    // m/s, rise of bubbles of 2.5 .. 4 mm: 0.25 .. 0.29 measured, Anguelova & Huq 2017
+    float fineBubbles = 0.15f;    // the thin rest of a cloud rises with this share of bubbleSpeed
+    float foamLife = 1.5f;        // s, closed foam falls apart into bubbles
+    float bubbleLife = 5.0f;      // s, of these: fresh water 1 .. 3, sea water 5 .. 15
+    float dryingTime = 60.0f;     // s, of ground that was under water
 };
 
 struct WaterSample {
@@ -203,6 +211,18 @@ public:
     Vec3 velocity(int i, int j) const;                                      // cell average
     bool tileAwake(int tx, int tz) const;
     double time() const;
+    void copyFlow(std::vector<float>& out) const;                           // 4 per cell: height as above, depth, velocity x and z
+
+    // ---- air, foam, wet ground; all 0 unless params.air. Bubbles are born where a front breaks (its velocity jumps by more
+    // than 0.3 sqrt(g h)), where bodies tear the surface and drops land; they go with the flow and rise. What comes
+    // up covers the surface. One value per cell: a cloud has no layers, and there is no foam finer than a cell.
+    float air(int i, int j) const;                                          // m^3 of bubbles under a square metre
+    float foam(int i, int j) const;                                         // 0..1, cover
+    float wetness(int i, int j) const;                                      // 1 under water, 0 dry again
+    void copyLook(std::vector<float>& out) const;                           // 3 per cell: air, foam, wetness
+    void addAir(double x, double z, float radius, float cubicMetres);       // a screw, a hose; as much as the water can hold
+    struct AirBalance { int64_t born = 0, risen = 0, gone = 0, there = 0; double unit = 0; };  // unit: m^3
+    AirBalance airBalance() const;                                          // born = risen + gone (left with moveTo or clear) + there
 
     // ---- drops
     const std::vector<SprayDrop>& drops() const;
