@@ -422,6 +422,7 @@ void Sim::runBench() {
         while (!over) { if (burning) for (int k = 0; k < 2000; ++k) x = x * 1664525u + 1; else std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
     });
     bool quit = false;
+    { const float g = fastestNow(); std::lock_guard<std::mutex> l(p.m); p.bench.ghzBefore = g; }
     for (int i = 0; i < kScenes && !quit; ++i) {
         BenchRow row;
         { std::lock_guard<std::mutex> l(p.m); p.bench.scene = i; }

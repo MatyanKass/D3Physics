@@ -121,7 +121,7 @@ public:
     View look(Events& out);          // both stay valid until the next call
 
     void bench();                    // starts the speed test
-    struct BenchState { bool running = false; int scene = 0, done = 0; BenchRow rows[kScenes]; };
+    struct BenchState { bool running = false; int scene = 0, done = 0; float ghzBefore = 0; BenchRow rows[kScenes]; };
     BenchState benchState();
 
 private:

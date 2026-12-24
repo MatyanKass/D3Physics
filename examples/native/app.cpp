@@ -545,7 +545,7 @@ void App::testTable() {
         auto warm = [&](int k) { return std::string(k < 0 || k > 6 ? "неизвестен" : heat[k]); };
         notes.push_back(say("картинка %d×%d, окно %d×%d, вода вид %d из 3", picW_, picH_, win_.w, win_.h, waterLook + 1));
         notes.push_back("нагрев: до теста " + warm(pond_.thermalBefore) + ", после " + warm(win_.thermal) + (win_.headroom >= 0 ? ", доля до замедления " + num(win_.headroom, 2) : ""));
-        if (b.rows[1].ghz[0] > 0) notes.push_back("такт быстрейшего ядра, ГГц: 1 поток " + num(b.rows[1].ghz[kOne], 1) + ", 2 " + num(b.rows[1].ghz[kTwo], 1) + ", все " + num(b.rows[1].ghz[kMany], 1) + ", тепло " + num(b.rows[1].ghz[kWarm], 1) + ", пруд " + num(pond_.ghz, 1));
+        if (b.rows[1].ghz[0] > 0) notes.push_back("такт быстрейшего ядра, ГГц: до теста " + num(b.ghzBefore, 1) + ", 1 поток " + num(b.rows[1].ghz[kOne], 1) + ", 2 " + num(b.rows[1].ghz[kTwo], 1) + ", все " + num(b.rows[1].ghz[kMany], 1) + ", тепло " + num(b.rows[1].ghz[kWarm], 1) + ", пруд " + num(pond_.ghz, 1));
         else notes.push_back("такт ядер прочитать нельзя");
         notes.push_back(win_.device + (win_.device.empty() ? "" : "; ") + gl_->card() + "; ядра " + findCores().text + (sim_.hinted() ? ", подсказки системе есть" : ", подсказок системе нет"));
     }
@@ -569,18 +569,18 @@ void App::testTable() {
             lines.push_back(line);
         }
         const float need = 1.7f * size + 7 * size * 1.55f + float(lines.size()) * size * 1.35f + size;
-        if (need <= bottom - top - 40 && font_.width("Куча, 1000 тел", px) / u + 6 * 3.5f * size + 7.2f * size <= width) break;
+        if (need <= bottom - top - 40 && font_.width("Куча, 1000 тел", px) / u + 7 * 3.5f * size + 7.2f * size <= width) break;
     }
     float y = top + size * 1.3f;
     text(l, y, test_ == 4 ? "Тест скорости, мс на шаг физики" : "Тест скорости", size * 1.25f, kInk);
     close_ = {r - 92, top, 92, 34};
     if (test_ == 4) { box(close_, 10, kPanel, true); text(close_.x + 46, close_.y + 22, "Закрыть", 13, kInk, 0.5f); }
     y += std::max(size * 1.9f, test_ == 4 ? 34.0f : 0.0f);
-    const float name = font_.width("Куча, 1000 тел", std::max(6, int(std::lround(size * u)))) / u + size, hash = 6.2f * size, cell = std::min(6.0f * size, (width - name - hash) / 6);
+    const float name = font_.width("Куча, 1000 тел", std::max(6, int(std::lround(size * u)))) / u + size, hash = 6.2f * size, cell = std::min(6.0f * size, (width - name - hash) / 7);
     text(l, y, "Потоков:", size * 0.9f, kDim);
-    const std::string many = say("%d", sim_.threads()), heads[] = {"1", "2", many, "худшее", many + " рядом", many + " тепло"};
-    for (int k = 0; k < 6; ++k) text(l + name + cell * float(k + 1), y, heads[k], size * 0.9f, kDim, 1);
-    text(l + name + 6 * cell + hash, y, "отпечаток", size * 0.9f, kDim, 1);
+    const std::string many = say("%d", sim_.threads()), heads[] = {"1", "2", many, "худшее", many + " рядом", many + " тепло", "побудок"};
+    for (int k = 0; k < 7; ++k) text(l + name + cell * float(k + 1), y, heads[k], size * 0.9f, kDim, 1);
+    text(l + name + 7 * cell + hash, y, "отпечаток", size * 0.9f, kDim, 1);
     for (int i = 0; i < kScenes; ++i) {
         y += size * 1.55f;
         const bool done = i < b.done, now = test_ == 1 && i == b.scene;
@@ -588,10 +588,10 @@ void App::testTable() {
         if (now && !done) text(l + name + cell, y, "считаю…", size, kHot, 1);
         if (!done) continue;
         const BenchRow& q = b.rows[i];
-        const double v[] = {q.ms[kOne], q.ms[kTwo], q.ms[kMany], q.worst[kMany], q.ms[kNear], q.ms[kWarm]};
-        for (int k = 0; k < 6; ++k) text(l + name + cell * float(k + 1), y, num(v[k], 2), size, k < 3 ? kInk : kDim, 1);
+        const double v[] = {q.ms[kOne], q.ms[kTwo], q.ms[kMany], q.worst[kMany], q.ms[kNear], q.ms[kWarm], double(q.wakes)};
+        for (int k = 0; k < 7; ++k) text(l + name + cell * float(k + 1), y, num(v[k], k < 6 ? 2 : 1), size, k < 3 ? kInk : kDim, 1);
         const bool right = q.print[0] == kExpected[i], ok = right && q.same();
-        text(l + name + 6 * cell + hash, y, ok ? say("%08x", q.print[0]) : right ? "потоки ≠" : "не тот", size * 0.95f, ok ? kGood : kBad, 1);
+        text(l + name + 7 * cell + hash, y, ok ? say("%08x", q.print[0]) : right ? "потоки ≠" : "не тот", size * 0.95f, ok ? kGood : kBad, 1);
     }
     y += size * 0.5f;
     for (const std::string& s : lines) { y += size * 1.35f; text(l, y, s, size, kInk); }
