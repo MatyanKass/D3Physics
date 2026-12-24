@@ -36,6 +36,8 @@ std::vector<uint8_t> save(const Library& l) {
             for (const Lod& d : p.lods) { w.u(d.firstVertex); w.u(d.vertices); w.raw(&d.error, 4); w.u(uint32_t(d.ranges.size())); for (const Range& r : d.ranges) { w.u(uint32_t(r.material)); w.u(r.first); w.u(r.count); } }
         }
     }
+    w.u(uint32_t(l.textures.size()));
+    for (const Texture& t : l.textures) { w.u(uint32_t(t.id)); w.u(uint32_t(t.width)); w.u(uint32_t(t.height)); w.list(std::vector<uint8_t>(t.bytes.begin(), t.bytes.begin() + t.width * t.height * 4)); }
     return w.b;
 }
 
@@ -48,7 +50,7 @@ bool load(Library& out, const uint8_t* bytes, size_t size) {
         m.hulls.resize(r.count(4)); for (Hull& h : m.hulls) r.list(h.points);
         m.parts.resize(r.count(60));
         for (Part& p : m.parts) {
-            p.name = r.s(); p.kind = Part::Kind(r.u()); r.raw(p.pivot, 12); r.raw(p.turn, 16); r.raw(p.centre, 12); r.raw(&p.scale, 4); r.raw(p.lo, 12); r.raw(p.hi, 12); r.list(p.places);
+            p.name = r.s(); const uint32_t kind = r.u(); if (kind > Part::Card) return false; p.kind = Part::Kind(kind); r.raw(p.pivot, 12); r.raw(p.turn, 16); r.raw(p.centre, 12); r.raw(&p.scale, 4); r.raw(p.lo, 12); r.raw(p.hi, 12); r.list(p.places);
             p.lods.resize(r.count(16));
             for (Lod& d : p.lods) {
                 d.firstVertex = r.u(); d.vertices = r.u(); r.raw(&d.error, 4); d.ranges.resize(r.count(12));
@@ -62,6 +64,12 @@ bool load(Library& out, const uint8_t* bytes, size_t size) {
             }
         }
         l.models.push_back(std::move(m));
+    }
+    const uint32_t pictures = r.count(16);
+    for (uint32_t i = 0; i < pictures && r.ok; ++i) {
+        Texture t; t.id = TextureId(r.u()); const uint32_t w = r.u(), h = r.u(); r.list(t.bytes);
+        if (t.id >= TextureId::Count || w == 0 || w > 2048 || w != h || (w & (w - 1)) || t.bytes.size() != size_t(w) * h * 4) return false;
+        t.width = int(w); t.height = int(h); addMips(t, true); l.textures.push_back(std::move(t));
     }
     if (!r.ok || r.left) return false;
     out = std::move(l);

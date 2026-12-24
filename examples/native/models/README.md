@@ -19,7 +19,8 @@ Everything is made by code in this folder: smooth bodies as fields, meshed, cut 
    `ao` multiplies the light of the sky (not the sun). `coat` is a second smooth layer: Fresnel 0.04, mirror of the sky.
    `detail`: height in the texture's alpha; bump with `dFdx/dFdy` of the height, or leave it out on weak phones.
    `emission` counts when its `lamp` is on (`Always`: always). `tint` materials may get another colour per object.
-   `cutout`: `discard` below alpha 0.5; the small sizes keep the coverage.
+   `cutout`: `discard` below alpha 0.5; the small sizes keep the coverage. Do not turn the normals of leaves for back
+   faces: they are those of the whole crown, so that a heap of flat cards is lit like one round thing.
 4. Cars: `Body` parts at the pose of the chassis body. `Wheel` at `Vehicle::wheelPose()`, times half a turn about Y for
    wheels with x < 0 (the outside of the wheel is +X). `Caliper` at the same hub with the steering but without the spin,
    on the right hand side mirrored (x -> -x, front faces turn over). `SteeringWheel`: `pivot`, `turn`, then about local Z.

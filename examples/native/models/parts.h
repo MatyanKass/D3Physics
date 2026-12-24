@@ -9,6 +9,7 @@ bool makeProp(const std::string& name, Model& out);
 bool makePlant(const std::string& name, Model& out);
 std::vector<std::string> propNames();
 std::vector<std::string> plantNames();
+Texture treeCards();      // four cells of 128: pictures of the plants from the side
 
 // Shared by the vehicles
 struct WheelLook { double radius = 0.34, width = 0.22, rim = 0.25; int spokes = 5; bool offRoad = false; double disc = 0.17; double hub = 0.82; };

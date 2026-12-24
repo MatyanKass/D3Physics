@@ -19,6 +19,7 @@ Model buildModel(const std::string& name) {
 Library build() {
     Library l;
     for (const std::string& n : modelNames()) l.models.push_back(buildModel(n));
+    l.textures.push_back(treeCards());
     return l;
 }
 
