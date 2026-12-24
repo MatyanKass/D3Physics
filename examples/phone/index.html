@@ -59,10 +59,12 @@ const PACKED = '@WASM@';
 let ex, mem = () => ex.memory.buffer;
 const F = (p, n) => new Float32Array(mem(), p, n);
 
+let clockRate = 1, clockAt = 0, clockFrom = 0;  // the clock of the physics; tests let it run faster to play a slow device
+function setClock(rate) { const now = performance.now(); clockAt += (now - clockFrom) * clockRate; clockFrom = now; clockRate = rate; }
 async function load() {
   const raw = Uint8Array.from(atob(PACKED), c => c.charCodeAt(0));
   const wasm = await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
-  const clock = (id, prec, p) => { new DataView(mem()).setBigUint64(p, BigInt(Math.round(performance.now() * 1e6)), true); return 0; };
+  const clock = (id, prec, p) => { new DataView(mem()).setBigUint64(p, BigInt(Math.round((clockAt + (performance.now() - clockFrom) * clockRate) * 1e6)), true); return 0; };
   const stub = new Proxy({}, { get: (_, k) => k === 'clock_time_get' ? clock : k === 'proc_exit' ? c => { throw new Error('exit ' + c); } : (k === 'environ_sizes_get' || k === 'args_sizes_get') ? (a, b) => { const d = new DataView(mem()); d.setUint32(a, 0, true); d.setUint32(b, 0, true); return 0; } : k === 'fd_prestat_get' ? () => 8 : () => 0 });
   const mod = await WebAssembly.compile(wasm);
   const imports = {};
@@ -414,14 +416,16 @@ function grid(w) { const pi = new Uint32Array((w - 1) * (w - 1) * 6); let k = 0;
   const v = gl.createVertexArray(); gl.bindVertexArray(v); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, pi, gl.STATIC_DRAW); gl.bindVertexArray(null); return { vao: v, n: k }; }
 function aim(...t) { const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); t.forEach((x, i) => gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, x, 0)); gl.drawBuffers(t.map((_, i) => gl.COLOR_ATTACHMENT0 + i)); return fb; }
 const half = (w, f) => tex(w, w, gl.RGBA, gl.HALF_FLOAT, gl.RGBA16F, f || gl.LINEAR);
+const canDraw = !/nofloat/.test(location.hash) && !!(gl && (gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float')));
 function pondSetup(old) {
   if (old) { for (const t of [old.field, old.look, old.ground, old.fill, old.wave, ...old.go]) gl.deleteTexture(t); for (const f of [...old.fbFill, old.fbWave]) gl.deleteFramebuffer(f); gl.deleteVertexArray(old.vao); gl.deleteVertexArray(old.bed.vao); }
-  if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) throw new Error('Видеокарта не рисует в дробные текстуры');
+  if (!canDraw) ex.demo_pond(.25);  // the processor does the passes of the card: the coarse grid only
   ex.demo_water(); const W = F(ex.demo_info(), 32)[24], g = grid(W);
   pond = { W, ...g, bed: grid(129), field: tex(W, W, gl.RGBA, gl.FLOAT, gl.RGBA32F, gl.NEAREST), look: tex(W, W, gl.RGBA, gl.UNSIGNED_BYTE, gl.RGBA8, gl.LINEAR), ground: tex(W, W, gl.RED, gl.FLOAT, gl.R32F, gl.NEAREST),
     fill: half(W), wave: half(W), go: [half(W), half(W)], turn: 0, clock: 0, shift: [0, 0], seen: -1, tile: old && old.tile, ripple: old && old.ripple };
   gl.bindTexture(gl.TEXTURE_2D, pond.ground); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, W, gl.RED, gl.FLOAT, F(ex.demo_bed(W), W * W));
-  pond.fbFill = pond.go.map(t => aim(pond.fill, t)); pond.fbWave = aim(pond.wave); for (const f of pond.fbFill) { gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); }
+  if (canDraw) pond.fbFill = pond.go.map(t => aim(pond.fill, t)), pond.fbWave = aim(pond.wave); else pond.fbFill = [], pond.fbWave = null;
+  for (const f of pond.fbFill) { gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); }
   if (old) return;
   gl.disable(gl.DEPTH_TEST); gl.bindVertexArray(null);
   [pond.tile, pond.ripple] = [0, 1].map(k => { const t = tex(512, 512, gl.RGBA, gl.UNSIGNED_BYTE, gl.RGBA8, gl.LINEAR), fb = aim(t); gl.viewport(0, 0, 512, 512); gl.useProgram(P.tile.p); gl.uniform1f(P.tile.u.uKind, k); gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -432,11 +436,12 @@ function pondSetup(old) {
 function bind(pr, list) { list.forEach(([name, t], i) => { if (!pr.u[name]) return; gl.activeTexture(gl.TEXTURE1 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(pr.u[name], i + 1); }); gl.activeTexture(gl.TEXTURE0); }
 const LIFE = 2.4;  // s a pattern is carried before it starts anew
 function pondPass() {
-  const W = pond.W, flow = ex.demo_water(), look = ex.demo_look(), water = F(flow, W * W * 4), dt = pond.seen < 0 ? 0 : Math.min(.1, simTime - pond.seen); pond.seen = simTime;
-  gl.bindTexture(gl.TEXTURE_2D, pond.field); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, W, gl.RGBA, gl.FLOAT, water);
+  const W = pond.W, flow = canDraw ? ex.demo_water() : 0, look = ex.demo_look(), water = F(flow, W * W * 4), dt = pond.seen < 0 ? 0 : Math.min(.1, simTime - pond.seen); pond.seen = simTime;
+  if (canDraw) { gl.bindTexture(gl.TEXTURE_2D, pond.field); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, W, gl.RGBA, gl.FLOAT, water); }
   gl.bindTexture(gl.TEXTURE_2D, pond.look); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, W, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(mem(), look, W * W * 4));
   const was = pond.clock / LIFE % 1; pond.clock += dt; const now = pond.clock / LIFE % 1, keepA = now < was ? 0 : 1, keepB = (now + .5) % 1 < (was + .5) % 1 ? 0 : 1;
   const old = pond.go[pond.turn]; pond.turn ^= 1; pond.weight = 1 - Math.abs(2 * now - 1);
+  if (!canDraw) { const n = W * W * 4, f = F(ex.demo_fields(dt, keepA, keepB, PONDY), n * 3); [pond.fill, pond.go[pond.turn], pond.wave].forEach((t, k) => { gl.bindTexture(gl.TEXTURE_2D, t); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, W, gl.RGBA, gl.FLOAT, f.subarray(k * n, k * n + n)); }); return; }
   gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.bindVertexArray(null); gl.viewport(0, 0, W, W);
   gl.bindFramebuffer(gl.FRAMEBUFFER, pond.fbFill[pond.turn]); gl.useProgram(P.fill.p); bind(P.fill, [['uField', pond.field], ['uBed', pond.ground], ['uGo', old], ['uLook', pond.look]]);
   gl.uniform4f(P.fill.u.uStep, dt, 1 / PONDS, 0, PONDY); gl.uniform2f(P.fill.u.uKeep, keepA, keepB); gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -605,7 +610,21 @@ async function bench() {
 $('bTest').onclick = bench;
 
 // ---------------------------------------------------------------- every frame
-let last = 0, debt = 0, phys = 0, fps = 60, shown = 0, slowFor = 0, weakFor = 0;
+let last = 0, debt = 0, phys = 0, fps = 60, shown = 0;
+// A device that cannot keep up gives things up one by one and gets them back when it can. Drawing: the look of the water
+// (only near it), then pixels. Physics: the governor inside turns down first; if it stays low, the pond gets cells twice as
+// large, a quarter of the work. What was given back and had to go again soon is tried half as often.
+const given = [], pace = { slow: 0, easy: 0, wait: 8, back: 1e9 }, grain = { slow: 0, easy: 0, wait: 12, back: 1e9 };
+function ease(dt, rung) {
+  const near = Math.hypot(cam.eye[0] - PONDX, cam.eye[2] - PONDZ) < 40, again = p => { p.wait = p.back < 15 ? Math.min(p.wait * 2, 240) : p.wait; p.slow = p.easy = 0; };
+  for (const p of [pace, grain]) { p.back += dt; if (p.back > 120) p.wait = Math.max(8, p.wait - dt * .1); }
+  pace.slow = fps < 42 ? pace.slow + dt : 0; pace.easy = fps > 55 ? pace.easy + dt : 0;
+  if (pace.slow > 2.5 && (near && waterQ > 0 || quality > .6)) { if (near && waterQ > 0) { waterQ--; given.push('w'); } else { quality -= .15; given.push('q'); } again(pace); }
+  else if (pace.easy > pace.wait && given.length) { if (given.pop() === 'w') waterQ++; else quality += .15; pace.easy = 0; pace.back = 0; }
+  grain.slow = rung >= 4 ? grain.slow + dt : 0; grain.easy = rung <= 1 ? grain.easy + dt : 0;
+  if (grain.slow > 3 && pond.W > 128) { ex.demo_pond(.25); pondSetup(pond); again(grain); }
+  else if (grain.easy > grain.wait && pond.W < 256 && canDraw) { ex.demo_pond(.125); pondSetup(pond); grain.easy = 0; grain.back = 0; }
+}
 function control(dt) {
   const steer = Math.max(-1, Math.min(1, (key.KeyD || key.ArrowRight ? 1 : 0) - (key.KeyA || key.ArrowLeft ? 1 : 0) + touch.steer));
   wheelTurn += Math.max(-6 * dt, Math.min(6 * dt, steer - wheelTurn));
@@ -621,8 +640,10 @@ function follow(i, dt) {
   else { cam.at = V.add(p, [0, 1.1, 0]); cam.eye = V.add(p, [-Math.sin(y) * far, 1 + up, -Math.cos(y) * far]); }
   cam.snap = false; if (cam.fixed) [cam.eye, cam.at] = cam.fixed;
 }
+let drag = 0;  // ms, tests make every frame that much longer
 function frame(now) {
   requestAnimationFrame(frame);
+  if (drag) { const t = performance.now(); while (performance.now() - t < drag); }
   let dt = Math.min(.1, (now - last) / 1000); last = now; if (paused || !(dt > 0)) return;
   fps = 1 / (1 / fps + (dt - 1 / fps) * .05);
   let steps; const each = slow ? 4 : 1;
@@ -632,10 +653,7 @@ function frame(now) {
   if (steps) { phys += ((b - a) / steps - phys) * .08; effects(); }
   burn(dt / each); smokeStep(dt / each);
   const i = F(ex.demo_info(), 32).slice(); follow(i, dt); sound.engine(i[11], i[13], i[14]); draw();
-  // a phone that cannot keep up gets fewer pixels first, physics last
-  slowFor = fps < 42 ? slowFor + dt : 0; if (slowFor > 2.5 && (waterQ > 0 || quality > .5)) { if (waterQ > 0 && Math.hypot(cam.eye[0] - PONDX, cam.eye[2] - PONDZ) < 40) waterQ--; else quality = Math.max(.5, quality - .15); slowFor = 0; }
-  // physics that stays too slow: a pond with cells twice as large, a quarter of the work
-  weakFor = i[28] >= 4 ? weakFor + dt : 0; if (weakFor > 3 && pond.W > 128) { ex.demo_pond(.25); pondSetup(pond); weakFor = 0; }
+  ease(dt, i[28]);
   if (now - shown > 200) {
     shown = now; $('kmh').textContent = Math.round(Math.abs(i[10]) * 3.6); $('gear').textContent = 'км/ч · ' + (i[12] < 0 ? 'R' : i[12] === 0 ? 'N' : i[12]); $('rpm').firstElementChild.style.transform = `scaleX(${Math.min(1, i[11] / i[22])})`;
     $('stat').textContent = `${Math.round(fps)} кадров/с\nфизика ${phys.toFixed(1).replace('.', ',')} мс\nтел ${i[16]}, движутся ${i[17]}\nкусков ${i[18]}\nпамять ${i[20].toFixed(1).replace('.', ',')} МБ\nкачество ${10 - i[28]} из 10\nвода ${pond.W}×${pond.W}, вид ${waterQ + 1} из 3`;
@@ -644,7 +662,7 @@ function frame(now) {
 (async () => {
   try {
     if (!gl) throw new Error('В этом браузере нет WebGL2');
-    await load(); ex.bench_make(5); ex.bench_step(30); ex.bench_free(); /* a small crash behind the curtain: the first real one must not wait for the compiler */ ex.demo_init(0); setup(); cam.snap = true; $('msg').remove(); window.demo = { ex, cam, hold(v) { paused = v; }, set waterQ(v) { waterQ = v; }, advance(n) { /* for pictures */ for (let i = 0; i < n; i++) { ex.demo_step(); simTime += 1 / 60; if (i % 2) pondPass(); } if (cam.fixed) [cam.eye, cam.at] = cam.fixed; else follow(F(ex.demo_info(), 32).slice(), n / 60); draw(); }, get phys() { return phys; }, get fps() { return fps; } }; requestAnimationFrame(t => { last = t; requestAnimationFrame(frame); });
+    await load(); ex.bench_make(5); ex.bench_step(30); ex.bench_free(); /* a small crash behind the curtain: the first real one must not wait for the compiler */ ex.demo_init(0); setup(); cam.snap = true; $('msg').remove(); window.demo = { ex, cam, hold(v) { paused = v; }, set waterQ(v) { waterQ = v; }, set drag(v) { drag = v; }, setClock, ease, get state() { return { W: pond.W, waterQ, quality: +quality.toFixed(2), rung: F(ex.demo_info(), 32)[28], fps: Math.round(fps), canDraw }; }, set fps(v) { fps = v; }, advance(n) { /* for pictures */ for (let i = 0; i < n; i++) { ex.demo_step(); simTime += 1 / 60; if (i % 2) pondPass(); } if (cam.fixed) [cam.eye, cam.at] = cam.fixed; else follow(F(ex.demo_info(), 32).slice(), n / 60); draw(); }, get phys() { return phys; }, get fps() { return fps; } }; requestAnimationFrame(t => { last = t; requestAnimationFrame(frame); });
   } catch (e) { $('msg').textContent = 'Не запустилось: ' + e.message; console.error(e); }
 })();
 </script>
