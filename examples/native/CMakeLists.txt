@@ -16,7 +16,7 @@ endif()
 add_subdirectory(../.. d3 EXCLUDE_FROM_ALL)
 
 add_library(demosim STATIC sim.cpp cores.cpp)
-target_link_libraries(demosim PUBLIC d3physics)
+target_link_libraries(demosim PUBLIC d3physics ${CMAKE_DL_LIBS})
 if(NOT MSVC)
   set_source_files_properties(sim.cpp PROPERTIES COMPILE_OPTIONS "-Wno-attributes;-Wno-unknown-attributes;-Wno-ignored-attributes")
 endif()
