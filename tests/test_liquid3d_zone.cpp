@@ -154,8 +154,8 @@ static void driving() {
     const uint64_t a = carDrives(1, &owed);
     std::printf("owed at most %.3f m^3, zone hash %016" PRIx64 "\n", owed, a);
     CHECK(a == carDrives(3), "three threads give other bits");
-    const uint64_t golden = 0;
-    CHECK(golden == 0 || a == golden, "other bits than the golden hash");
+    const uint64_t golden = 0xd2bb3f6238b8e08dull;
+    CHECK(a == golden, "other bits than the golden hash");
 }
 
 int main(int argc, char** argv) {

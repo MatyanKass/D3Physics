@@ -17,7 +17,7 @@ using namespace d3;
 using namespace d3::phys::dim3;
 
 static std::atomic<int64_t> g_news{0};
-void* operator new(size_t n) { ++g_news; if (void* p = std::malloc(n ? n : 1)) return p; throw std::bad_alloc(); }
+void* operator new(size_t n) { ++g_news; if (void* p = std::malloc(n ? n : 1)) return p; std::abort(); }
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, size_t) noexcept { std::free(p); }
 
@@ -258,9 +258,9 @@ static void sameBits() {
     const uint64_t a = scene(1);
     CHECK(a == scene(2), "two threads give other bits");
     CHECK(a == scene(4), "four threads give other bits");
-    const uint64_t golden = 0;  // x64 (gcc, clang), arm64 and WASM
+    const uint64_t golden = 0xdfc6c758ca4b4ea8ull;  // x64 (gcc, clang), arm64 and WASM
     std::printf("liquid hash %016" PRIx64 "\n", a);
-    CHECK(golden == 0 || a == golden, "other bits than the golden hash: %016" PRIx64, a);
+    CHECK(a == golden, "other bits than the golden hash: %016" PRIx64, a);
 }
 
 static void surface() {
