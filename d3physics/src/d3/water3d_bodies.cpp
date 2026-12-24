@@ -698,6 +698,33 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             int i, j;
             if (each > 0) for (size_t q = 0; q < mineCount; ++q) if (cellOf(b.x.x + double(mine[q].x), b.x.z + double(mine[q].z), i, j)) giveAir(i, j, each);
         }
+        // ---- the bow wave of a fast body breaks up into drops, thrown ahead and to both sides
+        if (p.bowSpray > 0 && p.splashes && moves && under > 0 && y0 < box.hi.y) {
+            const Vec3 ahead{rel0.x, 0, rel0.z};
+            const float speed = length(ahead), power = -dot(hydro, rel0);
+            if (speed > 2.5f && power > 0) {
+                const Vec3 dir = ahead * (1 / speed), side{-dir.z, 0, dir.x};
+                const float hx = 0.5f * (box.hi.x - box.lo.x), hz = 0.5f * (box.hi.z - box.lo.z), reach = std::fabs(dir.x) * hx + std::fabs(dir.z) * hz, wide = std::fabs(dir.z) * hx + std::fabs(dir.x) * hz;
+                // drops leave with 0.6 of the speed; none larger than 3.5 cm: what is more stays in the wave
+                const int count = std::min(int(2 + 14 * clampf(p.quality, 0, 1) * minf(1.0f, wide)), desc.maxDrops - int(drops.size()));
+                const float vol = minf(p.bowSpray * power * dt / maxf(0.18f * rho * speed * speed, 1e-3f), float(count) * 1.8e-4f) * minf(1.0f, (speed - 2.5f) * 0.4f);
+                const double fx = b.x.x + double(0.5f * (box.hi.x + box.lo.x)) + double(dir.x * reach), fz = b.x.z + double(0.5f * (box.hi.z + box.lo.z)) + double(dir.z * reach);
+                int64_t got = count > 0 ? takeAround(fx, fz, maxf(0.6f * wide, dx), int64_t(double(vol) / unitVolume())) : 0;
+                const uint64_t seed = steps * 1000003u + uint64_t(slot) * 7919u;
+                for (int q = 0; q < count && got > 0; ++q) {
+                    const float r1 = 2 * noise01(seed, uint64_t(q) * 4) - 1, r2 = noise01(seed, uint64_t(q) * 4 + 1), r3 = noise01(seed, uint64_t(q) * 4 + 2), r4 = noise01(seed, uint64_t(q) * 4 + 3);
+                    SprayDrop s;
+                    s.units = int32_t(std::min<int64_t>(q + 1 < count ? int64_t(double(got) * double(2 * r4 * r4 + 0.33f) / double(count - q)) : got, std::min<int64_t>(got, 2000000000)));
+                    if (s.units <= 0) continue;
+                    got -= s.units;
+                    s.radius = det::cbrt(float(double(s.units) * unitVolume() * 0.2387324146));
+                    s.position = {fx + double(side.x * r1 * wide), desc.origin.y + double(f.level) + double(0.03f + s.radius), fz + double(side.z * r1 * wide)};
+                    s.velocity = dir * (speed * (0.15f + 0.45f * r2)) + side * (speed * r1 * (0.2f + 0.3f * r3)) + Vec3{0, speed * (0.12f + 0.38f * r3 * r2), 0};
+                    drops.push_back(s);
+                }
+                if (got > 0) { int i, j; if (cellOf(fx, fz, i, j)) got -= give(i, j, got); inflow -= got; }
+            }
+        }
         // ---- falling in
         const float entry = -dot(rel0, n);
         if (p.splashes && moves && entry > 1.0f && (!old || !old->found) && f.share < 0.95f && splashes.size() < kSplashes) {

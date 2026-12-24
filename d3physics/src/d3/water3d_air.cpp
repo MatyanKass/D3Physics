@@ -12,7 +12,7 @@
 // of 2.5 .. 4 mm rise with 25 .. 29 cm/s: Anguelova & Huq 2017, https://publicutility.ceoe.udel.edu/envfluids/assets/pdf/2017jmse.pdf
 // The large ones go first; what stays is fine and slow.
 //
-// Foam. What comes up covers the surface, one layer of bubbles deep. Thick foam falls apart fast, single
+// Foam. What comes up and does not burst at once covers what is still open of the surface, one layer of bubbles deep. Thick foam falls apart fast, single
 // bubbles stay: dF/dt = -F / bubbles - F^2 / foam. (Life of single bubbles 0.4 .. 35 s in the same paper.) That foam
 // goes with the flow of the water is after Chentanez & Mueller 2010, https://matthias-research.github.io/pages/publications/hfFluid.pdf
 //
@@ -30,6 +30,7 @@ using namespace simd;
 namespace {
 constexpr float kFill = 0.3f;         // no more air than this share of the layer
 constexpr float kFoamLayer = 0.002f;  // m of air under a square metre of closed foam: 2/3 of a 3 mm bubble
+constexpr float kLasting = 0.3f;      // of the bubbles that come up; the others burst at once (tuned)
 constexpr float kNever = -1e9f;       // s
 inline float hmax(F4 a) { alignas(16) float t[4]; store(t, a); return maxf(maxf(t[0], t[1]), maxf(t[2], t[3])); }
 constexpr float kSlow = 0.15f;        // m/s: in tiles that are slower nothing is born
@@ -140,7 +141,7 @@ void WaterSurface::Data::airAcross(const Run& r, float* s, const WaterParams& p,
     const F4 k = splat(dt / dx), half = splat(0.5f), nil = zero(), one = splat(1), thin = splat(200.0f * 0.5f * kMetre), metre = splat(kMetre);
     const F4 layer = splat(airLayer()), smooth = splat(0.09f * g), least = splat(0.2f), birth = splat(p.airShare * dt / (12 * dx) / std::sqrt(g) * kAirUnits), full = splat(kFill * kAirUnits);
     const F4 perUnit = splat(1.0f / kAirUnits), tiny = splat(1e-3f), fine = splat(p.fineBubbles * p.bubbleSpeed * dt), coarse = splat((1 - p.fineBubbles) * p.bubbleSpeed * dt), dense = splat(0.005f), up9 = splat(0.99999f);
-    const F4 cover = splat(1.0f / (kAirUnits * kFoamLayer)), slow = splat(dt / maxf(p.bubbleLife, 1e-3f)), fast = splat(dt / maxf(p.foamLife, 1e-3f)), brisk = splat(1.0f / 0.3f), calm = splat(0.4f), stir = splat(0.6f);
+    const F4 cover = splat(kLasting / (kAirUnits * kFoamLayer)), slow = splat(dt / maxf(p.bubbleLife, 1e-3f)), fast = splat(dt / maxf(p.foamLife, 1e-3f)), brisk = splat(1.0f / 0.3f), calm = splat(0.4f), stir = splat(0.6f);
     auto faces = [&](const float* wr, const int32_t* h0, const int32_t* h1, const int32_t* a0, const int32_t* a1, const float* f0, const float* f1, int i, I4& oa, F4& of) {
         const F4 v = max(min(loadu(wr + i) * k, half), -half);
         const M4 on = v > nil;
@@ -187,7 +188,7 @@ void WaterSurface::Data::airAcross(const Run& r, float* s, const WaterParams& p,
                 out = trunc(min(tofloat(out), af));
                 A = A - out;
                 const F4 pace = calm + stir * min(one, (abs(loadu(ur + i)) + abs(loadu(wr + i))) * brisk);
-                F = F * max(nil, one - pace * (slow + fast * F)) + tofloat(out) * cover;
+                F = F * max(nil, one - pace * (slow + fast * F)) + tofloat(out) * cover * max(nil, one - F);
                 F = min(one, F);
                 istoreu(a + i, A); storeu(f + i, F);
                 born = born + b1; risen = risen + out; there = there + A;

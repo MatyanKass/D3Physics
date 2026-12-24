@@ -56,11 +56,11 @@ static void foamLife() {
     WaterSurface s = pool(32, 32, 0.25f, 0.3f);
     s.params.bubbleSpeed = 10; s.params.fineBubbles = 1;  // everything comes up at once
     s.step(kDt);
-    for (int k = 0; k < 2; ++k) { s.addAir(0.1, 0.1, 1.5f, 0.2f); s.step(kDt); s.step(kDt); }
-    for (int k = 0; k < 20; ++k) s.step(kDt);
+    for (int k = 0; k < 4; ++k) { s.addAir(0.1, 0.1, 1.5f, 0.2f); s.step(kDt); s.step(kDt); }
+    for (int k = 0; k < 10; ++k) s.step(kDt);
     double f0 = double(s.foam(16, 16));
-    CHECK(f0 > 0.85, "air that came up made a foam of %g", f0);
-    double b = 5 / 0.4, f = 1.5 / 0.4;
+    CHECK(f0 > 0.6, "air that came up made a foam of %g", f0);
+    double b = 5 / 0.4, f = 0.8 / 0.4;
     for (int i = 1; i <= 600; ++i) {
         s.step(kDt);
         if (i % 120) continue;
@@ -137,6 +137,23 @@ static void impacts() {
     std::printf("a ball of 0.18 m^3 brings in %.4f / %.4f / %.4f / %.4f m^3 of air from 0 / 1 / 3 / 8 m\n", floats, low, mid, high);
     CHECK(floats < 0.05 * low && low < mid && mid < high, "harder impacts must bring in more air");
     CHECK(high < 0.6, "too much air");
+}
+
+static void bowSpray() {
+    // a box driven through the water at 6 m/s throws drops; no water is lost, and slow it throws none
+    for (float speed : {6.0f, 1.5f}) {
+        WaterSurface s = pool(128, 48, 0.125f, 1);
+        s.params.bowSpray = 0.1f;
+        World w;
+        BodyDef b; b.type = BodyType::Kinematic; b.position = {-5, 0.1, 0}; b.linearVelocity = {speed, 0, 0};
+        w.addBox(b, {0.8f, 0.3f, 0.5f});
+        const int64_t all = s.volumeUnits() - s.inflowUnits();
+        size_t most = 0;
+        float ahead = 0;
+        for (int i = 0; i < 60; ++i) { s.step(kDt, &w); w.step(kDt); most = std::max(most, s.drops().size()); for (const SprayDrop& q : s.drops()) ahead += q.velocity.x; }
+        CHECK(speed > 2.5f ? most > 100 && ahead > 0 : most == 0, "%d drops at %g m/s", int(most), double(speed));
+        CHECK(s.volumeUnits() - s.inflowUnits() == all && balanced(s), "water got lost in the spray");
+    }
 }
 
 static void falls() {
@@ -216,7 +233,7 @@ static void determinism() {
     std::printf("air hash 0x%016" PRIx64 "\n", one);
     CHECK(scene(1, 1, true) == scene(3, 1, false), "the flow feels the air");
     CHECK(scene(2, 0.3f, true) == scene(1, 0.3f, false), "the flow feels the air at low quality");
-    CHECK(one == 0x981f00596293a093ULL, "golden hash changed: 0x%016" PRIx64, one);
+    CHECK(one == 0x00226cb1e3669d24ULL, "golden hash changed: 0x%016" PRIx64, one);
 }
 
 static void nonsense() {
@@ -237,6 +254,6 @@ static void nonsense() {
 }
 
 int main() {
-    rise(); foamLife(); current(); calm(); bores(); impacts(); falls(); shore(); determinism(); nonsense();
+    rise(); foamLife(); current(); calm(); bores(); impacts(); bowSpray(); falls(); shore(); determinism(); nonsense();
     return finish("water3d_air");
 }

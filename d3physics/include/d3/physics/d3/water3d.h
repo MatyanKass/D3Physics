@@ -110,12 +110,13 @@ struct WaterParams {
     float jetEnergy = 0.3f;       // share of the energy of the cavity that ends in the jet (tuned)
     float crown = 1.0f;           // amount of water in the first splash (tuned)
     float dropDrag = 0.45f;       // drag coefficient of drops in air
+    float bowSpray = 0;           // share of the power of its drag with which a fast body (> 2.5 m/s) throws water up before it; 0.05 .. 0.2, off
     // Air in the water, foam on it and wet ground, for pictures: the flow does not feel them. Off: costs nothing.
     bool air = false;
     float airShare = 0.25f;       // of the energy lost in a breaking front that drags bubbles down (tuned)
     float bubbleSpeed = 0.27f;    // m/s, rise of bubbles of 2.5 .. 4 mm: 0.25 .. 0.29 measured, Anguelova & Huq 2017
     float fineBubbles = 0.15f;    // the thin rest of a cloud rises with this share of bubbleSpeed
-    float foamLife = 1.5f;        // s, closed foam falls apart into bubbles
+    float foamLife = 0.8f;        // s, closed foam falls apart into bubbles
     float bubbleLife = 5.0f;      // s, of these: fresh water 1 .. 3, sea water 5 .. 15
     float dryingTime = 60.0f;     // s, of ground that was under water
 };

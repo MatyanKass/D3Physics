@@ -37,6 +37,7 @@ button:focus-visible{outline:2px solid var(--hot);outline-offset:2px}
 #card .row{display:flex;gap:8px;flex-wrap:wrap}
 @media (hover:hover) and (pointer:fine){#stick,#pedals{display:none}}
 @media (max-width:420px){#speed b{font-size:32px}#speed{bottom:calc(178px + env(safe-area-inset-bottom))}#pedals{grid-template-columns:74px 74px}#stick{width:136px}}
+@media (max-width:560px){#stat{top:154px}}
 @media (max-height:380px){#top{gap:4px;top:6px;flex-wrap:nowrap;overflow-x:auto;pointer-events:auto;scrollbar-width:none}#top button{min-height:34px;padding:0 9px;font-size:12px;white-space:nowrap;flex:none}#stat{top:46px;font-size:11px;line-height:1.25;columns:2;column-gap:14px;white-space:pre}#speed{bottom:calc(6px + env(safe-area-inset-bottom))}#speed b{font-size:26px}#rpm{margin-top:3px}#stick{bottom:calc(16px + env(safe-area-inset-bottom))}#pedals{bottom:calc(12px + env(safe-area-inset-bottom))}#pedals button{height:50px}#pedals .gas{height:68px}}
 </style>
 </head>
@@ -150,6 +151,7 @@ void main(){
   else if (k < 8.5) { float y = vL.y; c = abs(y - 0.08) < 0.07 ? vec3(0.9) : vec3(0.93,0.32,0.06); gloss = 0.2; }
   else if (k < 9.5) { c = mix(vec3(0.88,0.66,0.20), vec3(0.20,0.20,0.21), step(0.82, abs(sin(vL.y * 26.0)))); gloss = 0.2; }
   else if (k < 10.5) { c = mix(vec3(0.75,0.12,0.10), vec3(0.92,0.90,0.84), step(0.5, fract(atan(vL.x, vL.z) * 0.955 + 0.5))); gloss = 0.6; }
+  else if (k > 11.5 && k < 12.5) { float g = noise(uv * 7.0 + s * 50.0), h = noise(uv * 31.0 + s * 9.0); c = mix(vec3(0.30,0.25,0.21), vec3(0.52,0.45,0.38), g) * (0.65 + 0.6 * h); float wet = smoothstep(0.10, 0.0, vP.y + 0.3 - 0.12 * g) * step(abs(vP.x - 34.0), 16.0) * step(abs(vP.z + 38.0), 16.0); c *= mix(1.0, 0.45, wet); gloss = mix(0.05, 0.5, wet); vec3 m = normalize(vL * vec3(0.64, 1.8, 1.0)); n = normalize(mix(n, turn(fRot, m), 0.75) + 0.35 * vec3(noise(uv * 9.0) - 0.5, noise(uv * 11.0 + 5.0) - 0.5, noise(uv * 10.0 + 9.0) - 0.5)); }
   else if (k < 11.5) { c = vEx > 0.5 ? vec3(0.88,0.86,0.80) : vec3(0.62,0.09,0.07); gloss = 0.05; }
   else if (k < 20.5) { // paint
     vec3 p0 = vec3(0.80,0.20,0.06), p1 = vec3(0.10,0.24,0.55), p2 = vec3(0.12,0.40,0.24), p3 = vec3(0.72,0.55,0.12), p4 = vec3(0.55,0.57,0.58), p5 = vec3(0.30,0.33,0.20), p6 = vec3(0.12,0.12,0.13);
@@ -163,21 +165,24 @@ void main(){
   o = vec4(tone(lit(c, vP, n, gloss, mirror)), 1.0);
 }`;
 const VS_LAND = COMMON + `layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNor; layout(location=2) in vec2 aRoad; uniform mat4 uMat; out vec3 vP, vN; out vec2 vR; void main(){ vP = aPos; vN = aNor; vR = aRoad; gl_Position = uMat * vec4(aPos, 1.0); }`;
-const FS_LAND = COMMON + LIGHT + `in vec3 vP, vN; in vec2 vR; out vec4 o;
-void main(){
-  float far = length(vP - uEye), detail = exp(-far * 0.03);
-  float g1 = noise(vP.xz * 0.11), g2 = noise(vP.xz * 1.7), g3 = mix(0.5, noise(vP.xz * 11.0), detail);
+const GROUND = `
+vec3 groundColor(vec3 p, vec2 vR, float detail){
+  float g1 = noise(p.xz * 0.11), g2 = noise(p.xz * 1.7), g3 = mix(0.5, noise(p.xz * 11.0), detail);
   vec3 grass = mix(vec3(0.17,0.25,0.08), vec3(0.36,0.37,0.14), g1 * 0.7 + g2 * 0.3) * (0.7 + 0.6 * g3);
   vec3 tar = vec3(0.115,0.118,0.125) * (0.85 + 0.35 * g3 + 0.12 * g1);
-  float side = abs(vR.x), r = length(vP.xz), road = 1.0 - smoothstep(7.9, 8.3, side), yard = 1.0 - smoothstep(65.5, 66.3, r);
+  float side = abs(vR.x), r = length(p.xz), road = 1.0 - smoothstep(7.9, 8.3, side), yard = 1.0 - smoothstep(65.5, 66.3, r);
   vec3 line = vec3(0.80,0.78,0.70);
   float paint = max(smoothstep(0.14, 0.08, side) * step(0.5, fract(vR.y / 8.0)), smoothstep(0.12, 0.07, abs(side - 7.2)));
   tar = mix(tar, line, paint * road * 0.85);
-  vec2 q = abs(fract(vP.xz / 10.0 + 0.5) - 0.5) * 10.0; tar = mix(tar, line, (1.0 - road) * yard * smoothstep(0.07, 0.03, min(q.x, q.y)) * 0.28 * detail);
+  vec2 q = abs(fract(p.xz / 10.0 + 0.5) - 0.5) * 10.0; tar = mix(tar, line, (1.0 - road) * yard * smoothstep(0.07, 0.03, min(q.x, q.y)) * 0.28 * detail);
   float kerb = road * smoothstep(7.4, 7.5, side); if (kerb > 0.0) tar = mix(tar, mix(vec3(0.62,0.10,0.07), line, step(0.5, fract(vR.y / 3.0))), kerb * 0.9);
-  vec3 c = mix(grass, tar, max(road, yard)); c = mix(c, vec3(0.42,0.36,0.25) * (0.75 + 0.5 * g3), smoothstep(-0.02, -0.3, vP.y) * yard);
-  o = vec4(tone(lit(c, vP, normalize(vN), 0.04, 0.02)), 1.0);
+  vec3 c = mix(grass, tar, max(road, yard));
+  // sand: around the pond, blown a little over the tar
+  float sand = max(smoothstep(-0.005, -0.03, p.y + 0.02 * g2), smoothstep(1.6, 0.4, max(abs(p.x - 34.0), abs(p.z + 38.0)) - 15.6 + 1.2 * g2)) * (1.0 - road);
+  return mix(c, vec3(0.64,0.52,0.35) * (0.80 + 0.22 * g3 + 0.14 * g2 + 0.06 * noise(p.xz * 60.0) * detail), sand);
 }`;
+const FS_LAND = COMMON + LIGHT + GROUND + `in vec3 vP, vN; in vec2 vR; out vec4 o;
+void main(){ float detail = exp(-length(vP - uEye) * 0.03); o = vec4(tone(lit(groundColor(vP, vR, detail), vP, normalize(vN), 0.04, 0.02)), 1.0); }`;
 // Glass without ray tracing: the way of one ray through a ball or a box is exact (Snell twice),
 // then the picture behind is read where that ray would leave the screen; colour by Beer-Lambert.
 const FS_GLASS = COMMON + LIGHT + `
@@ -204,32 +209,126 @@ void main(){
   if (vEx > 0.5) c = mix(c, vec3(0.75,0.95,0.90), 0.45);
   o = vec4(tone(c), 1.0);
 }`;
-// The pond. One corner per cell; the picture behind is bent by the slope of the surface, coloured by the
-// length of the way through the water, and covered by the sky by Fresnel's law.
-const VS_POND = COMMON + `uniform highp sampler2D uField; uniform vec4 uGrid; uniform mat4 uMat; out vec3 vP, vN; out vec2 vW;
-vec3 at(ivec2 c){ return texelFetch(uField, clamp(c, ivec2(0), textureSize(uField, 0) - 1), 0).rgb; }
-float top(ivec2 c, vec3 m){ vec3 t = at(c); return t.g > 0.002 ? t.r : m.r; }
-void main(){ int w = textureSize(uField, 0).x; ivec2 c = ivec2(gl_VertexID % w, gl_VertexID / w); vec3 m = at(c);
-  float y = m.r; if (m.g <= 0.002) { float s = 0.0, k = 0.0; for (int j = -1; j <= 1; ++j) for (int i = -1; i <= 1; ++i) { vec3 t = at(c + ivec2(i, j)); if (t.g > 0.002) { s += t.r; k += 1.0; } } y = k > 0.0 ? min(s / k, m.r) - 0.02 : m.r - 0.3; }
-  vP = vec3(uGrid.x + float(c.x) * uGrid.z, y, uGrid.y + float(c.y) * uGrid.z);
-  vN = m.g > 0.002 ? normalize(vec3(top(c - ivec2(1, 0), m) - top(c + ivec2(1, 0), m), 2.0 * uGrid.z, top(c - ivec2(0, 1), m) - top(c + ivec2(0, 1), m))) : vec3(0, 1, 0);
-  vW = m.gb; gl_Position = uMat * vec4(vP, 1.0); }`;
-const FS_POND = COMMON + LIGHT + `in vec3 vP, vN; in vec2 vW; out vec4 o; uniform sampler2D uBehind; uniform float uTime;
+// The pond. The physics gives height, depth and current of every cell, and how much air is in the water, foam on it and
+// how wet the ground is; everything here only shows that. Three small passes prepare it on the card:
+//   uFill  height (carried a cell on into the dry), ground, air, foam      uGo  how far the water has carried two patterns
+//   uWave  slope of the smoothed height, height, speed                     uTile  bubbles, lace and ripples, painted once
+// A pattern is carried along for two seconds and starts anew while the other one covers for it: it never tears.
+const FS_FILL = COMMON + `uniform highp sampler2D uField, uBed, uGo; uniform sampler2D uLook; uniform vec4 uStep; uniform vec2 uKeep; in vec2 uv;
+layout(location=0) out vec4 oFill; layout(location=1) out vec4 oGo;
+ivec2 N; vec4 at(ivec2 c){ return texelFetch(uField, clamp(c, ivec2(0), N - 1), 0); }
 void main(){
-  vec3 d = normalize(vP - uEye), n = normalize(vN);
-  vec2 q = vP.xz * 1.9; float a = noise(q + uTime * 0.7) - noise(q + vec2(0.35, 0.0) + uTime * 0.7), b = noise(q - uTime * 0.6) - noise(q + vec2(0.0, 0.35) - uTime * 0.6);
-  n = normalize(n + vec3(a, 0.0, b) * 0.10 * exp(-0.03 * length(vP - uEye)));
-  vec2 size = vec2(textureSize(uBehind, 0)), uv = gl_FragCoord.xy / size;
-  float way = max(vW.x, 0.0) / max(0.35, -refract(d, vec3(0, 1, 0), 0.75).y);
-  vec3 bed = untone(texture(uBehind, clamp(uv + n.xz * vec2(1.0, -1.0) * min(way, 1.5) * 0.12, 0.002, 0.998)).rgb);
-  vec3 through = exp(-vec3(1.1, 0.32, 0.24) * way), c = bed * through + vec3(0.03, 0.12, 0.13) * (1.0 - through) * (0.5 + 0.5 * shade(vP, vec3(0, 1, 0)));
-  float f = 0.02 + 0.98 * pow(1.0 - clamp(-dot(d, n), 0.0, 1.0), 5.0); vec3 r = reflect(d, n); r.y = abs(r.y);
-  c = mix(c, sky(r), f) + vec3(1.6, 1.4, 1.1) * pow(max(dot(r, SUN), 0.0), 350.0);
-  float foam = smoothstep(1.2, 3.5, vW.y) * noise(vP.xz * 9.0 + uTime) + smoothstep(0.05, 0.0, vW.x) * 0.25;
-  o = vec4(tone(mix(c, vec3(0.85, 0.88, 0.88), clamp(foam, 0.0, 0.8))), 1.0);
+  N = textureSize(uField, 0); ivec2 c = ivec2(gl_FragCoord.xy); vec4 m = at(c); float bed = texelFetch(uBed, c, 0).r, y = m.r; vec4 look = texelFetch(uLook, c, 0); vec2 v = m.ba;
+  if (m.g <= 0.002) { float s = 0.0, k = 0.0; vec4 l = vec4(0.0); vec2 w = vec2(0.0);
+    for (int j = -1; j <= 1; ++j) for (int i = -1; i <= 1; ++i) { ivec2 q = c + ivec2(i, j); vec4 t = at(q); if (t.g > 0.002) { float g = i * j == 0 ? 2.0 : 1.0; s += g * t.r; k += g; l += g * texelFetch(uLook, clamp(q, ivec2(0), N - 1), 0); w += g * t.ba; } }
+    bool stone = m.r > bed + 0.04;
+    y = k > 0.0 ? min(s / k, stone ? 9.0 : bed + 0.004) : bed - 0.05; if (k > 0.0) { v = w / k; if (stone) look = l / k; } else if (stone) look = vec4(0.0); }
+  oFill = vec4(y - uStep.w, bed - uStep.w, look.r * look.r * 0.25, look.g);
+  // where was this water a moment ago
+  vec2 back = uv - v * uStep.x * uStep.y; vec4 g = texture(uGo, back) + vec4(v, v) * uStep.x; oGo = g * uKeep.xxyy;
+}`;
+const FS_WAVE = COMMON + `uniform highp sampler2D uFill, uField; uniform float uCell; out vec4 o; ivec2 N;
+float h(ivec2 c){ return texelFetch(uFill, clamp(c, ivec2(0), N - 1), 0).r; }
+void main(){ N = textureSize(uFill, 0); ivec2 c = ivec2(gl_FragCoord.xy); float a[9]; for (int j = 0; j < 3; ++j) for (int i = 0; i < 3; ++i) a[3 * j + i] = h(c + ivec2(i - 1, j - 1));
+  float gx = (a[2] - a[0] + 2.0 * (a[5] - a[3]) + a[8] - a[6]) / (8.0 * uCell), gz = (a[6] - a[0] + 2.0 * (a[7] - a[1]) + a[8] - a[2]) / (8.0 * uCell);
+  o = vec4(gx, gz, a[4] * 0.5 + 0.125 * (a[1] + a[3] + a[5] + a[7]), length(texelFetch(uField, c, 0).ba)); }`;
+// 2.56 m of pattern in 512 dots, without seams: r lace (high on the threads), g bubbles, b which bubble goes first, a a slow unrest.
+const FS_TILE = COMMON + `in vec2 uv; out vec4 o; uniform float uKind;
+vec2 h2(vec2 p, float n){ p = mod(p, n); vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973)); q += dot(q, q.yzx + 33.33); return fract((q.xx + q.yz) * q.zy); }
+float soft(vec2 p, float n){ vec2 i = floor(p), f = fract(p); f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0); return mix(mix(h2(i, n).x, h2(i + vec2(1,0), n).x, f.x), mix(h2(i + vec2(0,1), n).x, h2(i + vec2(1,1), n).x, f.x), f.y); }
+float fbm(vec2 u, float n){ float s = 0.0, a = 0.5; for (int k = 0; k < 5; ++k) { s += a * soft(u * n, n); n *= 2.0; a *= 0.5; } return s / 0.97; }
+float net(vec2 u, float n){ vec2 p = u * n, i = floor(p), f = p - i; float a = 9.0, b = 9.0; for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) { vec2 g = vec2(x, y), d = g + 0.08 + 0.84 * h2(i + g, n) - f; float l = dot(d, d); if (l < a) { b = a; a = l; } else b = min(b, l); } return sqrt(b) - sqrt(a); }
+vec2 bub(vec2 u, float n, float lo, float hi){ vec2 p = u * n, i = floor(p), f = p - i; vec2 r = vec2(0.0, 1.0); for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) { vec2 g = vec2(x, y), q = h2(i + g, n), z = h2(i + g + 17.0, n); float R = mix(lo, hi, z.x * z.x), d = length(g + q - f) / R; if (d < 1.0) { float k = 0.35 * smoothstep(1.0, 0.9, d) + 0.65 * smoothstep(0.45, 0.85, d) * smoothstep(1.0, 0.9, d) + 0.9 * smoothstep(0.35, 0.1, length(g + q - f + vec2(0.3, -0.3) * R) / R); if (k > r.x) r = vec2(k, z.y); } } return r; }
+void main(){
+  if (uKind > 0.5) { // ripples: slope of an unrest, as a normal map
+    float e = 1.0 / 512.0; vec2 w = vec2(fbm(uv + 0.3, 4.0), fbm(uv + 0.7, 4.0)) * 0.12;
+    #define R(q) (0.6 * fbm((q) + w, 10.0) + 0.4 * abs(fbm((q).yx + w, 14.0) - 0.5) * 2.0)
+    float a = R(uv), b = R(uv + vec2(e, 0.0)), c = R(uv + vec2(0.0, e)); o = vec4(vec2(a - b, a - c) * 14.0 + 0.5, a, 1.0); return; }
+  vec2 w = uv + 0.03 * (vec2(fbm(uv, 6.0), fbm(uv + 0.37, 6.0)) - 0.5);
+  float big = 1.0 - smoothstep(0.0, 0.55, net(w, 11.0)), small = 1.0 - smoothstep(0.0, 0.6, net(w + 0.21, 27.0)), dust = fbm(uv + 0.5, 32.0);
+  float lace = clamp(0.62 * max(big, 0.72 * small * (0.4 + 0.9 * big)) + 0.38 * small * dust + 0.25 * (fbm(uv + 0.1, 5.0) - 0.45), 0.0, 1.0);
+  vec2 b1 = bub(uv, 40.0, 0.10, 0.42), b2 = bub(uv + 0.31, 90.0, 0.15, 0.45); vec2 b = b1.x > b2.x ? b1 : b2;
+  o = vec4(lace, b.x, b.y, fbm(uv + 0.8, 3.0)); }`;
+const WATER = `
+uniform sampler2D uFill, uWave, uGo, uTile, uRipple, uLook; uniform vec4 uGrid, uPhase; uniform float uTime; uniform int uQ;
+// how much of a place is covered: x cover, y how thick. F: foam of the physics
+vec2 foamOne(vec2 p, float F, float far){
+  vec4 t = texture(uTile, p / 2.56), s = uQ > 0 ? texture(uTile, p.yx / 0.97 + 0.37) : t;
+  float L = t.r * 0.72 + s.r * 0.38, G = clamp(F * (0.75 + 0.5 * t.a), 0.0, 1.0);
+  float soft = 0.07 + 0.012 * far, lace = smoothstep(-soft, soft, L - 1.02 + 1.12 * smoothstep(0.10, 0.95, G));
+  float ring = max(t.g * smoothstep(0.0, 0.06, 1.5 * G + 0.02 - t.b), uQ > 0 ? s.g * smoothstep(0.0, 0.06, 1.8 * G - s.b) : 0.0) * smoothstep(0.004, 0.03, F);
+  return vec2(max(lace, ring * 0.8), lace * G);
+}
+vec2 foamAt(vec2 p, vec4 go, float F, float far){
+  if (F < 0.004) return vec2(0.0);
+  vec2 a = foamOne(p - go.xy + uPhase.xy, F, far); if (uQ < 1) return a;
+  return mix(foamOne(p - go.zw + uPhase.xy * 1.7 + 0.9, F, far), a, uPhase.z);
+}
+vec3 foamLight(vec3 p, vec3 n, float thick){ float s = shade(p, vec3(0.0, 1.0, 0.0)); return vec3(0.90,0.92,0.93) * (mix(vec3(0.30,0.34,0.40), vec3(0.36,0.43,0.54), n.y) * 1.15 + vec3(1.55,1.38,1.12) * max(dot(n, SUN), 0.0) * s) * (0.72 + 0.28 * thick); }
+`;
+const VS_BED = COMMON + `uniform highp sampler2D uFill; uniform vec4 uGrid; uniform mat4 uMat; out vec3 vP, vN; out vec2 vR;
+void main(){ int w = 129; vec2 q = vec2(gl_VertexID % w, gl_VertexID / w) / 128.0; float e = 1.0 / 128.0;
+  #define B(d) textureLod(uFill, q + d, 0.0).g
+  vP = vec3(uGrid.x + q.x * uGrid.z, B(vec2(0.0)) + uGrid.w, uGrid.y + q.y * uGrid.z); float k = 2.0 * e * uGrid.z;
+  vN = normalize(vec3(B(vec2(-e, 0.0)) - B(vec2(e, 0.0)), k, B(vec2(0.0, -e)) - B(vec2(0.0, e)))); vR = vec2(99.0, 0.0); gl_Position = uMat * vec4(vP, 1.0); }`;
+const FS_BED = COMMON + LIGHT + GROUND + WATER + `in vec3 vP, vN; in vec2 vR; out vec4 o;
+void main(){
+  vec2 q = (vP.xz - uGrid.xy) / uGrid.z; vec4 f = texture(uFill, q); float far = length(vP - uEye), detail = exp(-far * 0.03), wet = 0.0, depth = f.r - f.g;
+  for (int k = 0; k < 4; ++k) wet += 0.25 * texture(uLook, q + (vec2(k & 1, k >> 1) - 0.5) * 0.011 + 0.004 * (vec2(noise(vP.xz * 3.0), noise(vP.zx * 3.0)) - 0.5)).b;
+  vec3 n = normalize(vN), c = groundColor(vP, vR, detail);
+  float under = smoothstep(0.0, 0.012, depth), damp = smoothstep(0.05, 0.75, wet + 0.25 * (noise(vP.xz * 5.0) - 0.5)), film = smoothstep(0.93, 0.99, wet + 0.10 * (noise(vP.xz * vec2(2.2, 6.0)) - 0.62)) * (1.0 - under);
+  c *= mix(vec3(1.0), vec3(0.42, 0.40, 0.40), max(damp, under));
+  n = normalize(n + (1.0 - film) * (1.0 - under) * detail * 0.10 * vec3(noise(vP.xz * 23.0) - 0.5, 0.0, noise(vP.zx * 23.0 + 7.0) - 0.5));
+  vec3 r = lit(c, vP, n, mix(0.04, mix(0.35, 1.0, film), damp) * (1.0 - under), 0.02);
+  if (depth > 0.02 && uQ > 0) { // a net of light: the curved surface above gathers and spreads the sun
+    vec2 s = q + SUN.xz / (SUN.y * uGrid.z) * depth * 0.7; float e = 0.6 * depth / uGrid.z + 1.0 / 256.0; vec4 go = texture(uGo, s);
+    vec2 a = vec2(texture(uWave, s + vec2(e, 0.0)).x - texture(uWave, s - vec2(e, 0.0)).x, texture(uWave, s + vec2(0.0, e)).y - texture(uWave, s - vec2(0.0, e)).y);
+    float net = (a.x + a.y) / (2.0 * e * uGrid.z) * depth * 0.25; vec2 p = vP.xz - go.xy;
+    vec2 k = texture(uRipple, p / 1.9 + vec2(uTime * 0.03, 0.0)).ba - texture(uRipple, p.yx / 1.9 - vec2(0.0, uTime * 0.035)).ba; float line = 1.0 - smoothstep(0.0, 0.16, abs(k.x));
+    float sun = shade(vP, n); r += c * vec3(1.55,1.38,1.12) * sun * (clamp(1.0 / max(0.35, 1.0 + net) - 1.0, -0.5, 1.5) + (line - 0.35) * 0.55 * smoothstep(0.02, 0.35, depth) * exp(-depth * 0.8));
+  }
+  if (under < 1.0) { vec2 w = foamAt(vP.xz, texture(uGo, q), f.a, far); r = mix(r, foamLight(vP, normalize(vec3(0.0, 1.0, 0.0)), w.y), w.x * (1.0 - under) * 0.9); }
+  o = vec4(tone(r), 1.0);
+}`;
+const VS_POND = COMMON + `uniform highp sampler2D uWave, uFill; uniform vec4 uGrid; uniform mat4 uMat; out vec3 vP;
+void main(){ int w = textureSize(uWave, 0).x; vec2 q = (vec2(gl_VertexID % w, gl_VertexID / w) + 0.5) / float(w); vec4 m = textureLod(uWave, q, 0.0), f = textureLod(uFill, q, 0.0);
+  float y = f.r - f.g < 0.03 ? f.r : m.b; vP = vec3(uGrid.x + q.x * uGrid.z, y + uGrid.w, uGrid.y + q.y * uGrid.z); gl_Position = uMat * vec4(vP, 1.0); }`;
+const FS_POND = COMMON + LIGHT + WATER + `in vec3 vP; out vec4 o; uniform sampler2D uBehind;
+void main(){
+  vec2 q = (vP.xz - uGrid.xy) / uGrid.z; vec4 f = texture(uFill, q), m = texture(uWave, q), go = texture(uGo, q);
+  float depth = vP.y - uGrid.w - f.g; if (depth < 0.0005) discard;
+  float far = length(vP - uEye), edge = smoothstep(0.0, 0.03, depth), speed = m.a; vec3 d = (vP - uEye) / far;
+  // ripples smaller than a cell: carried by the water, higher in fast water, and a light wind over all
+  float amp = (0.035 + 0.16 * smoothstep(0.1, 1.6, speed)) * edge * exp(-0.025 * far); vec2 rip = vec2(0.0), wind = vec2(0.10, 0.045) * uTime;
+  vec2 pa = vP.xz - go.xy + uPhase.xy, pb = vP.xz - go.zw + uPhase.xy * 1.7 + 0.9;
+  rip = mix(texture(uRipple, (pb - wind) / 2.1).rg, texture(uRipple, (pa - wind) / 2.1).rg, uPhase.z) - 0.5;
+  if (uQ > 0) rip += 0.7 * (texture(uRipple, (vP.zx * vec2(1.0, -1.0) + wind * 1.7) / 3.7).rg - 0.5) + 0.6 * (texture(uRipple, (pa + wind.yx) / 0.83).rg - 0.5);
+  vec3 n = normalize(vec3(-m.x, 1.0, -m.y) + vec3(rip.x, 0.0, rip.y) * amp * 2.2);
+  float sun = shade(vP, vec3(0.0, 1.0, 0.0));
+  // the bed, bent by the slope, coloured by the way through the water
+  vec2 uv = gl_FragCoord.xy / vec2(textureSize(uBehind, 0)); float down = max(0.35, -refract(d, vec3(0, 1, 0), 0.75).y), way = depth / down;
+  vec3 bed = untone(texture(uBehind, clamp(uv + n.xz * vec2(1.0, -1.0) * min(way, 1.5) * 0.14, 0.002, 0.998)).rgb);
+  vec3 dye = vec3(0.95, 0.20, 0.17), through = exp(-dye * way * 1.25), lightIn = vec3(0.34,0.42,0.54) + vec3(1.55,1.38,1.12) * SUN.y * sun;
+  vec3 c = bed * through + vec3(0.012, 0.085, 0.095) * (1.0 - through) * lightIn;
+  // a crest with the sun behind it glows green
+  c += vec3(0.02, 0.22, 0.14) * smoothstep(0.02, 0.22, vP.y - uGrid.w) * pow(max(dot(normalize(d.xz + 1e-5), normalize(SUN.xz)), 0.0), 3.0) * sun * smoothstep(0.02, 0.25, length(m.xy));
+  // milk: bubbles of 1.5 mm scatter; 150 / m of what they scatter does not go on forwards
+  float cloud = f.b * 150.0 * (0.55 + 0.9 * texture(uTile, (vP.xz - go.xy) / 5.1).a) / down, milk = cloud / (1.0 + cloud);
+  c = mix(c, vec3(0.86, 0.95, 0.93) * lightIn * 0.62 * exp(-dye * min(depth, 0.5) * 0.9), milk * edge);
+  // foam
+  vec2 w = foamAt(vP.xz, go, f.a, far); vec3 nf = normalize(n + vec3(rip.x, 0.0, rip.y) * 0.5); c = mix(c, foamLight(vP, nf, w.y), w.x);
+  // the sky over it all: at a flat angle it wins over the foam, too
+  float s = 0.02 + 0.98 * pow(1.0 - clamp(-dot(d, n), 0.0, 1.0), 5.0); vec3 r = reflect(d, n); r.y = abs(r.y);
+  c = mix(c, sky(r), s * edge * (1.0 - 0.65 * w.x));
+  float gloss = mix(900.0, 90.0, smoothstep(2.0, 45.0, far)); c += vec3(1.6, 1.4, 1.1) * sun * edge * (1.0 - w.x) * (gloss / 260.0) * pow(max(dot(r, SUN), 0.0), gloss);
+  o = vec4(tone(c), 1.0);
 }`;
 const VS_DOT = COMMON + `layout(location=0) in vec4 aP; layout(location=1) in vec4 aC; uniform mat4 uMat; uniform float uH; out vec4 vC; void main(){ vC = aC; gl_Position = uMat * vec4(aP.xyz, 1.0); gl_PointSize = clamp(uH * aP.w / gl_Position.w, 1.0, 300.0); }`;
-const FS_DOT = COMMON + `in vec4 vC; out vec4 o; void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float a = vC.a * smoothstep(1.0, 0.2, dot(p, p)); o = vec4(vC.rgb, a); }`;
+const FS_DOT = COMMON + `in vec4 vC; out vec4 o; void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float a = vC.a * smoothstep(1.0, 0.2, dot(p, p));
+  if (vC.a > 1.0) { // a drop of the physics, drawn as the handful it breaks up into
+    float s = floor(vC.a * 0.5), k = 0.0; a = 0.75 * smoothstep(0.05, 0.02, dot(p, p));
+    for (int i = 0; i < 7; ++i) { k += 1.0; vec3 q = fract(sin(vec3(s * 1.7 + k * 12.9, s * 2.3 + k * 78.2, s + k * 37.7)) * 4375.85); float r = 0.08 + 0.13 * q.z * q.z, d = length(p - (q.xy * 2.0 - 1.0) * 0.75); a = max(a, 0.8 * smoothstep(r, r * 0.5, d)); } }
+  o = vec4(vC.rgb, a); }`;
 const VS_FULL = COMMON + `out vec2 uv; void main(){ uv = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(uv * 2.0 - 1.0, 0.9999, 1.0); }`;
 const FS_SKY = COMMON + SKY + `in vec2 uv; uniform vec3 uF, uS, uU; out vec4 o; void main(){ vec2 p = uv * 2.0 - 1.0; o = vec4(tone(sky(normalize(uF + uS * p.x + uU * p.y))), 1.0); }`;
 const FS_LAST = COMMON + `in vec2 uv; uniform sampler2D uPic; out vec4 o;
@@ -290,9 +389,9 @@ function wheel() {
 }
 function tex(w, h, fmt, type, internal, filter) { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, fmt, type, null); for (const [k, x] of [[gl.TEXTURE_MIN_FILTER, filter], [gl.TEXTURE_MAG_FILTER, filter], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, x); return t; }
 let shadow, dots;
-const MAXDOTS = 700, SH = Math.min(screen.width, screen.height) < 700 ? 1024 : 2048, SHR = 30;
+const MAXDOTS = 1500, SH = Math.min(screen.width, screen.height) < 700 ? 1024 : 2048, SHR = 30;
 function setup() {
-  P = { thing: prog(VS_THING, FS_THING), land: prog(VS_LAND, FS_LAND), glass: prog(VS_THING, FS_GLASS), shadow: prog(VS_SHADOW, FS_NONE), dot: prog(VS_DOT, FS_DOT), sky: prog(VS_FULL, FS_SKY), last: prog(VS_FULL, FS_LAST), pond: prog(VS_POND, FS_POND) };
+  P = { thing: prog(VS_THING, FS_THING), land: prog(VS_LAND, FS_LAND), glass: prog(VS_THING, FS_GLASS), shadow: prog(VS_SHADOW, FS_NONE), dot: prog(VS_DOT, FS_DOT), sky: prog(VS_FULL, FS_SKY), last: prog(VS_FULL, FS_LAST), pond: prog(VS_POND, FS_POND), bed: prog(VS_BED, FS_BED), fill: prog(VS_FULL, FS_FILL), wave: prog(VS_FULL, FS_WAVE), tile: prog(VS_FULL, FS_TILE) };
   geo = [mesh(cube()), mesh(ball()), mesh(ball(true)), null, mesh(wheel()), mesh(cube(0.32)), mesh(cube(0.4, true))];
   const st = tex(SH, SH, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.DEPTH_COMPONENT24, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
   const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, st, 0); gl.drawBuffers([gl.NONE]);
@@ -301,22 +400,55 @@ function setup() {
   dots = { vao, b, data: new Float32Array(MAXDOTS * 8) };
   // land
   const S = 257, t = F(ex.demo_terrain(), S * S * 8).slice(), idx = new Uint32Array((S - 1) * (S - 1) * 6); let k = 0;
-  for (let z = 0; z < S - 1; z++) for (let x = 0; x < S - 1; x++) { const a = z * S + x; idx.set([a, a + S, a + 1, a + 1, a + S, a + S + 1], k); k += 6; }
+  for (let z = 0; z < S - 1; z++) for (let x = 0; x < S - 1; x++) { if (x > 136 && x < 152 && z > 100 && z < 116) continue; /* the pond draws its own bed */ const a = z * S + x; idx.set([a, a + S, a + 1, a + 1, a + S, a + S + 1], k); k += 6; }
   const lv = gl.createVertexArray(); gl.bindVertexArray(lv); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, t, gl.STATIC_DRAW); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
   [[0, 3, 0], [1, 3, 12], [2, 2, 24]].forEach(([l, n, o]) => { gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, n, gl.FLOAT, false, 32, o); }); gl.bindVertexArray(null);
-  geo.land = { vao: lv, n: idx.length };
-  // pond and cloth
-  const W = 128, pi = new Uint32Array((W - 1) * (W - 1) * 6); k = 0;
-  for (let z = 0; z < W - 1; z++) for (let x = 0; x < W - 1; x++) { const a = z * W + x; pi.set([a, a + W, a + 1, a + 1, a + W, a + W + 1], k); k += 6; }
-  const wv = gl.createVertexArray(); gl.bindVertexArray(wv); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, pi, gl.STATIC_DRAW); gl.bindVertexArray(null);
-  pond = { vao: wv, n: pi.length, W, tex: tex(W, W, gl.RGB, gl.FLOAT, gl.RGB32F, gl.NEAREST) };
+  geo.land = { vao: lv, n: k };
+  pondSetup();
   cloth = mesh([]); put(cloth, [[0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 11, 0]]);
   gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE);
 }
 let pond, cloth;
-const PONDX = 34, PONDZ = -38, PONDH = 0.25;
+const PONDX = 34, PONDZ = -38, PONDS = 32, PONDY = -0.3;
+function grid(w) { const pi = new Uint32Array((w - 1) * (w - 1) * 6); let k = 0; for (let z = 0; z < w - 1; z++) for (let x = 0; x < w - 1; x++) { const a = z * w + x; pi.set([a, a + w, a + 1, a + 1, a + w, a + w + 1], k); k += 6; }
+  const v = gl.createVertexArray(); gl.bindVertexArray(v); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, pi, gl.STATIC_DRAW); gl.bindVertexArray(null); return { vao: v, n: k }; }
+function aim(...t) { const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); t.forEach((x, i) => gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, x, 0)); gl.drawBuffers(t.map((_, i) => gl.COLOR_ATTACHMENT0 + i)); return fb; }
+const half = (w, f) => tex(w, w, gl.RGBA, gl.HALF_FLOAT, gl.RGBA16F, f || gl.LINEAR);
+function pondSetup(old) {
+  if (old) { for (const t of [old.field, old.look, old.ground, old.fill, old.wave, ...old.go]) gl.deleteTexture(t); for (const f of [...old.fbFill, old.fbWave]) gl.deleteFramebuffer(f); gl.deleteVertexArray(old.vao); gl.deleteVertexArray(old.bed.vao); }
+  if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) throw new Error('Видеокарта не рисует в дробные текстуры');
+  ex.demo_water(); const W = F(ex.demo_info(), 32)[24], g = grid(W);
+  pond = { W, ...g, bed: grid(129), field: tex(W, W, gl.RGBA, gl.FLOAT, gl.RGBA32F, gl.NEAREST), look: tex(W, W, gl.RGBA, gl.UNSIGNED_BYTE, gl.RGBA8, gl.LINEAR), ground: tex(W, W, gl.RED, gl.FLOAT, gl.R32F, gl.NEAREST),
+    fill: half(W), wave: half(W), go: [half(W), half(W)], turn: 0, clock: 0, shift: [0, 0], seen: -1, tile: old && old.tile, ripple: old && old.ripple };
+  gl.bindTexture(gl.TEXTURE_2D, pond.ground); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, W, gl.RED, gl.FLOAT, F(ex.demo_bed(W), W * W));
+  pond.fbFill = pond.go.map(t => aim(pond.fill, t)); pond.fbWave = aim(pond.wave); for (const f of pond.fbFill) { gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); }
+  if (old) return;
+  gl.disable(gl.DEPTH_TEST); gl.bindVertexArray(null);
+  [pond.tile, pond.ripple] = [0, 1].map(k => { const t = tex(512, 512, gl.RGBA, gl.UNSIGNED_BYTE, gl.RGBA8, gl.LINEAR), fb = aim(t); gl.viewport(0, 0, 512, 512); gl.useProgram(P.tile.p); gl.uniform1f(P.tile.u.uKind, k); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindTexture(gl.TEXTURE_2D, t); for (const a of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, a, gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.generateMipmap(gl.TEXTURE_2D);
+    const e = gl.getExtension('EXT_texture_filter_anisotropic'); if (e) gl.texParameterf(gl.TEXTURE_2D, e.TEXTURE_MAX_ANISOTROPY_EXT, 4); gl.deleteFramebuffer(fb); return t; });
+  gl.enable(gl.DEPTH_TEST);
+}
+function bind(pr, list) { list.forEach(([name, t], i) => { if (!pr.u[name]) return; gl.activeTexture(gl.TEXTURE1 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(pr.u[name], i + 1); }); gl.activeTexture(gl.TEXTURE0); }
+const LIFE = 2.4;  // s a pattern is carried before it starts anew
+function pondPass() {
+  const W = pond.W, flow = ex.demo_water(), look = ex.demo_look(), water = F(flow, W * W * 4), dt = pond.seen < 0 ? 0 : Math.min(.1, simTime - pond.seen); pond.seen = simTime;
+  gl.bindTexture(gl.TEXTURE_2D, pond.field); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, W, gl.RGBA, gl.FLOAT, water);
+  gl.bindTexture(gl.TEXTURE_2D, pond.look); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, W, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(mem(), look, W * W * 4));
+  const was = pond.clock / LIFE % 1; pond.clock += dt; const now = pond.clock / LIFE % 1, keepA = now < was ? 0 : 1, keepB = (now + .5) % 1 < (was + .5) % 1 ? 0 : 1;
+  const old = pond.go[pond.turn]; pond.turn ^= 1; pond.weight = 1 - Math.abs(2 * now - 1);
+  gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.bindVertexArray(null); gl.viewport(0, 0, W, W);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, pond.fbFill[pond.turn]); gl.useProgram(P.fill.p); bind(P.fill, [['uField', pond.field], ['uBed', pond.ground], ['uGo', old], ['uLook', pond.look]]);
+  gl.uniform4f(P.fill.u.uStep, dt, 1 / PONDS, 0, PONDY); gl.uniform2f(P.fill.u.uKeep, keepA, keepB); gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, pond.fbWave); gl.useProgram(P.wave.p); bind(P.wave, [['uFill', pond.fill], ['uField', pond.field]]); gl.uniform1f(P.wave.u.uCell, PONDS / W); gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE);
+}
+function pondUse(pr) {
+  bind(pr, [['uBehind', tgt.copy], ['uFill', pond.fill], ['uWave', pond.wave], ['uGo', pond.go[pond.turn]], ['uTile', pond.tile], ['uRipple', pond.ripple], ['uLook', pond.look]]);
+  gl.uniform4f(pr.u.uGrid, PONDX - PONDS / 2, PONDZ - PONDS / 2, PONDS, PONDY); gl.uniform4f(pr.u.uPhase, 0, 0, pond.weight, 0); if (pr.u.uTime) gl.uniform1f(pr.u.uTime, simTime % 1000); if (pr.u.uQ) gl.uniform1i(pr.u.uQ, waterQ);
+}
+let simTime = 0, waterQ = 2;
 function waves() {
-  gl.bindTexture(gl.TEXTURE_2D, pond.tex); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, pond.W, pond.W, gl.RGB, gl.FLOAT, F(ex.demo_water(), pond.W * pond.W * 3));
   const p = ex.demo_cloth(), n = F(ex.demo_info(), 32)[26]; cloth.n = n; gl.bindBuffer(gl.ARRAY_BUFFER, cloth.vb); gl.bufferData(gl.ARRAY_BUFFER, F(p, n * 7), gl.STREAM_DRAW);
 }
 function cloths(pr) { if (!cloth.n) return; gl.disable(gl.CULL_FACE); gl.uniform1f(pr.u.uCap, 0); gl.bindVertexArray(cloth.vao); gl.drawArraysInstanced(gl.TRIANGLES, 0, cloth.n, 1); gl.enable(gl.CULL_FACE); }
@@ -359,7 +491,7 @@ function things(set, pr, first) {
   }
 }
 function draw() {
-  size(); sort(); upload(); waves();
+  size(); sort(); upload(); waves(); pondPass();
   const { w, h } = tgt, asp = w / h, fov = asp > 1 ? 1.0 : 1.35;
   const view = look(cam.eye, cam.at), pv = mul4(persp(fov, asp, 0.15, 900), view), f = V.norm(V.sub(cam.at, cam.eye)), s = V.norm(V.cross(f, [0, 1, 0])), u = V.cross(s, f), t = Math.tan(fov / 2);
   const mid = V.add(cam.at, V.mul([f[0], 0, f[2]], 12)), step = 2 * SHR / SH * 8, c = mid.map(x => Math.round(x / step) * step), sun = mul4(ortho(SHR, 1, 140), look(V.add(c, V.mul(SUN, 70)), c));
@@ -369,15 +501,14 @@ function draw() {
   const common = pr => { gl.useProgram(pr.p); gl.uniformMatrix4fv(pr.u.uMat, false, pv); gl.uniformMatrix4fv(pr.u.uSunMat, false, sun); gl.uniform3fv(pr.u.uEye, cam.eye); gl.uniform1i(pr.u.uShadow, 0); gl.uniform4f(pr.u.uFire, fire.x, fire.y, fire.z, fire.w); };
   common(P.thing); things(bag, P.thing); cloths(P.thing);
   common(P.land); gl.bindVertexArray(geo.land.vao); gl.drawElements(gl.TRIANGLES, geo.land.n, gl.UNSIGNED_INT, 0);
+  common(P.bed); pondUse(P.bed); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-1, -2); gl.bindVertexArray(pond.bed.vao); gl.drawElements(gl.TRIANGLES, pond.bed.n, gl.UNSIGNED_INT, 0); gl.disable(gl.POLYGON_OFFSET_FILL);
   gl.useProgram(P.sky.p); gl.uniform3fv(P.sky.u.uF, f); gl.uniform3fv(P.sky.u.uS, V.mul(s, t * asp)); gl.uniform3fv(P.sky.u.uU, V.mul(u, t)); gl.depthFunc(gl.LEQUAL); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.depthFunc(gl.LESS);
-  const n = smokeOut(); if (n) { gl.useProgram(P.dot.p); gl.uniformMatrix4fv(P.dot.u.uMat, false, pv); gl.uniform1f(P.dot.u.uH, h / t); gl.bindVertexArray(dots.vao); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.drawArrays(gl.POINTS, 0, n); gl.depthMask(true); gl.disable(gl.BLEND); }
   const seePond = Math.hypot(cam.eye[0] - PONDX, cam.eye[2] - PONDZ) < 160;
   if (seePond) {
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); common(P.pond); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tgt.copy); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, pond.tex); gl.activeTexture(gl.TEXTURE0);
-    gl.uniform1i(P.pond.u.uBehind, 1); gl.uniform1i(P.pond.u.uField, 2); gl.uniform1f(P.pond.u.uTime, performance.now() / 1000 % 1000);
-    gl.uniform4f(P.pond.u.uGrid, PONDX - pond.W * PONDH / 2 + PONDH / 2, PONDZ - pond.W * PONDH / 2 + PONDH / 2, PONDH, 0); gl.bindVertexArray(pond.vao); gl.drawElements(gl.TRIANGLES, pond.n, gl.UNSIGNED_INT, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); common(P.pond); pondUse(P.pond); gl.bindVertexArray(pond.vao); gl.drawElements(gl.TRIANGLES, pond.n, gl.UNSIGNED_INT, 0);
   }
+  const n = smokeOut(); if (n) { gl.useProgram(P.dot.p); gl.uniformMatrix4fv(P.dot.u.uMat, false, pv); gl.uniform1f(P.dot.u.uH, h / t); gl.bindVertexArray(dots.vao); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.drawArrays(gl.POINTS, 0, n); gl.depthMask(true); gl.disable(gl.BLEND); }
   if (clear.some(l => l.length)) {
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); common(P.glass); gl.uniformMatrix4fv(P.glass.u.uView, false, pv); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tgt.copy); gl.uniform1i(P.glass.u.uBehind, 1); things(clear, P.glass, true); gl.activeTexture(gl.TEXTURE0);
@@ -387,7 +518,7 @@ function draw() {
 
 // ---------------------------------------------------------------- smoke and dust
 const smoke = [];
-function puff(p, v, size, life, rgb, a) { if (smoke.length >= MAXDOTS) smoke.shift(); smoke.push({ p, v, size, life, age: 0, rgb, a }); }
+function puff(p, v, size, life, rgb, a) { if (smoke.length >= 550) smoke.shift(); smoke.push({ p, v, size, life, age: 0, rgb, a }); }
 function smokeStep(dt) { for (const s of smoke) { s.age += dt; s.p = V.add(s.p, V.mul(s.v, dt)); s.v = V.mul(s.v, 1 - 1.5 * dt); } let k = 0; for (const s of smoke) if (s.age < s.life) smoke[k++] = s; smoke.length = k; }
 // Where it burns, how strongly and how much soot there is comes from the cells of the air; the tongues of
 // flame are drawn by particles that rise from the burning cells, turn from yellow to red and shrink.
@@ -401,7 +532,7 @@ function burn(dt) {
   let dark = Math.floor(Math.min(14, 3 + soot * 2) * dt * (flames > 0 || soot > .1 ? 1 : 0) + Math.random());
   while (dark-- > 0) puff([a[0] + rnd(.3), a[1] + 1.1 + rnd(.3), a[2] + rnd(.3)], [.8 + rnd(.3), 1.6, .3 + rnd(.3)], 1.0, 2.2 + Math.random(), [.20, .19, .18], .16);
 }
-function smokeOut() { const d = dots.data; let i = 0; const all = smoke.slice(-(MAXDOTS - 150)); const dp = ex.demo_drops(), dn = Math.min(F(ex.demo_info(), 32)[27], MAXDOTS - all.length), da = F(dp, dn * 4); const far = all.map(s => [V.dot(V.sub(s.p, cam.eye), V.sub(s.p, cam.eye)), s]).sort((a, b) => b[0] - a[0]); for (const [, s] of far) { const t = s.age / s.life; if (s.rgb) d.set([...s.p, s.size * (0.4 + 1.3 * t), ...s.rgb, s.a * (1 - t)], i * 8); else d.set([...s.p, s.size * (1 - .75 * t), 1, .86 - .68 * t, .45 * (1 - t) ** 2, s.a * Math.min(1, t * 8) * (1 - t * t)], i * 8); i++; } for (let k = 0; k < dn; k++) d.set([da[4 * k], da[4 * k + 1], da[4 * k + 2], Math.max(.02, da[4 * k + 3] * 1.6), .86, .92, .95, .75], (i++) * 8); if (i) { gl.bindBuffer(gl.ARRAY_BUFFER, dots.b); gl.bufferSubData(gl.ARRAY_BUFFER, 0, d, 0, i * 8); } return i; }
+function smokeOut() { const d = dots.data; let i = 0; const all = smoke.slice(-550); const dp = ex.demo_drops(), dn = Math.min(F(ex.demo_info(), 32)[27], MAXDOTS - all.length), da = F(dp, dn * 4); const far = all.map(s => [V.dot(V.sub(s.p, cam.eye), V.sub(s.p, cam.eye)), s]).sort((a, b) => b[0] - a[0]); for (const [, s] of far) { const t = s.age / s.life; if (s.rgb) d.set([...s.p, s.size * (0.4 + 1.3 * t), ...s.rgb, s.a * (1 - t)], i * 8); else d.set([...s.p, s.size * (1 - .75 * t), 1, .86 - .68 * t, .45 * (1 - t) ** 2, s.a * Math.min(1, t * 8) * (1 - t * t)], i * 8); i++; } for (let k = 0; k < dn; k++) d.set([da[4 * k], da[4 * k + 1], da[4 * k + 2], Math.max(.05, da[4 * k + 3] * 5), .92, .95, .97, 2 + 2 * (Math.round(da[4 * k + 3] * 1e6) % 97)], (i++) * 8); if (i) { gl.bindBuffer(gl.ARRAY_BUFFER, dots.b); gl.bufferSubData(gl.ARRAY_BUFFER, 0, d, 0, i * 8); } return i; }
 const rnd = s => (Math.random() * 2 - 1) * s;
 function effects() {
   const p = ex.demo_sparks(), n = F(ex.demo_info(), 32)[31], a = F(p, n * 7).slice();
@@ -446,7 +577,7 @@ for (const b of document.querySelectorAll('#pedals button')) { const k = b.datas
 { let drag = null; cv.addEventListener('pointerdown', e => { drag = [e.clientX, e.clientY]; cv.setPointerCapture(e.pointerId); }); cv.addEventListener('pointermove', e => { if (!drag) return; cam.orbit -= (e.clientX - drag[0]) * .006; cam.lift = Math.max(-.25, Math.min(1.1, cam.lift + (e.clientY - drag[1]) * .004)); drag = [e.clientX, e.clientY]; cam.held = 2.5; }); for (const t of ['pointerup', 'pointercancel']) cv.addEventListener(t, () => { drag = null; }); }
 $('bCar').onclick = () => { preset = (preset + 1) % 7; ex.demo_car(preset); $('bCar').textContent = NAMES[preset]; };
 $('bUp').onclick = () => ex.demo_upright();
-$('bReset').onclick = () => { ex.demo_init(preset); smoke.length = 0; cam.snap = true; };
+$('bReset').onclick = () => { ex.demo_init(preset); pondSetup(pond); smoke.length = 0; cam.snap = true; };
 $('bBall').onclick = () => { const f = V.norm(V.sub(cam.at, cam.eye)), p = V.add(cam.eye, V.mul(f, 1.5)); ex.demo_ball(p[0], p[1], p[2], f[0], f[1] + .04, f[2]); };
 $('bBlast').onclick = () => ex.demo_blast();
 $('bCrates').onclick = () => ex.demo_crates(50);
@@ -474,7 +605,7 @@ async function bench() {
 $('bTest').onclick = bench;
 
 // ---------------------------------------------------------------- every frame
-let last = 0, debt = 0, phys = 0, fps = 60, shown = 0, slowFor = 0;
+let last = 0, debt = 0, phys = 0, fps = 60, shown = 0, slowFor = 0, weakFor = 0;
 function control(dt) {
   const steer = Math.max(-1, Math.min(1, (key.KeyD || key.ArrowRight ? 1 : 0) - (key.KeyA || key.ArrowLeft ? 1 : 0) + touch.steer));
   wheelTurn += Math.max(-6 * dt, Math.min(6 * dt, steer - wheelTurn));
@@ -497,21 +628,23 @@ function frame(now) {
   let steps; const each = slow ? 4 : 1;
   if (!slow && dt > .0145 && dt < .0190) { steps = 1; debt = 0; } else { debt = Math.min(debt + dt * 60 / each, 4); steps = Math.floor(debt); debt -= steps; }
   control(dt);
-  const a = performance.now(); for (let k = 0; k < steps; k++) ex.demo_step(); const b = performance.now();
+  const a = performance.now(); for (let k = 0; k < steps; k++) ex.demo_step(); simTime += steps / 60; const b = performance.now();
   if (steps) { phys += ((b - a) / steps - phys) * .08; effects(); }
   burn(dt / each); smokeStep(dt / each);
   const i = F(ex.demo_info(), 32).slice(); follow(i, dt); sound.engine(i[11], i[13], i[14]); draw();
   // a phone that cannot keep up gets fewer pixels first, physics last
-  slowFor = fps < 42 ? slowFor + dt : 0; if (slowFor > 2.5 && quality > .5) { quality -= .15; slowFor = 0; }
+  slowFor = fps < 42 ? slowFor + dt : 0; if (slowFor > 2.5 && (waterQ > 0 || quality > .5)) { if (waterQ > 0 && Math.hypot(cam.eye[0] - PONDX, cam.eye[2] - PONDZ) < 40) waterQ--; else quality = Math.max(.5, quality - .15); slowFor = 0; }
+  // physics that stays too slow: a pond with cells twice as large, a quarter of the work
+  weakFor = i[28] >= 4 ? weakFor + dt : 0; if (weakFor > 3 && pond.W > 128) { ex.demo_pond(.25); pondSetup(pond); weakFor = 0; }
   if (now - shown > 200) {
     shown = now; $('kmh').textContent = Math.round(Math.abs(i[10]) * 3.6); $('gear').textContent = 'км/ч · ' + (i[12] < 0 ? 'R' : i[12] === 0 ? 'N' : i[12]); $('rpm').firstElementChild.style.transform = `scaleX(${Math.min(1, i[11] / i[22])})`;
-    $('stat').textContent = `${Math.round(fps)} кадров/с\nфизика ${phys.toFixed(1).replace('.', ',')} мс\nтел ${i[16]}, движутся ${i[17]}\nкусков ${i[18]}\nпамять ${i[20].toFixed(1).replace('.', ',')} МБ\nкачество ${10 - i[28]} из 10`;
+    $('stat').textContent = `${Math.round(fps)} кадров/с\nфизика ${phys.toFixed(1).replace('.', ',')} мс\nтел ${i[16]}, движутся ${i[17]}\nкусков ${i[18]}\nпамять ${i[20].toFixed(1).replace('.', ',')} МБ\nкачество ${10 - i[28]} из 10\nвода ${pond.W}×${pond.W}, вид ${waterQ + 1} из 3`;
   }
 }
 (async () => {
   try {
     if (!gl) throw new Error('В этом браузере нет WebGL2');
-    await load(); ex.bench_make(5); ex.bench_step(30); ex.bench_free(); /* a small crash behind the curtain: the first real one must not wait for the compiler */ ex.demo_init(0); setup(); cam.snap = true; $('msg').remove(); window.demo = { ex, cam, get phys() { return phys; }, get fps() { return fps; } }; requestAnimationFrame(t => { last = t; requestAnimationFrame(frame); });
+    await load(); ex.bench_make(5); ex.bench_step(30); ex.bench_free(); /* a small crash behind the curtain: the first real one must not wait for the compiler */ ex.demo_init(0); setup(); cam.snap = true; $('msg').remove(); window.demo = { ex, cam, hold(v) { paused = v; }, set waterQ(v) { waterQ = v; }, advance(n) { /* for pictures */ for (let i = 0; i < n; i++) { ex.demo_step(); simTime += 1 / 60; if (i % 2) pondPass(); } if (cam.fixed) [cam.eye, cam.at] = cam.fixed; else follow(F(ex.demo_info(), 32).slice(), n / 60); draw(); }, get phys() { return phys; }, get fps() { return fps; } }; requestAnimationFrame(t => { last = t; requestAnimationFrame(frame); });
   } catch (e) { $('msg').textContent = 'Не запустилось: ' + e.message; console.error(e); }
 })();
 </script>

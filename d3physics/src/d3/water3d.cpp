@@ -960,7 +960,7 @@ void WaterSurface::step(float dt, World* world) {
         clean(params.jetSpeed, usual.jetSpeed, 0, 100); clean(params.jetEnergy, usual.jetEnergy, 0, 1);
         clean(params.airShare, usual.airShare, 0, 1); clean(params.bubbleSpeed, usual.bubbleSpeed, 0, 10); clean(params.fineBubbles, usual.fineBubbles, 0, 1);
         clean(params.foamLife, usual.foamLife, 0, 1e6f); clean(params.bubbleLife, usual.bubbleLife, 0, 1e6f); clean(params.dryingTime, usual.dryingTime, 0, 1e6f);
-        clean(params.crown, usual.crown, 0, 100); clean(params.dropDrag, usual.dropDrag, 0, 100);
+        clean(params.crown, usual.crown, 0, 100); clean(params.bowSpray, usual.bowSpray, 0, 1); clean(params.dropDrag, usual.dropDrag, 0, 100);
     }
     ++d.steps;
     d.time += double(dt);
@@ -1461,6 +1461,7 @@ void WaterSurface::registerProperties(PropertyRegistry& reg, const std::string& 
     number("splash/jetSpeed", &params.jetSpeed, "1", 0, 10, "Tip of the jet / speed of the closing cavity; 2.5 .. 3.5 measured", O::Measured);
     number("splash/jetEnergy", &params.jetEnergy, "1", 0, 1, "Share of the energy of the cavity that the jet gets", O::Tuned);
     number("splash/crown", &params.crown, "1", 0, 10, "Amount of water in the first splash", O::Tuned);
+    number("splash/bowSpray", &params.bowSpray, "1", 0, 1, "Share of the power of its drag with which a fast body throws up drops", O::Tuned);
     number("splash/dropDrag", &params.dropDrag, "1", 0, 10, "Drag coefficient of drops in air", O::Measured);
     flag("air/on", &params.air, "Bubbles in the water, foam on it, wet ground: for pictures, the flow does not feel them");
     number("air/share", &params.airShare, "1", 0, 1, "Share of the energy lost in a breaking front that drags bubbles down", O::Tuned);
