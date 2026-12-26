@@ -78,6 +78,12 @@ void Liquid::Data::bakeGround() {
         n = {-gx * l, l, -gz * l};
         return (y - hy[size_t(i + wide * k)]) * l;
     };
+    // Two statements: in one list of arguments MSVC would copy the normal before ground() writes it.
+    auto closed = [&](int i, int k, float y) {
+        Vec3 n;
+        const float d = ground(i, k, y, n);
+        return shareOf(d, n);
+    };
     jobs->chunks(sz, 1, [&](int, int k, int, int) {
         for (int j = 0; j < sy; ++j)
             for (int i = 0; i < sx; ++i) {
@@ -90,9 +96,9 @@ void Liquid::Data::bakeGround() {
                 wall[c] = d;
                 units[c] = uint8_t(int(roomStatic[c] * 8.0f + 0.5f));
                 nearby[c] = d < 1.8f ? 1 : 0;
-                openStatic[0][c] = inZ && j >= kPad && i > kPad - rim.on && i < kPad + nx + rim.on ? 1.0f - shareOf(ground(2 * i, 2 * k + 1, float(j) + 0.5f, n), n) : 0.0f;
-                openStatic[1][c] = inX && inZ && j > kPad ? 1.0f - shareOf(ground(2 * i + 1, 2 * k + 1, float(j), n), n) : 0.0f;
-                openStatic[2][c] = inX && j >= kPad && k > kPad - rim.on && k < kPad + nz + rim.on ? 1.0f - shareOf(ground(2 * i + 1, 2 * k, float(j) + 0.5f, n), n) : 0.0f;
+                openStatic[0][c] = inZ && j >= kPad && i > kPad - rim.on && i < kPad + nx + rim.on ? 1.0f - closed(2 * i, 2 * k + 1, float(j) + 0.5f) : 0.0f;
+                openStatic[1][c] = inX && inZ && j > kPad ? 1.0f - closed(2 * i + 1, 2 * k + 1, float(j)) : 0.0f;
+                openStatic[2][c] = inX && j >= kPad && k > kPad - rim.on && k < kPad + nz + rim.on ? 1.0f - closed(2 * i + 1, 2 * k, float(j) + 0.5f) : 0.0f;
                 (void)inY;
             }
     });
