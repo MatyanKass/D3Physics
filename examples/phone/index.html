@@ -249,15 +249,30 @@ function sort() {
   for (const b of bag) b.length = 0; for (const b of clear) b.length = 0;
   for (let i = 0; i < n; i++) { const o = i * 14, k = a[o]; (a[o + 12] === 5 ? clear : bag)[k].push(Array.prototype.slice.call(a, o, o + 14)); }
 }
-function hullOf(id) {
+// A round stone in a hull: the hull is where the largest of n.x / d over its planes is 1, the stone where their power mean is.
+function stone(tri) {
+  const E = [];
+  for (let i = 0; i < tri.length; i += 21) {
+    const a = tri.slice(i, i + 3), n = V.cross(V.sub(tri.slice(i + 7, i + 10), a), V.sub(tri.slice(i + 14, i + 17), a)), l = Math.hypot(...n); if (l < 1e-9) continue;
+    const d = V.dot(n, a) / l, e = V.mul(n, 1 / (l * Math.max(d, .01))); if (!E.some(q => Math.hypot(...V.sub(q, e)) < .05 * Math.hypot(...e))) E.push(e);
+  }
+  const N = 9, P = 14, out = [], at = (f, i, j) => { // place and normal in one direction of a cube
+    const a = Math.tan((2 * i / N - 1) * .7854), b = Math.tan((2 * j / N - 1) * .7854), d = [[1, a, b], [-1, b, a], [b, 1, a], [a, -1, b], [a, b, 1], [b, a, -1]][f]; let sum = 0, n = [0, 0, 0];
+    for (const e of E) { const q = V.dot(e, d); if (q > 0) { const w = q ** (P - 1); sum += w * q; n = V.add(n, V.mul(e, w)); } }
+    return [...V.mul(d, 1.065 * sum ** (-1 / P)), ...V.norm(n), 0];
+  };
+  for (let f = 0; f < 6; f++) for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) { const a = at(f, i, j), b = at(f, i + 1, j), c = at(f, i + 1, j + 1), d = at(f, i, j + 1); out.push(...a, ...b, ...c, ...a, ...c, ...d); }
+  return out;
+}
+function hullOf(id, look) {
   let h = hulls.get(id);
-  if (!h) { const p = ex.demo_hull(id), n = F(ex.demo_info(), 32), c = new Float32Array(mem(), n.byteOffset, 32)[29]; h = mesh(Array.from(F(p, c * 7))); hulls.set(id, h); }
+  if (!h) { const p = ex.demo_hull(id), n = F(ex.demo_info(), 32), c = new Float32Array(mem(), n.byteOffset, 32)[29], t = Array.from(F(p, c * 7)); h = mesh(look === 12 ? stone(t) : t); hulls.set(id, h); }
   h.seen = tick; return h;
 }
 function put(m, list, count) { const d = new Float32Array(list.length * 12); list.forEach((v, i) => { for (let k = 0; k < 12; k++) d[i * 12 + k] = v[k + 2]; }); gl.bindBuffer(gl.ARRAY_BUFFER, m.ib); gl.bufferData(gl.ARRAY_BUFFER, d, gl.STREAM_DRAW); }
 function upload() {
   tick++;
-  for (const set of [bag, clear]) for (const v of set[3]) { const h = hullOf(v[1]); put(h, [v]); }
+  for (const set of [bag, clear]) for (const v of set[3]) { const h = hullOf(v[1], v[12]); put(h, [v]); }
   for (const [id, h] of hulls) if (h.seen !== tick) { gl.deleteVertexArray(h.vao); gl.deleteBuffer(h.vb); gl.deleteBuffer(h.ib); hulls.delete(id); }
 }
 function things(set, pr, first) {
