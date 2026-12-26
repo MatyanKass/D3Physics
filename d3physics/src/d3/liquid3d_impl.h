@@ -108,7 +108,12 @@ namespace d3::phys::dim3 {
 struct Liquid::Data {
     LiquidDesc desc;
     Jobs* jobs = nullptr;
-    std::unique_ptr<Jobs> own;
+    struct Own {                                  // a copy gets one of its own
+        std::unique_ptr<Jobs> p;
+        Own() = default;
+        Own(const Own&) : p(std::make_unique<Jobs>(1)) {}
+        Own& operator=(const Own&) = delete;
+    } own;
     int nx = 0, ny = 0, nz = 0, sx = 0, sy = 0, sz = 0;
     int stride[3] = {};
     float h = 0.125f;
@@ -231,6 +236,7 @@ struct Liquid::Data {
     void cutCells();                                          // open, room, full
     void touchCells();                                        // after classify
     Vec3 pushedOut(Vec3 x, Vec3* v = nullptr) const;          // of the ground and the bodies; v: loses what goes into them
+    int clearBodies(World* world);    // takes away the particles that are inside of bodies; how many
     void sort();
     void toGridPass(float fall);
     float fastest();

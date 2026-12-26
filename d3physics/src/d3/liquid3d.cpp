@@ -32,6 +32,7 @@ struct Clock {
 
 Liquid::Liquid(const LiquidDesc& desc) : d_(std::make_unique<Data>()) { d_->init(desc); }
 Liquid::~Liquid() = default;
+Liquid::Liquid(const Liquid& o) : params(o.params), d_(std::make_unique<Data>(*o.d_)) { setJobs(nullptr); }
 Liquid::Liquid(Liquid&&) noexcept = default;
 Liquid& Liquid::operator=(Liquid&&) noexcept = default;
 
@@ -46,8 +47,8 @@ void Liquid::Data::init(const LiquidDesc& d) {
     sy = ny + 2 * kPad;
     sz = nz + 2 * kPad;
     stride[0] = 1; stride[1] = sx; stride[2] = sx * sy;
-    own = std::make_unique<Jobs>(1);
-    jobs = own.get();
+    own.p = std::make_unique<Jobs>(1);
+    jobs = own.p.get();
     const size_t n = cells();
     cellStart.assign(n + 1, 0);
     for (int a = 0; a < 3; ++a) {
@@ -85,7 +86,7 @@ void Liquid::Data::init(const LiquidDesc& d) {
 }
 
 void Liquid::setJobs(Jobs* jobs) {
-    d_->jobs = jobs ? jobs : d_->own.get();
+    d_->jobs = jobs ? jobs : d_->own.p.get();
     d_->histo.resize(size_t(d_->jobs->threads()));
 }
 const LiquidDesc& Liquid::desc() const { return d_->desc; }

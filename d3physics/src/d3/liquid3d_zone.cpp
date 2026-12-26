@@ -169,6 +169,7 @@ struct LiquidZone::Data {
     std::vector<int32_t> place;
     std::vector<int32_t> leaving;        // per chunk of particles: the first that may leave the box, or -1
     float ms = 0;
+    bool begun = false;         // it has met the bodies
     int turn = 0;               // calls since the liquid stepped
 
     WaterSurface::Data& w() { return water->data(); }
@@ -197,6 +198,8 @@ struct LiquidZone::Data {
     void reflux(float dt);
     void settle();
     void keepOut();
+    void giveBack();
+    float shown = 1;
     void pour(const std::vector<uint8_t>& fresh);
 };
 
@@ -572,6 +575,20 @@ void LiquidZone::Data::pour(const std::vector<uint8_t>& fresh) {
         }
 }
 
+namespace {
+// the ground as the height field knows it, straight between the middles of its cells
+std::function<double(double, double)> groundOf(const WaterSurface* from) {
+    return [from](double x, double z) {
+        const WaterSurface::Data& g = from->data();
+        const double fx = (x - g.left()) / double(g.dx) - 0.5, fz = (z - g.top()) / double(g.dx) - 0.5;
+        const int i = std::clamp(int(std::floor(fx)), 0, g.nx - 2), k = std::clamp(int(std::floor(fz)), 0, g.nz - 2);
+        const double a = std::clamp(fx - i, 0.0, 1.0), b = std::clamp(fz - k, 0.0, 1.0);
+        const size_t c = g.at(i, k), r = size_t(g.stride);
+        return g.desc.origin.y + ((double(g.b[c]) * (1 - a) + double(g.b[c + 1]) * a) * (1 - b) + (double(g.b[c + r]) * (1 - a) + double(g.b[c + r + 1]) * a) * b) / double(kUnits);
+    };
+}
+}  // namespace
+
 LiquidZone::LiquidZone(WaterSurface& water, const LiquidZoneDesc& desc) : d_(std::make_unique<Data>()) {
     Data& d = *d_;
     d.water = &water;
@@ -596,16 +613,7 @@ LiquidZone::LiquidZone(WaterSurface& water, const LiquidZoneDesc& desc) : d_(std
     d.liquid.setJobs(s.jobs);
     d.liquid.params.gravity = water.params.gravity;
     d.liquid.params.density = water.params.density;
-    // the ground as the height field knows it, straight between the middles of its cells
-    WaterSurface* const from = d.water;
-    d.liquid.setGround([from](double x, double z) {
-        const WaterSurface::Data& g = from->data();
-        const double fx = (x - g.left()) / double(g.dx) - 0.5, fz = (z - g.top()) / double(g.dx) - 0.5;
-        const int i = std::clamp(int(std::floor(fx)), 0, g.nx - 2), k = std::clamp(int(std::floor(fz)), 0, g.nz - 2);
-        const double a = std::clamp(fx - i, 0.0, 1.0), b = std::clamp(fz - k, 0.0, 1.0);
-        const size_t c = g.at(i, k), r = size_t(g.stride);
-        return g.desc.origin.y + ((double(g.b[c]) * (1 - a) + double(g.b[c + 1]) * a) * (1 - b) + (double(g.b[c + r]) * (1 - a) + double(g.b[c + r + 1]) * a) * b) / double(kUnits);
-    });
+    d.liquid.setGround(groundOf(d.water));
     d.liquid.data().openRim(d.rim * d.part);
     d.per = std::max<int64_t>(1, int64_t(double(d.liquid.particleVolume()) / s.unitVolume() + 0.5));
     d.total = water.volumeUnits();
@@ -622,9 +630,68 @@ LiquidZone::LiquidZone(WaterSurface& water, const LiquidZoneDesc& desc) : d_(std
     // a cell more than rect(): under the first cells of the height field
     ld.drawn[0] = kPad + half - 2; ld.drawn[1] = kPad + half - 2; ld.drawn[2] = kPad + l.nx - half + 1; ld.drawn[3] = kPad + l.nz - half + 1;
 }
-LiquidZone::~LiquidZone() { if (d_ && d_->water) std::fill(d_->w().keepOut, d_->w().keepOut + 4, 0.0); }
+LiquidZone::LiquidZone(const LiquidZone& o, WaterSurface& water) : d_(std::make_unique<Data>(*o.d_)) {
+    d_->water = &water;
+    d_->liquid.data().groundFn = groundOf(d_->water);
+}
+LiquidZone::~LiquidZone() { if (d_ && d_->water) d_->giveBack(); }
+
+// The end of the zone: the height field keeps the surface it has copied, what flies becomes drops, and what is left of the
+// account is spread out, to the last unit.
+void LiquidZone::Data::giveBack() {
+    finish();
+    WaterSurface::Data& s = w();
+    Liquid::Data& l = liquid.data();
+    const int i0 = left(), k0 = top();
+    const int64_t all = total + (s.inflow - inflow);
+    const float r = det::cbrt(float(double(per) * s.unitVolume() * 0.2387324146));
+    for (int32_t a = 0; a < l.count && int(s.drops.size()) < s.desc.maxDrops; ++a) {
+        const Grain& g = l.grains[size_t(a)];
+        const int i = (int(g.x) - kPad) / part, k = (int(g.z) - kPad) / part;
+        if (!isCore(i, k)) continue;
+        const size_t c = s.at(i0 + i, k0 + k);
+        const double y = (l.toWorld(g.x, g.y, g.z).y - s.desc.origin.y) * double(kUnits);
+        if (y < double(s.b[c]) + double(s.h[c]) + 2.5 * double(l.h) * double(kUnits)) continue;
+        SprayDrop q;
+        q.position = l.toWorld(g.x, g.y, g.z);
+        q.velocity = {g.u, g.v, g.w};
+        q.units = int32_t(per);
+        q.radius = r;
+        s.drops.push_back(q);
+        s.inflow += per;
+    }
+    for (int round = 0; round < 4; ++round) {
+        int64_t missing = all - water->volumeUnits();
+        if (missing == 0) break;
+        // 5 mm over the core, so that nobody sees it; the rest over the whole field
+        const bool everywhere = round >= 1;
+        const int x0 = everywhere ? 0 : i0 + rim, x1 = everywhere ? s.nx : i0 + ni - rim, z0 = everywhere ? 0 : k0 + rim, z1 = everywhere ? s.nz : k0 + nk - rim;
+        int64_t cells = 0, n = 0, given = 0, asked = 0;
+        for (int k = z0; k < z1; ++k) for (int i = x0; i < x1; ++i) cells += s.h[s.at(i, k)] > 0;
+        if (!everywhere) { const int64_t most = cells * (int64_t(kUnits) / 200); missing = std::clamp<int64_t>(missing, -most, most); }
+        if (cells == 0) {
+            if (everywhere) given = s.give(i0 + ni / 2, k0 + nk / 2, missing);
+        } else
+            for (int k = z0; k < z1; ++k)
+                for (int i = x0; i < x1; ++i) {
+                    if (s.h[s.at(i, k)] <= 0) continue;
+                    ++n;
+                    const int64_t due = missing / cells * n + missing % cells * n / cells - asked;
+                    asked += due;
+                    given += s.give(i, k, due);
+                }
+        s.inflow += given;
+    }
+    std::fill(s.keepOut, s.keepOut + 4, 0.0);
+    s.stale = true;
+}
 LiquidZone::LiquidZone(LiquidZone&&) noexcept = default;
-LiquidZone& LiquidZone::operator=(LiquidZone&&) noexcept = default;
+LiquidZone& LiquidZone::operator=(LiquidZone&& o) noexcept {
+    if (d_ && d_->water && this != &o) d_->giveBack();
+    d_ = std::move(o.d_);
+    return *this;
+}
+void LiquidZone::show(float share) { d_->shown = clampf(share, 0.0f, 1.0f); }
 
 void LiquidZone::step(float dt, World* world) {
     Data& d = *d_;
@@ -639,6 +706,9 @@ void LiquidZone::step(float dt, World* world) {
     // The liquid goes first and covers the calls to come: dt of this one, as often as `every` says.
     if (d.turn == 0) {
         const float all = dt * float(d.every);
+        // The height field has water under a floating body too. Poured out at once it would lift everything: it is owed instead.
+        if (!d.begun && d.liquid.data().clearBodies(world) > 0) d.countColumns();
+        d.begun = true;
         d.settle();
         d.lead(all);
         d.liquid.setJobs(d.w().jobs);
@@ -696,10 +766,11 @@ void LiquidZone::surface(LiquidMesh& out) {
     for (size_t v = 0; v + LiquidMesh::kFloats <= out.vertices.size(); v += LiquidMesh::kFloats) {
         float* p = &out.vertices[v];
         const float e = minf(minf(p[0] - x0, x1 - p[0]), minf(p[2] - z0, z1 - p[2])) - 2 * l.h;
-        if (e >= wide) continue;
+        if (e >= wide && d_->shown >= 1) continue;
         const int i = std::clamp(int(p[0] / l.h), 0, l.nx - 1) + kPad, k = std::clamp(int(p[2] / l.h), 0, l.nz - 1) + kPad;
         const float level = (l.rim.level[size_t(i + l.sx * k)] - float(kPad)) * l.h;
         if (std::fabs(p[1] - level) < 4 * l.h) p[1] += (1.0f - clampf(e / wide, 0.0f, 1.0f)) * (level - p[1]);
+        p[1] = level + d_->shown * (p[1] - level);
     }
     // d_->turn calls have passed since the liquid stepped `every` of them ahead
     const int ahead = d_->turn == 0 ? 0 : d_->every - d_->turn;
@@ -729,6 +800,10 @@ uint64_t LiquidZone::stateHash() const {
     s.u64(uint64_t(d_->total));
     if (d_->every > 1) s.u64(uint64_t(d_->turn));
     return s.value();
+}
+size_t LiquidZone::memoryBytes() const {
+    const Data& d = *d_;
+    return sizeof(Data) + d.liquid.memoryBytes() + (d.column.capacity() + d.was.capacity() + d.depths.capacity() + d.depthsBefore.capacity()) * 4;
 }
 float LiquidZone::msTotal() const { return d_->ms; }
 

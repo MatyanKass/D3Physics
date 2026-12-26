@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 
 namespace d3::phys::dim3 {
 
@@ -28,6 +29,11 @@ struct Simulation::Parts {
     std::unique_ptr<Fracture> fracture;
     std::unique_ptr<SoftWorld> soft;
     std::unique_ptr<WaterSurface> water;
+    std::unique_ptr<LiquidZone> zone;     // after the water: it gives back to it when it goes
+    WaterZoneDef zoneDef;
+    bool zoneWanted = false;
+    float zoneShown = 0, zoneRest = 0;    // share of its shape; s until it may come again
+    double zoneFloor = 0;                 // y of its lower side
     std::unique_ptr<ParticleMatter> particles;
     std::unique_ptr<Spray> spray;
     std::unique_ptr<Environment> air;
@@ -83,6 +89,78 @@ Flux& Simulation::light() {
     return *p_->light;
 }
 
+void Simulation::waterZone(const WaterZoneDef& def) {
+    if (!p_->water) return;
+    p_->zone.reset();
+    WaterZoneDef& d = p_->zoneDef = def;
+    auto size = [](float v, float least, float most, float other) { return std::isfinite(v) ? std::clamp(v, least, most) : other; };
+    d.sizeX = size(def.sizeX, 1, 200, 5); d.height = size(def.height, 0.5f, 50, 2.5f); d.sizeZ = size(def.sizeZ, 1, 200, 5);
+    d.cell = size(def.cell, 0.01f, 5, 0.125f);
+    d.every = std::clamp(def.every, 1, 4);
+    d.quality = size(def.quality, 0, 1, 0.6f); d.fade = size(def.fade, 0, 10, 0.4f);
+    if (!std::isfinite(def.x) || !std::isfinite(def.z)) d.x = d.z = 0;
+    // not more cells than anybody can mean by it
+    while (double(d.sizeX) * double(d.sizeZ) * double(d.height) / (double(d.cell) * double(d.cell) * double(d.cell)) > 2e7) d.cell *= 1.25f;
+    p_->zoneWanted = true;
+    p_->zoneShown = p_->zoneRest = 0;
+}
+void Simulation::removeWaterZone() { p_->zone.reset(); p_->zoneWanted = false; }
+const WaterZoneDef* Simulation::waterZoneWanted() const { return p_->zoneWanted ? &p_->zoneDef : nullptr; }
+LiquidZone* Simulation::liquid() { return p_->zone.get(); }
+const LiquidZone* Simulation::liquid() const { return p_->zone.get(); }
+
+void Simulation::stepWater(float dt) {
+    Parts& p = *p_;
+    WaterSurface& w = *p.water;
+    if (!p.zoneWanted) { w.step(dt, &world); return; }
+    const WaterZoneDef& d = p.zoneDef;
+    double x = d.x, z = d.z;
+    if (d.body >= 0 && world.alive(d.body)) {
+        const DVec3 at = world.position(d.body);
+        const Vec3 v = world.linearVelocity(d.body);
+        x = at.x + double(clampf(0.2f * v.x, -0.25f * d.sizeX, 0.25f * d.sizeX));   // more room ahead than behind
+        z = at.z + double(clampf(0.2f * v.z, -0.25f * d.sizeZ, 0.25f * d.sizeZ));
+        p.zoneDef.x = x; p.zoneDef.z = z;                                             // where it stays when the body goes
+    }
+    // What is under the box. Its floor lies lower than it must when there is room, so that it can move before it needs another.
+    const float cell = w.cell();
+    const int ni = int(d.sizeX / cell) + 1, nk = int(d.sizeZ / cell) + 1;
+    double lowest = 1e30, sum = 0;
+    int wetCells = 0;
+    if (w.nx() >= 8 && w.nz() >= 8)
+        for (int k = -nk / 2; k <= nk / 2; ++k)
+            for (int i = -ni / 2; i <= ni / 2; ++i) {
+                const WaterSample q = w.sample(x + double(i) * double(cell), z + double(k) * double(cell));
+                if (!q.wet || q.depth < 0.02f) continue;
+                const double ground = q.surface - double(q.depth);
+                lowest = std::min(lowest, ground);
+                sum += q.surface;
+                ++wetCells;
+            }
+    const double tall = double(d.height), level = wetCells ? sum / wetCells : 0;
+    // The mean level decides, not the highest wave; and a zone that is there may stay a little longer than a new one may come.
+    const double floor = std::min(lowest - double(d.cell), level - 0.5 * tall);
+    const bool comes = wetCells > 0 && level - floor <= 0.75 * tall;
+    const bool stays = p.zone && wetCells > 0 && lowest >= p.zoneFloor && level - p.zoneFloor <= 0.85 * tall;
+    const bool rich = governor.quality()[Part::Water] >= d.quality;
+    const bool may = rich && (p.zone ? stays : comes);
+    p.zoneRest = std::max(0.0f, p.zoneRest - dt);
+    const float pace = d.fade > 0 ? dt / d.fade : 1.0f;
+    if (p.zone && !stays && comes && rich) { p.zone.reset(); p.zoneShown = 0; }   // another floor: a new box in the same place
+    if (p.zone && !may && p.zoneShown <= pace) { p.zone.reset(); p.zoneShown = 0; p.zoneRest = 0.5f; }
+    if (!p.zone && rich && comes && p.zoneRest <= 0) {
+        LiquidZoneDesc q;
+        q.centre = {x, floor, z};
+        q.sizeX = d.sizeX; q.height = d.height; q.sizeZ = d.sizeZ; q.cell = d.cell; q.every = d.every;
+        p.zone = std::make_unique<LiquidZone>(w, q);
+        p.zoneFloor = floor;
+    } else if (p.zone) p.zoneShown = clampf(p.zoneShown + (may ? pace : -pace), 0.0f, 1.0f);
+    if (!p.zone) { w.step(dt, &world); return; }
+    p.zone->show(p.zoneShown);
+    p.zone->moveTo(x, z);
+    p.zone->step(dt, &world);
+}
+
 bool Simulation::has(Part part) const {
     switch (part) {
         case Part::Rigid: return true;
@@ -105,7 +183,7 @@ void Simulation::remove(Part part) {
     switch (part) {
         case Part::Debris: p_->fracture.reset(); p_->perHit = p_->perStep = p_->debris = {}; break;
         case Part::Spray: p_->spray.reset(); p_->spraying = {}; break;
-        case Part::Water: p_->water.reset(); p_->waterQ = {}; break;
+        case Part::Water: removeWaterZone(); p_->water.reset(); p_->waterQ = {}; break;
         case Part::Particles: p_->particles.reset(); p_->particleQ = {}; break;
         case Part::Air: p_->air.reset(); p_->airQ = {}; break;
         case Part::Soft: p_->soft.reset(); p_->softQ = {}; break;
@@ -211,7 +289,7 @@ void Simulation::step(float dt) {
     if (focusRadius > 0) { world.setFocus(&viewer, 1, focusRadius); focused_ = true; }
     else if (focused_) { world.setFocus(nullptr, 0, 0); focused_ = false; }
     if (p.air) timed(Part::Air, [&] { p.air->step(dt, &world); });
-    if (p.water) timed(Part::Water, [&] { p.water->step(dt, &world); });
+    if (p.water) timed(Part::Water, [&] { stepWater(dt); });
     if (p.particles) timed(Part::Particles, [&] { p.particles->step(dt, &world); });
     if (p.soft) timed(Part::Soft, [&] { p.soft->advance(world, dt); });
     timed(Part::Rigid, [&] { world.step(dt); });
@@ -258,6 +336,8 @@ std::unique_ptr<Simulation> Simulation::clone() const {
     if (p.fracture) s.p_->fracture = std::make_unique<Fracture>(*p.fracture, s.world);
     if (p.soft) { s.p_->soft = std::make_unique<SoftWorld>(*p.soft); s.p_->soft->setJobs(s.jobs_.get()); }
     if (p.water) { s.p_->water = std::make_unique<WaterSurface>(*p.water); s.p_->water->setJobs(s.jobs_.get()); }
+    if (p.zone) s.p_->zone = std::make_unique<LiquidZone>(*p.zone, *s.p_->water);
+    s.p_->zoneDef = p.zoneDef; s.p_->zoneWanted = p.zoneWanted; s.p_->zoneShown = p.zoneShown; s.p_->zoneRest = p.zoneRest; s.p_->zoneFloor = p.zoneFloor;
     if (p.particles) { s.p_->particles = std::make_unique<ParticleMatter>(*p.particles); s.p_->particles->setJobs(s.jobs_.get()); }
     if (p.spray) s.p_->spray = std::make_unique<Spray>(*p.spray);
     if (p.air) { s.p_->air = std::make_unique<Environment>(*p.air); s.p_->air->setJobs(s.jobs_.get()); s.p_->air->setRadiant(nullptr, nullptr); }
@@ -273,6 +353,7 @@ std::size_t Simulation::memoryBytes() const {
     if (p.fracture) n += p.fracture->memoryBytes();
     if (p.soft) n += p.soft->memoryBytes();
     if (p.water) n += p.water->memoryBytes();
+    if (p.zone) n += p.zone->memoryBytes();
     if (p.particles) n += p.particles->memoryBytes();
     if (p.spray) n += p.spray->memoryBytes();
     if (p.air) n += p.air->memoryBytes();
@@ -287,6 +368,10 @@ uint64_t Simulation::stateHash() const {
     if (p.fracture) mix(p.fracture->stateHash());
     if (p.soft) mix(p.soft->stateHash());
     if (p.water) mix(p.water->stateHash());
+    if (p.zoneWanted) {
+        if (p.zone) mix(p.zone->stateHash());
+        for (float v : {p.zoneShown, p.zoneRest, float(p.zoneDef.x), float(p.zoneDef.z)}) { uint32_t u; std::memcpy(&u, &v, 4); mix(u); }
+    }
     if (p.particles) mix(p.particles->stateHash());
     if (p.spray) mix(p.spray->stateHash());
     if (p.air) mix(p.air->stateHash());
