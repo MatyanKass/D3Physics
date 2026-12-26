@@ -25,19 +25,23 @@ void main(){
   float sun = shade(vP, vec3(0.0, 1.0, 0.0));
   // the bed, bent by the slope, coloured by the way through the water
   vec2 uv = gl_FragCoord.xy / vec2(textureSize(uBehind, 0)); float down = max(0.35, -refract(d, vec3(0, 1, 0), 0.75).y), way = depth / down;
-  vec3 plain = untone(textureLod(uBehind, uv, 0.0).rgb), bed = plain; float touch = 1.0, full = way, sunk = 0.0;
+  // a: 1 where a thing stands in the water, 0 on the ground
+  vec4 seen = textureLod(uBehind, uv, 0.0); vec3 plain = untone(seen.rgb); vec4 bed = vec4(plain, seen.a); float touch = 1.0, full = way, sunk = 0.35 * depth;
   if (uQ > 0) {
-    // the straight view always ends behind the water; a bent one may hit what stands before or above it: then less bent
+    // How far light is bent follows from the water alone. If it depended on what is behind, it would jump at every outline and tear it.
     float r0 = max(room(uv).x, 0.0), slant = far * gl_FragCoord.w; touch = smoothstep(0.0, 0.04, r0);
-    vec2 bend = n.xz / (1.0 + 2.5 * length(n.xz)) * vec2(1.0, -1.0) * min(min(way, 1.5), 1.5 * r0) * mix(0.05, 0.14, smoothstep(0.1, 0.4, depth - room(uv).y)) * smoothstep(0.0, 0.08, min(uv, 1.0 - uv)), u1 = uv + bend, u2 = uv + 0.4 * bend;
+    vec2 lean = -m.xy + 0.8 * amp * rip, bend = lean / (1.0 + 2.5 * length(lean)) * vec2(1.0, -1.0) * min(depth, 1.0) * 0.14 * smoothstep(0.0, 0.08, min(uv, 1.0 - uv)), u1 = uv + bend, u2 = uv + 0.4 * bend;
+    // it may come from what stands before or above the water: then less bent
     vec2 r1 = room(u1), r2 = room(u2); float k1 = reached(r1), k2 = reached(r2);
-    if (k2 > 0.0) bed = mix(bed, untone(textureLod(uBehind, u2, 0.0).rgb), k2);
-    if (k1 * k2 > 0.0) bed = mix(bed, untone(textureLod(uBehind, u1, 0.0).rgb), k1 * k2);
+    if (k2 > 0.0) { vec4 t = textureLod(uBehind, u2, 0.0); bed = mix(bed, vec4(untone(t.rgb), t.a), k2); }
+    if (k1 * k2 > 0.0) { vec4 t = textureLod(uBehind, u1, 0.0); bed = mix(bed, vec4(untone(t.rgb), t.a), k1 * k2); }
     way = min(way, mix(mix(r0, r2.x, k2), r1.x, k1 * k2) * slant); sunk = clamp(mix(mix(room(uv).y, r2.y, k2), r1.y, k1 * k2), 0.0, depth);
-    vec2 there = (vP.xz + d.xz * way - uGrid.xy) / uGrid.z; sunk *= smoothstep(0.06, 0.25, vP.y - sunk - uGrid.w - texture(uFill, there).g); // the bed itself: 0
-  }
-  vec3 dye = vec3(0.95, 0.20, 0.17), through = exp(-dye * way * 1.25) * exp(-3.0 * sunk), /* a thing that stands in the water fades into it as a whole; the bed is painted with that */ lightIn = vec3(0.34,0.42,0.54) + vec3(1.55,1.38,1.12) * SUN.y * sun;
-  vec3 c = bed * through + vec3(0.012, 0.085, 0.095) * (1.0 - through) * lightIn;
+  } else way *= 1.0 - 0.3 * bed.a;
+  vec3 dye = vec3(0.95, 0.20, 0.17), through = exp(-dye * way * 1.25), lightIn = vec3(0.34,0.42,0.54) + vec3(1.55,1.38,1.12) * SUN.y * sun;
+  // The deeper a thing, the more of its own colour is lost in light from the wet sand around, so that it turns green with it and not blue.
+  float dull = bed.a * (1.0 - exp(-6.0 * sunk)), lost = bed.a * 0.6 * (1.0 - exp(-1.5 * sunk)); bed.rgb = mix(bed.rgb, dot(bed.rgb, vec3(0.25, 0.6, 0.15)) * vec3(1.20, 1.0, 0.62), 0.85 * dull);
+  bed.rgb = mix(bed.rgb, vec3(0.24, 0.20, 0.14) * lightIn, lost);
+  vec3 c = bed.rgb * through + vec3(0.012, 0.085, 0.095) * (1.0 - through) * lightIn;
   // a crest with the sun behind it glows green
   c += vec3(0.02, 0.22, 0.14) * smoothstep(0.08, 0.35, depth) * smoothstep(1.6, 0.8, length(m.xy)) * smoothstep(0.02, 0.22, vP.y - uGrid.w) * pow(max(dot(normalize(d.xz + 1e-5), normalize(SUN.xz)), 0.0), 3.0) * sun * (0.6 + 0.4 * smoothstep(0.02, 0.25, length(m.xy)));   // not 0 on the crest, where the slope is
   // milk: bubbles of 1.5 mm scatter; 150 / m of what they scatter does not go on forwards
