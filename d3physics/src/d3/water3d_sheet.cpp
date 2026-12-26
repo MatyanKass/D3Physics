@@ -369,38 +369,47 @@ void WaterSurface::Data::crownSheet(const WaterParams& p, const SplashEvent& e, 
     }
 }
 
+// Water thrown up at once out of a place: a crown and a column, with `energy` J to spend (they take under half of it) and
+// `lean` m/s along the water on top. Returns the units thrown.
 // Tuned to pictures of small charges: 7 m/s in the ring, up to 14 in the middle; a third of the water makes the column.
-float WaterSurface::blast(const DVec3& at, float radius, float energy) {
-    Data& d = *d_;
-    float y;
-    if (!(radius > 0 && radius < 100 && energy > 0 && energy < 1e9f) || !std::isfinite(at.x) || !std::isfinite(at.y) || !std::isfinite(at.z) || !d.levelAt(at.x, at.z, y)) return 0;
-    if (!params.livingSpray || !params.splashes || std::fabs(at.y - d.desc.origin.y - double(y)) > double(radius) || int(d.drops.size()) >= d.desc.maxDrops) return 0;
-    const float volume = minf(energy / (0.5f * maxf(params.density, 1.0f) * 100), 0.4f * radius * radius * radius);   // 10 m/s in the mean, at most
-    const int64_t got = d.takeAround(at.x, at.z, radius, int64_t(double(volume) / d.unitVolume()));
-    const uint64_t seed = d.steps * 1000003u + uint64_t(int64_t(at.x * 64)) * 7919u + uint64_t(int64_t(at.z * 64)) * 104729u;
+int64_t WaterSurface::Data::burst(const WaterParams& p, const DVec3& at, float level, float radius, float energy, Vec3 lean) {
+    if (int(drops.size()) >= desc.maxDrops) return 0;
+    const float volume = minf(energy / (0.5f * maxf(p.density, 1.0f) * 100), 0.4f * radius * radius * radius);   // 10 m/s in the mean, at most
+    const int64_t got = takeAround(at.x, at.z, radius, int64_t(double(volume) / unitVolume()));
+    const uint64_t seed = steps * 1000003u + uint64_t(int64_t(at.x * 64)) * 7919u + uint64_t(int64_t(at.z * 64)) * 104729u;
+    const size_t first = drops.size();
     int64_t column = got / 3;
     SplashEvent e;
-    e.position = {at.x, d.desc.origin.y + double(y), at.z}; e.size = 1.1f * radius; e.speed = 12;
-    if (got > column) d.crownSheet(params, e, got - column, seed);
-    const int many = std::min(int(10 + 50 * clampf(params.quality, 0, 1)), d.desc.maxDrops - int(d.drops.size()));
+    e.position = {at.x, desc.origin.y + double(level), at.z}; e.size = 1.1f * radius; e.speed = 12;
+    if (got > column) crownSheet(p, e, got - column, seed);
+    const int many = std::min(int(10 + 50 * clampf(p.quality, 0, 1)), desc.maxDrops - int(drops.size()));
     for (int q = 0; q < many && column > 0; ++q) {
         const float r1 = noise01(seed + 7, uint64_t(q) * 4), r2 = noise01(seed + 7, uint64_t(q) * 4 + 1), r3 = noise01(seed + 7, uint64_t(q) * 4 + 2), r4 = noise01(seed + 7, uint64_t(q) * 4 + 3);
         SprayDrop s;
         s.units = int32_t(std::min<int64_t>(q + 1 < many ? int64_t(double(column) * double(0.4f + 1.2f * r4) / double(many - q)) : column, std::min<int64_t>(column, 2000000000)));
         if (s.units <= 0) continue;
         column -= s.units;
-        s.radius = det::cbrt(float(double(s.units) * d.unitVolume() * 0.2387324146));
+        s.radius = det::cbrt(float(double(s.units) * unitVolume() * 0.2387324146));
         float sn, cs;
         det::sincos(6.2831853f * r1, sn, cs);
         const float out = 0.35f * radius * r2, up = 4 + 10 * r3 * (1 - 0.5f * r2);
         s.position = moved(e.position, Vec3{cs * out, 0.05f + s.radius, sn * out});
         s.velocity = Vec3{cs * 1.8f * r2, up, sn * 1.8f * r2};
         s.fine = 0.0015f + 0.003f * r4; s.spread = 0.10f; s.loose = 0.9f; s.air = 0.6f;
-        d.drops.push_back(s);
+        drops.push_back(s);
     }
+    for (size_t k = first; k < drops.size(); ++k) { drops[k].velocity += lean; if (drops[k].span > 0) drops[k].source = lean; }
     int i, j;
-    if (column > 0 && d.cellOf(at.x, at.z, i, j)) d.inflow -= column - d.give(i, j, column);
-    return float(double(got) * d.unitVolume());
+    if (column > 0 && cellOf(at.x, at.z, i, j)) inflow -= column - give(i, j, column);
+    return got;
+}
+
+float WaterSurface::blast(const DVec3& at, float radius, float energy) {
+    Data& d = *d_;
+    float y;
+    if (!(radius > 0 && radius < 100 && energy > 0 && energy < 1e9f) || !std::isfinite(at.x) || !std::isfinite(at.y) || !std::isfinite(at.z) || !d.levelAt(at.x, at.z, y)) return 0;
+    if (!params.livingSpray || !params.splashes || std::fabs(at.y - d.desc.origin.y - double(y)) > double(radius)) return 0;
+    return float(double(d.burst(params, at, y, radius, energy, {})) * d.unitVolume());
 }
 
 }  // namespace d3::phys::dim3

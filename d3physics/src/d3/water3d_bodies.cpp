@@ -1066,7 +1066,6 @@ void WaterSurface::Data::throwDrops(const DVec3& where, float spread, Vec3 mean,
 }
 
 void WaterSurface::Data::splashStep(const WaterParams& p, World* world, float dt) {
-    (void)world;
     const float g = maxf(p.gravity, 0.01f);
     size_t kept = 0;
     for (size_t q = 0; q < splashes.size(); ++q) {
@@ -1084,6 +1083,16 @@ void WaterSurface::Data::splashStep(const WaterParams& p, World* world, float dt
             if (p.livingSpray) crownSheet(p, e, got, seed);
             else throwDrops(e.position, 0.55f * e.size, {0, 0.55f * e.speed, 0}, 0.3f * e.speed, got, int(8 + 40 * p.quality * minf(1.0f, fr * 0.1f)), seed, 0);
             giveAirAround(e.position.x, e.position.z, 0.8f * e.size + dx, p.airShare * 0.4f * area * e.size * minf(1.0f, fr * 0.2f) * down);
+        }
+        // A small thing that hits fast, as a shot: its cavity tears open and shuts at once. Crown and column, with a
+        // twentieth of its energy of flight (tuned), which it gives up for them.
+        if (e.age == 0 && p.livingSpray && p.crown > 0 && world && e.size < 1.2f && world->alive(e.body) && world->mass(e.body) > 0) {
+            const Vec3 v = world->linearVelocity(e.body);
+            const float speed = length(v), some = clampf((speed - 20) * (1 / 15.0f), 0, 1), share = 0.05f * some;
+            if (share > 0) {
+                const float energy = share * 0.5f * world->mass(e.body) * speed * speed;
+                if (burst(p, e.position, e.level, maxf(1.5f * e.size, 4 * dx), energy, Vec3{v.x, 0, v.z} * 0.12f) > 0) world->setLinearVelocity(e.body, v * std::sqrt(1 - share));
+            }
         }
         ++e.age;
         const float age = float(e.age) * dt;

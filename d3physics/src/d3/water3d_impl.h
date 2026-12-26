@@ -216,6 +216,7 @@ struct WaterSurface::Data {
     void wheelSheets(const WaterParams& p, const DVec3& hub, Vec3 ahead, Vec3 side, float radius, float width, float sink, float level, float along, Vec3 v, float power, float dt);
     void crestSheets(const WaterParams& p);
     void crownSheet(const WaterParams& p, const SplashEvent& e, int64_t units, uint64_t seed);
+    int64_t burst(const WaterParams& p, const DVec3& at, float level, float radius, float energy, Vec3 lean);
     int64_t landDrop(const SprayDrop& d, const WaterParams& p, float dt);   // units that found no place
     int64_t give(int i, int j, int64_t units);  // to one cell, whole units; returns what fitted
     int64_t giveSpread(int i, int j, int64_t units);
