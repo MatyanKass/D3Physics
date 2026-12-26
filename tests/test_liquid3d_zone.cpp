@@ -117,6 +117,36 @@ static void halfSteps() {
     CHECK(std::fabs(y - (0.3 - 0.24)) < 0.03, "the box floats at %g m, not 0.06", y);
 }
 
+static void account() {
+    // Every unit is accounted for: a hose beside the zone brings exactly what it says, also in the calls in which the
+    // liquid does not step, and a car that throws up spray costs nothing as long as no drop flies over the edge of the world.
+    for (int every : {1, 2}) {
+        WaterSurface w = pond(240, 240, 0.5f, 1.5);
+        World world;
+        BodyDef b;
+        b.position = {-3, 0.8, 0};
+        b.linearVelocity = {9, 0, 0};
+        b.density = 350;
+        const int id = world.addBox(b, {2, 0.6f, 0.9f});
+        LiquidZoneDesc d;
+        d.centre = {-3, -1.5, 0};
+        d.height = 3; d.sizeX = d.sizeZ = 6; d.every = every;
+        LiquidZone z(w, d);
+        const int64_t v0 = z.volumeUnits();
+        int64_t hose = 0, wrong = 0;
+        for (int s = 0; s < 300; ++s) {
+            const DVec3 p = world.position(id);
+            z.moveTo(p.x, p.z);
+            if (s % 3 == 0) hose += w.addUnits(-20, 10, 40000);
+            z.step(kDt, &world);
+            world.step(kDt);
+            for (const SprayDrop& q : w.drops()) if (std::fabs(q.position.x) > 60 || std::fabs(q.position.z) > 60) ++wrong;
+            if (z.volumeUnits() != v0 + hose) { CHECK(false, "every %d, step %d: %lld units too many", every, s, (long long)(z.volumeUnits() - v0 - hose)); break; }
+        }
+        CHECK(wrong == 0 && hose > 0, "the scene is not what it should be: drops beyond the edge, or no hose");
+    }
+}
+
 static uint64_t carDrives(int threads, double* worst = nullptr) {
     // A box is thrown into a sea with a slope, the zone runs after it, a spring adds water outside.
     Jobs jobs(threads);
@@ -172,8 +202,45 @@ static void driving() {
     CHECK(a == golden, "other bits than the golden hash");
 }
 
+// Short crossing waves crowd the particles in some columns. A hard change from the height that is seen to the number that is
+// counted left lumps of 6 to 10 cm standing in the calm water after them: over 3 cm in 200 to 400 steps of this scene.
+static void noLumps() {
+    for (int every = 1; every <= 2; ++every) {
+        WaterDesc d; d.nx = 64; d.nz = 48; d.cell = 0.25f;
+        WaterSurface w(d);
+        w.setGround([](double, double) { return -1.5; });
+        w.fill(0);
+        WaterSurface::Data& s = w.data();
+        for (int k = 0; k < s.nz; ++k)
+            for (int i = 0; i < s.nx; ++i) s.h[s.at(i, k)] += int(0.15f * det::sin((float(i) + 0.5f) * 0.2f) * det::cos((float(k) + 0.5f) * 0.125f) * kUnits);
+        s.stale = true;
+        s.wakeAll();
+        LiquidZoneDesc q; q.centre = {0, -1.5, 0}; q.sizeX = q.sizeZ = 5; q.height = 2.5f; q.every = every;
+        LiquidZone zone(w, q);
+        const LiquidZone::Rect in = zone.core();
+        int lumps = 0;
+        float worst = 0;
+        for (int n = 0; n < 960; ++n) {
+            zone.step(1 / 60.0f);
+            if (n < 120) continue;
+            float most = 0;
+            for (int k = 1; k < s.nz - 1; ++k)
+                for (int i = 1; i < s.nx - 1; ++i) {
+                    if (!in.holds(s.left() + (i + 0.5) * 0.25, s.top() + (k + 0.5) * 0.25)) continue;
+                    const size_t c = s.at(i, k), r = size_t(s.stride);
+                    const int64_t around = int64_t(s.h[c - 1]) + s.h[c + 1] + s.h[c - r] + s.h[c + r];
+                    most = std::max(most, float(std::fabs(double(s.h[c]) - double(around) / 4) / double(kUnits)));
+                }
+            lumps += most > 0.03f;
+            worst = std::max(worst, most);
+        }
+        std::printf("lumps, every %d: %d steps over 3 cm, %.3f m at most\n", every, lumps, double(worst));
+        CHECK(lumps < 30, "every %d: a lump stood in the water for %d steps, %g m", every, lumps, double(worst));
+    }
+}
+
 int main(int argc, char** argv) {
-    struct { const char* name; void (*run)(); } all[] = {{"still", still}, {"wave", wavePasses}, {"wide", wideRim}, {"half", halfSteps}, {"driving", driving}};
+    struct { const char* name; void (*run)(); } all[] = {{"still", still}, {"wave", wavePasses}, {"wide", wideRim}, {"account", account}, {"half", halfSteps}, {"driving", driving}, {"lump", noLumps}};
     for (auto& t : all) if (argc < 2 || std::strcmp(argv[1], t.name) == 0) t.run();
     return finish("liquid3d_zone");
 }

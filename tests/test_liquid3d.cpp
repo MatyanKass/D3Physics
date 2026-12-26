@@ -229,6 +229,20 @@ static void balance() {
     CHECK(std::fabs(level - 0.9375) < 0.03, "after 25 s the level is %g, not 0.9375", level);
 }
 
+static void everywhere() {
+    // Particles in every cell (band = 0): a drop into a basin comes to rest at the height its volume asks for, no fuller, no emptier.
+    Liquid l(box(24, 24, 24));
+    l.params.band = 0;
+    l.fill({0, 0, 0}, {3, 1, 3});
+    l.fill({1, 1.5, 1}, {2, 2.5, 2});
+    const int64_t v0 = l.volumeUnits();
+    for (int s = 0; s < 600; ++s) l.step(kDt);
+    double level = 0;
+    for (int i = 0; i < 24; ++i) level += meanHeight(l, i) / 24;
+    CHECK(l.volumeUnits() == v0 && l.count() == v0, "particles were lost");
+    CHECK(std::fabs(level - (1 + 1.0 / 9)) < 0.03, "the level is %g, not 1.111", level);
+}
+
 static uint64_t scene(int threads, uint64_t* half = nullptr) {
     Jobs jobs(threads);
     World w;
@@ -374,7 +388,7 @@ static void film() {
 
 int main(int argc, char** argv) {
     struct { const char* name; void (*run)(); } all[] = {{"rest", rest}, {"wave", standingWave}, {"dam", damBreak}, {"solitary", solitaryWaves}, {"breaker", overturning}, {"floating", floating},
-        {"jet", jet}, {"balance", balance}, {"surface", surface}, {"allocations", noAllocations}, {"film", film}, {"bits", sameBits}};
+        {"jet", jet}, {"balance", balance}, {"everywhere", everywhere}, {"surface", surface}, {"allocations", noAllocations}, {"film", film}, {"bits", sameBits}};
     for (auto& t : all) if (argc < 2 || std::strcmp(argv[1], t.name) == 0) t.run();
     return finish("liquid3d");
 }

@@ -33,14 +33,15 @@ struct LiquidZoneDesc {
     float sizeX = 7.5f, height = 3, sizeZ = 7.5f;  // m; sizeX and sizeZ become whole cells of the height field
     float cell = 0.125f;        // m; becomes a whole part of a cell of the height field
     int rim = 0;                // width of the rim in cells of the height field, 0: about 8 cells of liquid
-    int every = 1;              // 2: the liquid steps in every second call, twice as far: half the work. It is one call ahead
-                                // then; surface() takes the vertices back by their velocity
+    int every = 1;              // 2: the liquid steps in every second call, twice as far: half the work, spread over both calls. It is one call
+                                // ahead then; surface() takes the vertices back by their velocity
 };
 
 class LiquidZone {
 public:
     LiquidZone(WaterSurface& water, const LiquidZoneDesc& desc);  // `water`, at least 8 x 8 cells, must stay where it is and outlive the zone
-    ~LiquidZone();
+    LiquidZone(const LiquidZone& other, WaterSurface& water);     // goes on from there on `water`, a copy of the other's
+    ~LiquidZone();                                // gives the water back: the surface stays, what flies becomes drops, to the unit
     LiquidZone(LiquidZone&&) noexcept;
     LiquidZone& operator=(LiquidZone&&) noexcept;
 
@@ -55,12 +56,15 @@ public:
     // Where the liquid is drawn and the height field is not: x0, z0, x1, z1.
     struct Rect { double x0, z0, x1, z1; bool holds(double x, double z) const { return x > x0 && x < x1 && z > z0 && z < z1; } };
     Rect rect() const;
+    // How much of its own shape surface() shows: 0 is that of the height field. To let a zone come and go without a jump.
+    void show(float share);
     Rect core() const;                            // here the height field is a copy
 
     int64_t volumeUnits() const;                  // both waters, in WaterSurface::unitVolume(); constant but for sources
     int64_t owedUnits() const;                    // the part of it that is in neither at the moment
     double volume() const;                        // m^3
     uint64_t stateHash() const;
+    size_t memoryBytes() const;
     float msTotal() const;                        // of the last step, height field included
 
     struct Data;

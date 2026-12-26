@@ -108,6 +108,24 @@ typedef struct d3p3_water_hull { int i, j; float bottom, top, share; d3p3_vec ve
 int d3p3_water_hulls(const d3p3_sim* s, d3p3_water_hull* out, int capacity);
 float d3p3_water_submerged(const d3p3_sim* s, int body);              /* 0..1 */
 
+/* ---- a zone of real liquid in that water: waves that overturn, sheets, splashes around a body. See WaterZoneDef in d3/simulation.h.
+   Off by default. It comes and goes by itself: with the water under it, and with the quality. */
+typedef struct d3p3_water_zone_def {
+    int body;                               /* it follows this one; -1: it stays at x, z */
+    double x, z;
+    float size_x, height, size_z, cell;     /* m */
+    int every;                              /* 2: the liquid steps every second time, half the work per step */
+    float quality, fade;                    /* below this share of the water's quality it goes; s to come and go */
+} d3p3_water_zone_def;
+d3p3_water_zone_def d3p3_water_zone_def_default(void);   /* 5 x 2.5 x 5 m, cells of 12.5 cm, every 2 */
+int d3p3_water_zone(d3p3_sim* s, const d3p3_water_zone_def* def);     /* 1: done. 0: no water, or nonsense. null: removes it */
+/* ms of the last step of the liquid: sorting, to the grid, bodies, pressure, to the particles; zone: all of it, with the height field */
+typedef struct d3p3_water_zone_state { int present, particles, cells_x, cells_y, cells_z; double x0, z0, x1, z1; float ms_sort, ms_to_grid, ms_bodies, ms_pressure, ms_to_particles, ms_zone; } d3p3_water_zone_state;
+int d3p3_water_zone_read(const d3p3_sim* s, d3p3_water_zone_state* out);  /* 1: it is there. Between x0, z0 and x1, z1 the mesh is drawn, not the heights */
+/* The surface, made anew at every call. 10 floats per vertex: place from `origin` 3, normal 3, velocity 3 in m/s, m of water behind it;
+   triangles counter-clockwise from the air. Returns the number of indices; the arrays live until the next call or the end of the simulation. */
+int d3p3_water_zone_mesh(d3p3_sim* s, const float** vertices, int* vertex_count, const unsigned** indices, d3p3_pos* origin);
+
 /* ---- matter of particles ---- */
 enum { D3P3_WATER, D3P3_HONEY, D3P3_MUD, D3P3_SAND, D3P3_SNOW, D3P3_JELLY };
 int d3p3_particles_make(d3p3_sim* s, d3p3_pos origin, float spacing, int max_particles);  /* 0: made already */

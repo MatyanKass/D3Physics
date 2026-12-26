@@ -21,6 +21,7 @@ struct d3p3_sim {
     std::vector<std::optional<Character>> people;
     int matter[6] = {-1, -1, -1, -1, -1, -1};
     PropertyRegistry reg;
+    LiquidMesh zoneMesh;
     int parts = -1;                       // the parts and the number of matters reg knows
 
     explicit d3p3_sim(std::unique_ptr<Simulation> from) : s(std::move(from)), world(std::make_unique<d3p3_world>(s->world, d3p3_world::Borrow{})) {
@@ -296,6 +297,46 @@ int d3p3_water_hulls(const d3p3_sim* s, d3p3_water_hull* o, int capacity) {
     return int(h.size());
 }
 float d3p3_water_submerged(const d3p3_sim* s, int body) { const WaterSurface* w = waterOf(s); return w ? w->bodyWater(body).submerged : 0; }
+
+// ---------------------------------------------------------------- the zone of liquid
+d3p3_water_zone_def d3p3_water_zone_def_default(void) {
+    const WaterZoneDef d;
+    return {d.body, d.x, d.z, d.sizeX, d.height, d.sizeZ, d.cell, d.every, d.quality, d.fade};
+}
+int d3p3_water_zone(d3p3_sim* s, const d3p3_water_zone_def* q) {
+    if (!s || !waterOf(s)) return 0;
+    if (!q) { s->s->removeWaterZone(); return 1; }
+    if (!std::isfinite(q->x) || !std::isfinite(q->z) || !good(double(q->size_x)) || !good(double(q->height)) || !good(double(q->size_z)) || !good(double(q->cell)) || !std::isfinite(q->quality) || !std::isfinite(q->fade)) return 0;
+    WaterZoneDef d;
+    d.body = q->body; d.x = q->x; d.z = q->z; d.sizeX = q->size_x; d.height = q->height; d.sizeZ = q->size_z; d.cell = q->cell;
+    d.every = q->every; d.quality = q->quality; d.fade = q->fade;
+    s->s->waterZone(d);
+    return 1;
+}
+int d3p3_water_zone_read(const d3p3_sim* s, d3p3_water_zone_state* o) {
+    const LiquidZone* z = s ? static_cast<const Simulation&>(*s->s).liquid() : nullptr;
+    if (o) *o = {};
+    if (!z || !o) return z != nullptr;
+    const LiquidZone::Rect r = z->rect();
+    const LiquidDesc& d = z->liquid().desc();
+    const LiquidStats& t = z->liquid().stats();
+    *o = {1, z->liquid().count(), d.nx, d.ny, d.nz, r.x0, r.z0, r.x1, r.z1, t.msSort, t.msToGrid, t.msSolid, t.msPressure, t.msToParticles, z->msTotal()};
+    return 1;
+}
+int d3p3_water_zone_mesh(d3p3_sim* s, const float** v, int* n, const unsigned** t, d3p3_pos* origin) {
+    if (v) *v = nullptr;
+    if (n) *n = 0;
+    if (t) *t = nullptr;
+    LiquidZone* z = s ? s->s->liquid() : nullptr;
+    if (!z) return 0;
+    static_assert(sizeof(unsigned) == sizeof(uint32_t));
+    z->surface(s->zoneMesh);
+    if (v) *v = s->zoneMesh.vertices.data();
+    if (n) *n = int(s->zoneMesh.vertices.size() / LiquidMesh::kFloats);
+    if (t) *t = s->zoneMesh.indices.data();
+    if (origin) *origin = out(s->zoneMesh.origin);
+    return int(s->zoneMesh.indices.size());
+}
 
 // ---------------------------------------------------------------- particles
 int d3p3_particles_make(d3p3_sim* s, d3p3_pos origin, float spacing, int most) {
