@@ -136,6 +136,9 @@ void WaterSurface::Data::dropNeighbours(const WaterParams& p, float dt) {
         for (int q = 0; q < 9; ++q) row[q] = -1;
         for (int c = c0; c < c1; ++c) {
             const uint32_t key = k.cellKey[size_t(c)];
+            bool balls = false;
+            for (int32_t i = k.cellStart[size_t(c)]; i < k.cellStart[size_t(c) + 1]; ++i) { drops[size_t(k.order[size_t(i)])].crowd = 0; balls |= k.x[size_t(i)] < 1e8f; }
+            if (!balls) continue;   // most are sheets and clouds, which meet nobody
             int first[9], last[9], rows = 0;
             for (int dz = -1; dz <= 1; ++dz) for (int dy = -1; dy <= 1; ++dy) {
                 const int q = (dz + 1) * 3 + dy + 1;
@@ -148,8 +151,6 @@ void WaterSurface::Data::dropNeighbours(const WaterParams& p, float dt) {
             }
             for (int32_t i = k.cellStart[size_t(c)]; i < k.cellStart[size_t(c) + 1]; ++i) {
                 const size_t a = size_t(i), drop = size_t(k.order[a]);
-                k.dv[drop] = {};
-                drops[drop].crowd = 0;
                 if (k.x[a] > 1e8f) continue;
                 const F4 x = splat(k.x[a]), y = splat(k.y[a]), z = splat(k.z[a]), r = splat(k.r[a]), m = splat(k.m[a]), vx = splat(k.vx[a]), vy = splat(k.vy[a]), vz = splat(k.vz[a]);
                 const F4 one = splat(1), tiny = splat(1e-12f), firm = splat(0.35f), room = splat(6.0f), gentle = splat(0.8f), sharing = splat(share), pulling = splat(4 * pull);
@@ -259,7 +260,7 @@ void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterPar
                     if (t < soonest) { soonest = t; hit = q; normal = ray.normal; relative = rel; }
                     continue;
                 }
-                const Seen pose = placeOf(s, b);
+                const Seen pose{near.at, near.q};
                 HullView hull;
                 if (s.c.type == ShapeType::Hull) hull = viewOf(*s.hull);
                 const Vec3 start = invRotate(pose.q, between(pose.at, from)), go = invRotate(pose.q, rel);
@@ -311,19 +312,21 @@ void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterPar
             (void)relative;
             if (round == 0 && lengthSq(way) > 0) {
                 // one more wall may stand there: seen from here
-                SprayDrop rest = d;
+                DVec3 there = moved(d.position, way);
+                Vec3 t3 = toVec3(there);
                 bool blocked = false;
                 for (int q = 0; q < count && !blocked; ++q) {
                     if (q == hit) continue;
                     const Shape& s2 = wd->shapes[size_t(shapes[q].shape)];
                     if (s2.concave()) continue;
-                    const Body& b2 = wd->bodies[size_t(s2.body)];
-                    const Seen pose = placeOf(s2, b2);
+                    const NearShape& near = shapes[q];   // its box is wider than the shape by more than r
+                    if (near.bounded && (t3.x > near.hi.x || t3.x < near.lo.x || t3.y > near.hi.y || t3.y < near.lo.y || t3.z > near.hi.z || t3.z < near.lo.z)) continue;
+                    const Seen pose{near.at, near.q};
                     HullView hull;
                     if (s2.c.type == ShapeType::Hull) hull = viewOf(*s2.hull);
                     Vec3 n2;
-                    const float gap = gapTo(s2, hull, invRotate(pose.q, between(pose.at, moved(rest.position, way))), n2) - r;
-                    if (gap < 0) { n2 = rotate(pose.q, n2); const float back = dot(way, n2); if (back < 0) { way -= n2 * back; const float in2 = dot(d.velocity, n2); if (in2 < 0) d.velocity -= n2 * in2; } }
+                    const float gap = gapTo(s2, hull, invRotate(pose.q, between(pose.at, there)), n2) - r;
+                    if (gap < 0) { n2 = rotate(pose.q, n2); const float back = dot(way, n2); if (back < 0) { way -= n2 * back; there = moved(d.position, way); t3 = toVec3(there); const float in2 = dot(d.velocity, n2); if (in2 < 0) d.velocity -= n2 * in2; } }
                 }
             }
             break;
@@ -489,7 +492,8 @@ void WaterSurface::Data::liveDrops(const WaterParams& p, const Ocean& ocean, Wor
                     const Body& b = wd.bodies[size_t(s.body)];
                     const bool moves = b.type != BodyType::Static && b.awake >= 0;
                     const float grow = 0.021f + (moves ? (length(b.v) + length(b.w) * b.outer) * dt : 0.0f);
-                    shapes[q] = {found[q], moves, s.c.type != ShapeType::Plane, b.type == BodyType::Static && !s.concave(), s.fat.lo - Vec3{grow, grow, grow}, s.fat.hi + Vec3{grow, grow, grow}};
+                    const Seen pose = placeOf(s, b);
+                    shapes[q] = {found[q], moves, s.c.type != ShapeType::Plane, b.type == BodyType::Static && !s.concave(), s.fat.lo - Vec3{grow, grow, grow}, s.fat.hi + Vec3{grow, grow, grow}, pose.at, pose.q};
                 }
             }
         }

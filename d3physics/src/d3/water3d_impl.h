@@ -198,7 +198,7 @@ struct WaterSurface::Data {
     std::vector<std::pair<int32_t, Vec3>> sleepers;     // bodies asleep that drops hit in this step
     void liveDrops(const WaterParams& p, const Ocean& ocean, World* world, float dt);
     void dropNeighbours(const WaterParams& p, float dt);
-    struct NearShape { int32_t shape; bool moves, bounded, still; Vec3 lo, hi; };   // its box, larger by its motion and a drop
+    struct NearShape { int32_t shape; bool moves, bounded, still; Vec3 lo, hi; DVec3 at; Quat q; };   // its box, larger by its motion and a drop, and its place
     void moveDrop(SprayDrop& d, DropWork::Out& o, const WaterParams& p, const Ocean& ocean, const World* world, const NearShape* shapes, int count, float dt) const;
     // where sheets begin (water3d_sheet.cpp)
     struct Front { SprayDrop piece; Vec3 wide; int i = 0, j = 0; float volume = 0; };
