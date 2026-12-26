@@ -131,6 +131,8 @@ void WaterSurface::Data::init(const WaterDesc& d) {
 // A copied vector has no spare room: copies need this, too.
 void WaterSurface::Data::makeRoom() {
     runs.reserve(active.size());
+    airRuns.reserve(airy.size());
+    limitRuns.reserve(active.size());
     drops.reserve(size_t(desc.maxDrops));
     splashes.reserve(kSplashes);
     touched.reserve(1024);
@@ -156,7 +158,32 @@ int64_t WaterSurface::Data::give(int i, int j, int64_t units) {
     return v;
 }
 
-// Tiles to work on: the awake ones and their neighbours.
+// The same over 3 x 3 cells: a big drop in one cell would stand there as a column.
+int64_t WaterSurface::Data::giveSpread(int i, int j, int64_t units) {
+    int64_t given = 0;
+    for (int q = 1; q <= 9; ++q) {
+        const int x = i + q % 3 - 1, z = j + q / 3 % 3 - 1;
+        // the last one is not special: every cell gets what is missing to its share of the whole
+        const int64_t due = units * q / 9 - given;
+        if (x < 0 || z < 0 || x >= nx || z >= nz || h[at(x, z)] <= 0) continue;
+        given += give(x, z, due);
+    }
+    return given + (given < units ? give(i, j, units - given) : 0);
+}
+
+// Whether a tile has water, or could get some in the next step.
+bool WaterSurface::Data::waterNear(int x, int z) const {
+    const int i0 = std::max(0, x * kTile - 2), i1 = std::min(nx, (x + 1) * kTile + 2), j0 = std::max(0, z * kTile - 2), j1 = std::min(nz, (z + 1) * kTile + 2);
+    for (int j = j0; j < j1; ++j) {
+        const int32_t* r = h.data() + at(0, j);
+        int32_t any = 0;
+        for (int i = i0; i < i1; ++i) any |= r[i];
+        if (any != 0) return true;
+    }
+    return false;
+}
+
+// Tiles to work on: the awake ones and their neighbours, as far as there is water.
 void WaterSurface::Data::findRuns() {
     runs.clear();
     stats.tiles = tx * tz;
@@ -168,6 +195,7 @@ void WaterSurface::Data::findRuns() {
             for (int q = std::max(0, z - 1); q <= std::min(tz - 1, z + 1) && !on; ++q)
                 for (int p = std::max(0, x - 1); p <= std::min(tx - 1, x + 1); ++p) on = on || active[size_t(q * tx + p)];
             const size_t t = size_t(z * tx + x);
+            on = on && waterNear(x, z);
             if (process[t] && !on) {  // falls asleep: no motion left behind
                 for (int j = z * kTile; j < (z + 1) * kTile; ++j) {
                     std::fill_n(u.begin() + std::ptrdiff_t(at(x * kTile, j)), kTile, 0.0f);
@@ -386,6 +414,7 @@ D3_INLINE F4 fluxOf(F4 v, F4 ha, F4 hb, F4 za, F4 zb, F4 ba, F4 bb, F4 deepest) 
     const F4 bm = max(ba, bb);
     return v * max(zero(), min(select(v > zero(), min(ha, za - bm), min(hb, zb - bm)), deepest));
 }
+enum { kShallow, kDeep, kDeepLoaded };
 constexpr float kWet = 0.01f;  // m: with more water than this over every sill the short formula does
 struct FaceNumbers { F4 half, k, gk, cf, cf2, slow, dry, top, low, thin; };
 // New velocity of a face; the same for both kinds. v: across the face, q: along it. qa .. qr: twice the flow
@@ -419,7 +448,8 @@ D3_INLINE F4 faceVelocity(const FaceNumbers& f, F4 v, F4 vBack, F4 vAhead, F4 vL
     return maskz(max(za, zb) - bm > f.dry, clamp(now, f.low, f.top));
 }
 // The same where both cells and the sill between them are well under water: nothing to ask about dry ground.
-D3_INLINE F4 wetVelocity(const FaceNumbers& f, F4 v, F4 vBack, F4 vAhead, F4 vLeft, F4 vRight, F4 qa, F4 qb, F4 ql, F4 qr, F4 speedAlong, F4 ha, F4 hb, F4 ea, F4 eb) {
+// push: what presses from ahead less what presses from behind.
+D3_INLINE F4 wetVelocity(const FaceNumbers& f, F4 v, F4 vBack, F4 vAhead, F4 vLeft, F4 vRight, F4 qa, F4 qb, F4 ql, F4 qr, F4 speedAlong, F4 ha, F4 hb, F4 push) {
     const F4 nil = zero(), hh = (ha + hb) * f.half;
     qa = max(qa, nil);
     qb = max(-qb, nil);
@@ -431,7 +461,7 @@ D3_INLINE F4 wetVelocity(const FaceNumbers& f, F4 v, F4 vBack, F4 vAhead, F4 vLe
     const F4 brought = f.k * (qa * vBack + qb * vAhead + (ql * vLeft + qr * vRight));
     const F4 av = abs(v), aq = abs(speedAlong) * f.half;
     const F4 rub = max(av, aq) * f.cf + min(av, aq) * f.cf2;
-    return clamp(((hh + more - all) * v + brought - hh * f.gk * (eb - ea)) / (hh * f.slow + more + rub), f.low, f.top);
+    return clamp(((hh + more - all) * v + brought - hh * f.gk * push) / (hh * f.slow + more + rub), f.low, f.top);
 }
 }  // namespace
 
@@ -533,9 +563,13 @@ void WaterSurface::Data::velocityPass(const Run& r, float* s, const WaterParams&
                                     loadu(qu + i - 1) + loadu(quNext + i - 1), fu + loadu(quNext + i), ul + loadu(up + i), hc, hd, more...);
                     };
                     F4 un, wn;
-                    if constexpr (wet.value) {
-                        un = faceU([](auto... a) { return wetVelocity(a...); }, ec, er);
-                        wn = faceW([](auto... a) { return wetVelocity(a...); }, ec, ed);
+                    if constexpr (wet.value == kDeep) {
+                        un = faceU([](auto... a) { return wetVelocity(a...); }, er - ec);
+                        wn = faceW([](auto... a) { return wetVelocity(a...); }, ed - ec);
+                    } else if constexpr (wet.value == kDeepLoaded) {   // rounded as faceVelocity does
+                        const F4 bc = loadu(cur.b + i), bu = max(bc, loadu(cur.b + i + 1)), bw = max(bc, loadu(next.b + i));
+                        un = faceU([](auto... a) { return wetVelocity(a...); }, max(er - bu, nil) - max(ec - bu, nil));
+                        wn = faceW([](auto... a) { return wetVelocity(a...); }, max(ed - bw, nil) - max(ec - bw, nil));
                     } else {
                         const F4 z = loadu(cur.z + i), bc = loadu(cur.b + i);
                         un = faceU([](auto... a) { return faceVelocity(a...); }, z, loadu(cur.z + i + 1), bc, loadu(cur.b + i + 1), ec, er);
@@ -549,11 +583,13 @@ void WaterSurface::Data::velocityPass(const Run& r, float* s, const WaterParams&
             }
         };
         const bool loaded = cur.loaded || next.loaded;
-        auto isWet = [&](int t) { return !loaded && !any(min(loadu(deepU + 4 * t), loadu(deepW + 4 * t)) <= splat(kWet)); };
+        auto kindOf = [&](int t) { return any(min(loadu(deepU + 4 * t), loadu(deepW + 4 * t)) <= splat(kWet)) ? kShallow : loaded ? kDeepLoaded : kDeep; };
         for (int t = r.x0, end; t < r.x1; t = end) {
-            const bool wet = isWet(t);
-            for (end = t + 1; end < r.x1 && isWet(end) == wet;) ++end;
-            if (wet) tiles(std::true_type{}, t, end); else tiles(std::false_type{}, t, end);
+            const int kind = kindOf(t);
+            for (end = t + 1; end < r.x1 && kindOf(end) == kind;) ++end;
+            if (kind == kDeep) tiles(std::integral_constant<int, kDeep>{}, t, end);
+            else if (kind == kDeepLoaded) tiles(std::integral_constant<int, kDeepLoaded>{}, t, end);
+            else tiles(std::integral_constant<int, kShallow>{}, t, end);
         }
         if (x1 < nx) ur[x1 - 1] = 0;  // towards a sleeping tile
         if (j + 1 == j1)
@@ -718,12 +754,30 @@ void WaterSurface::Data::flowStep(const WaterParams& p, const Ocean& ocean, floa
     // cells that could be drained: only where |v| dt / dx is large
     const float risky = 0.24f * dx / dt;
     auto fast = [&](const Run& r) { for (int t = r.x0; t < r.x1; ++t) if (speed[size_t(r.row * tx + t)] > risky) return true; return false; };
+    // Elsewhere no cell can give more than 0.96 of what it has, and the limit is 1. A cell has faces of its own tile and of
+    // the ones before it.
     bool anyFast = false;
-    for (const Run& r : runs) anyFast = anyFast || fast(r);
-    if (anyFast) eachRun([&](const Run& r, float* s) { limitPass(r, s, dt, deepest); });
+    limitRuns.clear();
+    for (const Run& r : runs) {
+        if (!fast(r) && !(r.row > 0 && fast({r.row - 1, r.x0, r.x1}))) continue;
+        anyFast = true;
+        const auto near = [&](int t) {
+            const size_t q = size_t(r.row * tx + t);
+            return speed[q] > risky || (t > 0 && speed[q - 1] > risky) || (r.row > 0 && speed[q - size_t(tx)] > risky);
+        };
+        for (int t = r.x0, end; t < r.x1; t = end) {
+            end = t + 1;
+            if (!near(t)) continue;
+            while (end < r.x1 && near(end)) ++end;
+            limitRuns.push_back({r.row, t, end});
+        }
+    }
+    if (anyFast) pool.chunks(int(limitRuns.size()), 1, [&](int, int from, int to, int worker) { for (int q = from; q < to; ++q) limitPass(limitRuns[size_t(q)], scratch[size_t(worker)].data(), dt, deepest); });
     saveEdges(h, edgeH);
-    eachRun([&](const Run& r, float* s) { anyFast ? depthPass<true>(r, s, dt, deepest) : depthPass<false>(r, s, dt, deepest); });
-    if (anyFast) std::fill(limit.begin(), limit.end(), 1.0f);
+    // limits of the run itself and of the cells around it count
+    auto limited = [&](const Run& r) { for (const Run& q : limitRuns) if (q.row >= r.row - 1 && q.row <= r.row + 1 && q.x0 <= r.x1 && q.x1 >= r.x0) return true; return false; };
+    eachRun([&](const Run& r, float* s) { limited(r) ? depthPass<true>(r, s, dt, deepest) : depthPass<false>(r, s, dt, deepest); });
+    for (const Run& r : limitRuns) for (int j = r.row * kTile; j < (r.row + 1) * kTile; ++j) std::fill_n(limit.data() + at(r.x0 * kTile, j), (r.x1 - r.x0) * kTile, 1.0f);
     ++flowSteps;
     if (desc.edge == WaterDesc::Sea) seaEdges(ocean, dt);
 }
@@ -732,7 +786,7 @@ void WaterSurface::Data::sleepTiles(const WaterParams& p, float dt) {
     const int patience = std::max(1, int(1.0f / std::max(dt, 1e-4f)));
     float top = 0;
     for (size_t t = 0; t < active.size(); ++t) {
-        if (!process[t]) continue;
+        if (!process[t]) { if (active[t] && ++quiet[t] >= patience) { active[t] = 0; quiet[t] = 0; } continue; }
         top = maxf(top, speed[t]);
         if (flow[t] > p.calmFlow) { active[t] = 1; quiet[t] = 0; }
         else if (active[t] && ++quiet[t] >= patience) { active[t] = 0; quiet[t] = 0; }
@@ -849,7 +903,9 @@ void WaterSurface::Data::moveDrops(const WaterParams& p, const Ocean& ocean, flo
                 drops[kept++] = d;
                 continue;
             }
-            const int64_t fitted = give(i, j, d.units);
+            const int64_t fitted = p.breaking ? giveSpread(i, j, d.units) : give(i, j, d.units);
+            // energy against buoyancy over 20 cm, at most three times its own volume
+            if (!air.empty()) giveAir(i, j, int64_t(double(d.units) * 16.0 * double(minf(3.0f, p.airShare * lengthSq(d.velocity) / (0.4f * maxf(p.gravity, 0.01f))))));
             inflow -= d.units - fitted;
             continue;
         }
@@ -879,10 +935,79 @@ bool WaterSurface::Data::levelAt(double x, double z, float& y) const {
     return true;
 }
 
+// The surface as it is seen. Under and close around a body the grid has a dip for the displaced water; that dip and the
+// push that makes it (disp) meet only at rest: in motion their sum is a hill before the body and a hole behind it. So the
+// surface there is filled in from the real water in a ring around it: a discrete Poisson integral, smooth and never above
+// or below the ring. Only where the sum is lower does it count: there is a real hole, or a trough behind. Over a body deep
+// under the surface the push is broad and low and real waves run across it: there the sum stays.
+void WaterSurface::Data::drawn(float* out, size_t step) const {
+    const auto cell = [&](int i, int j) -> float& { return out[(size_t(j) * size_t(nx) + size_t(i)) * step]; };
+    for (int j = 0; j < nz; ++j)
+        for (int i = 0; i < nx; ++i) { const size_t c = at(i, j); cell(i, j) = surfaceUnits(c) + disp[c]; }
+    // a cell of the ring that no body pushes on
+    const auto free = [&](double x, double z, float& y) {
+        const double fx = (x - left()) / double(dx) - 0.5, fz = (z - top()) / double(dx) - 0.5;
+        if (!(fx >= 0 && fz >= 0 && fx < double(nx - 1) && fz < double(nz - 1))) return false;
+        const int i = int(fx), j = int(fz);
+        const float tx1 = float(fx - double(i)), tz1 = float(fz - double(j));
+        float sum = 0, weight = 0;
+        for (int q = 0; q < 4; ++q) {
+            const size_t c = at(i + (q & 1), j + (q >> 1));
+            if (float(h[c]) * kMetre <= 2 * kDry || disp[c] > 0) continue;
+            const float a = ((q & 1) ? tx1 : 1 - tx1) * ((q >> 1) ? tz1 : 1 - tz1);
+            sum += a * surfaceUnits(c); weight += a;
+        }
+        if (weight < 0.01f) return false;
+        y = sum / weight;
+        return true;
+    };
+    constexpr int kMost = 32;
+    for (const Floater& f : floaters) {
+        const Hump& u = f.hump;
+        if (!(u.head > 0 && u.near > 0)) continue;
+        // coordinates in which the rim is the unit circle: p = (l1 a + l2 b, l3 b)
+        const float l1 = std::sqrt(maxf(u.xx, 1e-12f)), l2 = u.xz / l1, l3 = std::sqrt(maxf(u.zz - l2 * l2, 1e-12f));
+        const int turns = std::clamp(int(3.0f * (u.reachX + u.reachZ) / (4 * dx)) * 4, 12, kMost);
+        float rx[kMost], rz[kMost], ry[kMost];
+        int ring = 0;
+        for (int k = 0; k < turns; ++k) {
+            float sn, cs;
+            det::sincos(6.2831853f * float(k) / float(turns), sn, cs);
+            const float b2 = sn / l3, a = (cs - l2 * b2) / l1, out1 = 1 + 1.2f * dx / std::sqrt(a * a + b2 * b2);
+            if (free(u.x + double(a * out1), u.z + double(b2 * out1), ry[ring])) { rx[ring] = cs; rz[ring] = sn; ++ring; }
+        }
+        const Box box = boxOf(u);
+        for (int j = box.j0; j <= box.j1; ++j)
+            for (int i = box.i0; i <= box.i1; ++i) {
+                const size_t c = at(i, j);
+                const float a = float(left() + (double(i) + 0.5) * double(dx) - u.x), b2 = float(top() + (double(j) + 0.5) * double(dx) - u.z);
+                const float px = l1 * a + l2 * b2, pz = l3 * b2, s = 1 - (px * px + pz * pz);
+                if (!(s > 0)) continue;
+                float sum = 0, weight = 0;
+                for (int k = 0; k < ring; ++k) {
+                    const float ex = px - rx[k], ez = pz - rz[k], w1 = 1 / (ex * ex + ez * ez + 1e-4f);
+                    sum += w1 * ry[k]; weight += w1;
+                }
+                const float level = ring > 0 ? sum / weight : f.level + f.slopeX * a + f.slopeZ * b2;
+                float& y = cell(i, j);
+                const float share = h[c] > 0 ? minf(1.0f, 4 * s) * u.near : 1.0f;   // no step at the rim
+                y = maxf(minf(y, y + (level - y) * share), float(b[c]) * kMetre);
+            }
+    }
+}
+
 // What the dispersion took off the pressure head of a cell in the last step (velocityPass does the same in rows).
-float WaterSurface::Data::correctionAt(size_t c, float& blurred) const {
+float WaterSurface::Data::correctionAt(size_t c, float& blurred) {
     blurred = 0;
     if (levels == 0 || !corrected || h[c] <= 0) return 0;
+    if (known.size() != h.size()) known.assign(h.size(), {});
+    Known& o = known[c];
+    if (o.step != knownStep) learn(c, o);
+    blurred = o.blurred;
+    return o.share * (surfaceUnits(c) + load[c] - rest[c]) - blurred;
+}
+// What of it does not change while the bodies are coupled.
+void WaterSurface::Data::learn(size_t c, Known& o) const {
     const int stride1 = stride, j = int(c / size_t(stride1)) - 1, i = int(c % size_t(stride1)) - 4;
     const float ground = float(b[c]) * kMetre, x = (rest[c] - ground) / dx;
     const float t = clampf((x - 0.3f) * 2, 0, 1) * (1 - kW0 / maxf(x, kW0));
@@ -891,23 +1016,32 @@ float WaterSurface::Data::correctionAt(size_t c, float& blurred) const {
     static const float even[3] = {3, 4, 1}, odd[3] = {1, 4, 3};
     for (int q = 0; q < 3; ++q) for (int k = 0; k < 3; ++k) blur += ((j & 1) ? odd : even)[q] * ((i & 1) ? odd : even)[k] * l.acc[l.at(i / 2 + k - 1, j / 2 + q - 1)];
     blur *= 1.0f / 64.0f;
-    blurred = part[c] * blur;
-    return t * (surfaceUnits(c) + load[c] - rest[c]) - blurred;
+    o = {part[c] * blur, t, knownStep};
 }
 
 // Slope of the pressure head at a cell, central differences; dry neighbours count as level.
 // blurred: the part of it that comes from the blurred surface; y: the head itself.
-Vec3 WaterSurface::Data::slopeAt(size_t c, Vec3& blurred) const {
+void WaterSurface::Data::headsUnder(const Hump& u) {
+    const Box b = boxOf(u);
+    if (b.i1 < b.i0 || b.j1 < b.j0) return;
+    headWide = size_t(b.i1 - b.i0 + 3);
+    headAt = at(b.i0 - 1, b.j0 - 1);
+    heads.resize(std::max(heads.size(), headWide * size_t(b.j1 - b.j0 + 3)));
+    for (size_t j = 0; j < size_t(b.j1 - b.j0 + 3); ++j)
+        for (size_t i = 0; i < headWide; ++i) {
+            const size_t c = headAt + j * size_t(stride) + i;
+            if (h[c] <= 0) continue;
+            Head& o = heads[j * headWide + i];
+            o.y = surfaceUnits(c) + load[c] - correctionAt(c, o.blurred);
+        }
+}
+Vec3 WaterSurface::Data::slopeUnder(size_t c, Vec3& blurred) const {
     const float k = 0.5f / dx;
-    float b0, b1[4], y1[4];
-    const float mid = surfaceUnits(c) + load[c] - correctionAt(c, b0);
-    const size_t side[4] = {c + 1, c - 1, c + size_t(stride), c - size_t(stride)};
-    for (int q = 0; q < 4; ++q) {
-        y1[q] = mid; b1[q] = b0;
-        if (h[side[q]] > 0) y1[q] = surfaceUnits(side[q]) + load[side[q]] - correctionAt(side[q], b1[q]);
-    }
-    blurred = {k * (b1[0] - b1[1]), b0, k * (b1[2] - b1[3])};
-    return {k * (y1[0] - y1[1]), mid, k * (y1[2] - y1[3])};
+    const size_t w = size_t(stride), j = (c - headAt) / w, i = (c - headAt) % w;
+    const Head* o = &heads[j * headWide + i];
+    const Head e = h[c + 1] > 0 ? o[1] : *o, a = h[c - 1] > 0 ? o[-1] : *o, s = h[c + w] > 0 ? o[headWide] : *o, n = h[c - w] > 0 ? *(o - headWide) : *o;
+    blurred = {k * (e.blurred - a.blurred), o->blurred, k * (s.blurred - n.blurred)};
+    return {k * (e.y - a.y), o->y, k * (s.y - n.y)};
 }
 
 Vec3 WaterSurface::Data::currentAt(double x, double z) const {
@@ -953,14 +1087,19 @@ void WaterSurface::step(float dt, World* world) {
         clean(params.gravity, usual.gravity, 0, 1000); clean(params.density, usual.density, 0, 1e5f);
         clean(params.bedFriction, usual.bedFriction, 0, 100); clean(params.damping, usual.damping, 0, 1000);
         clean(params.quality, usual.quality, 0, 1); clean(params.calmFlow, usual.calmFlow, 0, 100);
-        clean(params.formDrag, usual.formDrag, 0, 100); clean(params.skinFriction, usual.skinFriction, 0, 100); clean(params.addedMass, usual.addedMass, 0, 100);
+        clean(params.bowWave, usual.bowWave, 0, 1); clean(params.formDrag, usual.formDrag, 0, 100); clean(params.skinFriction, usual.skinFriction, 0, 100); clean(params.addedMass, usual.addedMass, 0, 100);
         clean(params.jetSpeed, usual.jetSpeed, 0, 100); clean(params.jetEnergy, usual.jetEnergy, 0, 1);
-        clean(params.crown, usual.crown, 0, 100); clean(params.dropDrag, usual.dropDrag, 0, 100);
+        clean(params.airShare, usual.airShare, 0, 1); clean(params.bubbleSpeed, usual.bubbleSpeed, 0, 10); clean(params.fineBubbles, usual.fineBubbles, 0, 1);
+        clean(params.foamLife, usual.foamLife, 0, 1e6f); clean(params.bubbleLife, usual.bubbleLife, 0, 1e6f); clean(params.dryingTime, usual.dryingTime, 0, 1e6f);
+        clean(params.crown, usual.crown, 0, 100); clean(params.breakSlope, usual.breakSlope, 0.05f, 100); clean(params.crestThrow, usual.crestThrow, 0, 1); clean(params.bowSpray, usual.bowSpray, 0, 1); clean(params.dropDrag, usual.dropDrag, 0, 100);
     }
     ++d.steps;
     d.time += double(dt);
+    d.airOn(params.air);
+    if (const bool wanted = params.air || params.breaking; wanted == d.stands.empty()) std::vector<float>(wanted ? d.h.size() : 0, 0.0f).swap(d.stands);
     d.sourcesStep(dt);
-    if (!world) d.clearLoads();
+    d.crestsToDrops();
+    if (!world) { d.clearLoads(); d.clearHulls(); }
     if (world) d.coupleBodies(params, ocean, *world, dt);
     for (const auto& q : d.pressed) {
         const int i = q.first % d.nx, j = q.first / d.nx;
@@ -985,8 +1124,11 @@ void WaterSurface::step(float dt, World* world) {
         n = std::max(1, std::min(std::max(1, params.maxSubsteps), int(std::ceil(need))));
         d.stats.substeps = d.runs.empty() ? 0 : n;
         if (!d.runs.empty()) {
+            if (params.air) d.airSteps(params);
             for (int k = 0; k < n; ++k) d.flowStep(params, ocean, d.owed / float(n));
             d.sleepTiles(params, d.owed);
+        } else if (params.air) {
+            d.airSteps(params);
         }
         d.owed = 0;
     }
@@ -994,6 +1136,7 @@ void WaterSurface::step(float dt, World* world) {
     const auto t2 = Clock::now();
     if (params.splashes) d.splashStep(params, world, dt);
     d.moveDrops(params, ocean, dt);
+    if (params.breaking) d.breakCrests(params);
     d.stats.drops = int(d.drops.size());
     d.stats.msSpray = msSince(t2);
     d.stats.msTotal = msSince(t0);
@@ -1187,12 +1330,15 @@ template <class F> void inDisc(WaterSurface::Data& d, double x, double z, float 
     const auto cell = [&](double from, int n) { return int(std::clamp(std::floor(from / double(d.dx)), -1.0, double(n))); };  // far away: one beyond the edge
     const int i0 = std::max(0, cell(x - r - d.left(), d.nx)), i1 = std::min(d.nx - 1, cell(x + r - d.left(), d.nx));
     const int j0 = std::max(0, cell(z - r - d.top(), d.nz)), j1 = std::min(d.nz - 1, cell(z + r - d.top(), d.nz));
-    for (int j = j0; j <= j1; ++j)
+    const double left = d.left(), top = d.top(), dx = double(d.dx), rr = r * r;
+    for (int j = j0; j <= j1; ++j) {
+        const double b = top + (double(j) + 0.5) * dx - z, bb = b * b;
+        if (bb >= rr) continue;
         for (int i = i0; i <= i1; ++i) {
-            const double a = d.left() + (double(i) + 0.5) * double(d.dx) - x, b = d.top() + (double(j) + 0.5) * double(d.dx) - z;
-            const double s = 1.0 - (a * a + b * b) / (r * r);
-            if (s > 0) fn(i, j, float(s));
+            const double a = left + (double(i) + 0.5) * dx - x, aa = a * a + bb;
+            if (aa < rr) if (const double s = 1.0 - aa / rr; s > 0) fn(i, j, float(s));
         }
+    }
 }
 }  // namespace
 
@@ -1216,8 +1362,13 @@ void WaterSurface::clear() {
     Data& d = *d_;
     for (int j = 0; j < d.nz; ++j)
         for (int i = 0; i < d.nx; ++i) { const size_t c = d.at(i, j); d.inflow -= d.h[c]; d.h[c] = 0; d.u[c] = d.w[c] = 0; }
+    for (int32_t& a : d.air) { d.airGone += a; a = 0; }
+    std::fill(d.foam.begin(), d.foam.end(), 0.0f);
+    std::fill(d.seen.begin(), d.seen.end(), -1e9f);
     for (const SprayDrop& s : d.drops) d.inflow -= s.units;
     d.drops.clear();
+    for (const CrestEvent& s : d.crests) d.inflow -= s.units;
+    d.crests.clear();
     d.splashes.clear();
     d.pressed.clear();
     settleAll(d);
@@ -1236,6 +1387,7 @@ void WaterSurface::moveTo(double x, double z) {
     d.middle.z += fz * tile;
     const int32_t calm = toUnits(double(d.desc.seaLevel));
     d.stale = true;
+    const bool airs = !d.air.empty();
     // rows and columns in the order that never reads what was already overwritten
     for (int q = 0; q < d.nz; ++q) {
         const int j = mz >= 0 ? q : d.nz - 1 - q, sj = j + mz;
@@ -1244,11 +1396,14 @@ void WaterSurface::moveTo(double x, double z) {
             const size_t c = d.at(i, j);
             const bool leaves = i < mx || j < mz || i >= d.nx + mx || j >= d.nz + mz;  // the old content goes nowhere
             if (leaves) d.inflow -= d.h[c];
+            if (leaves && airs) d.airGone += d.air[c];
             if (si >= 0 && sj >= 0 && si < d.nx && sj < d.nz) {
                 const size_t s = d.at(si, sj);
                 d.b[c] = d.b[s]; d.h[c] = d.h[s]; d.u[c] = d.u[s]; d.w[c] = d.w[s]; d.rest[c] = d.rest[s]; d.rest1[c] = d.rest1[s];
+                if (airs) { d.air[c] = d.air[s]; d.foam[c] = d.foam[s]; d.seen[c] = d.seen[s]; }
                 continue;
             }
+            if (airs) { d.air[c] = 0; d.foam[c] = 0; d.seen[c] = -1e9f; }
             const double gx = d.left() + (double(i) + 0.5) * double(d.dx), gz = d.top() + (double(j) + 0.5) * double(d.dx);
             const double y = d.groundFn ? d.groundFn(gx, gz) : d.desc.origin.y - (d.desc.edge == WaterDesc::Sea ? 50.0 : 0.0);
             d.b[c] = std::isfinite(y) ? toUnits(y - d.desc.origin.y) : kWall;
@@ -1268,6 +1423,7 @@ void WaterSurface::moveTo(double x, double z) {
     d.coarseWeights(0, 1);
     d.balanced = false;
     d.wakeAll();
+    std::fill(d.airy.begin(), d.airy.end(), uint8_t(31));
     std::fill(d.process.begin(), d.process.end(), uint8_t(0));
 }
 DVec3 WaterSurface::centre() const { return d_->middle; }
@@ -1314,10 +1470,8 @@ int WaterSurface::nx() const { return d_->nx; }
 int WaterSurface::nz() const { return d_->nz; }
 float WaterSurface::cell() const { return d_->dx; }
 void WaterSurface::copyHeights(std::vector<float>& out) const {
-    const Data& d = *d_;
-    out.resize(size_t(d.nx) * size_t(d.nz));
-    for (int j = 0; j < d.nz; ++j)
-        for (int i = 0; i < d.nx; ++i) { const size_t c = d.at(i, j); out[size_t(j) * size_t(d.nx) + size_t(i)] = d.surfaceUnits(c) + d.disp[c]; }
+    out.resize(size_t(d_->nx) * size_t(d_->nz));
+    d_->drawn(out.data(), 1);
 }
 float WaterSurface::depth(int i, int j) const { return i < 0 || j < 0 || i >= d_->nx || j >= d_->nz ? 0.0f : float(d_->h[d_->at(i, j)]) * kMetre; }
 Vec3 WaterSurface::velocity(int i, int j) const {
@@ -1343,12 +1497,20 @@ void WaterSurface::addDrop(const SprayDrop& s) {
     d_->inflow += s.units;
 }
 const std::vector<SplashEvent>& WaterSurface::splashes() const { return d_->splashes; }
+const std::vector<CrestEvent>& WaterSurface::crests() const { return d_->crests; }
+void WaterSurface::takeCrests(std::vector<CrestEvent>& out) {
+    out.insert(out.end(), d_->crests.begin(), d_->crests.end());
+    for (const CrestEvent& s : d_->crests) d_->inflow -= s.units;
+    d_->crests.clear();
+}
+const std::vector<HullCell>& WaterSurface::hulls() const { return d_->hulls; }
 
 double WaterSurface::unitVolume() const { return d_->unitVolume(); }
 int64_t WaterSurface::volumeUnits() const {
     int64_t s = 0;
     for (int j = 0; j < d_->nz; ++j) { const int32_t* r = d_->h.data() + d_->at(0, j); for (int i = 0; i < d_->nx; ++i) s += r[i]; }
     for (const SprayDrop& q : d_->drops) s += q.units;
+    for (const CrestEvent& q : d_->crests) s += q.units;
     return s;
 }
 int64_t WaterSurface::inflowUnits() const { return d_->inflow; }
@@ -1370,9 +1532,9 @@ double WaterSurface::potentialEnergy(double level) const {
     for (int j = 0; j < d.nz; ++j)
         for (int i = 0; i < d.nx; ++i) {
             const size_t c = d.at(i, j);
-            if (d.h[c] == 0) continue;
-            const double z = double(d.b[c] + d.h[c]) / 1048576.0 - y;
-            e += z * z;
+            // ground that lies dry below the level lacks its water: it counts like a hole. Dry land above the level is nothing.
+            const double low = std::max(0.0, double(d.b[c]) / 1048576.0 - y), z = double(d.b[c] + d.h[c]) / 1048576.0 - y;
+            e += z * z - low * low;
         }
     return 0.5 * double(params.density) * double(params.gravity) * e * double(d.dx) * double(d.dx);
 }
@@ -1394,7 +1556,8 @@ size_t WaterSurface::memoryBytes() const {
     size_t s = sizeof(Data);
     auto add = [&](const auto& v) { s += v.capacity() * sizeof(v[0]); };
     add(d.b); add(d.h); add(d.u); add(d.w); add(d.rest); add(d.rest1); add(d.ground); add(d.headShare); add(d.part); add(d.disp); add(d.load); add(d.limit); add(d.touched); add(d.active); add(d.process); add(d.quiet);
-    add(d.speed); add(d.flow); add(d.runs); add(d.edgeU); add(d.edgeW); add(d.edgeH); add(d.sources); add(d.drops); add(d.splashes); add(d.floaters); add(d.floaters2); add(d.columns); add(d.carried); add(d.visits);
+    add(d.speed); add(d.flow); add(d.runs); add(d.edgeU); add(d.edgeW); add(d.edgeH); add(d.sources); add(d.drops); add(d.crests); add(d.hulls); add(d.hullAt); add(d.crestSums); add(d.crestAt); add(d.steep); add(d.steep2); add(d.splashes); add(d.floaters); add(d.floaters2); add(d.columns); add(d.carried); add(d.visits); add(d.heads); add(d.humpCells); add(d.known); add(d.limitRuns);
+    add(d.air); add(d.foam); add(d.seen); add(d.airy); add(d.airSums); add(d.airRuns); add(d.edgeAir); add(d.edgeFoam); add(d.stands);
     for (int l = 0; l < d.levels; ++l) { add(d.level[l].c); add(d.level[l].acc); add(d.level[l].depth); add(d.level[l].weight); }
     for (const auto& v : d.scratch) add(v);
     return s;
@@ -1409,8 +1572,13 @@ uint64_t WaterSurface::stateHash() const {
             hs.i32(d.b[c]); hs.i32(d.h[c]); hs.f32(d.u[c]); hs.f32(d.w[c]); hs.f32(d.rest[c]);
         }
     for (const SprayDrop& s : d.drops) { hs.i32(s.units); hs.f32(float(s.position.x)); hs.f32(float(s.position.y)); hs.f32(float(s.position.z)); hs.f32(s.velocity.x); hs.f32(s.velocity.y); hs.f32(s.velocity.z); }
+    for (const CrestEvent& s : d.crests) { hs.i32(s.units); hs.f32(float(s.position.x)); hs.f32(float(s.position.y)); hs.f32(float(s.position.z)); hs.f32(s.velocity.x); hs.f32(s.velocity.z); }
     if (d.middle.x != d.desc.origin.x || d.middle.z != d.desc.origin.z) { hs.f32(float(d.middle.x)); hs.f32(float(d.middle.z)); }
     for (const Data::Source& s : d.sources) { hs.f32(s.rate); hs.f32(float(s.owed)); }
+    if (!d.air.empty()) { hs.f32(d.airOwed); hs.i32(d.airTurn); }
+    if (!d.air.empty())
+        for (int j = 0; j < d.nz; ++j)
+            for (int i = 0; i < d.nx; ++i) { const size_t c = d.at(i, j); hs.i32(d.air[c]); hs.f32(d.foam[c]); hs.f32(d.seen[c]); }
     return hs.value();
 }
 void WaterSurface::registerProperties(PropertyRegistry& reg, const std::string& prefix) {
@@ -1432,6 +1600,7 @@ void WaterSurface::registerProperties(PropertyRegistry& reg, const std::string& 
     flag("flow/dispersion", &params.dispersion, "Short waves on deep water run at their own speed");
     number("quality", &params.quality, "1", 0, 1, "1: everything; below 0.5 the grid steps every second call; below 0.2 no dispersion", O::Tuned);
     number("bodies/formDrag", &params.formDrag, "1", 0, 10, "Share of the textbook form drag", O::Tuned);
+    number("bodies/bowWave", &params.bowWave, "1", 0, 1, "Share of the displaced water that goes round a fast body as a wave", O::Tuned);
     number("bodies/skinFriction", &params.skinFriction, "1", 0, 1, "Friction coefficient of wet surfaces", O::Measured);
     number("bodies/addedMass", &params.addedMass, "1", 0, 4, "Share of the textbook added mass", O::Tuned);
     flag("bodies/pushWater", &params.pushWater, "Bodies displace and move the water");
@@ -1439,7 +1608,18 @@ void WaterSurface::registerProperties(PropertyRegistry& reg, const std::string& 
     number("splash/jetSpeed", &params.jetSpeed, "1", 0, 10, "Tip of the jet / speed of the closing cavity; 2.5 .. 3.5 measured", O::Measured);
     number("splash/jetEnergy", &params.jetEnergy, "1", 0, 1, "Share of the energy of the cavity that the jet gets", O::Tuned);
     number("splash/crown", &params.crown, "1", 0, 10, "Amount of water in the first splash", O::Tuned);
+    number("splash/bowSpray", &params.bowSpray, "1", 0, 1, "Share of the power of its drag with which a fast body throws up drops", O::Tuned);
+    flag("break/on", &params.breaking, "Fronts steeper than break/slope slide down; fast crests throw water forward");
+    number("break/slope", &params.breakSlope, "1", 0.1, 10, "Steepest front between two cells; 0.58: 30 degrees", O::Measured);
+    number("break/throw", &params.crestThrow, "1", 0, 1, "Share of the surplus of a fast crest that is thrown", O::Tuned);
     number("splash/dropDrag", &params.dropDrag, "1", 0, 10, "Drag coefficient of drops in air", O::Measured);
+    flag("air/on", &params.air, "Bubbles in the water, foam on it, wet ground: for pictures, the flow does not feel them");
+    number("air/share", &params.airShare, "1", 0, 1, "Share of the energy lost in a breaking front that drags bubbles down", O::Tuned);
+    number("air/bubbleSpeed", &params.bubbleSpeed, "m/s", 0, 1, "Rise of bubbles; 0.25 .. 0.29 measured for 2.5 .. 4 mm", O::Measured);
+    number("air/fineBubbles", &params.fineBubbles, "1", 0, 1, "The thin rest of a cloud rises with this share of the speed", O::Tuned);
+    number("air/foamLife", &params.foamLife, "s", 0, 60, "Closed foam falls apart into bubbles", O::Tuned);
+    number("air/bubbleLife", &params.bubbleLife, "s", 0, 120, "Life of single bubbles: fresh water 1 .. 3, sea water 5 .. 15", O::Tuned);
+    number("air/dryingTime", &params.dryingTime, "s", 0, 3600, "Drying of ground that was under water", O::Tuned);
     {
         Property q;
         q.path = prefix + "flow/maxSubsteps"; q.type = PropType::Int; q.units = "1"; q.min = 1; q.max = 16; q.def = params.maxSubsteps;

@@ -79,6 +79,13 @@ int d3p3_water_source(d3p3_sim* s, d3p3_pos center, float radius, float cubic_me
 typedef struct d3p3_water_sample { int wet; double surface; float depth; d3p3_vec normal, velocity; } d3p3_water_sample;
 d3p3_water_sample d3p3_water_at(const d3p3_sim* s, double x, double z);
 int d3p3_water_heights(const d3p3_sim* s, float* out, int capacity);  /* above the height of `middle` */
+/* Bubbles, foam and wet ground, for pictures; off at first, "water/air/on" is the same switch. 3 floats per cell: m^3 of air
+   under a square metre, cover of foam 0..1, wetness of the ground 0..1. Returns how many floats, 0 while it is off. */
+void d3p3_water_air(d3p3_sim* s, int on);
+int d3p3_water_look(const d3p3_sim* s, float* out, int capacity);
+void d3p3_water_add_air(d3p3_sim* s, double x, double z, float radius, float cubic_metres);
+/* a wheel in the water for the next dt seconds; hub 3, axle 3 (unit, left), velocity 3; force_out 3 (N, may be null). See WaterSurface::addWheel. */
+void d3p3_water_add_wheel(d3p3_sim* s, const double* hub, const float* axle, float radius, float width, float spin, const float* velocity, float dt, float* force_out);
 int d3p3_water_drops(const d3p3_sim* s, float* xyzr, int capacity);   /* 4 floats each */
 float d3p3_water_submerged(const d3p3_sim* s, int body);              /* 0..1 */
 

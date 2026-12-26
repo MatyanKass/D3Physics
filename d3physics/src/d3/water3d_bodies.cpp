@@ -157,11 +157,42 @@ Submerged submergedCapsule(float half, float radius, const Transform& at, Vec3 n
 
 void WaterSurface::Data::clearLoads() {
     for (int32_t c : touched) { disp[size_t(c)] = 0; load[size_t(c)] = 0; }
+    if (!stands.empty()) for (int32_t c : touched) stands[size_t(c)] = 0;
     touched.clear();
     std::fill(rowLoaded.begin(), rowLoaded.end(), uint8_t(0));
 }
 
 // Volumes in m^3, spread over the four nearest cells: a moving body never jumps from cell to cell.
+void WaterSurface::Data::clearHulls() {
+    for (const HullCell& q : hulls) hullAt[at(q.i, q.j)] = -1;
+    hulls.clear();
+}
+
+// The columns of a body, gathered in the cells of the grid.
+void WaterSurface::Data::addHull(const Visit& v, const World& world) {
+    const World::Data& wd = world.data();
+    const Body& b = wd.bodies[size_t(v.slot)];
+    if (hullAt.empty()) hullAt.assign(h.size(), -1);
+    const float yc = float(b.x.y - desc.origin.y), part = v.cell / (dx * dx);
+    const int32_t id = wd.bodyId(v.slot);
+    const size_t mine = hulls.size();
+    for (int32_t q = v.first; q < v.last; ++q) {
+        const Column& c = columns[size_t(q)];
+        int i, j;
+        if (!cellOf(b.x.x + double(c.x), b.x.z + double(c.z), i, j)) continue;
+        int32_t& k = hullAt[at(i, j)];
+        if (k < 0) {
+            k = int32_t(hulls.size());
+            const Vec3 r{float(left() + (double(i) + 0.5) * double(dx) - b.x.x), 0.5f * (c.lo + c.hi), float(top() + (double(j) + 0.5) * double(dx) - b.x.z)};
+            hulls.push_back({i, j, yc + c.lo, yc + c.hi, 0, b.v + cross(b.w, r), id});
+        }
+        HullCell& o = hulls[size_t(k)];
+        if (size_t(k) < mine && o.share < part) { o.body = id; o.velocity = b.v; }
+        o.bottom = minf(o.bottom, yc + c.lo); o.top = maxf(o.top, yc + c.hi);
+        o.share = minf(1.0f, o.share + part);
+    }
+}
+
 void WaterSurface::Data::addLoad(double x, double z, float volume, float headVolume) {
     const double fx = (x - left()) / double(dx) - 0.5, fz = (z - top()) / double(dx) - 0.5;
     if (!(fx > -1 && fz > -1 && fx < double(nx) && fz < double(nz))) return;
@@ -180,44 +211,53 @@ void WaterSurface::Data::addLoad(double x, double z, float volume, float headVol
 }
 
 // The dip in the water under a body moves on with it: water goes from its new place to its old one, unit by unit.
-void WaterSurface::Data::carryDip(const Hump& from, const Hump& to, float share, float g) {
+void WaterSurface::Data::carryDip(const Hump& from, const Visit& v, float share, float g) {
+    const Hump& to = v.hump;
     const float scale = to.norm / from.norm;  // the volume it had, in both places
     float unit = share * from.head * kUnits;
-    int64_t sum = 0;
-    int32_t deepest = 0;
-    size_t middle = 0;
-    auto move = [&](size_t c, float amount) {
-        const int32_t q = std::max(int32_t(clampf(amount, -1e9f, 1e9f)), -h[c] / 2);
-        h[c] += q;
-        sum += q;
-        carried.push_back({int32_t(c), q});
-        if (h[c] > deepest) { deepest = h[c]; middle = c; }
-    };
-    auto carry = [&] {
-        carried.clear();
-        sum = 0; deepest = 0; middle = 0;
-        eachUnder(from, [&](size_t c, int, float s) { move(c, unit * s); });
-        eachUnder(to, [&](size_t c, int, float s) { move(c, -unit * scale * s); });
-    };
     // The load already gave the water all the work that the body does. What the carried volume adds to that must not be
     // a gain, or rafts rock on it for ever: only so much is carried as the pressure (the filtered one that the flow
     // feels) takes along by itself. first: work against the pressure as it is; all: with what the move itself changes.
     float blurred;
-    auto head = [&](size_t c) {     // with the kinetic energy that the water of a cell has
+    auto kinetic = [&](size_t c) {     // of the water of a cell, as a head
         const float u1 = u[c - 1], u2 = u[c], w1 = w[c - size_t(stride)], w2 = w[c];
-        return double(surfaceUnits(c) + load[c] - rest[c] - correctionAt(c, blurred) + 0.25f * (u1 * u1 + u2 * u2 + w1 * w1 + w2 * w2) / g);
+        return 0.25f * (u1 * u1 + u2 * u2 + w1 * w1 + w2 * w2) / g;
     };
+    auto head = [&](size_t c, float k) { return double(surfaceUnits(c) + load[c] - rest[c] - correctionAt(c, blurred) + k); };
     double first = 0, all = 0;
-    eachUnder(from, [&](size_t c, int, float s) { first += double(unit * s) * head(c); });
-    eachUnder(to, [&](size_t c, int, float s) { first -= double(unit * scale * s) * head(c); });
+    carried.clear();
+    eachUnder(from, [&](size_t c, int, float s) { const float k = kinetic(c); first += double(unit * s) * head(c, k); carried.push_back({int32_t(c), 0, s, k}); });
+    const size_t old = carried.size();   // the rest goes back out at the new place
+    for (int32_t q = v.firstUnder; q < v.lastUnder; ++q) {
+        const size_t c = size_t(humpCells[size_t(q)].cell);
+        const float s = humpCells[size_t(q)].weight, k = kinetic(c);
+        first -= double(unit * scale * s) * head(c, k);
+        carried.push_back({int32_t(c), 0, s, k});
+    }
     if (first >= 0) return;
+    int64_t sum = 0;
+    int32_t deepest = 0;
+    size_t middle = 0;
+    auto carry = [&] {
+        sum = 0; deepest = 0; middle = 0;
+        const float back = -unit * scale;
+        for (size_t k = 0; k < carried.size(); ++k) {
+            const size_t c = size_t(carried[k].cell);
+            const float amount = (k < old ? unit : back) * carried[k].weight;
+            const int32_t q = std::max(int32_t(clampf(amount, -1e9f, 1e9f)), -h[c] / 2);
+            h[c] += q;
+            sum += q;
+            carried[k].units = q;
+            if (h[c] > deepest) { deepest = h[c]; middle = c; }
+        }
+    };
     carry();
     for (size_t k = carried.size(); k-- > 0;) {  // back again
-        const size_t c = size_t(carried[k].first);
-        const double q = double(carried[k].second);
-        all += 0.5 * q * head(c);
-        h[c] -= carried[k].second;
-        all += 0.5 * q * head(c);
+        const size_t c = size_t(carried[k].cell);
+        const double q = double(carried[k].units);
+        all += 0.5 * q * head(c, carried[k].kinetic);
+        h[c] -= carried[k].units;
+        all += 0.5 * q * head(c, carried[k].kinetic);
     }
     if (2 * all > first) unit *= float(-0.5 * first / (all - first));
     carry();
@@ -228,10 +268,21 @@ void WaterSurface::Data::carryDip(const Hump& from, const Hump& to, float share,
 
 namespace {
 
-// Vertical line through a convex shape: y from lo to hi, relative to the centre of mass.
-bool chord(const Shape& s, const Transform& at, float x, float z, float& lo, float& hi) {
-    const Vec3 o = applyInv(at, Vec3{x, 0, z}), dir = invRotate(at.q, Vec3{0, 1, 0});
+// Vertical line through a convex shape: y from lo to hi, relative to the centre of mass. dir: up, as the shape sees it.
+bool chord(const Shape& s, const Transform& at, Vec3 dir, float x, float z, float& lo, float& hi) {
+    const Vec3 o = applyInv(at, Vec3{x, 0, z});
     lo = -1e30f; hi = 1e30f;
+    if (s.c.type == ShapeType::Box) {
+        const float d3[3] = {dir.x, dir.y, dir.z}, o3[3] = {o.x, o.y, o.z}, h3[3] = {s.c.half.x, s.c.half.y, s.c.half.z};
+        for (int q = 0; q < 3; ++q) {
+            const float a = d3[q], b1 = h3[q] - o3[q], b2 = h3[q] + o3[q];
+            if (std::fabs(a) < 1e-7f) { if (b1 < 0 || b2 < 0) return false; continue; }
+            hi = minf(hi, (a > 0 ? b1 : -b2) / a);
+            lo = maxf(lo, (a > 0 ? -b2 : b1) / a);
+            if (!(lo < hi)) return false;
+        }
+        return true;
+    }
     auto slab = [&](Vec3 n, float off) {  // dot(n, o + t dir) <= off
         const float a = dot(n, dir), b = off - dot(n, o);
         if (std::fabs(a) < 1e-7f) return b >= 0;
@@ -247,10 +298,6 @@ bool chord(const Shape& s, const Transform& at, float x, float z, float& lo, flo
         return true;
     };
     switch (s.c.type) {
-        case ShapeType::Box: {
-            const Vec3 h = s.c.half;
-            return slab({1, 0, 0}, h.x) && slab({-1, 0, 0}, h.x) && slab({0, 1, 0}, h.y) && slab({0, -1, 0}, h.y) && slab({0, 0, 1}, h.z) && slab({0, 0, -1}, h.z);
-        }
         case ShapeType::Hull:
             for (size_t f = 0; f < s.hull->normals.size(); ++f) if (!slab(s.hull->normals[f], s.hull->offsets[f])) return false;
             return true;
@@ -321,6 +368,8 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
     // water, and only then the pressure of that common surface gives the forces.
     visits.clear();
     columns.clear();
+    humpCells.clear();
+    ++knownStep;
     auto look = [&](int slot, const Floater* old, bool moves) {
         const Body& b = wd.bodies[size_t(slot)];
         Aabb box;
@@ -387,12 +436,13 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             const Shape& sh = wd.shapes[size_t(s)];
             if (!floats(sh)) continue;
             const Transform at{rotate(b.q, sh.local.p), b.q * sh.local.q};
+            const Vec3 up = invRotate(at.q, Vec3{0, 1, 0});
             for (int j = 0; j < cz; ++j)
                 for (int i = 0; i < cx; ++i) {
                     Column c;
                     c.x = box.lo.x + (float(i) + 0.5f) * stepX;
                     c.z = box.lo.z + (float(j) + 0.5f) * stepZ;
-                    if (!chord(sh, at, c.x, c.z, c.lo, c.hi)) continue;
+                    if (!chord(sh, at, up, c.x, c.z, c.lo, c.hi)) continue;
                     if (c.lo > ringHi + splashRoom) continue;
                     columns.push_back(c);
                 }
@@ -577,7 +627,15 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
         if (at0.hump.norm > 0) {
             // Through the filtered pressure, as the water feels the hump: so both get the same momentum.
             Vec3 slope;
-            eachUnder(at0.hump, [&](size_t c, int, float s) { Vec3 q; slope += slopeAt(c, q) * (s * at0.hump.norm); f.blurred += q * (s * at0.hump.norm); });
+            headsUnder(at0.hump);
+            for (int32_t e = at0.firstUnder; e < at0.lastUnder; ++e) {
+                const size_t c = size_t(humpCells[size_t(e)].cell);
+                if (h[c] <= 0) continue;  // a splash may have taken the water since
+                const float s = humpCells[size_t(e)].weight * at0.hump.norm;
+                Vec3 q;
+                slope += slopeUnder(c, q) * s;
+                f.blurred += q * s;
+            }
             // The blurred part is that of the last step. A force that comes late feeds the swing it should brake: carried on
             // to now by the change it just had.
             if (old && old->found && old->hump.norm > 0) slope += f.blurred - old->blurred;
@@ -689,6 +747,42 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
                 if (h[q - size_t(stride)] > 0) w[q - size_t(stride)] += dw;
             }
         }
+        // ---- the air it tears in: a share of the power of its drag, against buoyancy over 30 cm. Below 0.8 m/s the surface stays whole.
+        if (!air.empty() && moves && under > 0) {
+            const float speed = length(rel0), across = std::sqrt(maxf(crossSection, 1e-8f)), below = maxf(0.0f, y0 - box.hi.y) / across;
+            const float power = -dot(hydro, rel0) * clampf((speed - 0.8f) * 1.25f, 0.0f, 1.0f) / (1.0f + 16 * below * below);
+            const float volumeOfAir = 0.1f * p.airShare * power * dt / (maxf(rho * g, 1e-3f) * 0.3f * float(mineCount));
+            const int64_t each = power > 0 ? int64_t(minf(volumeOfAir / (dx * dx), 1.0f) * kAirUnits) : 0;
+            int i, j;
+            if (each > 0) for (size_t q = 0; q < mineCount; ++q) if (cellOf(b.x.x + double(mine[q].x), b.x.z + double(mine[q].z), i, j)) giveAir(i, j, each);
+        }
+        // ---- the bow wave of a fast body breaks up into drops, thrown ahead and to both sides
+        if (p.bowSpray > 0 && p.splashes && moves && under > 0 && y0 < box.hi.y) {
+            const Vec3 ahead{rel0.x, 0, rel0.z};
+            const float speed = length(ahead), power = -dot(hydro, rel0);
+            if (speed > 2.5f && power > 0) {
+                const Vec3 dir = ahead * (1 / speed), side{-dir.z, 0, dir.x};
+                const float hx = 0.5f * (box.hi.x - box.lo.x), hz = 0.5f * (box.hi.z - box.lo.z), reach = std::fabs(dir.x) * hx + std::fabs(dir.z) * hz, wide = std::fabs(dir.z) * hx + std::fabs(dir.x) * hz;
+                // drops leave with 0.6 of the speed; none larger than about 4 cm: what is more stays in the wave
+                const int count = std::min(int(2 + 26 * clampf(p.quality, 0, 1) * minf(1.0f, wide)), desc.maxDrops - int(drops.size()));
+                const float vol = minf(p.bowSpray * power * dt / maxf(0.18f * rho * speed * speed, 1e-3f), float(count) * 1.2e-4f) * minf(1.0f, (speed - 2.5f) * 0.4f);
+                const double fx = b.x.x + double(0.5f * (box.hi.x + box.lo.x)) + double(dir.x * reach), fz = b.x.z + double(0.5f * (box.hi.z + box.lo.z)) + double(dir.z * reach);
+                int64_t got = count > 0 ? takeAround(fx, fz, maxf(0.6f * wide, dx), int64_t(double(vol) / unitVolume())) : 0;
+                const uint64_t seed = steps * 1000003u + uint64_t(slot) * 7919u;
+                for (int q = 0; q < count && got > 0; ++q) {
+                    const float r1 = 2 * noise01(seed, uint64_t(q) * 4) - 1, r2 = noise01(seed, uint64_t(q) * 4 + 1), r3 = noise01(seed, uint64_t(q) * 4 + 2), r4 = noise01(seed, uint64_t(q) * 4 + 3);
+                    SprayDrop s;
+                    s.units = int32_t(std::min<int64_t>(q + 1 < count ? int64_t(double(got) * double(2 * r4 * r4 + 0.33f) / double(count - q)) : got, std::min<int64_t>(got, 2000000000)));
+                    if (s.units <= 0) continue;
+                    got -= s.units;
+                    s.radius = det::cbrt(float(double(s.units) * unitVolume() * 0.2387324146));
+                    s.position = {fx + double(side.x * r1 * wide), desc.origin.y + double(f.level) + double(0.03f + s.radius), fz + double(side.z * r1 * wide)};
+                    s.velocity = dir * (speed * (0.15f + 0.45f * r2)) + side * (speed * r1 * (0.2f + 0.3f * r3)) + Vec3{0, speed * (0.10f + 0.40f * r3 * (0.4f + 0.6f * r2)), 0};
+                    drops.push_back(s);
+                }
+                if (got > 0) { int i, j; if (cellOf(fx, fz, i, j)) got -= give(i, j, got); inflow -= got; }
+            }
+        }
         // ---- falling in
         const float entry = -dot(rel0, n);
         if (p.splashes && moves && entry > 1.0f && (!old || !old->found) && f.share < 0.95f && splashes.size() < kSplashes) {
@@ -737,6 +831,8 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
     }
     list.clear();
     clearLoads();
+    clearHulls();
+    for (const Visit& v : visits) addHull(v, world);
     if (p.pushWater)
         for (Visit& v : visits) {
             // Displaced is what is below the slow mean level, not below the waves: the hump then depends on the
@@ -749,7 +845,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
                 int i, j;
                 if (!cellOf(b.x.x + double(columns[size_t(q)].x), b.x.z + double(columns[size_t(q)].z), i, j)) continue;
                 const size_t c = at(i, j);
-                if (h[c] > 0) { calm += rest[c]; deepSum += rest[c] - float(this->b[c]) * kMetre; ++wet; }
+                if (calmDepth(c) > 0) { calm += rest[c]; deepSum += rest[c] - float(this->b[c]) * kMetre; ++wet; }
             }
             if (!wet) continue;
             const float level = calm / float(wet) - yc;
@@ -763,7 +859,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             if (!(sum > 0)) continue;
             // The water next to a body gives way at once (pressure, not gravity, moves it): the hump is wider than
             // the body, and the deeper the body the wider.
-            const float k = 1.0f / sum, margin = 1.5f * dx + maxf(0.0f, level - v.box.hi.y);
+            const float k = 1.0f / sum, over = maxf(0.0f, level - v.box.hi.y), margin = 1.5f * dx + over;
             mx *= k; mz *= k;
             xx = 6 * (xx * k - mx * mx) + margin * margin; zz = 6 * (zz * k - mz * mz) + margin * margin; xz = 6 * (xz * k - mx * mz);
             const float det = 1.0f / maxf(xx * zz - xz * xz, 1e-12f);
@@ -771,24 +867,59 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             u.x = b.x.x + double(mx); u.z = b.x.z + double(mz);
             u.reachX = std::sqrt(maxf(xx, 0.0f)); u.reachZ = std::sqrt(maxf(zz, 0.0f));
             u.xx = zz * det; u.zz = xx * det; u.xz = -xz * det;
+            u.near = clampf(1.5f - 2 * over / maxf(minf(v.box.hi.x - v.box.lo.x, v.box.hi.z - v.box.lo.z), 1e-3f), 0.0f, 1.0f);
             float all = 0;
-            eachUnder(u, [&](size_t, int, float s) { all += s; });
+            v.firstUnder = int32_t(humpCells.size());
+            eachUnder(u, [&](size_t c, int, float s) { all += s; humpCells.push_back({int32_t(c), s}); });
+            v.lastUnder = int32_t(humpCells.size());
             if (!(all > 0)) continue;
             u.norm = 1.0f / all;
             const float head = u.head = sum * v.cell * u.norm / (dx * dx);
-            eachUnder(u, [&](size_t c, int j, float s) {
+            // No cell gives away more water than it has in calm; what is missing there the others give, so that the push stays
+            // that of the whole volume. (Cut off instead, it did work that the body did not do, and rafts rocked for ever.)
+            float more = head;
+            const auto push = [&](float& full, float& open) {
+                full = open = 0;
+                for (int32_t q = v.firstUnder; q < v.lastUnder; ++q) {
+                    const float s = humpCells[size_t(q)].weight, most = calmDepth(size_t(humpCells[size_t(q)].cell));
+                    if (more * s > most) full += most; else open += s;
+                }
+            };
+            float full, open;
+            for (int n = 0; n < 6; ++n) {
+                push(full, open);
+                if (full == 0 || open <= 0) break;
+                const float next = minf((head * all - full) / open, 8 * head);
+                if (!(next > 1.001f * more)) break;
+                more = next;
+            }
+            // Small waves run into the place of a hull as if it were a hole. No bore, so no foam, unless hull and water pass
+            // each other: all of it from 1.3 m/s on.
+            float still = 0;
+            if (!stands.empty()) {
+                float ux = 0, uz = 0;
+                for (int32_t q = v.firstUnder; q < v.lastUnder; ++q) { const size_t c = size_t(humpCells[size_t(q)].cell); ux += this->u[c]; uz += this->w[c]; }
+                const float n = 1.0f / float(v.lastUnder - v.firstUnder), ex = b.v.x - ux * n, ez = b.v.z - uz * n;
+                still = clampf(1.3f - std::sqrt(ex * ex + b.v.y * b.v.y + ez * ez), 0.0f, 1.0f);
+            }
+            for (int32_t q = v.firstUnder; q < v.lastUnder; ++q) {
+                const size_t c = size_t(humpCells[size_t(q)].cell);
+                if (still > 0) stands[c] = maxf(stands[c], still);
+                const float add = minf(more * humpCells[size_t(q)].weight, calmDepth(c));
                 if (disp[c] == 0 && load[c] == 0) touched.push_back(int32_t(c));
-                disp[c] += head * s;
-                load[c] += head * s;
-                rowLoaded[size_t(j / kTile)] = 1;
-            });
+                disp[c] += add;
+                load[c] += add;
+                rowLoaded[(c / size_t(stride) - 1) / size_t(kTile)] = 1;
+            }
             if (v.moves && v.old >= 0 && floaters2[size_t(v.old)].hump.head > 0) {
                 // In water deeper than the body is wide the flow around it is quick and local; in shallow water it
                 // has to pass as waves. The rest that stays behind makes the wake.
                 const Hump& was = floaters2[size_t(v.old)].hump;
                 const float deep = maxf(0.0f, deepSum / float(wet)), size = std::sqrt(sum * v.cell / maxf(maxf(level - v.box.lo.y, 0.0f), 1e-3f));
                 const double ax = u.x - was.x, az = u.z - was.z;
-                if (ax * ax + az * az > 1e-12 && ax * ax + az * az < 4.0 * double(u.reachX * u.reachX + u.reachZ * u.reachZ)) carryDip(was, u, 0.9f * deep / (deep + 0.3f * size), g);
+                // full from a Froude number of 1/2 of its size on
+                const float round = p.bowWave * u.near * clampf(4 * (b.v.x * b.v.x + b.v.z * b.v.z) / (g * size), 0.0f, 1.0f);
+                if (ax * ax + az * az > 1e-12 && ax * ax + az * az < 4.0 * double(u.reachX * u.reachX + u.reachZ * u.reachZ)) carryDip(was, v, 0.9f * deep / (deep + 0.3f * size) * (1 - round), g);
             }
         }
     for (const Visit& v : visits) {
@@ -799,6 +930,65 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
         if (old->asleep) floaters.back().level = old->level;
         floaters.back().out = old->out;
     }
+}
+
+Vec3 WaterSurface::addWheel(const DVec3& hub, Vec3 axle, float radius, float width, float spin, Vec3 v, float dt) {
+    Data& d = *d_;
+    if (!(radius > 0 && radius < 100 && width > 0 && width < 100 && dt > 0 && dt < 1) || !std::isfinite(spin) || !finite(v) || !finite(axle)) return {};
+    if (!std::isfinite(hub.x) || !std::isfinite(hub.y) || !std::isfinite(hub.z)) return {};
+    int i, j;
+    float y;
+    if (!d.cellOf(hub.x, hub.z, i, j) || d.h[d.at(i, j)] <= 0 || !d.levelAt(hub.x, hub.z, y)) return {};
+    const Vec3 ahead0{-axle.z, 0, axle.x};   // axle x up, level
+    if (!(lengthSq(ahead0) > 0.04f)) return {};   // it lies on its side
+    const Vec3 ahead = normalize(ahead0), side = normalize(Vec3{axle.x, 0, axle.z});
+    const float low = float(hub.y - d.desc.origin.y) - radius, sink = minf(y - maxf(low, float(d.b[d.at(i, j)]) * kMetre), 2 * radius);
+    if (!(sink > 0.005f)) return {};
+    const float rho = maxf(params.density, 1.0f), g = maxf(params.gravity, 0.1f), chord = 2 * std::sqrt(maxf(0.0f, minf(sink, radius) * (2 * radius - minf(sink, radius))));
+    const Vec3 rel = v - d.currentAt(hub.x, hub.z);
+    const float along = clampf(dot(rel, ahead), -60, 60), across = clampf(dot(rel, side), -60, 60), tread = clampf(spin * radius, -100, 100), slip = along - tread;
+    // through the water like a plate of its own outline; the tread drags along what it slides over
+    const float fa = -0.5f * rho * (0.8f * width * sink * std::fabs(along) * along + 0.15f * width * chord * std::fabs(slip) * slip);
+    const float fs = -0.5f * rho * 0.7f * chord * sink * std::fabs(across) * across;
+    const Vec3 force = ahead * fa + side * fs;
+    const float reach = maxf(radius, d.dx), top = maxf(std::fabs(along) + std::fabs(across), std::fabs(slip));
+    Vec3 dv = force * (-dt / (rho * maxf(sink, 0.05f) * reach * reach));
+    const float most = 0.3f * top;
+    if (lengthSq(dv) > most * most) dv = normalize(dv) * most;
+    push(hub.x, hub.z, reach, dv);
+    const float fast = maxf(top, std::fabs(tread));
+    if (fast < 0.8f) return force;
+    const float power = std::fabs(fa * along) + std::fabs(fs * across) + 0.075f * rho * width * chord * slip * slip * std::fabs(slip);
+    d.giveAirAround(hub.x, hub.z, reach, 0.1f * params.airShare * power * minf(1.0f, (fast - 0.8f) * 1.25f) * dt / (rho * g * 0.3f));
+    const int count = std::min(int(1 + 5 * clampf(params.quality, 0, 1)), d.desc.maxDrops - int(d.drops.size()));
+    if (!params.splashes || fast < 1.5f || count <= 0) return force;
+    // a film of 1.5 mm goes round with the tread and leaves behind; the wheel ploughs 2 % of its way through the water aside
+    const float volume = (0.0015f * width * std::fabs(tread) + 0.02f * width * sink * std::fabs(along)) * dt;
+    int64_t got = d.takeAround(hub.x, hub.z, reach, int64_t(double(minf(volume, float(count) * 1.2e-4f)) / d.unitVolume()));
+    const uint64_t seed = d.steps * 1000003u + uint64_t(int64_t(hub.x * 64)) * 7919u + uint64_t(int64_t(hub.z * 64)) * 104729u;
+    const float turn = tread < 0 ? -1.0f : 1.0f;
+    for (int q = 0; q < count && got > 0; ++q) {
+        const float r1 = 2 * noise01(seed, uint64_t(q) * 4) - 1, r2 = noise01(seed, uint64_t(q) * 4 + 1), r3 = noise01(seed, uint64_t(q) * 4 + 2), r4 = noise01(seed, uint64_t(q) * 4 + 3);
+        SprayDrop s;
+        s.units = int32_t(std::min<int64_t>(q + 1 < count ? int64_t(double(got) * double(2 * r4 * r4 + 0.33f) / double(count - q)) : got, std::min<int64_t>(got, 2000000000)));
+        if (s.units <= 0) continue;
+        got -= s.units;
+        s.radius = det::cbrt(float(double(s.units) * d.unitVolume() * 0.2387324146));
+        const double level = d.desc.origin.y + double(y) + double(0.02f + s.radius);
+        if (q % 2 == 0 && std::fabs(tread) > 0.5f * std::fabs(along)) {   // from the tread, somewhere between where it leaves the water and the height of the hub
+            const float up = 0.35f + 0.6f * r2, back = std::sqrt(1 - up * up);
+            const Vec3 from = ahead * (-turn * radius * up) + side * (0.5f * width * r1);
+            s.position = {hub.x + double(from.x), std::max(level, hub.y - double(radius * back)), hub.z + double(from.z)};
+            s.velocity = v + ahead * (-tread * back * (0.6f + 0.3f * r3)) + Vec3{0, std::fabs(tread) * up * (0.6f + 0.3f * r3), 0};
+        } else {   // ploughed aside
+            const float s1 = r1 < 0 ? -1.0f : 1.0f;
+            s.position = {hub.x + double(side.x * s1 * 0.6f * width), level, hub.z + double(side.z * s1 * 0.6f * width)};
+            s.velocity = v * 0.4f + side * (s1 * fast * (0.15f + 0.35f * r2)) + Vec3{0, fast * (0.10f + 0.30f * r3), 0};
+        }
+        d.drops.push_back(s);
+    }
+    if (got > 0) d.inflow -= got - d.give(i, j, got);
+    return force;
 }
 
 WaterSurface::BodyWater WaterSurface::bodyWater(int body) const {
@@ -885,6 +1075,7 @@ void WaterSurface::Data::splashStep(const WaterParams& p, World* world, float dt
             const float vol = 0.03f * p.crown * area * e.size * minf(1.0f, fr * 0.2f);
             const int64_t got = takeAround(e.position.x, e.position.z, 0.5f * e.size + dx, int64_t(double(vol) * toUnit));
             throwDrops(e.position, 0.55f * e.size, {0, 0.55f * e.speed, 0}, 0.3f * e.speed, got, int(8 + 40 * p.quality * minf(1.0f, fr * 0.1f)), seed, 0);
+            giveAirAround(e.position.x, e.position.z, 0.8f * e.size + dx, p.airShare * 0.4f * area * e.size * minf(1.0f, fr * 0.2f));
         }
         ++e.age;
         const float age = float(e.age) * dt;
@@ -928,6 +1119,7 @@ void WaterSurface::Data::splashStep(const WaterParams& p, World* world, float dt
             float y;
             if (levelAt(from.x, from.z, y)) from.y = desc.origin.y + double(y);
             throwDrops(from, 0.5f * e.size, {0, 1, 0}, 0.06f, got, count, seed ^ 0x5bd1e995u, tip);
+            giveAirAround(e.position.x, e.position.z, e.size, p.airShare * e.cavityVolume);  // the cavity shuts over a part of its air
             e.jetSpeed = tip;
             e.jetVolume = float(double(got) * unitVolume());
             e.thrown = true;

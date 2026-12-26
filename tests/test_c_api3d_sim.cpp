@@ -58,6 +58,9 @@ int main() {
         d3p3_water_sample q = d3p3_water_at(s, -15, 2); CHECK(q.wet && std::fabs(q.surface - 1.01) < 0.1, "water at %g", q.surface);
         int nx, nz; float cell; d3p3_water_size(s, &nx, &nz, &cell); CHECK(nx == 32 && nz == 32 && cell == 0.25f, "size");
         std::vector<float> h(size_t(nx * nz)); CHECK(d3p3_water_heights(s, h.data(), nx * nz) == nx * nz && h[500] > 0.8f, "heights");
+        CHECK(d3p3_water_look(s, h.data(), nx * nz) == 0, "no air yet");
+        { d3p3_water_air(s, 1); for (int i = 0; i < 3; ++i) d3p3_sim_step(s, 1 / 60.0f); d3p3_water_add_air(s, -15, 2, 1, 0.05f); std::vector<float> look(size_t(nx * nz * 3)); float air = 0; CHECK(d3p3_water_look(s, look.data(), nx * nz * 3) == nx * nz * 3, "look"); for (int i = 0; i < nx * nz; ++i) air += look[size_t(3 * i)] * cell * cell; CHECK(air > 0.04f && air < 0.06f && look[3 * 500 + 2] == 1, "%g m^3 of air", double(air)); }
+        { const double hub[3]{-15, 0.2, 2}; const float axle[3]{1, 0, 0}, v[3]{0, 0, 5}; float f[3]{9, 9, 9}; d3p3_water_add_wheel(s, hub, axle, 0.35f, 0.2f, 0, v, 1 / 60.0f, f); CHECK(f[2] <= 0, "wheel: %g %g N", double(f[0]), double(f[2])); d3p3_water_add_wheel(s, nullptr, axle, 0.35f, 0.2f, 0, v, 1 / 60.0f, f); CHECK(f[2] == 0, "wheel without a place"); d3p3_water_add_wheel(nullptr, hub, axle, 1, 1, 1, v, 1, nullptr); }
         std::vector<float> xyz(3000); std::vector<uint8_t> kind(1000);
         const int n = d3p3_particles_read(s, xyz.data(), kind.data(), 1000);
         CHECK(n > 150 && kind[0] == D3P3_WATER && std::fabs(xyz[0]) < 5, "%d particles", n);
@@ -120,7 +123,7 @@ int main() {
             d3p3_character_move(s, 0, {kNan, 0, 0}, 1, 1, 1); d3p3_character_teleport(s, 0, bad); d3p3_character_destroy(s, -1);
             CHECK(!d3p3_breakable(s, 5, D3P3_GLASS) && !d3p3_breakable(s, -1, -1) && d3p3_brick_wall(s, far, kNo, kNan, 1, {1, 1, 1}) == -1 && d3p3_brick_wall(s, far, kNo, 1e6f, 1e6f, {0.1f, 0.1f, 0.1f}) == -1, "break");
             CHECK(d3p3_shatter(s, 9, far, {0, 1, 0}, 10, nullptr, 0) == 0 && d3p3_cracks(s, nullptr, 9) == 0, "shatter");
-            CHECK(!d3p3_water_at(s, 0, 0).wet && d3p3_water_heights(s, f, 8) == 0 && d3p3_water_drops(s, f, 2) == 0 && d3p3_water_source(s, far, 1, 1) == -1, "water that is not there");
+            CHECK(!d3p3_water_at(s, 0, 0).wet && d3p3_water_heights(s, f, 8) == 0 && d3p3_water_look(s, f, 8) == 0 && d3p3_water_drops(s, f, 2) == 0 && d3p3_water_source(s, far, 1, 1) == -1, "water that is not there");
             CHECK(!d3p3_water_make(s, bad, 1, 1, 1, 0) && !d3p3_water_make(s, far, 1 << 30, 1 << 30, 1, 0) && !d3p3_particles_make(s, far, 0, 5) && !d3p3_air_make(s, kNan, 5), "make");
             CHECK(d3p3_cloth(s, far, kNo, 1, 1, 1, 1, 0, 0) == -1 && d3p3_rope(s, bad, far, 5, 0, 0) == -1 && d3p3_soft_box(s, far, kNo, {0, 1, 1}, 4, 0, 0) == -1, "soft");
             d3p3_soft_pin(s, 0, 0, 0); d3p3_soft_unpin(s, 4, 4); d3p3_soft_destroy(s, 8); CHECK(d3p3_soft_read(s, 0, nullptr, nullptr, 0, nullptr) == 0, "no cloth");

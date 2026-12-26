@@ -1,0 +1,24 @@
+#include "sky.glsl"
+uniform sampler2DShadow uShadow; uniform mat4 uSunMat; uniform vec3 uEye; uniform vec4 uFire;
+float hash(vec2 p){ p = fract(p * vec2(123.34, 345.45)); p += dot(p, p + 34.345); return fract(p.x * p.y); }
+float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(hash(i), hash(i + vec2(1,0)), f.x), mix(hash(i + vec2(0,1)), hash(i + vec2(1,1)), f.x), f.y); }
+float shade(vec3 p, vec3 n){
+  vec4 s = uSunMat * vec4(p + n * 0.05, 1.0); vec3 c = s.xyz * 0.5 + 0.5;
+  vec2 e = abs(s.xy); float edge = smoothstep(0.85, 1.0, max(e.x, e.y));
+  if (edge >= 1.0) return 1.0;
+  float o = 1.0 / float(textureSize(uShadow, 0).x), v = 0.0;
+  v += texture(uShadow, c + vec3(-o, -0.5 * o, -0.0008)); v += texture(uShadow, c + vec3(0.5 * o, -o, -0.0008));
+  v += texture(uShadow, c + vec3(o, 0.5 * o, -0.0008)); v += texture(uShadow, c + vec3(-0.5 * o, o, -0.0008));
+  return mix(v * 0.25, 1.0, edge);
+}
+vec3 lit(vec3 albedo, vec3 p, vec3 n, float gloss, float mirror){
+  vec3 d = normalize(p - uEye); float nl = max(dot(n, SUN), 0.0), s = nl > 0.0 ? shade(p, n) : 0.0;
+  vec3 amb = mix(vec3(0.16,0.15,0.13), vec3(0.34,0.42,0.54), n.y * 0.5 + 0.5);
+  vec3 c = albedo * (amb + vec3(1.55,1.38,1.12) * nl * s);
+  vec3 tf = uFire.xyz - p; float rf = dot(tf, tf); c += albedo * vec3(1.0, 0.42, 0.13) * uFire.w * max(dot(n, tf) / sqrt(rf + 0.01), 0.0) / (0.4 + rf);
+  vec3 r = reflect(d, n); float f = mirror + (1.0 - mirror) * pow(1.0 - max(dot(-d, n), 0.0), 5.0);
+  c = mix(c, sky(r), f * gloss * step(-0.05, r.y));
+  c += vec3(1.6,1.4,1.1) * gloss * s * pow(max(dot(r, SUN), 0.0), 60.0);
+  float far = length(p - uEye);
+  return mix(c, sky(vec3(d.x, max(d.y, 0.01), d.z)), 1.0 - exp(-far * far * 0.000006));
+}

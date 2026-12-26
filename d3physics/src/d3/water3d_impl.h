@@ -29,6 +29,7 @@ constexpr int kLevels = 8;
 constexpr size_t kSplashes = 16;              // cavities at a time
 constexpr float kDry = 1e-4f;                // m: faces with less water above them are closed
 constexpr float kDeepest = 120.0f;           // cells
+constexpr float kAirUnits = 16777216.0f;     // per metre of air
 
 struct WaterSurface::Data {
     WaterDesc desc;
@@ -50,6 +51,7 @@ struct WaterSurface::Data {
     std::vector<float> disp;      // m of water displaced by bodies
     std::vector<float> load;      // disp + pressure head
     std::vector<float> limit;     // 1, less where a cell would give more than it has
+    std::vector<float> stands;    // with air or breaking: 1 under a hull at rest in the water, 0 under one that moves through it and in the open
     std::vector<int32_t> touched; // cells with disp or load
     std::vector<uint8_t> rowLoaded;
     std::vector<std::pair<int32_t, float>> pressed;  // from pressure(): cell, head
@@ -74,8 +76,15 @@ struct WaterSurface::Data {
     std::vector<Source> sources;
     std::vector<SprayDrop> drops;
     std::vector<SplashEvent> splashes;  // at most kSplashes
+    std::vector<CrestEvent> crests;
+    struct CrestSum { int64_t units = 0; double x = 0, z = 0, y = 0, vx = 0, vz = 0; };
+    std::vector<CrestSum> crestSums;    // 4 x 4 cells each
+    std::vector<int32_t> crestAt;       // of a tile, -1 none
+    std::vector<uint8_t> steep, steep2; // tiles to look at, now and in the next round
+    std::vector<HullCell> hulls;
+    std::vector<int32_t> hullAt;        // of a cell: index into hulls, -1 none
     // Where the displaced water goes: an ellipse around the body, weight norm (1 - d' M d)^2.
-    struct Hump { double x = 0, z = 0; float xx = 0, xz = 0, zz = 0, reachX = 0, reachZ = 0, norm = 0, head = 0; };  // head * weight: metres of water
+    struct Hump { double x = 0, z = 0; float xx = 0, xz = 0, zz = 0, reachX = 0, reachZ = 0, norm = 0, head = 0, near = 0; };  // head * weight: metres of water; near: 1 at the surface, 0 deep under it
     struct Floater {
         Hump hump;
         int32_t body = -1;        // slot
@@ -93,23 +102,35 @@ struct WaterSurface::Data {
     std::vector<Floater> floaters2;
     struct Column { float x, z, lo, hi, level; };
     std::vector<Column> columns;
-    std::vector<std::pair<int32_t, int32_t>> carried;  // cell and units, of the dip that goes along with a body
+    struct Carry { int32_t cell, units; float weight, kinetic; };
+    std::vector<Carry> carried;  // cell and units, of the dip that goes along with a body
+    struct Box { int i0, i1, j0, j1; };
+    Box boxOf(const Hump& u) const {
+        return {std::max(0, int(std::floor((u.x - double(u.reachX) - left()) / double(dx)))), std::min(nx - 1, int(std::floor((u.x + double(u.reachX) - left()) / double(dx)))),
+                std::max(0, int(std::floor((u.z - double(u.reachZ) - top()) / double(dx)))), std::min(nz - 1, int(std::floor((u.z + double(u.reachZ) - top()) / double(dx))))};
+    }
+    // Depth of the calm water, m. What a body displaces is spread by this and not by the water of the moment: cells that it
+    // pushed dry would drop out, the push would jump to the wet half, dry that, and so on to and fro for ever.
+    float calmDepth(size_t c) const { return rest[c] - float(b[c]) * kMetre; }
     template <class F> void eachUnder(const Hump& u, F&& fn) const {
-        const int i0 = std::max(0, int(std::floor((u.x - double(u.reachX) - left()) / double(dx)))), i1 = std::min(nx - 1, int(std::floor((u.x + double(u.reachX) - left()) / double(dx))));
-        const int j0 = std::max(0, int(std::floor((u.z - double(u.reachZ) - top()) / double(dx)))), j1 = std::min(nz - 1, int(std::floor((u.z + double(u.reachZ) - top()) / double(dx))));
+        const auto [i0, i1, j0, j1] = boxOf(u);
         for (int j = j0; j <= j1; ++j)
             for (int i = i0; i <= i1; ++i) {
                 const float a = float(left() + (double(i) + 0.5) * double(dx) - u.x), b2 = float(top() + (double(j) + 0.5) * double(dx) - u.z);
                 const float s = 1.0f - (u.xx * a * a + 2 * u.xz * a * b2 + u.zz * b2 * b2);
                 const size_t c = at(i, j);
-                if (s > 0 && h[c] > 0) fn(c, j, s * s);
+                if (s > 0 && calmDepth(c) > 0) fn(c, j, s * s);
             }
     }
-    struct Visit { int32_t slot, old, first, last; bool moves; Aabb box; float volume, cell, y0, ax, az; Hump hump; };
+    struct Under { int32_t cell; float weight; };
+    std::vector<Under> humpCells;    // cells below all humps, one after the other
+    struct Visit { int32_t slot, old, first, last; bool moves; Aabb box; float volume, cell, y0, ax, az; Hump hump; int32_t firstUnder = 0, lastUnder = 0; };
     std::vector<Visit> visits;
     bool corrected = false;  // the last step had dispersion
     int64_t inflow = 0;
     WaterStats stats;
+    // Bodies with their middle in here are carried by somebody else (LiquidZone): x0, z0, x1, z1 in the world; empty: none.
+    double keepOut[4] = {0, 0, 0, 0};
     std::function<double(double, double)> groundFn;
 
     size_t at(int i, int j) const { return size_t(j + 1) * size_t(stride) + size_t(i + 4); }
@@ -123,6 +144,25 @@ struct WaterSurface::Data {
     }
     double unitVolume() const { return double(dx) * double(dx) / 1048576.0; }
     float surfaceUnits(size_t c) const { return float(b[c] + h[c]) * kMetre; }  // m above origin.y
+    // air, foam, wet ground (water3d_air.cpp); empty while WaterParams::air is off
+    std::vector<int32_t> air, edgeAir;        // 2^-24 m of air under a square metre
+    std::vector<float> foam, edgeFoam, seen;  // cover 0..1; when it was last under water, s
+    std::vector<uint8_t> airy;                // tiles with air or foam
+    std::vector<int64_t> airSums;             // born and risen, per tile
+    std::vector<Run> airRuns, limitRuns;
+    int64_t airBorn = 0, airRisen = 0, airGone = 0;
+    float airOwed = 0;                        // s the air is behind the flow
+    int airTurn = 0;                          // which rows look whether they are wet
+    float airLayer() const;                   // m: how deep a breaker reaches
+    void airOn(bool on);
+    void findAirRuns();
+    void airSteps(const WaterParams& p);
+    void airStep(const WaterParams& p, float dt);
+    void airAlong(const Run& r, float* s, float dt);
+    void airAcross(const Run& r, float* s, const WaterParams& p, float dt);
+    int64_t giveAir(int i, int j, int64_t units);
+    void giveAirAround(double x, double z, float radius, float volume);
+
     void init(const WaterDesc& d);
     void makeRoom();
     void wakeTile(int i, int j);      // of this cell
@@ -130,6 +170,7 @@ struct WaterSurface::Data {
 
     // the flow (water3d.cpp)
     void findRuns();
+    bool waterNear(int tileX, int tileZ) const;
     void refresh();
     void coarseWeights(int slice, int slices);
     void balance(int rounds);
@@ -146,19 +187,36 @@ struct WaterSurface::Data {
     void sourcesStep(float dt);
     void moveDrops(const WaterParams& p, const Ocean& ocean, float dt);
     int64_t give(int i, int j, int64_t units);  // to one cell, whole units; returns what fitted
+    int64_t giveSpread(int i, int j, int64_t units);
     // surface with the hump of displaced water, bilinear over wet cells; false: dry or outside
     bool levelAt(double x, double z, float& y) const;
-    float correctionAt(size_t c, float& blurred) const;
-    Vec3 slopeAt(size_t c, Vec3& blurred) const;
+    float correctionAt(size_t c, float& blurred);
+    struct Known { float blurred = 0, share = 0; uint32_t step = 0; };
+    std::vector<Known> known;            // of cells under bodies, for the present step
+    uint32_t knownStep = 1;
+    void learn(size_t c, Known& o) const;
+    void drawn(float* out, size_t step) const;   // one value every `step` floats
+    // heads and slopes of the cells under a hump
+    struct Head { float y, blurred; };
+    std::vector<Head> heads;
+    size_t headAt = 0, headWide = 0;   // cell of the first one, cells per row
+    void headsUnder(const Hump& u);
+    Vec3 slopeUnder(size_t c, Vec3& blurred) const;
     Vec3 currentAt(double x, double z) const;
 
     // bodies (water3d_bodies.cpp)
     void clearLoads();
-    void carryDip(const Hump& from, const Hump& to, float share, float g);
+    void carryDip(const Hump& from, const Visit& v, float share, float g);
     void addLoad(double x, double z, float volumeDisplaced, float headVolume);
     void coupleBodies(const WaterParams& p, const Ocean& ocean, World& world, float dt);
     void splashStep(const WaterParams& p, World* world, float dt);
     void throwDrops(const DVec3& at, float spread, Vec3 mean, float jitter, int64_t units, int count, uint64_t seed, float tip);
+    void addHull(const Visit& v, const World& world);
+    void clearHulls();
+    // breaking crests (water3d_crest.cpp)
+    bool tooSteep(int tileX, int tileZ, float drop, float most, uint32_t* cells) const;
+    void breakCrests(const WaterParams& p);
+    void crestsToDrops();
     int64_t takeAround(double x, double z, float radius, int64_t units);
 };
 
