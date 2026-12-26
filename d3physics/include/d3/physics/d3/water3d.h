@@ -175,6 +175,12 @@ struct SprayDrop {
     float loose = 0;              // m/s, growth of `spread`
 };
 
+// Where a drop fell into the water, for pictures: rings on it. The newest are kept for half a second, no more than 192.
+struct DropRing {
+    DVec3 position;               // on the water
+    float size = 0;               // m, radius of what fell
+    float age = 0;                // s
+};
 // Water that left a breaking crest in this step, one per 4 x 4 cells. It is counted in volumeUnits() until somebody takes it.
 struct CrestEvent {
     DVec3 position;               // middle of what was thrown, on the surface
@@ -301,6 +307,7 @@ public:
     void addDrop(const SprayDrop& drop);                                    // takes no water from the grid
     // Crests that broke in the last step (params.breaking). Not taken, they become drops at the start of the next one; whoever
     // takes them must bring the units back with addUnits or addDrop, as with takeDrops.
+    const std::vector<DropRing>& rings() const;       // of livingSpray; not part of stateHash()
     const std::vector<CrestEvent>& crests() const;
     void takeCrests(std::vector<CrestEvent>& out);
     const std::vector<HullCell>& hulls() const;                             // only bodies in or just above the water

@@ -965,7 +965,7 @@ Vec3 WaterSurface::addWheel(const DVec3& hub, Vec3 axle, float radius, float wid
     const bool sheets = params.livingSpray && params.splashes;
     if (sheets) d.wheelSheets(params, hub, ahead, side, radius, width, sink, y, along, v, std::fabs(fa * along), dt);
     const int count = std::min(sheets ? 1 : int(1 + 5 * clampf(params.quality, 0, 1)), d.desc.maxDrops - int(d.drops.size()));
-    if (!params.splashes || fast < 1.5f || count <= 0) return force;
+    if (!params.splashes || fast < 1.5f || count <= 0 || (sheets && std::fabs(tread) <= maxf(1.5f, 0.5f * std::fabs(along)))) return force;
     // a film of 1.5 mm goes round with the tread and leaves behind; the wheel ploughs 2 % of its way through the water aside
     const float volume = (0.0015f * width * std::fabs(tread) + (sheets ? 0.0f : 0.02f) * width * sink * std::fabs(along)) * dt;
     int64_t got = d.takeAround(hub.x, hub.z, reach, int64_t(double(minf(volume, float(count) * 1.2e-4f)) / d.unitVolume()));
@@ -984,6 +984,7 @@ Vec3 WaterSurface::addWheel(const DVec3& hub, Vec3 axle, float radius, float wid
             const Vec3 from = ahead * (-turn * radius * up) + side * (0.5f * width * r1);
             s.position = {hub.x + double(from.x), std::max(level, hub.y - double(radius * back)), hub.z + double(from.z)};
             s.velocity = v + ahead * (-tread * back * (0.6f + 0.3f * r3)) + Vec3{0, std::fabs(tread) * up * (0.6f + 0.3f * r3), 0};
+            if (sheets) { s.fine = 0.0012f + 0.0025f * r4; s.spread = 0.07f; s.loose = 0.07f * std::fabs(tread); }   // off a tread it comes as drops
         } else {   // ploughed aside
             const float s1 = r1 < 0 ? -1.0f : 1.0f;
             s.position = {hub.x + double(side.x * s1 * 0.6f * width), level, hub.z + double(side.z * s1 * 0.6f * width)};

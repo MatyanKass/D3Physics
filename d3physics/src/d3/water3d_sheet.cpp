@@ -20,7 +20,7 @@ namespace d3::phys::dim3 {
 namespace {
 
 constexpr float kJet = 0.12f;       // thickness of the sheet before a hull, of the depth it stands in the water (tuned)
-constexpr float kPlough = 0.12f;    // the same beside a wheel, of what it ploughs through (tuned)
+constexpr float kPlough = 0.22f;    // the same beside a wheel, of what it ploughs through (tuned)
 constexpr float kLeast = 2.0f;      // m/s: slower ones push waves and no sheets
 
 // Smooth noise 0..1 over a line and time: the same place on the line is thick or thin for a while. Out of that come fingers.
@@ -167,18 +167,24 @@ void WaterSurface::Data::hullSheets(const WaterParams& p, const World& world, fl
             d.position = {edge.x, desc.origin.y + double(level), edge.z};
             d.grain[0] = s; d.grain[1] = moved1 ? moved1->run : 0; d.grain[2] = moved1 ? 0.5f * moved1->ran : 0;
             d.torn = 0.3f * (1 - thick);
-            d.air = 0.08f;
+            d.air = 0.04f;
             o.volume = kJet * some * (0.35f + 1.3f * thick) * deep * width * in * dt;
             o.in = in;
             fronts.push_back(o);
         }
-        // In front of a blunt nose the water parts: outwards, the more the farther from the middle. Seen from the hull a piece has
-        // now at most (0.85^2 + 0.45^2 + 0.2^2)^0.5 = 0.98 of the speed it came with.
+        // In front of a blunt nose the water parts: straight up in the middle, the flatter and the more outwards the farther
+        // from it. The row spreads as one arc. Seen from the hull no piece has more than 0.97 of the speed it came with.
         float half = 0.1f;
         for (const Front& o : fronts) half = maxf(half, std::fabs(o.piece.grain[0]));
         for (Front& o : fronts) {
-            o.piece.velocity += normalize(o.piece.wide) * (0.45f * o.in * o.piece.grain[0] / half);
-            sum += 0.5f * p.density * o.volume * lengthSq(o.piece.velocity);
+            const float far = o.piece.grain[0] / half;
+            Vec3& w1 = o.piece.velocity;
+            w1.y *= 1 - 0.5f * std::fabs(far);
+            Vec3 more = normalize(o.piece.wide) * (0.8f * o.in * far);
+            const float have = w1.y * w1.y + 0.04f * o.in * o.in, most = 0.94f * o.in * o.in;
+            if (have + lengthSq(more) > most) more = more * std::sqrt(maxf(0.0f, most - have) / lengthSq(more));
+            w1 += more;
+            sum += 0.5f * p.density * o.volume * lengthSq(w1);
         }
         // Every piece reaches to the middle between it and the next ones of its row, and goes on doing so while they part.
         for (Front& o : fronts) {
@@ -213,46 +219,51 @@ void WaterSurface::Data::wheelSheets(const WaterParams& p, const DVec3& hub, Vec
     if (go < kLeast) return;
     const float way = along < 0 ? -1.0f : 1.0f, chord = std::sqrt(maxf(0.0f, minf(sink, radius) * (2 * radius - minf(sink, radius))));
     const float some = clampf(0.5f * (go / std::sqrt(maxf(p.gravity, 0.1f) * sink) - 0.5f), 0, 1);
-    const int many = sheetStride(p.quality) > 1 ? 1 : 2;
+    // One surface from flat to steep: seen from ahead a filled fan, whose rows part as they fly. All of it leaves one place.
+    const int step = sheetStride(p.quality), many = step == 1 ? 4 : step == 2 ? 3 : 2;
     Edge* before = edgeOf(-1, hub, v, dt);
     if (before && many != before->many) { before->many = many; for (Vec3& t : before->threw) t = {}; }
     if (before) {   // the water jumps up and down in the hole of a wheel, the root of its sheet does not: 2 m/s
         if (std::fabs(level - before->level) < 0.5f) level = before->level + clampf(level - before->level, -2 * dt, 2 * dt);
         before->level = level;
     }
+    const float under = clampf((2 * radius - sink) * 3 / radius, 0.15f, 1);   // wholly under water it only stirs
     for (int e = -1; e <= 1; e += 2) {
         const float s1 = float(e), off = 0.5f * width + 0.02f;
         // under the body it would only hit the body
         int i, j;
         if (!cellOf(hub.x + double(side.x * s1 * (off + 1.5f * dx)), hub.z + double(side.z * s1 * (off + 1.5f * dx)), i, j)) continue;
         if (!hullAt.empty()) if (const int32_t k = hullAt[at(i, j)]; k >= 0 && hulls[size_t(k)].share > 0.5f) continue;
+        const Vec3 from = ahead * (way * 0.6f * chord) + side * (s1 * off);
+        const float t = float(steps & 0xFFFFF) * dt;
+        const uint64_t seed = uint64_t(e + 1) * 31 + uint64_t(int64_t(radius * 1000)) + (ahead.x * v.x + ahead.z * v.z < 0 ? 5 : 0);
         for (int q = 0; q < many; ++q) {
-            const float at1 = chord * (1.0f - (float(q) + 0.5f) * 1.2f / float(many));   // of the front part of the wheel
-            const Vec3 from = ahead * (way * at1) + side * (s1 * off);
-            const float t = float(steps & 0xFFFFF) * dt;
-            const uint64_t seed = uint64_t(e + 1) * 31 + uint64_t(int64_t(radius * 1000)) + (ahead.x * v.x + ahead.z * v.z < 0 ? 5 : 0);
-            const float thick = rough(seed, float(q) * 0.7f, t * 8), quick = rough(seed + 1, float(q) * 0.4f, t * 4);
+            const float high = (float(q) + 0.5f) / float(many), turn = 1.05f / float(many);
+            const float thick = rough(seed, high * 3, t * 8), quick = rough(seed + 1, high * 2, t * 2.5f);
+            float up, out;
+            det::sincos(0.22f + 1.05f * high, up, out);
             SprayDrop d;
-            // seen from the wheel: no faster than the water comes, turned out and up
-            d.velocity = Vec3{v.x, 0, v.z} * 0.45f + side * (s1 * go * (0.38f + 0.10f * quick)) + Vec3{0, go * (0.32f + 0.24f * quick - 0.05f * float(q)), 0};
+            // seen from the wheel: 0.55 back, 0.64 aside or up, 0.84 at most of the speed with which the water comes
+            const float go1 = go * (0.50f + 0.14f * quick) * (1 - 0.15f * high);
+            d.velocity = Vec3{v.x, 0, v.z} * 0.45f + side * (s1 * go1 * out) + Vec3{0, go1 * up, 0};
             d.source = {v.x, 0, v.z};
             d.span = 0.5f * dt;
             bool alone = false;
-            if (before) {   // as fast as the piece before it was thrown; a gap where that one is missing
-                Vec3& last = before->threw[(e + 1) + q];
-                if (lengthSq(last) > 0) d.stretch = (last - d.velocity) * 0.5f; else alone = true;
+            Vec3* last = before ? &before->threw[(e > 0 ? 4 : 0) + q] : nullptr;
+            if (last) {   // as fast as the piece before it was thrown; a gap where that one is missing
+                if (lengthSq(*last) > 0) d.stretch = (*last - d.velocity) * 0.5f; else alone = true;
             }
-            d.wide = ahead * (0.6f * chord / float(many));
-            d.open = d.wide * 0.5f;
+            const Vec3 apart = side * (-s1 * up) + Vec3{0, out, 0};
+            d.wide = apart * 0.02f + ahead * (0.12f * chord);
+            d.open = apart * (0.5f * turn * go1);
             d.position = {hub.x + double(from.x), desc.origin.y + double(level), hub.z + double(from.z)};
-            d.grain[0] = at1; d.grain[1] = before ? before->run : 0; d.grain[2] = before ? 0.5f * before->ran : 0;
-            d.torn = 0.3f * (1 - minf(thick, 1));
-            d.air = 0.12f;
-            const float volume = minf(kPlough * some * (0.4f + 1.2f * thick) * width * sink * go * dt / float(2 * many),
+            d.grain[0] = high * 1.6f; d.grain[1] = before ? before->run : 0; d.grain[2] = before ? 0.5f * before->ran : 0;
+            d.torn = alone ? 0.65f : 0.3f * (1 - minf(thick, 1));   // no sheet to be a part of: a splash
+            d.air = 0.05f;
+            const float volume = minf(kPlough * some * under * (0.4f + 1.2f * thick) * width * sink * go * dt / float(2 * many),
                                       0.25f * power * dt / (0.5f * p.density * lengthSq(d.velocity) * float(2 * many)));
-            if (alone) d.torn = 0.65f;   // no sheet to be a part of: a splash
             const bool thrown = cellOf(d.position.x, d.position.z, i, j) && throwPiece(i, j, d, double(volume) / unitVolume());
-            if (before) before->threw[(e + 1) + q] = thrown ? d.velocity : Vec3{};
+            if (last) *last = thrown ? d.velocity : Vec3{};
         }
     }
 }
