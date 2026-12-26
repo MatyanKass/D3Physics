@@ -1086,7 +1086,7 @@ void WaterSurface::Data::splashStep(const WaterParams& p, World* world, float dt
         }
         // A small thing that hits fast, as a shot: its cavity tears open and shuts at once. Crown and column, with a
         // twentieth of its energy of flight (tuned), which it gives up for them.
-        if (e.age == 0 && p.livingSpray && p.crown > 0 && world && e.size < 1.2f && world->alive(e.body) && world->mass(e.body) > 0) {
+        if (e.age == 0 && p.livingSpray && p.crown > 0 && world && e.size < 1.2f && world->alive(e.body) && world->mass(e.body) > 0 && world->mass(e.body) < 200) {   // not a car, of which first only the nose goes in
             const Vec3 v = world->linearVelocity(e.body);
             const float speed = length(v), some = clampf((speed - 20) * (1 / 15.0f), 0, 1), share = 0.05f * some;
             if (share > 0) {
