@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "det.h"
 #include "models.h"
 
 namespace models::kit {
@@ -34,7 +35,7 @@ inline double lerp(double a, double b, double t) { return a + (b - a) * t; }
 inline double sq(double a) { return a * a; }
 // 0 below a, 1 above b, twice smooth
 inline double step(double a, double b, double x) { const double t = std::clamp((x - a) / (b - a), 0.0, 1.0); return t * t * t * (t * (t * 6 - 15) + 10); }
-inline double bell(double x, double width) { const double t = x / width; return std::exp(-t * t); }
+inline double bell(double x, double width) { const double t = x / width; return det::exp(-t * t); }
 // Smooth minimum and maximum; k: how far around the edge the rounding reaches (a fillet of radius of about 1.5 k). Twice smooth.
 inline double smin(double a, double b, double k) { if (k <= 0) return std::min(a, b); const double h = std::max(k - std::fabs(a - b), 0.0) / k; return std::min(a, b) - h * h * h * k / 6; }
 inline double smax(double a, double b, double k) { return -smin(-a, -b, k); }

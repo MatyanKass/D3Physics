@@ -26,7 +26,7 @@ struct Shape {
         // sides, with a hollow in the doors that dies out before the wheels, and lips around the arches
         const double doors = step(-1.02, -0.55, z) * (1 - step(0.45, 0.98, z));
         double w = wide(z) - tuck(y) - 0.030 * doors * bell(y - (0.43 + 0.05 * (0.3 - z)), 0.115) + 0.010 * doors * bell(y - 0.215, 0.05);
-        for (double c : {kWheelZ, -kWheelZ}) { const double d = std::hypot(z - c, y - kWheelY); w += 0.016 * bell(std::max(d - 0.415, 0.0), 0.075) * step(0.2, 0.32, y); }
+        for (double c : {kWheelZ, -kWheelZ}) { const double d = det::hypot(z - c, y - kWheelY); w += 0.016 * bell(std::max(d - 0.415, 0.0), 0.075) * step(0.2, 0.32, y); }
         const double flank = x - w, lean = (x - w + 0.44 * (y - line(z))) * 0.915;      // above the shoulder line the side leans in
         const double side = smax(flank, lean, 0.022) / std::sqrt(1 + sq(wide.slope(z)));
         // bonnet and tail deck: falls to the sides, rises to a crest over each wheel
@@ -84,7 +84,7 @@ void details(Out& o, const Field& F, int l) {
             put(o, p, look, c);
         }
         std::vector<V> strip;
-        for (int i = 0; i <= 8; ++i) { const double t = i / 8.0, x = lerp(0.435, 0.815, t); strip.push_back(nose(x, lerp(0.561, 0.632, t) + 0.012 - 0.016 * std::sin(kPi * t) * 0.6, 0.016)); }
+        for (int i = 0; i <= 8; ++i) { const double t = i / 8.0, x = lerp(0.435, 0.815, t); strip.push_back(nose(x, lerp(0.561, 0.632, t) + 0.012 - 0.016 * det::sin(kPi * t) * 0.6, 0.016)); }
         tube(o, MaterialId::LampHead, strip, 0.0052, 5);
     }
     // mirrors
@@ -209,7 +209,7 @@ Model makeCoupe() {
     const Shape shape;
     const Field F = [&shape](V p) { return shape(p); };
     PartIn body; body.name = "body";
-    const double cell[3] = {0.024, 0.045, 0.075}, err[3] = {0.0014, 0.005, 0.022};
+    const double cell[3] = {0.024, 0.045, 0.045}, err[3] = {0.0014, 0.005, 0.029};
 
     const Outline windows({{0.640, 0.912, 0.02}, {0.055, 1.212, 0.20}, {-0.40, 1.262, 0.5}, {-0.92, 1.165, 0.35}, {-1.30, 0.985, 0.03}, {-1.05, 0.935, 0.12}, {-0.2, 0.915, 0.5}});
     const Outline screenF({{-0.690, 0.862, 0.05}, {0, 0.872, 0}, {0.690, 0.862, 0.05}, {0.500, 1.225, 0.07}, {0, 1.262, 0}, {-0.500, 1.225, 0.07}});          // x, y
@@ -230,7 +230,7 @@ Model makeCoupe() {
         Mesh& m = s.m;
         const double sideX = 0.42;
         auto isSide = [&](V p) { return p.x > sideX && p.z > -1.75 && p.z < 1.72; };
-        const Field arch = [](V p) { return std::hypot(p.z - std::copysign(kWheelZ, p.z), p.y - kWheelY) - kArch; };
+        const Field arch = [](V p) { return det::hypot(p.z - std::copysign(kWheelZ, p.z), p.y - kWheelY) - kArch; };
         const Field well = [](V p) { return p.x - 0.56; };
         auto line = [&](const Field& g, const std::function<bool(V)>& where, const std::function<int(V, int)>& name) { cut(m, F, g, where); relabel(m, name); };
 
@@ -291,7 +291,7 @@ Model makeCoupe() {
             gap([](V p) { return p.y - 0.62; }, [&](V p) { return p.x > 0.62 && p.z < -1.5; });
         }
         drop(m, [](int k) { return k == kHole; });
-        thin(m, err[l], &F, fine ? 0.30 : 0.6, 0, fine ? 0.0011 : err[l]);
+        thin(m, err[l], &F, fine ? 0.30 : 0.6, 0, fine ? 0.0011 : l == 1 ? err[l] : 0.013);
 
         // sort into materials
         s.put({kPaint}, MaterialId::Paint);

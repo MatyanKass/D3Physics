@@ -16,7 +16,7 @@ inline F3 cross(F3 a, F3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b
 class Bvh {
 public:
     struct Hit { float t = 1e30f, u = 0, v = 0; int id = -1; };
-    void add(F3 a, F3 b, F3 c, int id) { tris_.push_back({a, b - a, c - a, id}); }
+    void add(F3 a, F3 b, F3 c, int id) { tris_.push_back({a, b - a, c - a, id, int(tris_.size())}); }
     void build() { nodes_.clear(); nodes_.reserve(tris_.size() + 1); if (!tris_.empty()) split(0, int(tris_.size())); }
     float near(F3 o, F3 d, float most) const { Hit h; h.t = most; trace(o, d, h, false); return h.t; }
     bool any(F3 o, F3 d, float most) const { Hit h; h.t = most; return trace(o, d, h, true); }
@@ -48,7 +48,7 @@ public:
         return found;
     }
 private:
-    struct T { F3 a, e1, e2; int id; };
+    struct T { F3 a, e1, e2; int id, place; };
     struct Node { F3 lo, hi; int first, count; };
     static float enter(const Node& k, F3 o, F3 inv, float most) {
         const float x0 = (k.lo.x - o.x) * inv.x, x1 = (k.hi.x - o.x) * inv.x, y0 = (k.lo.y - o.y) * inv.y, y1 = (k.hi.y - o.y) * inv.y, z0 = (k.lo.z - o.z) * inv.z, z1 = (k.hi.z - o.z) * inv.z;
@@ -67,7 +67,8 @@ private:
         const F3 s = ch - cl; const int axis = s.x > s.y && s.x > s.z ? 0 : s.y > s.z ? 1 : 2;
         auto key = [axis, &mid](const T& t) { const F3 c = mid(t); return axis == 0 ? c.x : axis == 1 ? c.y : c.z; };
         const int half = (from + to) / 2;
-        std::nth_element(tris_.begin() + from, tris_.begin() + half, tris_.begin() + to, [&](const T& a, const T& b) { return key(a) < key(b); });
+        // a full order, so that every C++ library makes the same tree
+        std::sort(tris_.begin() + from, tris_.begin() + to, [&](const T& a, const T& b) { const float x = key(a), y = key(b); return x != y ? x < y : a.place < b.place; });
         nodes_[size_t(me)].count = 0;
         split(from, half);
         const int r = split(half, to);
