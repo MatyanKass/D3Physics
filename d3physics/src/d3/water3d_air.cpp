@@ -266,8 +266,8 @@ void WaterSurface::Data::airStep(const WaterParams& p, float dt) {
         }
     if (airRuns.empty()) return;
     const int count = int(airRuns.size());
-    auto each = [&](auto&& fn) { pool.chunks(count, 1, [&](int, int from, int to, int worker) { for (int q = from; q < to; ++q) fn(airRuns[size_t(q)], scratch[size_t(worker)].data()); }); };
-    each([&](const Run& r, float* s) { airAlong(r, s, dt); });
+    auto each = [&](const char* what, auto&& fn) { pool.chunks(count, 1, [&](int, int from, int to, int worker) { for (int q = from; q < to; ++q) fn(airRuns[size_t(q)], scratch[size_t(worker)].data()); }, what); };
+    each("foam: along", [&](const Run& r, float* s) { airAlong(r, s, dt); });
     auto save = [&](const auto& grid, auto& edges) {
         for (const Run& r : airRuns)
             for (int side = 0; side < 2; ++side)
@@ -277,7 +277,7 @@ void WaterSurface::Data::airStep(const WaterParams& p, float dt) {
     std::fill(edgeFoam.begin(), edgeFoam.end(), 0.0f);
     save(air, edgeAir);
     save(foam, edgeFoam);
-    each([&](const Run& r, float* s) { airAcross(r, s, p, dt); });
+    each("foam: across", [&](const Run& r, float* s) { airAcross(r, s, p, dt); });
     for (const Run& r : airRuns) for (int t = r.x0; t < r.x1; ++t) { airBorn += airSums[size_t(r.row * tx + t) * 2]; airRisen += airSums[size_t(r.row * tx + t) * 2 + 1]; }
 }
 
@@ -315,21 +315,57 @@ void WaterSurface::copyLook(std::vector<float>& out) const {
         }
     }
 }
-void WaterSurface::copyFlow(std::vector<float>& out) const {
+void WaterSurface::flowRows(float* out, int j0, int j1) const {
     const Data& d = *d_;
-    out.resize(size_t(d.nx) * size_t(d.nz) * 4);
-    float* o = out.data();
-    for (int j = 0; j < d.nz; ++j) {
-        const size_t c = d.at(0, j);
-        for (size_t i = c; i < c + size_t(d.nx); ++i, o += 4) {
-            const bool wet = d.h[i] > 0;
-            o[1] = -d.surfaceUnits(i) + float(d.h[i]) * kMetre;  // minus the ground
-            o[2] = wet ? 0.5f * (d.u[i] + d.u[i - 1]) : 0.0f;
-            o[3] = wet ? 0.5f * (d.w[i] + d.w[i - size_t(d.stride)]) : 0.0f;
+    const F4 unit = splat(kMetre), half = splat(0.5f), nil = zero();
+    for (int j = std::max(0, j0); j < std::min(d.nz, j1); ++j) {
+        float* o = out + size_t(j) * size_t(d.nx) * 4;
+        const size_t c0 = d.at(0, j);
+        for (size_t i = c0; i < c0 + size_t(d.nx); i += 4, o += 16) {
+            const I4 h = iloadu(d.h.data() + i);
+            const F4 water = tofloat(h), top = tofloat(iloadu(d.b.data() + i) + h) * unit;
+            const M4 wet = water > nil;
+            F4 y = top + loadu(d.disp.data() + i), deep = max(nil, (water * unit - top) + y);
+            F4 u = maskz(wet, half * (loadu(d.u.data() + i) + loadu(d.u.data() + i - 1))), w = maskz(wet, half * (loadu(d.w.data() + i) + loadu(d.w.data() + i - size_t(d.stride))));
+            transpose(y, deep, u, w);
+            storeu(o, y); storeu(o + 4, deep); storeu(o + 8, u); storeu(o + 12, w);
         }
     }
-    d.drawn(out.data(), 4);
-    for (size_t c = 0; c < out.size(); c += 4) out[c + 1] = maxf(0.0f, out[c + 1] + out[c]);
+}
+void WaterSurface::flowBodies(float* out) const {
+    const Data& d = *d_;
+    d.drawnBodies(out, 4);
+    for (const Data::Floater& f : d.floaters) {
+        if (!(f.hump.head > 0 && f.hump.near > 0)) continue;
+        const Data::Box box = d.boxOf(f.hump);
+        for (int j = box.j0; j <= box.j1; ++j) for (int i = box.i0; i <= box.i1; ++i) {
+            const size_t c = d.at(i, j);
+            float* o = out + (size_t(j) * size_t(d.nx) + size_t(i)) * 4;
+            o[1] = maxf(0.0f, (float(d.h[c]) * kMetre - d.surfaceUnits(c)) + o[0]);
+        }
+    }
+}
+void WaterSurface::copyFlow(std::vector<float>& out) const {
+    out.resize(size_t(d_->nx) * size_t(d_->nz) * 4);
+    flowRows(out.data(), 0, d_->nz);
+    flowBodies(out.data());
+}
+void WaterSurface::lookRows(uint8_t* out, int j0, int j1) const {
+    const Data& d = *d_;
+    const size_t row = size_t(d.nx) * 4;
+    const F4 nil = zero(), one = splat(1), all = splat(255), half = splat(0.5f), dry = splat(1.0f / maxf(params.dryingTime, 1e-3f)), now = splat(float(d.time)), four = splat(4 / kAirUnits);
+    for (int j = std::max(0, j0); j < std::min(d.nz, j1); ++j) {
+        uint8_t* o = out + size_t(j) * row;
+        if (d.air.empty()) { std::fill_n(o, row, uint8_t(0)); continue; }
+        const size_t c0 = d.at(0, j);
+        for (size_t i = c0; i < c0 + size_t(d.nx); i += 4, o += 16) {
+            const F4 air = min(all, sqrt(tofloat(iloadu(d.air.data() + i)) * four) * all + half), foam = loadu(d.foam.data() + i) * all + half;
+            const F4 wet = select(tofloat(iloadu(d.h.data() + i)) > nil, one, max(nil, one - (now - loadu(d.seen.data() + i)) * dry)) * all + half;
+            int32_t v[4];   // whole numbers below 2^24: exact as a float
+            istoreu(v, trunc(tofloat(trunc(air)) + tofloat(trunc(foam)) * splat(256) + tofloat(trunc(wet)) * splat(65536)));
+            for (int k = 0; k < 4; ++k) { o[4 * k] = uint8_t(v[k]); o[4 * k + 1] = uint8_t(v[k] >> 8); o[4 * k + 2] = uint8_t(v[k] >> 16); o[4 * k + 3] = 0; }
+        }
+    }
 }
 
 }  // namespace d3::phys::dim3

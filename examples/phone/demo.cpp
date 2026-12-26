@@ -459,13 +459,10 @@ EX(demo_water) const float* demo_water() {
 }
 // 4 bytes per cell: air (square root, 1 = 0.25 m), foam, wetness, 0.
 EX(demo_look) const uint8_t* demo_look() {
-    static std::vector<float> f;
     static std::vector<uint8_t> out;
-    demo->sim.water().copyLook(f);
-    out.resize(f.size() / 3 * 4);
-    for (size_t k = 0; k < f.size() / 3; ++k) {
-        out[4 * k] = uint8_t(std::min(255.0f, std::sqrt(f[3 * k] * 4) * 255 + 0.5f)); out[4 * k + 1] = uint8_t(f[3 * k + 1] * 255 + 0.5f); out[4 * k + 2] = uint8_t(f[3 * k + 2] * 255 + 0.5f);
-    }
+    const WaterSurface& w = demo->sim.water();
+    out.resize(size_t(w.nx()) * size_t(w.nz()) * 4);
+    w.lookRows(out.data(), 0, w.nz());
     return out.data();
 }
 // Height of the ground without the stones, at n * n places from edge to edge of the pond.
@@ -567,6 +564,8 @@ EX(demo_fire) const float* demo_fire() {
     for (int b = 0; b < air.brickCount(); ++b) {
         const EnvBrickView v = air.brick(b);
         for (int c = 0; c < 512 && out.size() < 6 * 320; ++c) {
+            // most cells are plain air: known before the power is worked out (1 - exp(-0.04) < 0.04)
+            if (v.temperature[c] <= 900 && !(v.heat && v.heat[c] > 0.05f * 6e5f) && !(v.soot && v.soot[c] * 0.012011f * 8700 * h * 2 > 0.04f)) continue;
             const float flame = v.heat ? std::min(1.0f, v.heat[c] / 6e5f) : 0, dark = v.soot ? 1 - det::exp(-v.soot[c] * 0.012011f * 8700 * h * 2) : 0;
             const float glow = v.temperature[c] > 900 ? std::min(1.0f, (v.temperature[c] - 900) / 900) : 0;
             if (std::max(flame, glow) < 0.06f && dark < 0.04f) continue;

@@ -285,6 +285,13 @@ public:
     struct AirBalance { int64_t born = 0, risen = 0, gone = 0, there = 0; double unit = 0; };  // unit: m^3
     AirBalance airBalance() const;                                          // born = risen + gone (left with moveTo or clear) + there
 
+    // For a picture every step, without a copy between: nx * nz cells of 4 floats as copyFlow() makes them, and of 4 bytes
+    // (air: 255 sqrt(4 m^3/m^2), foam and wetness: * 255, 0). Threads may share the rows j0..j1; when all rows are
+    // done, flowBodies() once.
+    void flowRows(float* out, int j0, int j1) const;
+    void flowBodies(float* out) const;
+    void lookRows(uint8_t* out, int j0, int j1) const;
+
     // ---- drops
     const std::vector<SprayDrop>& drops() const;
     // Hands the drops over (to ParticleMatter, say). Whoever takes them must bring the units back with

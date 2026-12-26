@@ -224,6 +224,7 @@ struct WaterSurface::Data {
     std::vector<Known> known;            // of cells under bodies, for the present step
     uint32_t knownStep = 1;
     void learn(size_t c, Known& o) const;
+    void drawnBodies(float* out, size_t step) const;
     void drawn(float* out, size_t step) const;   // one value every `step` floats
     // heads and slopes of the cells under a hump
     struct Head { float y, blurred; };

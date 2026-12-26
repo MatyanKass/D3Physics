@@ -240,7 +240,18 @@ static uint64_t scene(int threads, float quality, bool look) {
             CHECK(lo >= 0 && hi <= 1, "foam and air within their bounds: %g .. %g", double(lo), double(hi));
         }
     }
-    if (look) { std::vector<float> a, b; s.copyLook(a); s.copyFlow(b); CHECK(a.size() == 128 * 128 * 3 && b.size() == 128 * 128 * 4 && a[3 * (64 * 128 + 64) + 1] == s.foam(64, 64) && b[4 * (64 * 128 + 64) + 1] == s.depth(64, 64), "copies"); }
+    if (look) { std::vector<float> a, b; s.copyLook(a); s.copyFlow(b); CHECK(a.size() == 128 * 128 * 3 && b.size() == 128 * 128 * 4 && a[3 * (64 * 128 + 64) + 1] == s.foam(64, 64) && b[4 * (64 * 128 + 64) + 1] == s.depth(64, 64), "copies");
+        std::vector<uint8_t> c(128 * 128 * 4, 9);
+        s.lookRows(c.data(), 40, 200); s.lookRows(c.data(), 0, 40);   // the same numbers as bytes, cell by cell
+        int wrong = 0;
+        for (int z = 0; z < 128; ++z) for (int x = 0; x < 128; ++x) {
+            const size_t k = size_t(z * 128 + x);
+            wrong += c[4 * k] != uint8_t(std::min(255.0f, std::sqrt(s.air(x, z) * 4) * 255 + 0.5f)) || c[4 * k + 1] != uint8_t(s.foam(x, z) * 255 + 0.5f) || c[4 * k + 2] != uint8_t(s.wetness(x, z) * 255 + 0.5f) || c[4 * k + 3] != 0;
+            const Vec3 v = s.velocity(x, z);
+            wrong += b[4 * k + 2] != v.x || b[4 * k + 3] != v.z;
+        }
+        CHECK(wrong == 0, "%d cells of the pictures differ from the cells", wrong);
+    }
     s.params.air = false;      // the flow never felt it
     s.step(kDt);
     return s.stateHash();

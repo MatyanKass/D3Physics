@@ -179,7 +179,7 @@ void WaterSurface::Data::dropNeighbours(const WaterParams& p, float dt) {
                 drops[drop].crowd = minf(1, total(crowd) * (1 / 1.2f));
             }
         }
-    });
+    }, "drops: neighbours");
 }
 
 // ---------------------------------------------------------------- one drop
@@ -494,7 +494,7 @@ void WaterSurface::Data::liveDrops(const WaterParams& p, const Ocean& ocean, Wor
             }
         }
         for (int q = from; q < to; ++q) { const size_t k = size_t(work.order[size_t(q)]); moveDrop(drops[k], work.out[k], p, ocean, world, shapes, count, dt); }
-    });
+    }, "drops: flight");
     // ---- one after the other: pushes, partings and landings
     size_t kept = 0;
     if (world) {

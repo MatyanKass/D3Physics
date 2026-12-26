@@ -25,10 +25,11 @@ Jobs::Jobs(int) {}
 Jobs::Jobs(int, const std::function<void(int)>&) {}
 void Jobs::open() {}
 Jobs::Stats Jobs::stats() const { return {}; }
+std::vector<Jobs::Loop> Jobs::loops() const { return {}; }
 void Jobs::close() {}
 Jobs::Jobs(const ExternalJobs& e) : external_(e), threads_(e.run && e.threads > 1 ? e.threads : 1) {}
 Jobs::~Jobs() = default;
-void Jobs::dispatch(int count, void (*fn)(void*, int, int), void* ctx) {
+void Jobs::dispatch(int count, void (*fn)(void*, int, int), void* ctx, const char*) {
     if (external_.run) { external_.run(external_.user, count, fn, ctx); return; }
     for (int i = 0; i < count; ++i) fn(ctx, i, 0);
 }
@@ -80,7 +81,7 @@ struct Jobs::Impl {
     std::vector<std::thread> workers;
 
     std::atomic<int> grab{1};
-    std::atomic<uint64_t> wakes{0}, shared{0}, alone{0}, chunks{0};   // see Stats
+    std::atomic<uint64_t> wakes{0}, shared{0}, alone{0}, chunks{0}, waited{0};   // see Stats
     std::atomic<int> steps{0};             // open Steps
     uint32_t alarms = 0;                   // under the mutex, as every change of `sleepers`
     // What a chunk took lately, by the function that runs it and by the size of the loop (powers of two). Two that
@@ -88,7 +89,10 @@ struct Jobs::Impl {
     // busy or slow processors it can lose although the work is long enough.
     struct Cost {
         void (*fn)(void*, int, int) = nullptr;
-        int size = 0;
+        const char* what = "";
+        int size = 0, count = 0;
+        double total = 0;                  // ns
+        bool share = false;
         uint32_t runs = 0, sharedRuns = 0, aloneRuns = 0;
         float alone = 0;                   // ns a chunk on the caller
         float shared = 0;                  // ns a chunk of the whole shared loop, 0: not known yet
@@ -158,7 +162,13 @@ void Jobs::open() {
     if (!impl_ || impl_->steps.fetch_add(1, std::memory_order_seq_cst) > 0) return;
     impl_->wakes += impl_->wakeAll();
 }
-Jobs::Stats Jobs::stats() const { return impl_ ? Stats{impl_->shared, impl_->alone, impl_->chunks, impl_->wakes} : Stats{}; }
+Jobs::Stats Jobs::stats() const { return impl_ ? Stats{impl_->shared, impl_->alone, impl_->chunks, impl_->wakes, double(impl_->waited) * 1e-9} : Stats{}; }
+std::vector<Jobs::Loop> Jobs::loops() const {
+    std::vector<Loop> out;
+    if (impl_) for (const Impl::Cost& c : impl_->costs) if (c.fn) out.push_back({c.what, c.count, c.sharedRuns, c.aloneRuns, c.shared * float(c.count) * 1e-6f, c.alone * float(c.count) * 1e-6f, float(c.total * 1e-6), c.share});
+    std::sort(out.begin(), out.end(), [](const Loop& a, const Loop& b) { return a.total > b.total; });
+    return out;
+}
 void Jobs::close() { if (impl_) impl_->steps.fetch_sub(1, std::memory_order_seq_cst); }
 Jobs::Jobs(const ExternalJobs& e) : external_(e), threads_(e.run && e.threads > 1 ? e.threads : 1) {}
 Jobs::~Jobs() {
@@ -168,7 +178,7 @@ Jobs::~Jobs() {
     for (std::thread& t : impl_->workers) t.join();
 }
 
-void Jobs::dispatch(int count, void (*fn)(void*, int, int), void* ctx) {
+void Jobs::dispatch(int count, void (*fn)(void*, int, int), void* ctx, const char* what) {
     if (external_.run) { external_.run(external_.user, count, fn, ctx); return; }
     Impl& s = *impl_;
     // more chunks than the word can hold (never in practice): run them here
@@ -178,12 +188,14 @@ void Jobs::dispatch(int count, void (*fn)(void*, int, int), void* ctx) {
     const int size = std::bit_width(unsigned(count));
     Impl::Cost& cost = s.costs[((reinterpret_cast<uintptr_t>(fn) >> 4) + uintptr_t(size)) * 0x9E3779B97F4A7C15u >> 55];
     if (cost.fn != fn || cost.size != size) { cost = {}; cost.fn = fn; cost.size = size; }
+    cost.what = what; cost.count = count;
     const float whole = cost.alone > 0 ? cost.alone * float(count) : 1e9f;
     const bool asleep = s.sleepers.load(std::memory_order_relaxed) == threads_ - 1;
     const bool again = ++cost.runs % kRetry < kTries;
     bool share = whole >= (asleep ? kWorthWaking : kWorthIt);
     if (share && cost.sharedRuns >= kFirst) {
         const bool better = cost.shared < kGain * cost.alone, tryAlone = whole < kLongest;
+        cost.share = better || !tryAlone;
         if (tryAlone && cost.aloneRuns < kFirst) share = false;
         else share = better ? !(again && tryAlone) : again;
     }
@@ -191,7 +203,9 @@ void Jobs::dispatch(int count, void (*fn)(void*, int, int), void* ctx) {
     if (!share) {
         s.alone.fetch_add(1, std::memory_order_relaxed);
         for (int i = 0; i < count; ++i) fn(ctx, i, 0);
-        Impl::learn(cost.alone, float(now() - t0) / float(count), 4);
+        const int64_t took = now() - t0;
+        cost.total += double(took);
+        Impl::learn(cost.alone, float(took) / float(count), 4);
         ++cost.aloneRuns;
         s.busy.store(false, std::memory_order_release);
         return;
@@ -213,7 +227,10 @@ void Jobs::dispatch(int count, void (*fn)(void*, int, int), void* ctx) {
     }
     // The caller's own chunks tell roughly what it would be alone, where that is not tried.
     if (mine > 0 && (cost.alone <= 0 || whole >= kLongest)) Impl::learn(cost.alone, float(t1 - t0) / float(mine), 4);
-    const float ns = float(now() - t0) / float(count);   // a wake-up belongs to the step, not to this loop; good news counts anyway
+    const int64_t end = now(), took = end - t0;
+    s.waited.fetch_add(uint64_t(end - t1), std::memory_order_relaxed);
+    cost.total += double(took);
+    const float ns = float(took) / float(count);   // a wake-up belongs to the step, not to this loop; good news counts anyway
     if (!woke || ns < cost.shared) { Impl::learn(cost.shared, ns, 30); ++cost.sharedRuns; }
     s.busy.store(false, std::memory_order_release);
 }

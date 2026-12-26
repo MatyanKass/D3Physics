@@ -342,7 +342,7 @@ struct Environment::Data {
     template <class F> void each(const std::vector<int>& list, F&& fn, int grain = 2) {
         const int n = int(list.size());
         auto body = [&](int, int b, int e, int) { for (int i = b; i < e; ++i) fn(list[size_t(i)]); };
-        if (jobs && jobs->threads() > 1) jobs->chunks(n, grain, body); else body(0, 0, n, 0);
+        if (jobs && jobs->threads() > 1) jobs->chunks(n, grain, body, "air"); else body(0, 0, n, 0);
     }
     // fn(brick) writes new pages, take(brick) gets them, commit(brick) puts them in place of the old
     // ones, which happens as soon as all neighbours have read those: so few second pages are in use.
@@ -354,7 +354,7 @@ struct Environment::Data {
             const int e = std::min(n, s + kBatch);
             for (int i = s; i < e; ++i) { Brick& b = at(movers[size_t(i)]); take(b); b.waiting = true; }
             auto body = [&](int, int from, int to, int) { for (int i = from; i < to; ++i) fn(movers[size_t(s + i)]); };
-            if (jobs && jobs->threads() > 1) jobs->chunks(e - s, 1, body); else body(0, 0, e - s, 0);
+            if (jobs && jobs->threads() > 1) jobs->chunks(e - s, 1, body, "air: moving"); else body(0, 0, e - s, 0);
             const int done = e < n ? at(movers[size_t(e)]).order : int(active.size());  // all movers before this place
             for (int i = open; i < e; ++i) { Brick& b = at(movers[size_t(i)]); if (b.waiting && b.last < done) { commit(b); b.waiting = false; } }
             while (open < e && !at(movers[size_t(open)]).waiting) ++open;
