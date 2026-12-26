@@ -892,6 +892,7 @@ void WaterSurface::Data::moveDrops(const WaterParams& p, const Ocean& ocean, flo
         const float drag = 0.375f * p.dropDrag * 1.2f / maxf(1.0f, p.density) / maxf(d.radius, 1e-4f) * length(d.velocity);
         d.velocity = d.velocity * (1.0f / (1.0f + dt * drag));
         d.position = moved(d.position, d.velocity * dt);
+        if (!vessels.empty() && dropInVessel(d, false, p.density)) continue;
         int i, j;
         if (!cellOf(d.position.x, d.position.z, i, j)) {
             // beyond the grid: gone at the height of the origin or the sea
@@ -1107,7 +1108,9 @@ void WaterSurface::step(float dt, World* world) {
     d.sourcesStep(dt);
     if (params.livingSpray) d.crestSheets(params); else d.crestsToDrops();
     if (!world) { d.clearLoads(); d.clearHulls(); }
+    if (world && !d.vessels.empty()) d.fillVessels(params, *world, dt);
     if (world) d.coupleBodies(params, ocean, *world, dt);
+    if (world && !d.vessels.empty()) d.loadVessels(params, *world, dt);
     for (const auto& q : d.pressed) {
         const int i = q.first % d.nx, j = q.first / d.nx;
         const size_t c = d.at(i, j);
@@ -1377,6 +1380,7 @@ void WaterSurface::clear() {
     d.drops.clear();
     for (const CrestEvent& s : d.crests) d.inflow -= s.units;
     d.crests.clear();
+    for (size_t k = 0; k < d.vessels.size(); ++k) d.inflow -= d.emptyVessel(k);
     d.splashes.clear();
     d.pressed.clear();
     settleAll(d);
@@ -1519,6 +1523,7 @@ int64_t WaterSurface::volumeUnits() const {
     for (int j = 0; j < d_->nz; ++j) { const int32_t* r = d_->h.data() + d_->at(0, j); for (int i = 0; i < d_->nx; ++i) s += r[i]; }
     for (const SprayDrop& q : d_->drops) s += q.units;
     for (const CrestEvent& q : d_->crests) s += q.units;
+    for (size_t k = 0; k < d_->vessels.size(); ++k) { s += d_->vessels[k].units; for (int64_t q : d_->holds[k].owed) s += q; }
     return s;
 }
 int64_t WaterSurface::inflowUnits() const { return d_->inflow; }
@@ -1566,7 +1571,7 @@ size_t WaterSurface::memoryBytes() const {
     add(d.b); add(d.h); add(d.u); add(d.w); add(d.rest); add(d.rest1); add(d.ground); add(d.headShare); add(d.part); add(d.disp); add(d.load); add(d.limit); add(d.touched); add(d.active); add(d.process); add(d.quiet);
     add(d.speed); add(d.flow); add(d.runs); add(d.edgeU); add(d.edgeW); add(d.edgeH); add(d.sources); add(d.drops); add(d.crests); add(d.hulls); add(d.hullAt); add(d.crestSums); add(d.crestAt); add(d.steep); add(d.steep2); add(d.splashes); add(d.floaters); add(d.floaters2); add(d.columns); add(d.carried); add(d.visits); add(d.heads); add(d.humpCells); add(d.known); add(d.limitRuns);
     add(d.work.key); add(d.work.key2); add(d.work.cellKey); add(d.work.order); add(d.work.order2); add(d.work.cellStart); add(d.work.x); add(d.work.y); add(d.work.z); add(d.work.r); add(d.work.m); add(d.work.vx); add(d.work.vy); add(d.work.vz); add(d.work.out); add(d.work.dv); add(d.fronts); add(d.edges);
-    add(d.air); add(d.foam); add(d.seen); add(d.airy); add(d.airSums); add(d.airRuns); add(d.edgeAir); add(d.edgeFoam); add(d.stands);
+    add(d.air); add(d.foam); add(d.seen); add(d.airy); add(d.airSums); add(d.airRuns); add(d.edgeAir); add(d.edgeFoam); add(d.stands); add(d.vessels); add(d.holds);
     for (int l = 0; l < d.levels; ++l) { add(d.level[l].c); add(d.level[l].acc); add(d.level[l].depth); add(d.level[l].weight); }
     for (const auto& v : d.scratch) add(v);
     return s;
@@ -1588,6 +1593,13 @@ uint64_t WaterSurface::stateHash() const {
     if (d.middle.x != d.desc.origin.x || d.middle.z != d.desc.origin.z) { hs.f32(float(d.middle.x)); hs.f32(float(d.middle.z)); }
     for (const Data::Source& s : d.sources) { hs.f32(s.rate); hs.f32(float(s.owed)); }
     if (!d.air.empty()) { hs.f32(d.airOwed); hs.i32(d.airTurn); }
+    for (size_t k = 0; k < d.vessels.size(); ++k) {
+        const Vessel& v = d.vessels[k];
+        const Data::Hold& o = d.holds[k];
+        hs.u8(v.alive); hs.u64(uint64_t(v.units)); hs.f32(v.foam);
+        for (Vec3 q : {v.normal, o.swing, o.drift, o.v, o.gotP, o.gotL}) { hs.f32(q.x); hs.f32(q.y); hs.f32(q.z); }
+        for (int64_t q : o.owed) hs.u64(uint64_t(q));
+    }
     if (!d.air.empty())
         for (int j = 0; j < d.nz; ++j)
             for (int i = 0; i < d.nx; ++i) { const size_t c = d.at(i, j); hs.i32(d.air[c]); hs.f32(d.foam[c]); hs.f32(d.seen[c]); }

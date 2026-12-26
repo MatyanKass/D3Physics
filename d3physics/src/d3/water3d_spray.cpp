@@ -607,6 +607,7 @@ void WaterSurface::Data::liveDrops(const WaterParams& p, const Ocean& ocean, Wor
         if (d.units <= 0) continue;
         const uint8_t end = q < n ? work.out[q].end : uint8_t(kFlies);
         if (end == kLost) { inflow -= d.units; continue; }
+        if (!vessels.empty() && dropInVessel(d, end == kLands, p.density)) continue;
         if (end == kLands || (q < n && d.radius < least)) { inflow -= landDrop(d, p, dt); continue; }
         drops[kept++] = d;
     }

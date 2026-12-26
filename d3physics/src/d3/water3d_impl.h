@@ -31,6 +31,8 @@ constexpr float kDry = 1e-4f;                // m: faces with less water above t
 constexpr float kDeepest = 120.0f;           // cells
 constexpr float kAirUnits = 16777216.0f;     // per metre of air
 
+struct Six;
+
 struct WaterSurface::Data {
     WaterDesc desc;
     DVec3 middle;                 // of the grid
@@ -243,6 +245,40 @@ struct WaterSurface::Data {
     void throwDrops(const DVec3& at, float spread, Vec3 mean, float jitter, int64_t units, int count, uint64_t seed, float tip);
     void addHull(const Visit& v, const World& world);
     void clearHulls();
+    // vessels (water3d_vessel.cpp)
+    static constexpr int kSpouts = 6;     // places along a rim where water passes
+    struct Hold {
+        std::shared_ptr<const Hull> hull; // the hollow, its centre at 0
+        Transform at;                     // from the centre of mass of the body, axes of the world
+        Vec3 swing;                       // 1/s, change of the normal
+        Vec3 leant{0, 1, 0};              // the normal seen from the hollow, last step
+        Vec3 v;                           // m/s, of the hollow in the last step
+        Vec3 drift;                       // m/s, of the centre of the water against the body
+        bool known = false;               // v and leant are of the last step
+        int64_t owed[4 * kSpouts] = {};   // units on their way over the rim
+        // what it does to the body in this step, about the centre of mass
+        float mass = 0;                   // kg
+        Vec3 centre;                      // m, of the water
+        Sym3 inertia;                     // of a part of it, about that
+        Vec3 p, l;                        // N*s, N*m*s: momentum at the end of the step if the body gave none
+        Vec3 gotP, gotL;                  // from drops that fell in since
+        int64_t got = 0;
+        bool pulls = false, done = false;
+        Vec3 v1, w1;                      // as of Floater
+        bool solved = false;
+    };
+    std::vector<Vessel> vessels;
+    std::vector<Hold> holds;              // of the same number
+    void fillVessels(const WaterParams& p, World& world, float dt);
+    void loadVessels(const WaterParams& p, World& world, float dt);   // of bodies that coupleBodies() did not meet
+    bool dropInVessel(const SprayDrop& d, bool lands, float density);
+    void spill(const WaterParams& p, const DVec3& at, Vec3 along, Vec3 out, Vec3 v, float speed, float fall, int64_t units, float dt);
+    int64_t emptyVessel(size_t k);        // takes everything out, also what is owed
+    // in the system of a body, by its id
+    bool vesselsOf(int body, Six& k) const;
+    void vesselsDone(int body, Vec3 v1, Vec3 w1, float dt, Vec3& force, Vec3& torque);
+    void foretell(int body, Vec3 v1, Vec3 w1);
+    const Hold* lastOf(int body) const;   // with v1 and w1 of the last step
     // breaking crests (water3d_crest.cpp)
     bool tooSteep(int tileX, int tileZ, float drop, float most, uint32_t* cells) const;
     void breakCrests(const WaterParams& p);

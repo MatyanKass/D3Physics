@@ -58,6 +58,29 @@ int fitCar(World& w, VehicleDef& def, int preset, const BodyDef& at) {
     for (models::Hull& h : m.hulls) for (size_t i = 1; i < h.points.size(); i += 3) h.points[i] += lift;
     return models::makeBody(w, m, def.chassis, at);
 }
+// Where a car takes in water: the bed of the pickup over its sides, and slowly what its two closed shapes stand for.
+std::vector<VesselDef> fitHollows(int preset) {
+    std::vector<VesselDef> out;
+    const int model = shapes.find(preset == kPickup ? "pickup" : preset <= 2 || preset == 4 ? "coupe" : "none");
+    if (model < 0) return out;
+    const float lift = preset == kPickup ? 0.0f : vehiclePreset(VehiclePreset(preset)).chassis.offset.y - ChassisDef{}.offset.y;
+    for (size_t k = 0; k < 2 && k < shapes.l->models[size_t(model)].hulls.size(); ++k) {
+        const auto h = shapes.hull(model, k, 1, {-2, 1});
+        if (!h) continue;
+        const Vec3 half = (h->bounds.hi - h->bounds.lo) * 0.5f, at = center(h->bounds) + Vec3{0, lift, 0};
+        VesselDef v; v.centre = at; v.enclosed = true;
+        v.half = half * det::cbrt(0.88f * h->volume / (8 * half.x * half.y * half.z));   // sheet metal, seats and engine are the rest
+        for (int i = 0; i < 4; ++i) v.leaks[i] = {at + Vec3{(i & 1 ? 1 : -1) * half.x, -0.7f * half.y, (i & 2 ? 0.4f : -0.4f) * half.z}, k ? 0.01f : 0.03f};   // gaps around doors and hoods
+        out.push_back(v);
+    }
+    if (preset == kPickup) {
+        VesselDef v; v.centre = {0, 0.9175f, -1.69f}; v.half = {0.79f, 0.2475f, 0.82f};
+        v.rim[3] = 9;                                                                    // the cab
+        v.leaks[0] = {{-0.5f, 0.68f, -2.58f}, 0.008f}; v.leaks[1] = {{0.5f, 0.68f, -2.58f}, 0.008f};   // under the tailgate
+        out.push_back(v);
+    }
+    return out;
+}
 std::shared_ptr<const Hull> fitHull(const char* what, float size) {
     std::string name = what;
     if (name == "stone") { name += " " + std::to_string(shapes.stones % 5 + 1); ++shapes.stones; }
@@ -132,7 +155,7 @@ void fitShapes(const models::Library* l) {
     if (!l) { fit = {}; return; }
     shapes.crate[0] = shapes.find("crate"); shapes.crate[1] = shapes.find("crate 2"); shapes.plank = shapes.find("plank"); shapes.raft = shapes.find("raft"); shapes.pole = shapes.find("flag pole");
     for (int i = 0; i < 4; ++i) shapes.brick[i] = shapes.find("brick " + std::to_string(i + 1));
-    fit.car = fitCar; fit.hull = fitHull;
+    fit.car = fitCar; fit.hull = fitHull; fit.hollows = fitHollows;
 }
 void standScenery(World& w, const std::vector<Decor>& all) {
     for (const Decor& d : all) {
