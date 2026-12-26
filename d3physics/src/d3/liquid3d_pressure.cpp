@@ -361,20 +361,31 @@ void Liquid::Data::solve(const LiquidParams& p, float dt) {
     // what flows out of every cell; where particles crowd, more shall flow out
     std::vector<float>& b = l.r;  // the residual lives where the cycle reads it
     const float g = p.gravity * dt, slow = maxf(dt, 1.0f / 240), spread = p.spread * h / slow, most = 0.25f * h / slow;
-    auto inside = [&](int c) {  // water on all sides: a gap between particles there shall close
-        for (int a = 0; a < 3; ++a) if (gap[size_t(c - stride[a])] + gap[size_t(c + stride[a])] > 0) return false;
-        return true;
-    };
+    const F4 half1 = splat(0.9f), one = splat(1.0f);
     jobs->range(n, kRows, [&](int r0, int r1, int) {
         for (int r = r0; r < r1; ++r)
-            for (int c = l.rows[size_t(r)].c, e = c + l.rows[size_t(r)].n; c < e; ++c) {
-                if (l.inv[size_t(c)] <= 0) { b[size_t(c)] = 0; press[size_t(c)] = 0; continue; }
-                float out = 0;
-                for (int a = 0; a < 3; ++a)
-                    out += open[a][size_t(c + stride[a])] * vel[a][size_t(c + stride[a])] - open[a][size_t(c)] * vel[a][size_t(c)];
-                const float over = fill[size_t(c)] - 1.0f;
-                if (over != 0 && dist[size_t(c)] < band - 1 && room[size_t(c)] > 0.9f && (over > 0 || inside(c))) out -= clampf(over * spread, -most, most);
-                b[size_t(c)] = -out;
+            for (int c = l.rows[size_t(r)].c, e = c + l.rows[size_t(r)].n; c < e; c += 4) {
+                const M4 on = loadu(&l.inv[size_t(c)]) > zero();
+                storeu(&press[size_t(c)], maskz(on, loadu(&press[size_t(c)])));
+                F4 out = zero();
+                for (int a = 0; a < 3; ++a) {
+                    const size_t up = size_t(c + stride[a]);
+                    out += loadu(&open[a][up]) * loadu(&vel[a][up]) - loadu(&open[a][size_t(c)]) * loadu(&vel[a][size_t(c)]);
+                }
+                const F4 over = loadu(&fill[size_t(c)]) - one;
+                M4 crowd = (loadu(&room[size_t(c)]) > half1) & ((over > zero()) | (over < zero()));
+                if (any(crowd)) {
+                    const int far = reach4(bytes4(&dist[size_t(c)]), 0, band - 1);  // the grid's own water is never crowded
+                    if (far != 15) {
+                        // too little water: only where it is on all sides, a gap between particles there shall close
+                        F4 air = zero();
+                        for (int a = 0; a < 3; ++a) air += loadu(&gap[size_t(c - stride[a])]) + loadu(&gap[size_t(c + stride[a])]);
+                        crowd = crowd & ((over > zero()) | (air <= zero()));
+                        if (far) crowd = crowd & (set(float(far & 1), float(far >> 1 & 1), float(far >> 2 & 1), float(far >> 3 & 1)) <= zero());
+                        out -= maskz(crowd, clamp(over * splat(spread), splat(-most), splat(most)));
+                    }
+                }
+                storeu(&b[size_t(c)], maskz(on, zero() - out));
             }
     });
     // pay back what the account owes: the deep water swells or shrinks as a whole, at most a tenth per second
@@ -439,6 +450,7 @@ void Liquid::Data::solve(const LiquidParams& p, float dt) {
                 const M4 on = (loadu(&open[a][size_t(c)]) > zero()) & (w + w1 > zero());
                 if (!any(on)) continue;
                 const F4 Q1 = loadu(&q[size_t(o)]), in1 = loadu(&fill[size_t(o)]);
+                if (all(w * w1 == splat(1.0f)) && all(on)) { storeu(&vel[a][size_t(c)], loadu(&vel[a][size_t(c)]) - (Q - Q1)); continue; }
                 // water on both sides: the difference; on one: as if q were 0 at the surface
                 const F4 d = w * w1 * (Q - Q1) + w * Q * stretch(in, o) - w1 * Q1 * stretch(in1, c);
                 storeu(&vel[a][size_t(c)], loadu(&vel[a][size_t(c)]) - maskz(on, d));

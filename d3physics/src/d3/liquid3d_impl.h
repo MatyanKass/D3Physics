@@ -48,8 +48,9 @@ D3_INLINE uint64_t bytes8(const uint8_t* p) { uint64_t v; std::memcpy(&v, p, 8);
 D3_INLINE uint32_t bytes4(const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return v; }
 D3_INLINE void put8(uint8_t* p, uint64_t v) { std::memcpy(p, &v, 8); }
 
-// bit k: byte k of a or b is at least `least`; all of them below 128 - least
+// bit k: byte k of a or b is at least `least`; the bytes are small, a and b below `least` + 128
 D3_INLINE int reach4(uint32_t a, uint32_t b, int least) {
+    if (least > 127) return 0;
     const uint32_t up = uint32_t(128 - least) * 0x01010101u, t = ((a + up) | (b + up)) & 0x80808080u;
     return t ? int((t >> 7) * 0x01020408u >> 24) : 0;
 }
