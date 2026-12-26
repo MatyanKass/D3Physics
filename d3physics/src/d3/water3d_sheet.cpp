@@ -19,7 +19,7 @@
 namespace d3::phys::dim3 {
 namespace {
 
-constexpr float kJet = 0.2f;        // thickness of the sheet before a hull, of the depth it stands in the water (tuned)
+constexpr float kJet = 0.3f;        // thickness of the sheet before a hull, of the depth it stands in the water (tuned)
 constexpr float kPlough = 0.22f;    // the same beside a wheel, of what it ploughs through (tuned)
 constexpr float kLeast = 2.0f;      // m/s: slower ones push waves and no sheets
 
@@ -153,13 +153,14 @@ void WaterSurface::Data::hullSheets(const WaterParams& p, const World& world, fl
             const Vec3 side{-n.z, 0, n.x};
             const DVec3 edge{left() + (double(q.i) + 0.5) * double(dx) + double(float(si) * (q.share - 0.5f) * dx + n.x * 0.03f), 0, top() + (double(q.j) + 0.5) * double(dx) + double(float(sj) * (q.share - 0.5f) * dx + n.z * 0.03f)};
             Front o;
-            o.i = ai; o.j = aj; o.n = n;
+            o.i = ai; o.j = aj;
+            o.through = {seen1.x, 0, seen1.z};
             SprayDrop& d = o.piece;
             const float s = float(edge.x - body.x.x) * side.x + float(edge.z - body.x.z) * side.z, t = float(steps & 0xFFFFF) * dt;
             const uint64_t seed = uint64_t(f.body) * 7919u + 11;
             const float thick = rough(seed, s * 3.1f + 100, t * 6), quick = rough(seed + 1, s * 2.6f + 100, t * 3);
-            // along the hull it keeps its speed, the part across turns up and a little away from it
-            d.velocity = water + n * (in * (1.08f + 0.12f * quick)) + Vec3{0, in * (0.42f + 0.43f * quick), 0};
+            d.velocity = water;
+            o.rise = quick;
             d.source = {q.velocity.x, 0, q.velocity.z};   // the edge is where the hull cuts the water, it does not fall with the hull
             d.span = 0.5f * dt;
             d.stretch = (n * dot(dv, n) + Vec3{0, 0.63f * dot(dv, n), 0}) * -0.5f;
@@ -169,26 +170,31 @@ void WaterSurface::Data::hullSheets(const WaterParams& p, const World& world, fl
             d.torn = 0.3f * (1 - thick);
             d.air = 0.04f;
             o.volume = kJet * some * (0.35f + 1.3f * thick) * deep * width * in * dt;
-            o.in = in;
             fronts.push_back(o);
         }
-        // In front of a blunt nose the water parts: straight up in the middle, the flatter and the more outwards the farther
-        // from it. The row spreads as one arc. Seen from the hull no piece has more than 0.97 of the speed it came with.
+        // The nose is a wedge: it shoves the water aside and up and takes little of it along, so the car passes it and it
+        // stands beside the doors. Along the way it keeps 0.38 (corners) .. 0.52 (middle) of the car's speed; the rest of what
+        // Bernoulli allows, seen from the hull, goes aside and up, from flat to steep as the place on the nose changes.
         float half = 0.1f;
         for (const Front& o : fronts) half = maxf(half, std::fabs(o.piece.grain[0]));
         for (Front& o : fronts) {
-            const float far = o.piece.grain[0] / half;
+            const float go = length(o.through);
+            const Vec3 ahead = o.through * (1 / maxf(go, 0.01f)), aside{-ahead.z, 0, ahead.x};
+            const Vec3 from = between(body.x, o.piece.position);
+            const float far = clampf(dot(from, aside) / half, -1, 1), wide = std::fabs(far), keep = 0.52f - 0.14f * wide;
+            const float rest = go * std::sqrt(0.94f - (1 - keep) * (1 - keep));   // |velocity - car| <= 0.97 go
+            float up, out;
+            det::sincos(0.55f + 0.85f * o.rise, up, out);
+            float side = rest * out * (0.55f + 0.45f * wide);
+            up *= rest;
+            if (up > 5.5f) up = 5.5f + 0.3f * (up - 5.5f);         // fast noses do not throw it over the camera
+            if (side > 6.0f) side = 6.0f + 0.3f * (side - 6.0f);
             Vec3& w1 = o.piece.velocity;
-            // The flanks of the nose do not take the water along: there it goes aside and up, and the car passes it. That is the
-            // curtain beside it.
-            const float flank = std::fabs(far);
-            w1 += o.n * (-0.5f * flank * maxf(0.0f, dot(w1, o.n)));
-            w1.y *= 1 - 0.1f * flank;
-            if (w1.y > 4.5f) w1.y = 4.5f + 0.3f * (w1.y - 4.5f);   // fast noses do not throw it over the camera
-            Vec3 more = normalize(o.piece.wide) * (0.85f * o.in * std::sqrt(flank) * (far < 0 ? -1.0f : 1.0f));
-            const float back = minf(0.0f, dot(w1, o.n) - o.in), have = w1.y * w1.y + maxf(back * back, 0.04f * o.in * o.in), most = 0.94f * o.in * o.in;
-            if (have + lengthSq(more) > most) more = more * std::sqrt(maxf(0.0f, most - have) / lengthSq(more));
-            w1 += more;
+            w1 += ahead * (go * keep) + aside * (far < 0 ? -side : side) + Vec3{0, up, 0};
+            // Before the flat middle of a blunt nose the water can only go ahead and be run over: hardly any there, most off
+            // the corners, where it is out of the way at once.
+            o.volume *= 0.15f + 2.0f * wide * wide * wide;
+            o.piece.position = moved(o.piece.position, aside * ((far < 0 ? -0.05f : 0.05f) * wide));   // off the corner, not under it
             sum += 0.5f * p.density * o.volume * lengthSq(w1);
         }
         // Every piece reaches to the middle between it and the next ones of its row, and goes on doing so while they part.

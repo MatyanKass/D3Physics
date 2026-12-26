@@ -188,13 +188,13 @@ void WaterSurface::Data::dropNeighbours(const WaterParams& p, float dt) {
 
 // ---------------------------------------------------------------- one drop
 
-// A bluff body drags air along: at its side a third of its speed, less and less until 3 m away (tuned; no flow around it).
+// A bluff body drags air along: at its side an eighth of its speed, less and less until 3 m away (tuned; no flow around it).
 Vec3 WaterSurface::Data::draught(const DVec3& at) const {
     Vec3 sum;
     for (const Edge& e : edges) {
         if (e.body < 0) continue;
         const float far = lengthSq(between(e.at, at)), near = maxf(0.0f, 1 - far * (1 / 9.0f));
-        sum += e.v * (0.35f * near * near);
+        sum += e.v * (0.12f * near * near);
     }
     return sum;
 }
