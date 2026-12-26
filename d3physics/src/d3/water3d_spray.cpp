@@ -384,7 +384,7 @@ int64_t WaterSurface::Data::landDrop(const SprayDrop& d, const WaterParams& p, f
     const auto was = [&](const std::vector<float>& v, size_t step) { return 0.5f * ((this->b[c - step] != kWall ? v[c - step] : 0.0f) + (this->b[c + step] != kWall ? v[c] : 0.0f)); };
     shove(c, double(fitted), d.velocity.x - was(u, 1), d.velocity.z - was(w, size_t(stride)));
     // Downwards: a blow on 3 x 3 cells during the next step.
-    if (p.landingBlow > 0 && d.velocity.y < 0 && float(h[c]) * kMetre > kFilm && pressed.size() + 9 <= pressed.capacity()) {
+    if (p.landingBlow > 0 && d.velocity.y < 0 && float(h[c]) * kMetre > kFilm && pressed.size() + 9 <= kBlows) {
         const float head = p.landingBlow * -d.velocity.y * float(double(fitted) / 1048576.0) / (maxf(p.gravity, 0.01f) * dt);   // m, if one cell took it
         for (int e = -1; e <= 1; ++e) for (int a = -1; a <= 1; ++a) {
             if (i + a < 0 || j + e < 0 || i + a >= nx || j + e >= nz || h[at(i + a, j + e)] <= 0) continue;
@@ -408,8 +408,8 @@ void WaterSurface::Data::liveDrops(const WaterParams& p, const Ocean& ocean, Wor
         work.cellKey.reserve(most + 1); work.cellStart.reserve(most + 1);
         work.out.reserve(most); work.dv.reserve(most);
     }
-    if (pressed.capacity() < 2048) pressed.reserve(2048);
-    if (sleepers.capacity() < 64) sleepers.reserve(64);
+    if (pressed.capacity() < kBlows) pressed.reserve(kBlows);
+    if (sleepers.capacity() < kSleepers) sleepers.reserve(kSleepers);
     const double unit = unitVolume();
     const uint64_t seed = steps * 1000003u + 77;
     // A part of drop q flies on by itself; what it gains in momentum the drop loses.
@@ -520,7 +520,7 @@ void WaterSurface::Data::liveDrops(const WaterParams& p, const Ocean& ocean, Wor
             if (o.body < 0 || wd.bodies[size_t(o.body)].awake >= 0) continue;
             size_t k = 0;
             while (k < sleepers.size() && sleepers[k].first != o.body) ++k;
-            if (k == sleepers.size()) { if (k == sleepers.capacity()) continue; sleepers.push_back({o.body, {}}); }
+            if (k == sleepers.size()) { if (k >= kSleepers) continue; sleepers.push_back({o.body, {}}); }
             sleepers[k].second += o.push;
         }
         for (const auto& k : sleepers) if (wd.bodies[size_t(k.first)].awake < 0 && lengthSq(k.second * wd.bodies[size_t(k.first)].invMass) > 0.03f * 0.03f) wd.wakeBody(k.first);

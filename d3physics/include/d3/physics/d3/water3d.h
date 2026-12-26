@@ -216,6 +216,7 @@ struct SplashEvent {
 struct VesselLeak {
     Vec3 at;                      // m, in the body frame
     float area = 0;               // m^2; the flow is 0.6 area sqrt(2 g head), Torricelli with a sharp edge
+    float width = 0;              // m, of a level slit, for the picture of what runs out; 0: a hole
 };
 struct VesselDef {
     int body = -1;

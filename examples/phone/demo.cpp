@@ -104,7 +104,7 @@ void fillCar(Demo& d) {
         const ChassisDef& c = d.car.def.chassis;
         const auto room = [&](Vec3 at, Vec3 half) {
             VesselDef v; v.centre = at; v.half = half * 0.95f; v.enclosed = true;
-            for (int i = 0; i < 4; ++i) v.leaks[i] = {at + Vec3{(i & 1 ? 1 : -1) * half.x, -0.8f * half.y, (i & 2 ? 0.5f : -0.5f) * half.z}, 0.035f};
+            for (int i = 0; i < 4; ++i) v.leaks[i] = {at + Vec3{(i & 1 ? 1 : -1) * half.x, -half.y, (i & 2 ? 0.5f : -0.5f) * half.z}, 0.05f, 0};
             list.push_back(v);
         };
         room(c.offset, c.half);

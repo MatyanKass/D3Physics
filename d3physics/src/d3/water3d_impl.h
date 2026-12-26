@@ -27,6 +27,8 @@ constexpr float kMetre = 1.0f / 1048576.0f;  // of one unit
 constexpr int32_t kWall = 1900 * 1048576;
 constexpr int kLevels = 8;
 constexpr size_t kSplashes = 16;              // cavities at a time
+// Limits of lists in one step. Constants, not capacity(): a library may round that up, and the bits would depend on it.
+constexpr size_t kEdges = 64, kFronts = 512, kBlows = 2048, kSleepers = 64;
 constexpr float kDry = 1e-4f;                // m: faces with less water above them are closed
 constexpr float kDeepest = 120.0f;           // cells
 constexpr float kAirUnits = 16777216.0f;     // per metre of air
@@ -255,7 +257,7 @@ struct WaterSurface::Data {
         Vec3 v;                           // m/s, of the hollow in the last step
         Vec3 drift;                       // m/s, of the centre of the water against the body
         bool known = false;               // v and leant are of the last step
-        int64_t owed[4 * kSpouts] = {};   // units on their way over the rim
+        int64_t owed[4 * kSpouts + VesselDef::kLeaks] = {};   // units on their way over the rim and out of the leaks
         // what it does to the body in this step, about the centre of mass
         float mass = 0;                   // kg
         Vec3 centre;                      // m, of the water

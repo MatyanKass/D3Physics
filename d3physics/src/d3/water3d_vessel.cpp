@@ -60,7 +60,7 @@ int WaterSurface::addVessel(const VesselDef& def) {
     VesselDef v = def;
     v.floorX = clampf(std::isfinite(v.floorX) ? v.floorX : 1, 0.05f, 1); v.floorZ = clampf(std::isfinite(v.floorZ) ? v.floorZ : 1, 0.05f, 1);
     for (float& r : v.rim) if (!(r >= 0)) r = 2 * e.y;
-    for (VesselLeak& q : v.leaks) if (!(q.area > 0) || !std::isfinite(q.area) || !finite(q.at)) q = {};
+    for (VesselLeak& q : v.leaks) if (!(q.area > 0) || !std::isfinite(q.area) || !finite(q.at)) q = {}; else if (!(q.width > 0) || !std::isfinite(q.width)) q.width = 0;
     Vec3 corner[8];
     for (int i = 0; i < 8; ++i) corner[i] = {(i & 1 ? 1 : -1) * e.x * (i & 2 ? 1 : v.floorX), i & 2 ? e.y : -e.y, (i & 4 ? 1 : -1) * e.z * (i & 2 ? 1 : v.floorZ)};
     auto hull = buildHull(corner, 8);
@@ -305,7 +305,9 @@ void WaterSurface::Data::fillVessels(const WaterParams& p, World& world, float d
                     }
                 }
             }
-        for (const VesselLeak& q : v.def.leaks) {
+        for (int n = 0; n < VesselDef::kLeaks; ++n) {
+            const VesselLeak& q = v.def.leaks[n];
+            int64_t& owed = o.owed[4 * kSpouts + n];
             if (!(q.area > 0)) continue;
             const Vec3 at1 = rotate(b.q, rotate(axes, q.at - b.center)), away = at1 - o.at.p;
             const Vec3 flat{away.x, 0, away.z}, out = lengthSq(flat) > 1e-6f ? normalize(flat) : Vec3{1, 0, 0};
@@ -324,6 +326,7 @@ void WaterSurface::Data::fillVessels(const WaterParams& p, World& world, float d
                 float y;
                 if (levelAt(px, pz, y)) to = maxf(0, y - yc - at1.y);
             }
+            if (in <= 0 && owed > 0) { spill(p, moved(b.x, at1), {}, out, here + cross(b.w, away), 0, to > 0 ? 0.0f : 1.0f, owed, dt); owed = 0; }
             if (in <= 0 && to <= 0) continue;
             const float head = std::fabs(in - to), speed = std::sqrt(2 * g * head);
             const double cubic = std::min(double(0.6f * q.area * speed * dt), double(0.5f * room * head));
@@ -336,7 +339,10 @@ void WaterSurface::Data::fillVessels(const WaterParams& p, World& world, float d
             } else {
                 const int64_t gone = std::min(wantOf(cubic), v.units);
                 v.units -= gone;
-                if (gone > 0) { flows = true; carry(at1, hole + out * speed, gone, false); spill(p, moved(b.x, at1), {}, out, hole, speed, to > 0 ? 0.0f : 1.0f, gone, dt); }
+                if (gone > 0) { flows = true; carry(at1, hole + out * speed, gone, false); {
+                    owed += gone;
+                    if (to > 0 || (steps % uint64_t(sheetStride(p.quality)) == 0 && double(owed) * unit > double(kSpill))) { spill(p, moved(b.x, at1), Vec3{-out.z, 0, out.x} * (0.5f * q.width), out, hole, speed, to > 0 ? 0.0f : 1.0f, owed, dt); owed = 0; }
+                } }
             }
         }
         v.foam *= 1 / (1 + dt / 1.2f);

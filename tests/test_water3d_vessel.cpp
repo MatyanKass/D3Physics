@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <new>
 #include <vector>
 
 #include "d3/core/jobs.h"
@@ -11,6 +13,11 @@
 
 using namespace d3;
 using namespace d3::phys::dim3;
+
+static long g_news = 0;
+void* operator new(size_t n) { ++g_news; if (void* p = std::malloc(n ? n : 1)) return p; std::abort(); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, size_t) noexcept { std::free(p); }
 
 static const float kDt = 1 / 60.0f, kG = 9.81f;
 
@@ -130,7 +137,7 @@ static void leaks() {
     WaterSurface s = lake(-4);
     const Vec3 half{0.5f, 0.5f, 0.5f};
     BodyDef b; b.type = BodyType::Kinematic; b.position = {0, 2, 0};
-    VesselDef d; d.leaks[0] = {{0.5f, -0.5f, 0}, 0.004f};
+    VesselDef d; d.leaks[0] = {{0.5f, -0.5f, 0}, 0.004f, 0};
     const Crate c = crate(w, s, b, half, 0, d);
     s.giveVessel(c.vessel, int64_t(0.81 / s.unitVolume()));
     for (double t = double(kDt); t < 60; t += double(kDt)) {
@@ -205,7 +212,7 @@ static void sinks() {
     const int body = w.addBox(b, {1, 0.6f, 0.8f});   // 3.84 m^3
     w.setMass(body, 1500);
     VesselDef d; d.body = body; d.half = {0.9f, 0.55f, 0.75f}; d.enclosed = true;
-    d.leaks[0] = {{0.95f, -0.5f, 0}, 0.02f}; d.leaks[1] = {{-0.95f, -0.5f, 0}, 0.02f};
+    d.leaks[0] = {{0.95f, -0.5f, 0}, 0.02f, 0}; d.leaks[1] = {{-0.95f, -0.5f, 0}, 0.02f, 0};
     const int v = s.addVessel(d);
     double floats = -1, sunk = -1;
     for (int i = 0; i < 3600; ++i) {
@@ -229,7 +236,7 @@ static uint64_t sweep(int threads, bool living) {
     s.params.livingSpray = living; s.params.breaking = true; s.params.air = true;
     BodyDef b; b.position = {0, 0.2, 0};
     const Vec3 half{0.9f, 0.3f, 0.6f};
-    VesselDef d; d.floorX = 0.7f; d.floorZ = 0.8f; d.leaks[0] = {{0, -0.3f, 0}, 0.0005f};
+    VesselDef d; d.floorX = 0.7f; d.floorZ = 0.8f; d.leaks[0] = {{0, -0.3f, 0}, 0.0005f, 0.2f};
     const Crate c = crate(w, s, b, half, 1200, d);
     const int64_t all = s.volumeUnits() - s.inflowUnits();
     for (int i = 0; i < 40; ++i) { SprayDrop r; r.position = {-0.4 + 0.02 * i, 2.0 + 0.1 * i, 0.1}; r.units = 2000; r.radius = 0.012f; s.addDrop(r); }
@@ -252,6 +259,22 @@ static uint64_t sweep(int threads, bool living) {
     return t.stateHash();
 }
 
+// A boat with water in it that swashes over the rim: no memory once it is under way.
+static void memory() {
+    World w;
+    WaterSurface s = lake(0, 16, 0.125f);
+    s.params.livingSpray = true; s.params.breaking = true; s.params.air = true;
+    BodyDef b; b.position = {0, 0.1, 0};
+    VesselDef d; d.leaks[0] = {{0, -0.3f, 0}, 0.0005f, 0};
+    const Crate c = crate(w, s, b, {0.9f, 0.3f, 0.6f}, 500, d);
+    s.giveVessel(c.vessel, int64_t(0.3 / s.unitVolume()));
+    const auto run = [&](int n) { for (int i = 0; i < n; ++i) { if (i % 40 == 0) w.applyAngularImpulse(c.body, {0, 0, i % 80 ? 500.0f : -500.0f}); s.step(kDt, &w); w.step(kDt); } };
+    run(480);   // the lists of cells under it have grown to their size
+    const long before = g_news;
+    run(160);
+    CHECK(g_news == before, "%ld allocations in 160 steps", g_news - before);
+}
+
 static void wrongInput() {
     World w;
     WaterSurface s = lake(0);
@@ -260,7 +283,7 @@ static void wrongInput() {
     BodyDef b; b.position = {0, 1, 0};
     d.body = w.addBox(b, {1, 1, 1});
     for (Vec3 bad : {Vec3{0, 1, 1}, Vec3{-1, 1, 1}, Vec3{NAN, 1, 1}, Vec3{INFINITY, 1, 1}}) { d.half = bad; CHECK(s.addVessel(d) == -1, "a hollow without a size"); }
-    d.half = {0.5f, 0.5f, 0.5f}; d.floorX = NAN; d.floorZ = -3; d.rim[0] = NAN; d.leaks[0] = {{NAN, 0, 0}, 1}; d.leaks[1].area = -1;
+    d.half = {0.5f, 0.5f, 0.5f}; d.floorX = NAN; d.floorZ = -3; d.rim[0] = NAN; d.leaks[0] = {{NAN, 0, 0}, 1, 0}; d.leaks[1].area = -1;
     const int v = s.addVessel(d);
     CHECK(v == 0 && s.takeVessel(v, 5) == 0 && s.giveVessel(7, 5) == 0 && s.giveVessel(-1, 5) == 0 && s.giveVessel(v, -5) == 0, "numbers that are none");
     s.removeVessel(9); s.removeVessel(-2);
@@ -278,7 +301,7 @@ static void wrongInput() {
 }
 
 int main() {
-    archimedes(); overTheRim(); tilted(); leaks(); swash(); momentum(); sinks(); wrongInput();
+    archimedes(); overTheRim(); tilted(); leaks(); swash(); momentum(); sinks(); memory(); wrongInput();
     uint64_t h = 0;
     for (bool living : {false, true}) {
         const uint64_t one = sweep(1, living);

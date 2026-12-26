@@ -70,13 +70,13 @@ std::vector<VesselDef> fitHollows(int preset) {
         const Vec3 half = (h->bounds.hi - h->bounds.lo) * 0.5f, at = center(h->bounds) + Vec3{0, lift, 0};
         VesselDef v; v.centre = at; v.enclosed = true;
         v.half = half * det::cbrt(0.88f * h->volume / (8 * half.x * half.y * half.z));   // sheet metal, seats and engine are the rest
-        for (int i = 0; i < 4; ++i) v.leaks[i] = {at + Vec3{(i & 1 ? 1 : -1) * half.x, -0.7f * half.y, (i & 2 ? 0.4f : -0.4f) * half.z}, k ? 0.01f : 0.03f};   // gaps around doors and hoods
+        for (int i = 0; i < 4; ++i) v.leaks[i] = {at + Vec3{(i & 1 ? 1 : -1) * half.x, -half.y, (i & 2 ? 0.4f : -0.4f) * half.z}, k ? 0.02f : 0.06f, 0};   // gaps around doors and hoods
         out.push_back(v);
     }
     if (preset == kPickup) {
         VesselDef v; v.centre = {0, 0.9175f, -1.69f}; v.half = {0.79f, 0.2475f, 0.82f};
         v.rim[3] = 9;                                                                    // the cab
-        v.leaks[0] = {{-0.5f, 0.68f, -2.58f}, 0.008f}; v.leaks[1] = {{0.5f, 0.68f, -2.58f}, 0.008f};   // under the tailgate
+        v.leaks[0] = {{-0.4f, 0.68f, -2.58f}, 0.008f, 0.7f}; v.leaks[1] = {{0.4f, 0.68f, -2.58f}, 0.008f, 0.7f};   // under the tailgate
         out.push_back(v);
     }
     return out;
