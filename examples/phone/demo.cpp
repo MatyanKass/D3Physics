@@ -159,7 +159,7 @@ void makePond(Demo& d, float cell) {
     }
     water.params.air = true; water.params.breaking = true; water.params.bowWave = 1; water.params.maxSubsteps = 2;
     water.params.livingSpray = true;
-    water.params.bowSpray = 0.15f;
+    water.params.bowSpray = 0.25f;
     water.params.damping = 0.08f;
 }
 

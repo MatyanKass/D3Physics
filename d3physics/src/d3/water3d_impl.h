@@ -201,7 +201,7 @@ struct WaterSurface::Data {
     struct NearShape { int32_t shape; bool moves, bounded, still; Vec3 lo, hi; };   // its box, larger by its motion and a drop
     void moveDrop(SprayDrop& d, DropWork::Out& o, const WaterParams& p, const Ocean& ocean, const World* world, const NearShape* shapes, int count, float dt) const;
     // where sheets begin (water3d_sheet.cpp)
-    struct Front { SprayDrop piece; Vec3 wide; int i = 0, j = 0; float volume = 0; };
+    struct Front { SprayDrop piece; Vec3 wide; int i = 0, j = 0; float volume = 0, in = 0; };
     struct Edge { int32_t body = -1; DVec3 at; Vec3 v, dv; uint64_t step = 0; int many = 0; float level = -1e9f, run = 0, ran = 0; Vec3 threw[4]; };   // a body or a wheel (-1) that threw a sheet, how fast it was and how far it has come (m)
     std::vector<Edge> edges;
     Edge* edgeOf(int32_t body, const DVec3& at, Vec3 v, float dt);   // with the change dv of its velocity since the last step

@@ -172,8 +172,52 @@ static void driving() {
     CHECK(a == golden, "other bits than the golden hash");
 }
 
+// With living spray: sheets of the height field fall into the box, splashes leave it, and every unit stays in the books.
+static void spray() {
+    for (int threads : {1, 3}) {
+        static uint64_t first = 0;
+        Jobs jobs(threads);
+        WaterDesc wd;
+        wd.nx = 96; wd.nz = 48; wd.cell = 0.25f;
+        WaterSurface w(wd);
+        w.setGround([](double, double) { return -1.5; });
+        w.fill(0);
+        w.setJobs(&jobs);
+        w.params.livingSpray = true; w.params.air = true; w.params.breaking = true; w.params.bowSpray = 0.25f;
+        World world;
+        BodyDef b;
+        b.position = {-9, 0.1, 0}; b.linearVelocity = {16, 0, 0}; b.density = 500;
+        world.addBox(b, {1.2f, 0.4f, 0.7f});
+        b.position = {0, 3, 1}; b.linearVelocity = {0, -9, 0}; b.density = 900;
+        world.addSphere(b, 0.5f);
+        LiquidZoneDesc d;
+        d.centre = {0, -1.5, 0}; d.sizeX = 8; d.sizeZ = 7; d.height = 2.6f;
+        LiquidZone z(w, d);
+        const int64_t all = z.volumeUnits();
+        int left = 0, clouds = 0, odd = 0; double owed = 0; size_t most = 0;
+        for (int s = 0; s < 240; ++s) {
+            z.step(kDt, &world);
+            world.step(kDt);
+            CHECK(z.volumeUnits() == all, "step %d: %" PRId64 " units off", s, z.volumeUnits() - all);
+            owed = std::max(owed, std::fabs(double(z.owedUnits())) * w.unitVolume());
+            most = std::max(most, w.drops().size());
+            const LiquidZone::Rect c = z.core();
+            for (const SprayDrop& q : w.drops()) {
+                left += q.age == 0; clouds += q.fine > 0 && c.holds(q.position.x, q.position.z);
+                odd += q.units <= 0 || !(q.radius > 0) || !(q.radius < 1) || !std::isfinite(q.position.y) || q.spread < 0 || (q.span > 0 && q.mist);
+            }
+        }
+        CHECK(odd == 0, "%d drops with bad values", odd);
+        CHECK(left > 20 && clouds > 100, "%d drops left the box, %d times a cloud over it", left, clouds);
+        CHECK(owed < 0.6, "%g m^3 are owed", owed);   // the ball that plunges in: 0.532 without living spray, too
+        const uint64_t h = z.stateHash();
+        std::printf("zone with spray, %d threads: %d drops left the box, up to %zu fly, owed at most %.3f m^3, hash %016" PRIx64 "\n", threads, left, most, owed, h);
+        if (threads == 1) first = h; else CHECK(h == first, "the number of threads changes the bits");
+    }
+}
+
 int main(int argc, char** argv) {
-    struct { const char* name; void (*run)(); } all[] = {{"still", still}, {"wave", wavePasses}, {"wide", wideRim}, {"half", halfSteps}, {"driving", driving}};
+    struct { const char* name; void (*run)(); } all[] = {{"still", still}, {"wave", wavePasses}, {"wide", wideRim}, {"half", halfSteps}, {"driving", driving}, {"spray", spray}};
     for (auto& t : all) if (argc < 2 || std::strcmp(argv[1], t.name) == 0) t.run();
     return finish("liquid3d_zone");
 }
