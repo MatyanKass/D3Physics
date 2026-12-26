@@ -114,20 +114,27 @@ void WaterSurface::Data::dropNeighbours(const WaterParams& p, float dt) {
         for (size_t q = 0; q < n; ++q) { const int32_t to = from[(k.key[q] >> shift) & 2047]++; k.key2[size_t(to)] = k.key[q]; k.order2[size_t(to)] = k.order[q]; }
         k.key.swap(k.key2); k.order.swap(k.order2);
     }
+    // Only those that push others go on, close together. A piece of a sheet is flat, no ball; droplets of two clouds pass each other.
     for (auto* v : {&k.x, &k.y, &k.z, &k.r, &k.m, &k.vx, &k.vy, &k.vz}) v->resize(n + 4);
-    for (size_t q = 0; q < n + 4; ++q) {
-        if (q >= n) { k.x[q] = k.y[q] = k.z[q] = 1e9f; k.r[q] = 0; k.m[q] = 1; k.vx[q] = k.vy[q] = k.vz[q] = 0; continue; }
-        const SprayDrop& d = drops[size_t(k.order[q])];
-        const Vec3 a = between(middle, d.position);
-        const bool counts = !d.mist && d.radius >= kFine && !(d.span > 0) && !(d.fine > 0);   // a piece of a sheet is flat, no ball; droplets of two clouds pass each other
-        k.x[q] = counts ? a.x : 1e9f; k.y[q] = a.y; k.z[q] = a.z;
-        k.r[q] = minf(d.radius, kParcel); k.m[q] = maxf(float(d.units), 1);
-        k.vx[q] = d.velocity.x; k.vy[q] = d.velocity.y; k.vz[q] = d.velocity.z;
-    }
     k.cellKey.clear(); k.cellStart.clear();
-    for (size_t q = 0; q < n; ++q) if (q == 0 || k.key[q] != k.key[q - 1]) { k.cellKey.push_back(k.key[q]); k.cellStart.push_back(int32_t(q)); }
+    size_t many = 0;
+    for (size_t q = 0; q < n; ++q) {
+        const size_t drop = size_t(k.order[q]);
+        SprayDrop& d = drops[drop];
+        k.dv[drop] = {};
+        d.crowd = 0;
+        if (d.mist || d.radius < kFine || d.span > 0 || d.fine > 0) continue;
+        const Vec3 a = between(middle, d.position);
+        k.x[many] = a.x; k.y[many] = a.y; k.z[many] = a.z;
+        k.r[many] = minf(d.radius, kParcel); k.m[many] = maxf(float(d.units), 1);
+        k.vx[many] = d.velocity.x; k.vy[many] = d.velocity.y; k.vz[many] = d.velocity.z;
+        k.order2[many] = int32_t(drop);
+        if (many == 0 || k.key[q] != k.cellKey.back()) { k.cellKey.push_back(k.key[q]); k.cellStart.push_back(int32_t(many)); }
+        ++many;
+    }
+    for (size_t q = many; q < many + 4; ++q) { k.x[q] = k.y[q] = k.z[q] = 1e9f; k.r[q] = 0; k.m[q] = 1; k.vx[q] = k.vy[q] = k.vz[q] = 0; }
     const int cells = int(k.cellKey.size());
-    k.cellKey.push_back(0xFFFFFFFFu); k.cellStart.push_back(int32_t(n));
+    k.cellKey.push_back(0xFFFFFFFFu); k.cellStart.push_back(int32_t(many));
 
     const float share = minf(0.12f, 8 * dt), pull = p.dropCohesion * dt;
     jobs->chunks(cells, 48, [&](int, int c0, int c1, int) {
@@ -147,10 +154,7 @@ void WaterSurface::Data::dropNeighbours(const WaterParams& p, float dt) {
                 if (e > row[q]) { first[rows] = k.cellStart[size_t(row[q])]; last[rows++] = k.cellStart[size_t(e)]; }
             }
             for (int32_t i = k.cellStart[size_t(c)]; i < k.cellStart[size_t(c) + 1]; ++i) {
-                const size_t a = size_t(i), drop = size_t(k.order[a]);
-                k.dv[drop] = {};
-                drops[drop].crowd = 0;
-                if (k.x[a] > 1e8f) continue;
+                const size_t a = size_t(i), drop = size_t(k.order2[a]);
                 const F4 x = splat(k.x[a]), y = splat(k.y[a]), z = splat(k.z[a]), r = splat(k.r[a]), m = splat(k.m[a]), vx = splat(k.vx[a]), vy = splat(k.vy[a]), vz = splat(k.vz[a]);
                 const F4 one = splat(1), tiny = splat(1e-12f), firm = splat(0.35f), room = splat(6.0f), gentle = splat(0.8f), sharing = splat(share), pulling = splat(4 * pull);
                 F4 ax = zero(), ay = zero(), az = zero(), crowd = zero();
@@ -172,7 +176,7 @@ void WaterSurface::Data::dropNeighbours(const WaterParams& p, float dt) {
                     crowd += maskz(in, near * min(one, mj / m));
                     // two small ones that touch and fly alike become one
                     const M4 same = in & (d < sum * splat(0.6f)) & (sum < splat(0.018f)) & (ux * ux + uy * uy + uz * uz < splat(0.25f));
-                    if (const int bitsOf = bits(same)) for (int l = 0; l < 4; ++l) if (bitsOf >> l & 1) { const float far = lane(d2, l); if (far < nearest) { nearest = far; k.out[drop].twin = k.order[b + size_t(l)]; } }
+                    if (const int bitsOf = bits(same)) for (int l = 0; l < 4; ++l) if (bitsOf >> l & 1) { const float far = lane(d2, l); if (far < nearest) { nearest = far; k.out[drop].twin = k.order2[b + size_t(l)]; } }
                 }
                 const auto total = [](F4 v) { alignas(16) float t[4]; store(t, v); return (t[0] + t[1]) + (t[2] + t[3]); };
                 k.dv[drop] = {total(ax), total(ay), total(az)};
@@ -365,7 +369,14 @@ int64_t WaterSurface::Data::landDrop(const SprayDrop& d, const WaterParams& p, f
     const int64_t fitted = give(i, j, d.units);
     if (d.mist || !finite(d.velocity)) return d.units - fitted;
     // Air under what it hits: as wide as it is, and never on one cell alone. Droplets do not go deep and take little.
-    if (!air.empty()) giveAirAround(d.position.x, d.position.z, d.spread + d.radius + 1.6f * dx, float(double(d.units) * unitVolume()) * minf(d.fine > 0 ? 1.0f : 3.0f, p.airShare * lengthSq(d.velocity) / (0.4f * maxf(p.gravity, 0.01f))));
+    if (!air.empty()) {
+        const float gives = float(double(d.units) * unitVolume()) * minf(d.fine > 0 ? 1.0f : 3.0f, p.airShare * lengthSq(d.velocity) / (0.4f * maxf(p.gravity, 0.01f)));
+        if (d.spread > 1.5f * dx) giveAirAround(d.position.x, d.position.z, d.spread + 1.6f * dx, gives);
+        else {
+            const float unit = minf(gives / (16 * dx * dx) * kAirUnits, 1e8f);
+            for (int e = -1; e <= 1; ++e) for (int a = -1; a <= 1; ++a) if (i + a >= 0 && j + e >= 0 && i + a < nx && j + e < nz) giveAir(i + a, j + e, int64_t(unit * float((2 - a * a) * (2 - e * e))));
+        }
+    }
     // Sideways: the faces of the cell take over what the drop had more than they. The new water has added its share at the
     // speed of the faces already.
     const auto was = [&](const std::vector<float>& v, size_t step) { return 0.5f * ((this->b[c - step] != kWall ? v[c - step] : 0.0f) + (this->b[c + step] != kWall ? v[c] : 0.0f)); };
@@ -551,12 +562,12 @@ void WaterSurface::Data::liveDrops(const WaterParams& p, const Ocean& ocean, Wor
             const float film = area > 1e-6f ? minf(float(double(drops[q].units) * unit) / area, 0.03f) : 0.01f, half = 6.2832f * kTension / (kAirDensity * wind * wind);
             const float fine = clampf(0.94f * std::sqrt(1.2732f * film * minf(half, 0.05f)), 4e-4f, 5e-3f);
             const bool blown = drops[q].torn >= 1;
-            const float wild = blown ? minf(0.08f + 0.006f * speed, 0.20f) * speed : 0.08f * speed;
+            const float wild = blown ? minf(0.14f + 0.006f * speed, 0.26f) * speed : 0.08f * speed;
             int pieces = quality > 0.6f ? 4 : quality > 0.3f ? 3 : 2;
             if (drops.size() * 10 > cap * 6) pieces = 2;
             drops[q].span = 0; drops[q].torn = 0; drops[q].open = {}; drops[q].stretch = {};
-            drops[q].fine = fine; drops[q].loose = 0.3f * wild;
-            drops[q].spread = maxf(0.35f * (length(a) + length(e)), drops[q].radius);
+            drops[q].fine = fine; drops[q].loose = 0.45f * wild;
+            drops[q].spread = maxf(0.5f * (length(a) + length(e)), drops[q].radius);
             const size_t first = drops.size();
             for (int k = 1; k < pieces; ++k) {
                 const uint64_t i6 = id + uint64_t(k) * 6;

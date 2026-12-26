@@ -19,7 +19,7 @@
 namespace d3::phys::dim3 {
 namespace {
 
-constexpr float kJet = 0.08f;       // thickness of the sheet before a hull, of the depth it stands in the water (tuned)
+constexpr float kJet = 0.12f;       // thickness of the sheet before a hull, of the depth it stands in the water (tuned)
 constexpr float kPlough = 0.12f;    // the same beside a wheel, of what it ploughs through (tuned)
 constexpr float kLeast = 2.0f;      // m/s: slower ones push waves and no sheets
 
@@ -159,18 +159,26 @@ void WaterSurface::Data::hullSheets(const WaterParams& p, const World& world, fl
             const uint64_t seed = uint64_t(f.body) * 7919u + 11;
             const float thick = rough(seed, s * 3.1f + 100, t * 6), quick = rough(seed + 1, s * 2.6f + 100, t * 3);
             // along the hull it keeps its speed, the part across turns up and a little away from it
-            d.velocity = water + n * (in * (1.08f + 0.12f * quick)) + Vec3{0, in * (0.32f + 0.24f * quick), 0};
+            d.velocity = water + n * (in * (1.08f + 0.12f * quick)) + Vec3{0, in * (0.42f + 0.43f * quick), 0};
             d.source = {q.velocity.x, 0, q.velocity.z};   // the edge is where the hull cuts the water, it does not fall with the hull
             d.span = 0.5f * dt;
-            d.stretch = (n * dot(dv, n) + Vec3{0, 0.45f * dot(dv, n), 0}) * -0.5f;
+            d.stretch = (n * dot(dv, n) + Vec3{0, 0.63f * dot(dv, n), 0}) * -0.5f;
             d.wide = side * (0.5f * width);
             d.position = {edge.x, desc.origin.y + double(level), edge.z};
             d.grain[0] = s; d.grain[1] = moved1 ? moved1->run : 0; d.grain[2] = moved1 ? 0.5f * moved1->ran : 0;
             d.torn = 0.3f * (1 - thick);
             d.air = 0.08f;
             o.volume = kJet * some * (0.35f + 1.3f * thick) * deep * width * in * dt;
-            sum += 0.5f * p.density * o.volume * lengthSq(d.velocity);
+            o.in = in;
             fronts.push_back(o);
+        }
+        // In front of a blunt nose the water parts: outwards, the more the farther from the middle. Seen from the hull a piece has
+        // now at most (0.85^2 + 0.45^2 + 0.2^2)^0.5 = 0.98 of the speed it came with.
+        float half = 0.1f;
+        for (const Front& o : fronts) half = maxf(half, std::fabs(o.piece.grain[0]));
+        for (Front& o : fronts) {
+            o.piece.velocity += normalize(o.piece.wide) * (0.45f * o.in * o.piece.grain[0] / half);
+            sum += 0.5f * p.density * o.volume * lengthSq(o.piece.velocity);
         }
         // Every piece reaches to the middle between it and the next ones of its row, and goes on doing so while they part.
         for (Front& o : fronts) {
@@ -226,7 +234,7 @@ void WaterSurface::Data::wheelSheets(const WaterParams& p, const DVec3& hub, Vec
             const float thick = rough(seed, float(q) * 0.7f, t * 8), quick = rough(seed + 1, float(q) * 0.4f, t * 4);
             SprayDrop d;
             // seen from the wheel: no faster than the water comes, turned out and up
-            d.velocity = Vec3{v.x, 0, v.z} * 0.45f + side * (s1 * go * (0.38f + 0.10f * quick)) + Vec3{0, go * (0.20f + 0.14f * quick - 0.05f * float(q)), 0};
+            d.velocity = Vec3{v.x, 0, v.z} * 0.45f + side * (s1 * go * (0.38f + 0.10f * quick)) + Vec3{0, go * (0.32f + 0.24f * quick - 0.05f * float(q)), 0};
             d.source = {v.x, 0, v.z};
             d.span = 0.5f * dt;
             bool alone = false;
@@ -308,7 +316,8 @@ void WaterSurface::Data::crownSheet(const WaterParams& p, const SplashEvent& e, 
         if (part > d.units) inflow -= part - d.units;
         if (d.units <= 0) continue;
         d.radius = det::cbrt(float(double(d.units) * unitVolume() * 0.2387324146));
-        d.velocity = Vec3{c * out, up, s * out} * (0.75f + 0.35f * quick);
+        const float wide = 0.4f + 1.5f * rough(seed + 3, turn * 9, 0);   // ragged: they do not land on one circle
+        d.velocity = Vec3{c * out * wide, up * (0.6f + 0.45f * quick), s * out * wide};
         d.span = 0.5f * height / maxf(length(d.velocity), 0.1f);
         d.wide = Vec3{-s, 0, c} * (3.6f * ring / float(many));
         d.open = d.wide * (out / maxf(ring, 0.05f));

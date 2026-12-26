@@ -793,6 +793,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
                 SplashEvent e;
                 e.position = {b.x.x + double(mid.x), desc.origin.y + double(f.level), b.x.z + double(mid.z)};
                 e.speed = entry;
+                if (p.livingSpray) e.slide = {b.v.x, 0, b.v.z};
                 e.size = size;
                 e.body = wd.bodyId(slot);
                 e.level = f.level;
@@ -1075,11 +1076,13 @@ void WaterSurface::Data::splashStep(const WaterParams& p, World* world, float dt
         const float area = e.size * e.size;
         if (e.age == 0 && p.crown > 0 && p.quality > 0.1f) {
             const float fr = e.speed * e.speed / (g * e.size);
-            const float vol = 0.03f * p.crown * area * e.size * minf(1.0f, fr * 0.2f);
+            // a crown stands around what falls straight down; one that slides in throws it forward, and that are the sheets
+            const float down = e.speed * e.speed / (e.speed * e.speed + lengthSq(e.slide));
+            const float vol = 0.03f * p.crown * area * e.size * minf(1.0f, fr * 0.2f) * down;
             const int64_t got = takeAround(e.position.x, e.position.z, 0.5f * e.size + dx, int64_t(double(vol) * toUnit));
             if (p.livingSpray) crownSheet(p, e, got, seed);
             else throwDrops(e.position, 0.55f * e.size, {0, 0.55f * e.speed, 0}, 0.3f * e.speed, got, int(8 + 40 * p.quality * minf(1.0f, fr * 0.1f)), seed, 0);
-            giveAirAround(e.position.x, e.position.z, 0.8f * e.size + dx, p.airShare * 0.4f * area * e.size * minf(1.0f, fr * 0.2f));
+            giveAirAround(e.position.x, e.position.z, 0.8f * e.size + dx, p.airShare * 0.4f * area * e.size * minf(1.0f, fr * 0.2f) * down);
         }
         ++e.age;
         const float age = float(e.age) * dt;
