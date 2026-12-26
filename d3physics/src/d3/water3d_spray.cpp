@@ -136,9 +136,6 @@ void WaterSurface::Data::dropNeighbours(const WaterParams& p, float dt) {
         for (int q = 0; q < 9; ++q) row[q] = -1;
         for (int c = c0; c < c1; ++c) {
             const uint32_t key = k.cellKey[size_t(c)];
-            bool balls = false;
-            for (int32_t i = k.cellStart[size_t(c)]; i < k.cellStart[size_t(c) + 1]; ++i) { drops[size_t(k.order[size_t(i)])].crowd = 0; balls |= k.x[size_t(i)] < 1e8f; }
-            if (!balls) continue;   // most are sheets and clouds, which meet nobody
             int first[9], last[9], rows = 0;
             for (int dz = -1; dz <= 1; ++dz) for (int dy = -1; dy <= 1; ++dy) {
                 const int q = (dz + 1) * 3 + dy + 1;
@@ -151,6 +148,8 @@ void WaterSurface::Data::dropNeighbours(const WaterParams& p, float dt) {
             }
             for (int32_t i = k.cellStart[size_t(c)]; i < k.cellStart[size_t(c) + 1]; ++i) {
                 const size_t a = size_t(i), drop = size_t(k.order[a]);
+                k.dv[drop] = {};
+                drops[drop].crowd = 0;
                 if (k.x[a] > 1e8f) continue;
                 const F4 x = splat(k.x[a]), y = splat(k.y[a]), z = splat(k.z[a]), r = splat(k.r[a]), m = splat(k.m[a]), vx = splat(k.vx[a]), vy = splat(k.vy[a]), vz = splat(k.vz[a]);
                 const F4 one = splat(1), tiny = splat(1e-12f), firm = splat(0.35f), room = splat(6.0f), gentle = splat(0.8f), sharing = splat(share), pulling = splat(4 * pull);
