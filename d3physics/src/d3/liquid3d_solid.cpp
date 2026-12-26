@@ -69,39 +69,41 @@ void Liquid::Data::bakeGround() {
                 const DVec3 w = toWorld(0.5f * float(i), 0, 0.5f * float(k));
                 hy[size_t(i + wide * k)] = float((groundFn(w.x, w.z) - desc.origin.y) / double(h)) + edge;
             }
-    // at half cell indices (i, k)
-    auto ground = [&](int i, int k, float y, Vec3& n) {
+    // The surface at half cell indices (i, k). Only the distance to it depends on the height.
+    struct Slope { float y, l, sum; };
+    auto slope = [&](int i, int k) {
         const int i0 = std::max(i - 1, 0), i1 = std::min(i + 1, 2 * sx), k0 = std::max(k - 1, 0), k1 = std::min(k + 1, 2 * sz);
         const float gx = (hy[size_t(i1 + wide * k)] - hy[size_t(i0 + wide * k)]) / (0.5f * float(i1 - i0));
         const float gz = (hy[size_t(i + wide * k1)] - hy[size_t(i + wide * k0)]) / (0.5f * float(k1 - k0));
         const float l = 1.0f / std::sqrt(1 + gx * gx + gz * gz);
-        n = {-gx * l, l, -gz * l};
-        return (y - hy[size_t(i + wide * k)]) * l;
+        return Slope{hy[size_t(i + wide * k)], l, std::fabs(-gx * l) + std::fabs(l) + std::fabs(-gz * l)};
     };
-    // Two statements: in one list of arguments MSVC would copy the normal before ground() writes it.
-    auto closed = [&](int i, int k, float y) {
-        Vec3 n;
-        const float d = ground(i, k, y, n);
-        return shareOf(d, n);
-    };
-    jobs->chunks(sz, 1, [&](int, int k, int, int) {
-        for (int j = 0; j < sy; ++j)
+    auto far = [](const Slope& s, float y) { return (y - s.y) * s.l; };
+    auto closed = [&](const Slope& s, float y) { return clampf(0.5f - far(s, y) / s.sum, 0.0f, 1.0f); };  // shareOf()
+    jobs->chunks(sz, 4, [&](int, int first, int last, int) {
+        std::vector<Slope> slopes(size_t(sx) * 3);
+        for (int k = first; k < last; ++k) {
+            const bool inZ = k >= kPad && k < kPad + nz;
             for (int i = 0; i < sx; ++i) {
-                const size_t c = size_t(at(i, j, k));
-                const bool inX = i >= kPad && i < kPad + nx, inY = j >= kPad && j < kPad + ny, inZ = k >= kPad && k < kPad + nz;
-                Vec3 n;
-                float d = ground(2 * i + 1, 2 * k + 1, float(j) + 0.5f, n);
-                const bool in = inX && inZ && j >= kPad;
-                roomStatic[c] = in ? 1.0f - shareOf(d, n) : 0.0f;
-                wall[c] = d;
-                units[c] = uint8_t(int(roomStatic[c] * 8.0f + 0.5f));
-                nearby[c] = d < 1.8f ? 1 : 0;
-                openStatic[0][c] = inZ && j >= kPad && i > kPad - rim.on && i < kPad + nx + rim.on ? 1.0f - closed(2 * i, 2 * k + 1, float(j) + 0.5f) : 0.0f;
-                openStatic[1][c] = inX && inZ && j > kPad ? 1.0f - closed(2 * i + 1, 2 * k + 1, float(j)) : 0.0f;
-                openStatic[2][c] = inX && j >= kPad && k > kPad - rim.on && k < kPad + nz + rim.on ? 1.0f - closed(2 * i + 1, 2 * k, float(j) + 0.5f) : 0.0f;
-                (void)inY;
+                Slope* s = &slopes[size_t(i) * 3];
+                s[0] = slope(2 * i + 1, 2 * k + 1); s[1] = slope(2 * i, 2 * k + 1); s[2] = slope(2 * i + 1, 2 * k);
             }
-    });
+            for (int j = 0; j < sy; ++j)
+                for (int i = 0; i < sx; ++i) {
+                    const Slope* s = &slopes[size_t(i) * 3];
+                    const size_t c = size_t(at(i, j, k));
+                    const bool inX = i >= kPad && i < kPad + nx;
+                    const float d = far(s[0], float(j) + 0.5f);
+                    roomStatic[c] = inX && inZ && j >= kPad ? 1.0f - clampf(0.5f - d / s[0].sum, 0.0f, 1.0f) : 0.0f;
+                    wall[c] = d;
+                    units[c] = uint8_t(int(roomStatic[c] * 8.0f + 0.5f));
+                    nearby[c] = d < 1.8f ? 1 : 0;
+                    openStatic[0][c] = inZ && j >= kPad && i > kPad - rim.on && i < kPad + nx + rim.on ? 1.0f - closed(s[1], float(j) + 0.5f) : 0.0f;
+                    openStatic[1][c] = inX && inZ && j > kPad ? 1.0f - closed(s[0], float(j)) : 0.0f;
+                    openStatic[2][c] = inX && j >= kPad && k > kPad - rim.on && k < kPad + nz + rim.on ? 1.0f - closed(s[2], float(j) + 0.5f) : 0.0f;
+                }
+        }
+    }, "ground of the liquid");
     room = roomStatic;
     for (int a = 0; a < 3; ++a) open[a] = openStatic[a];
     const int all[6] = {1, 1, 1, sx - 2, sy - 2, sz - 2};

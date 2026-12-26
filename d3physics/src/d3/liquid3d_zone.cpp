@@ -557,17 +557,28 @@ void LiquidZone::Data::pour(const std::vector<uint8_t>& fresh) {
         auto y = [&](size_t q) { return double(s.b[q]) + double(s.h[q]); };
         return s.desc.origin.y + ((y(c) * (1 - a) + y(c + 1) * a) * (1 - b) + (y(c + r) * (1 - a) + y(c + r + 1) * a) * b) / double(kUnits);
     };
+    // The surface under the seeds of a row, which come row by row and are the same at every height.
+    const double seed = 0.5 * double(l.h);
+    std::vector<double> top(size_t(2 * l.nx), 0.0);
+    std::vector<int> known(size_t(2 * l.nx), -1);
+    double peak = -1e30;
+    for (int k = std::max(k0 - 1, 0); k <= std::min(k0 + nk, s.nz - 1); ++k)
+        for (int i = std::max(i0 - 1, 0); i <= std::min(i0 + ni, s.nx - 1); ++i) { const size_t c = s.at(i, k); peak = std::max(peak, double(s.b[c]) + double(s.h[c])); }
+    const double roof = std::min(o.y + double(l.ny) * double(l.h), s.desc.origin.y + peak / double(kUnits) + double(l.h));
+    if (!(roof > o.y)) return;
     for (int k = 0; k < nk; ++k)
         for (int a = 0; a < ni;) {
             if (!fresh[size_t(a + ni * k)]) { ++a; continue; }
             int e = a;
             while (e < ni && fresh[size_t(e + ni * k)]) ++e;
-            l.add({o.x + a * wide, o.y, o.z + k * wide}, {o.x + e * wide, o.y + double(l.ny) * double(l.h), o.z + (k + 1) * wide},
+            l.add({o.x + a * wide, o.y, o.z + k * wide}, {o.x + e * wide, roof, o.z + (k + 1) * wide},
                         [&](const DVec3& p) {
                             // half a cell is the step between seeds: rounded up here and down there, right on average
-                            const int x = int((p.x - o.x) / (0.5 * double(l.h))) & 3, z = int((p.z - o.z) / (0.5 * double(l.h))) & 3;
+                            const int row = int((p.z - o.z) / seed), x = int((p.x - o.x) / seed) & 3, z = row & 3;
+                            const size_t q = size_t(std::clamp(int((p.x - o.x) / seed), 0, 2 * l.nx - 1));
+                            if (known[q] != row) { known[q] = row; top[q] = height(p); }
                             static const float order[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
-                            return p.y + ((double(order[x + 4 * z]) + 0.5) / 16 - 0.5) * 0.5 * double(l.h) < height(p);
+                            return p.y + ((double(order[x + 4 * z]) + 0.5) / 16 - 0.5) * 0.5 * double(l.h) < top[q];
                         },
                         [&](const DVec3& p) { int i, q; place(p, i, q); const size_t c = s.at(i0 + i, k0 + q); return Vec3{0.5f * (s.u[c] + s.u[c - 1]), 0, 0.5f * (s.w[c] + s.w[c - size_t(s.stride)])}; });
             a = e;
@@ -620,11 +631,11 @@ LiquidZone::LiquidZone(WaterSurface& water, const LiquidZoneDesc& desc) : d_(std
     l.nx = d.ni * d.part; l.nz = d.nk * d.part;
     l.ny = std::max(4, int(desc.height / cell + 0.5f));
     l.maxParticles = l.nx * l.ny * l.nz * 8;
-    d.liquid = Liquid(l);
+    d.liquid.data().init(l, false);
     d.liquid.setJobs(s.jobs);
     d.liquid.params.gravity = water.params.gravity;
     d.liquid.params.density = water.params.density;
-    d.liquid.setGround(groundOf(d.water));
+    d.liquid.data().groundFn = groundOf(d.water);
     d.liquid.data().openRim(d.rim * d.part);
     d.per = std::max<int64_t>(1, int64_t(double(d.liquid.particleVolume()) / s.unitVolume() + 0.5));
     d.total = water.volumeUnits();
