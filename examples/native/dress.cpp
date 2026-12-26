@@ -46,7 +46,7 @@ void Wardrobe::put(const Scene& s, int model, float scale, V3 p, Q4 q) {
     i.model = model; i.scale = scale; i.size = (card_[size_t(model)] ? tall_ : size_)[size_t(model)] * scale;
     const models::Model& m = l_->models[size_t(model)];
     if (m.paint[0] + m.paint[1] + m.paint[2] > 0) { std::memcpy(i.tint, m.paint, 12); i.tint[3] = 1; }
-    const bool far = card_[size_t(model)] && len(p - s.eye) > (s.coarser ? 40.0f : 60.0f);
+    const bool far = card_[size_t(model)] && len(p - s.eye) > 60.0f;
     for (size_t n = 0; n < m.parts.size(); ++n) {
         const models::Part& a = m.parts[n];
         if (card_[size_t(model)] && (a.kind == models::Part::Card) != far) continue;

@@ -2,7 +2,7 @@
 #include "light.glsl"
 in vec3 vP, vN; in vec2 vUv; in float vAo; flat in vec4 fTint, fLamps; out vec4 o;
 uniform sampler2D uTex; uniform vec4 uBase, uSurf, uGlow; uniform vec2 uKind;
-// uBase: colour, alpha. uSurf: roughness, metal, lacquer, bump. uGlow: light, which lamp (0 always). uKind: takes the tint, has holes
+// uBase: colour, alpha. uSurf: roughness, metal, lacquer, bump. uGlow: light, which lamp (0 always). uKind: takes the tint, has holes (1 leaves, 2 the far picture of a tree)
 vec3 around(vec3 r, float rough){   // what a surface sees in the direction r: sharp sky for smooth ones, its mean for rough ones
   vec3 even = mix(vec3(0.20,0.19,0.16), vec3(0.42,0.50,0.60), smoothstep(-0.6, 0.6, r.y));
   return mix(sky(r), even, smoothstep(0.15, 0.75, rough));
@@ -20,7 +20,10 @@ void main(){
     n = normalize(abs(det) * n0 - 0.004 * uSurf.w * exp(-far * 0.12) * sign(det) * (hx * a + hy * b) + n0 * 1e-9);
   }
   vec3 base = (uKind.x > 0.5 ? mix(uBase.rgb, fTint.rgb, fTint.a) : uBase.rgb) * t.rgb * 2.0;
-  float rough = uSurf.x, metal = uSurf.y, nl = max(dot(n, SUN), 0.0), nv = max(dot(n, -d), 0.02), s = dot(n0, SUN) > 0.0 ? shade(vP, n0) : 0.0;
+  float rough = uSurf.x, metal = uSurf.y, nl = max(dot(n, SUN), 0.0), nv = max(dot(n, -d), 0.02), s;
+  if (uKind.y > 0.5) {   // light comes through leaves; the crown's own shadow is looked up a little nearer to the sun, a far picture has it painted in
+    nl = max(0.0, dot(n, SUN) * 0.6 + 0.4) * (0.35 + 0.65 * vAo); s = uKind.y > 1.5 ? 1.0 : shade(vP + SUN * 0.35, n0);
+  } else s = dot(n0, SUN) > 0.0 ? shade(vP, n0) : 0.0;
   vec3 f0 = mix(vec3(0.04), base, metal), body = base * (1.0 - metal), h = normalize(SUN - d), sun = vec3(1.55,1.38,1.12) * s;
   vec3 amb = mix(vec3(0.16,0.15,0.13), vec3(0.34,0.42,0.54), n.y * 0.5 + 0.5) * vAo;
   float open = clamp(vAo * 1.6 - 0.15, 0.0, 1.0);   // a corner that sees little sky does not mirror it either

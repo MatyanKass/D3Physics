@@ -15,7 +15,7 @@ void main(){
   vec2 rip = mix(texture(uRipple, (pb - wind) / 2.1).rg, texture(uRipple, (pa - wind) / 2.1).rg, uPhase.z) - 0.5;
   if (uQ > 0) rip += 0.7 * (texture(uRipple, (vP.zx * vec2(1.0, -1.0) + wind * 1.7) / 3.7).rg - 0.5);
   vec3 n = normalize(n0 + vec3(rip.x, 0.0, rip.y) * amp * 2.2 * flat_);
-  float sun = shade(vP, n0), way = max(vThick, 0.0) / max(0.35, -dot(d, n0));
+  float sun = shade(vP, n0), way = max(vThick, 0.0) / max(0.35, -dot(refract(d, n0, 0.75), n0));
   vec2 uv = gl_FragCoord.xy / vec2(textureSize(uBehind, 0)); vec3 plain = untone(textureLod(uBehind, uv, 0.0).rgb), bed = plain; float touch = 1.0;
   if (uQ > 0) {
     float r0 = max(behind(uv), 0.0), slant = far * gl_FragCoord.w; touch = smoothstep(0.0, 0.04, r0); way = min(way, r0 * slant);

@@ -151,7 +151,7 @@ void MeshPass::draw(Pass pass, const Uniform& u) {
             }
             if (!shadow) {
                 glUniform4f(base, m.colour[0], m.colour[1], m.colour[2], m.alpha); glUniform4f(surf, m.roughness, m.metal, m.coat, m.detail);
-                glUniform4f(glow, m.emission[0], m.emission[1], m.emission[2], float(m.lamp)); glUniform2f(kind, m.tint ? 1.0f : 0.0f, m.cutout ? 1.0f : 0.0f);
+                glUniform4f(glow, m.emission[0], m.emission[1], m.emission[2], float(m.lamp)); glUniform2f(kind, m.tint ? 1.0f : 0.0f, !m.cutout ? 0.0f : p.kind == Part::Card ? 2.0f : 1.0f);
             }
             if (pass != ShadowOnly) glBindTexture(GL_TEXTURE_2D, tex_[size_t(m.texture)]);
             if (m.twoSided) glDisable(GL_CULL_FACE);
