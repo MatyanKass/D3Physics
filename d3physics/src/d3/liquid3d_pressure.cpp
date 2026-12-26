@@ -146,13 +146,16 @@ void Liquid::Data::buildLevels() {
             for (int c = l.rows[size_t(r)].c, end = c + l.rows[size_t(r)].n; c < end; c += 4) {
                 const F4 w = loadu(&wet[size_t(c)]), in = loadu(&fill[size_t(c)]);
                 F4 d = zero();
+                M4 whole = w == splat(1.0f);
                 for (int a = 0; a < 3; ++a) {
                     const int lo = c - stride[a], hi = c + stride[a];
                     const F4 ol = loadu(&open[a][size_t(c)]), oh = loadu(&open[a][size_t(hi)]);
                     const F4 joined = ol * loadu(&wet[size_t(lo)]) * w;
                     storeu(&(*lower[a])[size_t(c)], joined);
+                    whole = whole & (joined == splat(1.0f)) & (oh * loadu(&wet[size_t(hi)]) == splat(1.0f));
                     d += joined + w * (oh * (loadu(&wet[size_t(hi)]) + stretch(in, hi)) + ol * stretch(in, lo));
                 }
+                l.plain[size_t(c >> 2)] = all(whole) ? 1 : 0;
                 storeu(&l.diag[size_t(c)], d);
                 storeu(&l.inv[size_t(c)], maskz(d > splat(1e-6f), splat(1.0f) / max(d, splat(1e-6f))));
             }
@@ -212,11 +215,17 @@ namespace {
 // (A x) of four cells
 D3_INLINE F4 times(const Level& l, const float* x, int c, int up, int in) {
     const F4 X = loadu(x + c);
+    if (l.plain[size_t(c >> 2)])  // the same sum without the ones
+        return splat(6.0f) * X - (loadu(x + c - 1) + loadu(x + c + 1) + loadu(x + c - up) + loadu(x + c + up) + loadu(x + c - in) + loadu(x + c + in));
     return loadu(&l.diag[size_t(c)]) * X - (loadu(&l.ax[size_t(c)]) * loadu(x + c - 1) + loadu(&l.ax[size_t(c + 1)]) * loadu(x + c + 1) +
                                             loadu(&l.ay[size_t(c)]) * loadu(x + c - up) + loadu(&l.ay[size_t(c + up)]) * loadu(x + c + up) +
                                             loadu(&l.az[size_t(c)]) * loadu(x + c - in) + loadu(&l.az[size_t(c + in)]) * loadu(x + c + in));
 }
 
+}  // namespace
+
+namespace {
+D3_INLINE F4 inverse(const Level& l, int c) { return l.plain[size_t(c >> 2)] ? splat(1.0f / 6.0f) : loadu(&l.inv[size_t(c)]); }
 }  // namespace
 
 // Jacobi on l.q, in pairs of a short and a long stride (Chebyshev); back in the opposite order, which keeps the cycle
@@ -230,7 +239,7 @@ void Liquid::Data::smooth(Level& l, const std::vector<float>& b, int sweeps, boo
         jobs->range(int(l.rows.size()), kRows, [&](int r0, int r1, int) {
             for (int r = r0; r < r1; ++r)
                 for (int c = l.rows[size_t(r)].c, e = c + l.rows[size_t(r)].n; c < e; c += 4)
-                    storeu(&l.q[size_t(c)], om * loadu(&l.inv[size_t(c)]) * loadu(&b[size_t(c)]));
+                    storeu(&l.q[size_t(c)], om * inverse(l, c) * loadu(&b[size_t(c)]));
         });
         s = 1;
     }
@@ -239,7 +248,7 @@ void Liquid::Data::smooth(Level& l, const std::vector<float>& b, int sweeps, boo
         jobs->range(int(l.rows.size()), kRows, [&](int r0, int r1, int) {
             for (int r = r0; r < r1; ++r)
                 for (int c = l.rows[size_t(r)].c, e = c + l.rows[size_t(r)].n; c < e; c += 4)
-                    storeu(&l.t[size_t(c)], loadu(&l.q[size_t(c)]) + om * loadu(&l.inv[size_t(c)]) * (loadu(&b[size_t(c)]) - times(l, l.q.data(), c, up, in)));
+                    storeu(&l.t[size_t(c)], loadu(&l.q[size_t(c)]) + om * inverse(l, c) * (loadu(&b[size_t(c)]) - times(l, l.q.data(), c, up, in)));
         });
         l.q.swap(l.t);
     }

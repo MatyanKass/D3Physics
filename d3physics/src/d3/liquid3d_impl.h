@@ -8,6 +8,7 @@
 // in the same order with any number of threads.
 #pragma once
 
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -42,6 +43,17 @@ inline float straight(float t) { return t + 1.26f * (t - 0.5f) * t * (1.0f - t);
 constexpr int kPad = 2;
 constexpr int kSlab = 4;
 
+// eight or four bytes at once
+D3_INLINE uint64_t bytes8(const uint8_t* p) { uint64_t v; std::memcpy(&v, p, 8); return v; }
+D3_INLINE uint32_t bytes4(const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return v; }
+D3_INLINE void put8(uint8_t* p, uint64_t v) { std::memcpy(p, &v, 8); }
+
+// bit k: byte k of a or b is at least `least`; all of them below 128 - least
+D3_INLINE int reach4(uint32_t a, uint32_t b, int least) {
+    const uint32_t up = uint32_t(128 - least) * 0x01010101u, t = ((a + up) | (b + up)) & 0x80808080u;
+    return t ? int((t >> 7) * 0x01020408u >> 24) : 0;
+}
+
 struct alignas(16) Grain {   // a particle: half a cache line
     float x, y, z, tag;   // cells from the corner of the border; tag: number of the seed, for nobody but the user
     float u, v, w, spare; // m/s
@@ -54,6 +66,7 @@ struct Level {
     std::vector<float> ax, ay, az;  // of the lower faces: 0 unless water on both sides
     std::vector<float> diag, inv;
     std::vector<float> q, r, t;
+    std::vector<uint8_t> plain;     // per four cells: 1 when water is all around, so every face is 1; the finest only
     std::vector<Row> rows;
     std::vector<int32_t> first;     // row of every layer in z
     size_t cells() const { return size_t(sx) * size_t(sy) * size_t(sz); }

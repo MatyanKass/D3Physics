@@ -76,6 +76,7 @@ void Liquid::Data::init(const LiquidDesc& d) {
         l.sx = x; l.sy = y; l.sz = z;
         const size_t m = l.cells() + 8 + size_t(x) * size_t(y);  // one layer more: the upper faces of the last cells
         for (auto* v : {&l.ax, &l.ay, &l.az, &l.diag, &l.inv, &l.q, &l.r, &l.t}) v->assign(m, 0.0f);
+        l.plain.assign(l.cells() / 4 + 2, 0);
         level.push_back(std::move(l));
         if (std::max(x, std::max(y, z)) <= 8 || level.size() > 10) break;
         x = ((x - 1) / 2 + 3 + 3) & ~3; y = (y - 1) / 2 + 3; z = (z - 1) / 2 + 3;
@@ -139,7 +140,7 @@ void Liquid::clear() {
 
 // Another width of the band. To everywhere: the deep cells get their particles back.
 void Liquid::Data::setBand(int b) {
-    b = b <= 0 ? 255 : std::max(b, 3);
+    b = b <= 0 ? 255 : std::clamp(b, 3, 60);
     if (b == band) return;
     if (b < 250) {
         if (band >= 250) {  // the grid takes over the motion of what will be deep

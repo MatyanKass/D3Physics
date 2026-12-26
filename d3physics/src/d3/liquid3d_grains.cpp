@@ -166,7 +166,11 @@ void Liquid::Data::findBand() {
             for (int k = k0; k < k1; ++k) {
                 uint8_t* to = &marks2[size_t(k) * size_t(sxy)];
                 const uint8_t* m = &marks[size_t(k) * size_t(sxy)];
-                for (int c = sx + 1; c < sxy - sx - 1; ++c)
+                // rows are multiples of four: bytes in words of eight, 0 or 1 each
+                auto near = [&](const uint8_t* p) { return bytes8(p) | bytes8(p - 1) | bytes8(p + 1); };
+                int c = sx + 1;
+                for (; c + 8 <= sxy - sx - 1; c += 8) put8(to + c, near(m + c) | near(m + c - sx) | near(m + c + sx));
+                for (; c < sxy - sx - 1; ++c)
                     to[c] = uint8_t(m[c] | m[c - 1] | m[c + 1] | m[c - sx] | m[c - sx - 1] | m[c - sx + 1] | m[c + sx] | m[c + sx - 1] | m[c + sx + 1]);
             }
         });
@@ -175,11 +179,17 @@ void Liquid::Data::findBand() {
                 uint8_t* to = &marks[size_t(k) * size_t(sxy)];
                 const uint8_t* m = &marks2[size_t(k) * size_t(sxy)];
                 uint8_t* d = &dist[size_t(k) * size_t(sxy)];
-                for (int c = 0; c < sxy; ++c) {
+                int c = 0;
+                for (; c + 8 <= sxy; c += 8) {
+                    const uint64_t v = bytes8(m + c) | bytes8(m + c - sxy) | bytes8(m + c + sxy);
+                    put8(to + c, v);
+                    put8(d + c, bytes8(d + c) + (v ^ 0x0101010101010101ull));  // no carry: at most band + 1
+                }
+                for (; c < sxy; ++c) {
                     to[c] = uint8_t(m[c] | m[c - sxy] | m[c + sxy]);
                     d[c] = uint8_t(d[c] + (to[c] ^ 1));
                 }
-                for (int c = (kPad + ny) * sx; c < sxy; ++c) { to[c] = 1; d[c] = 0; }  // the open top
+                for (c = (kPad + ny) * sx; c < sxy; ++c) { to[c] = 1; d[c] = 0; }  // the open top
             }
         });
     }
@@ -239,8 +249,7 @@ void Liquid::Data::driftPass(float dt) {
             const uint8_t *d = &dist[size_t(c0)], *e = d - stride[a];
             for (int i = 0; i < sx; i += 4) {
                 const F4 m = loadu(v + i);
-                int in = 0;
-                for (int q = 0; q < 4; ++q) in |= std::max(d[i + q], e[i + q]) >= band - 1 ? 1 << q : 0;
+                const int in = reach4(bytes4(d + i), bytes4(e + i), band - 1);
                 if (!in || i == 0 || i + 4 >= sx) { storeu(to + i, m); if (!in) continue; }
                 F4 u[3];
                 for (int b = 0; b < 3; ++b) {
@@ -331,9 +340,7 @@ void Liquid::Data::toGridPass(float fall) {
                 const F4 l = loadu(p + 2 * i), r = loadu(p + 2 * i + 4);
                 F4 m = evens(l, r), w = odds(l, r);
                 if (band < 250) {
-                    int in = 0;
-                    for (int q = 0; q < 4; ++q) in |= std::max(d[i + q], e[i + q]) >= band ? 1 << q : 0;
-                    if (in) {
+                    if (const int in = reach4(bytes4(d + i), bytes4(e + i), band)) {
                         const F4 on = set(float(in & 1), float(in >> 1 & 1), float(in >> 2 & 1), float(in >> 3 & 1));
                         const F4 missing = on * max(eight - w, zero());
                         m += missing * loadu(dr + i);
