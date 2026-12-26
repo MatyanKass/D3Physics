@@ -114,12 +114,20 @@ struct WaterParams {
     float jetEnergy = 0.3f;       // share of the energy of the cavity that ends in the jet (tuned)
     float crown = 1.0f;           // amount of water in the first splash (tuned)
     float dropDrag = 0.45f;       // drag coefficient of drops in air
+    // Drops that live: they collide with the shapes of bodies (no bounce, they slide, run off and push), hold together, part
+    // and merge, break up in the wind, bring their momentum to the water they fall into, and end as mist. Off: drops fly
+    // through everything and only their volume arrives. The ground is that of the grid: height fields count outside of it only.
+    bool livingSpray = false;
+    float dropWallDrag = 0.02f;   // quadratic friction of water that runs over a body: tau = this * rho * v^2 (tuned)
+    float dropCohesion = 2.0f;    // m/s^2 at most, between neighbours just out of touch (tuned; stronger than surface tension)
+    float dropBreakup = 1.0f;     // 0: never; 1: as fast as measured, Pilch & Erdman 1987 (Weber number above 12)
+    float landingBlow = 0.5f;     // share of the fall of a drop that is a blow on the surface, the rest is lost in eddies (tuned)
     // Breaking waves. A height field cannot turn over: where the surface is steeper than this between two cells the surplus
     // slides down the front, and where the crest is fast a part of it is thrown forward (crests()). Off: costs nothing.
     bool breaking = false;
     float breakSlope = 0.58f;     // 30 degrees, the steepest a wave stands: Stokes' limit for steady waves
     float crestThrow = 0.3f;      // share of the surplus of a fast crest that is thrown (tuned); none at a hull at rest
-    float bowSpray = 0;           // share of the power of its drag with which a fast body (> 2.5 m/s) throws water up before it; 0.05 .. 0.2, off
+    float bowSpray = 0;           // share of the power of its drag with which a fast body throws water up before it, at most; 0.05 .. 0.2, off
     // Air in the water, foam on it and wet ground, for pictures: the flow does not feel them. Off: costs nothing.
     bool air = false;
     float airShare = 0.25f;       // of the energy lost in a breaking front that drags bubbles down (tuned). Bores in cells of 0.125 m make
@@ -143,10 +151,30 @@ struct SprayDrop {
     DVec3 position;
     Vec3 velocity;
     int32_t units = 0;            // volume, in WaterSurface::unitVolume()
-    float radius = 0;             // m, of a ball with that volume
+    float radius = 0;             // m, of a ball with that volume; of mist: of its droplets
+    // The rest is kept by livingSpray and needs no value when a drop is added.
+    float air = 0;                // 0..1, white by bubbles; may be given at birth
+    float age = 0;                // s
+    float crowd = 0;              // 0 alone .. 1 inside a sheet or blob
+    float held = 0;               // s it has been resting on a body
+    float strain = 0;             // 1: the wind has torn it
+    bool mist = false;            // a puff of fine droplets: collides with nothing, gives its water back when it is gone
+    // A piece of a sheet, if span > 0: a flat parallelogram: `wide` to both sides of the position, and from there on by twice
+    // `along`, to the piece thrown before it. It thins as it opens and ends as a handful of drops.
+    float span = 0;               // s, half the time between it and the next piece of its row
+    Vec3 wide;                    // m
+    Vec3 along;                   // m, half the way to the piece thrown before it
+    Vec3 source;                  // m/s, of the edge that threw it
+    Vec3 stretch;                 // m/s, growth of `along`: an edge that slows down throws every piece slower than the last
+    Vec3 open;                    // m/s, growth of `wide`: its neighbours in the row fly another way
+    float torn = 0;               // 0 whole .. 1 drops
+    float grain[3] = {0, 0, 0};   // m, where it is in its sheet: along the edge, along the flight, and half its length there: for pictures
+    // What a torn sheet leaves, if fine > 0: a cloud of droplets that fly together and drift apart.
+    float fine = 0;               // m, radius of its droplets: these feel the air, not the ball of `radius`
+    float spread = 0;             // m, radius of the cloud
+    float loose = 0;              // m/s, growth of `spread`
 };
 
-// A body that fell in: made by the first touch, over when its jet has left or nothing came of it.
 // Water that left a breaking crest in this step, one per 4 x 4 cells. It is counted in volumeUnits() until somebody takes it.
 struct CrestEvent {
     DVec3 position;               // middle of what was thrown, on the surface
@@ -162,6 +190,7 @@ struct HullCell {
     Vec3 velocity;                // m/s of the body there
     int32_t body = -1;            // the one that covers most
 };
+// A body that fell in: made by the first touch, over when its jet has left or nothing came of it.
 struct SplashEvent {
     DVec3 position;
     float speed = 0;              // m/s, of the impact

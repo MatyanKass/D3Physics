@@ -103,7 +103,7 @@ void makePond(Demo& d, float cell) {
         }
     }
     d.sim.remove(Part::Water);
-    WaterDesc wd; wd.origin = {kPondX, 0, kPondZ}; wd.cell = cell; wd.nx = wd.nz = int(2 * kPondHalf / cell); wd.maxDrops = 900;
+    WaterDesc wd; wd.origin = {kPondX, 0, kPondZ}; wd.cell = cell; wd.nx = wd.nz = int(2 * kPondHalf / cell); wd.maxDrops = 3000;
     WaterSurface& water = d.sim.water(wd);
     water.setGround([](double x, double z) { return double(bedAt(x, z)); });
     QueryFilter stones;
@@ -130,6 +130,7 @@ void makePond(Demo& d, float cell) {
         if (want > 0.01f) water.push(x, z, 0.4f * cell, {u / all, 0, v / all});
     }
     water.params.air = true; water.params.breaking = true; water.params.bowWave = 1; water.params.maxSubsteps = 2;
+    water.params.livingSpray = true;
     water.params.bowSpray = 0.15f;
     water.params.damping = 0.08f;
 }
@@ -498,12 +499,33 @@ EX(demo_place) void demo_place(float x, float y, float z, float turn, float spee
     placeCar(*demo, demo->preset, {x, y, z}, axisAngle({0, 1, 0}, turn));
     demo->w.setLinearVelocity(demo->car.body(), rotate(axisAngle({0, 1, 0}, turn), {0, 0, speed}));
 }
-// Drops in the air: 4 floats each (place, radius); info[27] = how many.
+// For pictures: a sheet of water `wide` m along z, thrown along +x as from a crest that breaks, for one step.
+EX(demo_sheet) void demo_sheet(float x, float y, float z, float wide, float ahead, float up, float white) {
+    WaterSurface& w = demo->sim.water();
+    const int n = int(wide / 0.045f);
+    for (int k = 0; k < n; ++k) {
+        SprayDrop d;
+        const float s = (float(k) + 0.5f) / float(n) - 0.5f, wave = det::sin(9 * s) * det::sin(23 * s + x);
+        d.radius = 0.026f; d.units = int32_t(4.18879 * 0.026 * 0.026 * 0.026 / w.unitVolume()); d.air = white;
+        d.position = {double(x) + 0.05 * double(wave), double(y), double(z + s * wide)}; d.velocity = {ahead * (1 + 0.12f * wave), up * (1 + 0.15f * wave), 0};
+        w.addUnits(d.position.x - 0.3, d.position.z, -d.units);
+        w.addDrop(d);
+    }
+}
+// Drops in the air: 20 floats each: place, radius of a ball of its water; velocity, crowd (0 alone, 1 in a blob; of a piece half its length in its sheet); white by air,
+// a number of its own 0..1, age in s, kind (0 drop, 1 mist, 2 .. 3 piece of a sheet, whole .. torn); of a piece the half edges and
+// where it is in its sheet: wide, s; long, t (m). Of a cloud of droplets: its radius, theirs (else 0). info[27] = how many.
 EX(demo_drops) const float* demo_drops() {
     static std::vector<float> out;
     out.clear();
-    for (const SprayDrop& q : demo->sim.water().drops()) { const float v[] = {float(q.position.x), float(q.position.y), float(q.position.z), q.radius}; out.insert(out.end(), v, v + 4); }
-    info[27] = float(out.size() / 4);
+    const WaterSurface& w = demo->sim.water();
+    for (const SprayDrop& q : w.drops()) {
+        const float r = det::cbrt(float(double(q.units) * w.unitVolume() * 0.2387324146));
+        const float v[] = {float(q.position.x), float(q.position.y), float(q.position.z), r, q.velocity.x, q.velocity.y, q.velocity.z, q.span > 0 ? q.grain[2] : q.crowd, q.air, float(uint32_t(q.units) * 2654435761u >> 16) / 65535.0f, q.age, q.mist ? 1.0f : q.span > 0 ? 2.0f + std::min(1.0f, q.torn) : 0.0f,
+            q.span > 0 ? q.wide.x : q.fine > 0 && !q.mist ? q.spread : 0.0f, q.span > 0 ? q.wide.y : q.fine, q.wide.z, q.grain[0], q.along.x, q.along.y, q.along.z, q.grain[1]};
+        out.insert(out.end(), v, v + 20);
+    }
+    info[27] = float(out.size() / 20);
     return out.data();
 }
 // Flames and smoke: 6 floats each: place, flame 0..1, darkness 0..1, size. The first one is the light of the

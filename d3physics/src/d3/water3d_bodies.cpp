@@ -757,7 +757,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             if (each > 0) for (size_t q = 0; q < mineCount; ++q) if (cellOf(b.x.x + double(mine[q].x), b.x.z + double(mine[q].z), i, j)) giveAir(i, j, each);
         }
         // ---- the bow wave of a fast body breaks up into drops, thrown ahead and to both sides
-        if (p.bowSpray > 0 && p.splashes && moves && under > 0 && y0 < box.hi.y) {
+        if (p.bowSpray > 0 && !p.livingSpray && p.splashes && moves && under > 0 && y0 < box.hi.y) {
             const Vec3 ahead{rel0.x, 0, rel0.z};
             const float speed = length(ahead), power = -dot(hydro, rel0);
             if (speed > 2.5f && power > 0) {
@@ -960,10 +960,12 @@ Vec3 WaterSurface::addWheel(const DVec3& hub, Vec3 axle, float radius, float wid
     if (fast < 0.8f) return force;
     const float power = std::fabs(fa * along) + std::fabs(fs * across) + 0.075f * rho * width * chord * slip * slip * std::fabs(slip);
     d.giveAirAround(hub.x, hub.z, reach, 0.1f * params.airShare * power * minf(1.0f, (fast - 0.8f) * 1.25f) * dt / (rho * g * 0.3f));
-    const int count = std::min(int(1 + 5 * clampf(params.quality, 0, 1)), d.desc.maxDrops - int(d.drops.size()));
+    const bool sheets = params.livingSpray && params.splashes;
+    if (sheets) d.wheelSheets(params, hub, ahead, side, radius, width, sink, y, along, v, std::fabs(fa * along), dt);
+    const int count = std::min(sheets ? 1 : int(1 + 5 * clampf(params.quality, 0, 1)), d.desc.maxDrops - int(d.drops.size()));
     if (!params.splashes || fast < 1.5f || count <= 0) return force;
     // a film of 1.5 mm goes round with the tread and leaves behind; the wheel ploughs 2 % of its way through the water aside
-    const float volume = (0.0015f * width * std::fabs(tread) + 0.02f * width * sink * std::fabs(along)) * dt;
+    const float volume = (0.0015f * width * std::fabs(tread) + (sheets ? 0.0f : 0.02f) * width * sink * std::fabs(along)) * dt;
     int64_t got = d.takeAround(hub.x, hub.z, reach, int64_t(double(minf(volume, float(count) * 1.2e-4f)) / d.unitVolume()));
     const uint64_t seed = d.steps * 1000003u + uint64_t(int64_t(hub.x * 64)) * 7919u + uint64_t(int64_t(hub.z * 64)) * 104729u;
     const float turn = tread < 0 ? -1.0f : 1.0f;
@@ -1074,7 +1076,8 @@ void WaterSurface::Data::splashStep(const WaterParams& p, World* world, float dt
             const float fr = e.speed * e.speed / (g * e.size);
             const float vol = 0.03f * p.crown * area * e.size * minf(1.0f, fr * 0.2f);
             const int64_t got = takeAround(e.position.x, e.position.z, 0.5f * e.size + dx, int64_t(double(vol) * toUnit));
-            throwDrops(e.position, 0.55f * e.size, {0, 0.55f * e.speed, 0}, 0.3f * e.speed, got, int(8 + 40 * p.quality * minf(1.0f, fr * 0.1f)), seed, 0);
+            if (p.livingSpray) crownSheet(p, e, got, seed);
+            else throwDrops(e.position, 0.55f * e.size, {0, 0.55f * e.speed, 0}, 0.3f * e.speed, got, int(8 + 40 * p.quality * minf(1.0f, fr * 0.1f)), seed, 0);
             giveAirAround(e.position.x, e.position.z, 0.8f * e.size + dx, p.airShare * 0.4f * area * e.size * minf(1.0f, fr * 0.2f));
         }
         ++e.age;

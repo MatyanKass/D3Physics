@@ -130,10 +130,12 @@ function wheel() {
   return v;
 }
 function tex(w, h, fmt, type, internal, filter) { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, fmt, type, null); for (const [k, x] of [[gl.TEXTURE_MIN_FILTER, filter], [gl.TEXTURE_MAG_FILTER, filter], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, x); return t; }
-let shadow, dots;
+let shadow, dots, spray;
+const MAXDROPS = 4000;
 const MAXDOTS = 1500, SH = Math.min(screen.width, screen.height) < 700 ? 1024 : 2048, SHR = 30;
 function setup() {
-  P = { thing: prog('thing.vert', 'thing.frag'), land: prog('land.vert', 'land.frag'), glass: prog('thing.vert', 'glass.frag'), shadow: prog('thing.vert', 'none.frag'), dot: prog('dot.vert', 'dot.frag'), sky: prog('full.vert', 'sky.frag'), last: prog('full.vert', 'last.frag'), pond: prog('pond.vert', 'pond.frag'), bed: prog('bed.vert', 'bed.frag'), fill: prog('full.vert', 'fill.frag'), wave: prog('full.vert', 'wave.frag'), tile: prog('full.vert', 'tile.frag') };
+  P = { thing: prog('thing.vert', 'thing.frag'), land: prog('land.vert', 'land.frag'), glass: prog('thing.vert', 'glass.frag'), shadow: prog('thing.vert', 'none.frag'), dot: prog('dot.vert', 'dot.frag'), sky: prog('full.vert', 'sky.frag'), last: prog('full.vert', 'last.frag'), pond: prog('pond.vert', 'pond.frag'), bed: prog('bed.vert', 'bed.frag'), fill: prog('full.vert', 'fill.frag'), wave: prog('full.vert', 'wave.frag'), tile: prog('full.vert', 'tile.frag'), splat: prog('spray.vert', 'splat.frag'), streak: prog('spray.vert', 'streak.frag'), spray: prog('full.vert', 'spray.frag') };
+  { const vao = gl.createVertexArray(), b = gl.createBuffer(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, MAXDROPS * 80, gl.DYNAMIC_DRAW); for (let k = 0; k < 5; k++) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, 4, gl.FLOAT, false, 80, k * 16); gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null); spray = { vao, b, n: 0 }; }
   geo = [mesh(cube()), mesh(ball()), mesh(ball(true)), null, mesh(wheel()), mesh(cube(0.32)), mesh(cube(0.4, true))];
   const st = tex(SH, SH, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.DEPTH_COMPONENT24, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
   const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, st, 0); gl.drawBuffers([gl.NONE]);
@@ -189,7 +191,7 @@ function pondPass() {
   gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE);
 }
 function pondUse(pr) {
-  bind(pr, [['uBehind', tgt.copy], ['uDepth', tgt.depth], ['uFill', pond.fill], ['uWave', pond.wave], ['uGo', pond.go[pond.turn]], ['uTile', pond.tile], ['uRipple', pond.ripple], ['uLook', pond.look]]);
+  bind(pr, [['uBehind', tgt.copy], ['uDepth', tgt.below], ['uFill', pond.fill], ['uWave', pond.wave], ['uGo', pond.go[pond.turn]], ['uTile', pond.tile], ['uRipple', pond.ripple], ['uLook', pond.look]]);
   gl.uniform4f(pr.u.uGrid, PONDX - PONDS / 2, PONDZ - PONDS / 2, PONDS, PONDY); gl.uniform4f(pr.u.uPhase, 0, 0, pond.weight, 0); if (pr.u.uTime) gl.uniform1f(pr.u.uTime, simTime % 1000); if (pr.u.uQ) gl.uniform1i(pr.u.uQ, waterQ); if (pr.u.uLens) gl.uniform2f(pr.u.uLens, (FAR + NEAR) / (NEAR - FAR), 2 * FAR * NEAR / (NEAR - FAR));
 }
 let simTime = 0, waterQ = 2; const NEAR = .15, FAR = 900;
@@ -201,14 +203,44 @@ function size() {
   const dpr = Math.min(devicePixelRatio || 1, 1.6) * quality, w = Math.max(2, Math.round(innerWidth * dpr)), h = Math.max(2, Math.round(innerHeight * dpr));
   if (tgt && tgt.w === w && tgt.h === h) return;
   $('stat').style.top = $('top').getBoundingClientRect().bottom + 8 + 'px';
-  if (tgt) { gl.deleteTexture(tgt.color); gl.deleteTexture(tgt.copy); gl.deleteTexture(tgt.depth); gl.deleteFramebuffer(tgt.fb); gl.deleteFramebuffer(tgt.fb2); gl.deleteRenderbuffer(tgt.rb); }
+  if (tgt) { gl.deleteTexture(tgt.color); gl.deleteTexture(tgt.copy); gl.deleteFramebuffer(tgt.fb); gl.deleteFramebuffer(tgt.fb2); gl.deleteTexture(tgt.depth); gl.deleteTexture(tgt.below); if (tgt.air) { gl.deleteTexture(tgt.air.t); gl.deleteTexture(tgt.air.back); gl.deleteFramebuffer(tgt.air.fb); gl.deleteFramebuffer(tgt.air.fb2); } }
   cv.width = w; cv.height = h;
   const color = tex(w, h, gl.RGBA, gl.UNSIGNED_BYTE, gl.RGBA8, gl.LINEAR), copy = tex(w, h, gl.RGBA, gl.UNSIGNED_BYTE, gl.RGBA8, gl.LINEAR);
-  const rb = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, rb); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
-  const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, color, 0); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, rb);
+  const depth = tex(w, h, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.DEPTH_COMPONENT24, gl.NEAREST);
+  const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, color, 0); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depth, 0);
   const fb2 = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb2); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, copy, 0);
-  const depth = tex(w, h, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.DEPTH_COMPONENT24, gl.NEAREST); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depth, 0);
-  tgt = { w, h, color, copy, depth, rb, fb, fb2 };
+  const below = tex(w, h, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.DEPTH_COMPONENT24, gl.NEAREST); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, below, 0); // what lies behind the water
+  tgt = { w, h, color, copy, depth, below, fb, fb2, air: null };
+}
+// The drops: a coarse field of thickness, drawn over the picture as a body of water, and the single ones as streaks.
+function airField(k) { // k: dots of the picture to one of the field
+  const w = Math.ceil(tgt.w / k), h = Math.ceil(tgt.h / k); if (tgt.air && tgt.air.w === w && tgt.air.h === h) return tgt.air;
+  if (tgt.air) { gl.deleteTexture(tgt.air.t); gl.deleteTexture(tgt.air.back); gl.deleteFramebuffer(tgt.air.fb); gl.deleteFramebuffer(tgt.air.fb2); }
+  const t = canDraw ? tex(w, h, gl.RGBA, gl.HALF_FLOAT, gl.RGBA16F, gl.LINEAR) : tex(w, h, gl.RGBA, gl.UNSIGNED_BYTE, gl.RGBA8, gl.LINEAR), back = tex(w, h, gl.RGBA, gl.UNSIGNED_BYTE, gl.RGBA8, gl.LINEAR);
+  gl.bindTexture(gl.TEXTURE_2D, shadow.tex); // tex() left its own on unit 0
+  return tgt.air = { w, h, t, back, fb: aim(t), fb2: aim(back) };
+}
+function drops(pv, common, f, s, u, t, asp) {
+  const p = ex.demo_drops(), n = spray.n = Math.min(F(ex.demo_info(), 32)[27], MAXDROPS); spray.touched = 0; if (!n || spray.off) return;
+  const a = F(p, n * 20), { w, h } = tgt; gl.bindBuffer(gl.ARRAY_BUFFER, spray.b); gl.bufferSubData(gl.ARRAY_BUFFER, 0, a);
+  let x0 = 1, x1 = -1, y0 = 1, y1 = -1; // what they cover of the picture
+  for (let i = 0; i < n * 20; i += 20) { const X = a[i], Y = a[i + 1], Z = a[i + 2], W = pv[3] * X + pv[7] * Y + pv[11] * Z + pv[15]; if (W < .2) continue; const m = (a[i + 11] === 1 ? .5 : a[i + 11] === 0 && a[i + 12] > 0 ? 1.4 * a[i + 12] + .05 + .0084 * Math.hypot(a[i + 4], a[i + 5], a[i + 6]) : a[i + 11] ? 2.1 * (Math.hypot(a[i + 12], a[i + 13], a[i + 14]) + Math.hypot(a[i + 16], a[i + 17], a[i + 18])) + .02 : .12 + .012 * Math.hypot(a[i + 4], a[i + 5], a[i + 6])) / (W * t) + .01, q = (pv[0] * X + pv[4] * Y + pv[8] * Z + pv[12]) / W, r = (pv[1] * X + pv[5] * Y + pv[9] * Z + pv[13]) / W; x0 = Math.min(x0, q - m); x1 = Math.max(x1, q + m); y0 = Math.min(y0, r - m); y1 = Math.max(y1, r + m); }
+  x0 = Math.max(-1, x0); y0 = Math.max(-1, y0); x1 = Math.min(1, x1); y1 = Math.min(1, y1); if (x1 <= x0 || y1 <= y0) return;
+  const cut = (W, H) => { const a = Math.floor((x0 * .5 + .5) * W), b = Math.floor((y0 * .5 + .5) * H), c = Math.ceil((x1 * .5 + .5) * W), d = Math.ceil((y1 * .5 + .5) * H); gl.scissor(a, b, c - a, d - b); return (c - a) * (d - b); };
+  gl.enable(gl.BLEND); gl.depthMask(false); gl.disable(gl.CULL_FACE); gl.enable(gl.SCISSOR_TEST);
+  {
+    const A = airField([4, 3, 2][waterQ]), gain = canDraw ? 1 : 33; /* 8 bits: up to 3 cm of water */ cut(w, h);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, A.fb2); gl.disable(gl.SCISSOR_TEST); gl.blitFramebuffer(0, 0, w, h, 0, 0, A.w, A.h, gl.COLOR_BUFFER_BIT, gl.LINEAR); gl.enable(gl.SCISSOR_TEST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, A.fb); gl.viewport(0, 0, A.w, A.h); spray.touched += cut(A.w, A.h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.disable(gl.DEPTH_TEST);
+    gl.blendEquationSeparate(gl.FUNC_ADD, gl.MAX); gl.blendFunc(gl.ONE, gl.ONE);
+    const S = P.splat; common(S); gl.uniform3fv(S.u.uVel, cam.v || [0, 0, 0]); gl.uniform2f(S.u.uPx, A.h / (2 * t), h / (2 * t)); gl.uniform1f(S.u.uPass, 0); gl.uniform1f(S.u.uGain, gain); gl.uniform1i(S.u.uQ, waterQ); gl.uniform4f(S.u.uLens, .15, 900, 1 / A.w, 1 / A.h); bind(S, [['uDepth', tgt.depth], ['uTile', pond.tile]]); gl.bindVertexArray(spray.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
+    gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); gl.viewport(0, 0, w, h); spray.touched += cut(w, h);
+    const C = P.spray; common(C); gl.uniform3fv(C.u.uF, f); gl.uniform3fv(C.u.uS, V.mul(s, t * asp)); gl.uniform3fv(C.u.uU, V.mul(u, t)); gl.uniform1f(C.u.uPx, A.h / (2 * t)); gl.uniform1f(C.u.uGain, gain); gl.uniform1i(C.u.uQ, waterQ); bind(C, [['uField', A.t], ['uBehind', A.back]]); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.enable(gl.DEPTH_TEST);
+  }
+  gl.disable(gl.SCISSOR_TEST); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  common(P.streak); gl.uniform3fv(P.streak.u.uVel, cam.v || [0, 0, 0]); gl.uniform2f(P.streak.u.uPx, h / (2 * t), h / (2 * t)); gl.uniform1f(P.streak.u.uPass, 1); gl.uniform1i(P.streak.u.uQ, waterQ); bind(P.streak, [['uTile', pond.tile]]); gl.bindVertexArray(spray.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
+  gl.depthMask(true); gl.enable(gl.CULL_FACE); gl.disable(gl.BLEND);
 }
 const cam = { eye: [0, 5, -62], at: [0, 1, -52], yaw: 0, orbit: 0, lift: 0, mode: 0 };
 const bag = [[], [], [], [], [], [], []], clear = [[], [], [], [], [], [], []];
@@ -255,6 +287,7 @@ function draw() {
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT | (waterQ > 0 ? gl.DEPTH_BUFFER_BIT : 0), gl.NEAREST);
     gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); common(P.pond); pondUse(P.pond); gl.uniform3f(P.pond.u.uRise, f[1], s[1] * t * asp, u[1] * t); gl.bindVertexArray(pond.vao); gl.drawElements(gl.TRIANGLES, pond.n, gl.UNSIGNED_INT, 0);
   }
+  drops(pv, common, f, s, u, t, asp);
   const n = smokeOut(); if (n) { gl.useProgram(P.dot.p); gl.uniformMatrix4fv(P.dot.u.uMat, false, pv); gl.uniform1f(P.dot.u.uH, h / t); gl.bindVertexArray(dots.vao); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.drawArrays(gl.POINTS, 0, n); gl.depthMask(true); gl.disable(gl.BLEND); }
   if (clear.some(l => l.length)) {
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
@@ -279,7 +312,7 @@ function burn(dt) {
   let dark = Math.floor(Math.min(14, 3 + soot * 2) * dt * (flames > 0 || soot > .1 ? 1 : 0) + Math.random());
   while (dark-- > 0) puff([a[0] + rnd(.3), a[1] + 1.1 + rnd(.3), a[2] + rnd(.3)], [.8 + rnd(.3), 1.6, .3 + rnd(.3)], 1.0, 2.2 + Math.random(), [.20, .19, .18], .16);
 }
-function smokeOut() { const d = dots.data; let i = 0; const all = smoke.slice(-550); const dp = ex.demo_drops(), dn = Math.min(F(ex.demo_info(), 32)[27], MAXDOTS - all.length), da = F(dp, dn * 4); const far = all.map(s => [V.dot(V.sub(s.p, cam.eye), V.sub(s.p, cam.eye)), s]).sort((a, b) => b[0] - a[0]); for (const [, s] of far) { const t = s.age / s.life; if (s.rgb) d.set([...s.p, s.size * (0.4 + 1.3 * t), ...s.rgb, s.a * (1 - t)], i * 8); else d.set([...s.p, s.size * (1 - .75 * t), 1, .86 - .68 * t, .45 * (1 - t) ** 2, s.a * Math.min(1, t * 8) * (1 - t * t)], i * 8); i++; } for (let k = 0; k < dn; k++) d.set([da[4 * k], da[4 * k + 1], da[4 * k + 2], Math.max(.05, da[4 * k + 3] * 6), .92, .95, .97, 2 + 2 * (Math.round(da[4 * k + 3] * 1e6) % 97)], (i++) * 8); /* many drops are a mist */ const mist = Math.min(.16, dn * .0004); if (dn > 60) for (let k = 0; k < dn && i < MAXDOTS; k += 3) d.set([da[4 * k], da[4 * k + 1], da[4 * k + 2], .28, .93, .96, .98, mist], (i++) * 8); if (i) { gl.bindBuffer(gl.ARRAY_BUFFER, dots.b); gl.bufferSubData(gl.ARRAY_BUFFER, 0, d, 0, i * 8); } return i; }
+function smokeOut() { const d = dots.data; let i = 0; const all = smoke.slice(-550); const far = all.map(s => [V.dot(V.sub(s.p, cam.eye), V.sub(s.p, cam.eye)), s]).sort((a, b) => b[0] - a[0]); for (const [, s] of far) { const t = s.age / s.life; if (s.rgb) d.set([...s.p, s.size * (0.4 + 1.3 * t), ...s.rgb, s.a * (1 - t)], i * 8); else d.set([...s.p, s.size * (1 - .75 * t), 1, .86 - .68 * t, .45 * (1 - t) ** 2, s.a * Math.min(1, t * 8) * (1 - t * t)], i * 8); i++; } if (i) { gl.bindBuffer(gl.ARRAY_BUFFER, dots.b); gl.bufferSubData(gl.ARRAY_BUFFER, 0, d, 0, i * 8); } return i; }
 const rnd = s => (Math.random() * 2 - 1) * s;
 function effects() {
   const p = ex.demo_sparks(), n = F(ex.demo_info(), 32)[31], a = F(p, n * 7).slice();
@@ -381,7 +414,7 @@ function follow(i, dt) {
   const y = cam.yaw + cam.orbit, far = [6.2, 13, 0][cam.mode] * (preset === 3 || preset === 5 ? 1.5 : 1) + fast * .03, up = [2.1, 5, 0][cam.mode] * (preset === 3 ? 1.6 : 1) + far * Math.sin(cam.lift);
   if (cam.mode === 2) { cam.eye = V.add(p, turn(q, [0, preset === 3 ? 2.6 : 1.25, .5])); cam.at = V.add(cam.eye, turn(q, [Math.sin(cam.orbit), .0 - cam.lift * .5, Math.cos(cam.orbit)])); }
   else { cam.at = V.add(p, [0, 1.1, 0]); cam.eye = V.add(p, [-Math.sin(y) * far, 1 + up, -Math.cos(y) * far]); }
-  cam.snap = false; if (cam.fixed) [cam.eye, cam.at] = cam.fixed;
+  cam.v = cam.fixed ? [0, 0, 0] : v; cam.snap = false; if (cam.fixed) [cam.eye, cam.at] = cam.fixed;
 }
 let drag = 0;  // ms, tests make every frame that much longer
 function frame(now) {
@@ -406,7 +439,7 @@ function frame(now) {
 (async () => {
   try {
     if (!gl) throw new Error('В этом браузере нет WebGL2');
-    await load(); ex.bench_make(5); ex.bench_step(30); ex.bench_free(); /* a small crash behind the curtain: the first real one must not wait for the compiler */ ex.demo_init(0); setup(); cam.snap = true; $('msg').remove(); window.demo = { ex, cam, hold(v) { paused = v; }, set waterQ(v) { waterQ = v; }, set drag(v) { drag = v; }, setClock, ease, get state() { return { W: pond.W, waterQ, quality: +quality.toFixed(2), rung: F(ex.demo_info(), 32)[28], fps: Math.round(fps), canDraw }; }, set fps(v) { fps = v; }, advance(n) { /* for pictures */ for (let i = 0; i < n; i++) { ex.demo_step(); simTime += 1 / 60; if (i % 2) pondPass(); } if (cam.fixed) [cam.eye, cam.at] = cam.fixed; else follow(F(ex.demo_info(), 32).slice(), n / 60); draw(); }, get phys() { return phys; }, get fps() { return fps; } }; requestAnimationFrame(t => { last = t; requestAnimationFrame(frame); });
+    await load(); ex.bench_make(5); ex.bench_step(30); ex.bench_free(); /* a small crash behind the curtain: the first real one must not wait for the compiler */ ex.demo_init(0); setup(); cam.snap = true; $('msg').remove(); window.demo = { ex, cam, get spray() { return { n: spray.n, touched: spray.touched, all: tgt.w * tgt.h }; }, hold(v) { paused = v; }, set noDrops(v) { spray.off = v; }, /* for pictures: which pass draws what */ set waterQ(v) { waterQ = v; }, set drag(v) { drag = v; }, setClock, ease, redraw() { if (cam.fixed) [cam.eye, cam.at] = cam.fixed; draw(); }, get state() { return { W: pond.W, waterQ, quality: +quality.toFixed(2), rung: F(ex.demo_info(), 32)[28], fps: Math.round(fps), canDraw }; }, set fps(v) { fps = v; }, advance(n) { /* for pictures */ for (let i = 0; i < n; i++) { ex.demo_step(); simTime += 1 / 60; if (i % 2) pondPass(); } if (cam.fixed) [cam.eye, cam.at] = cam.fixed; else follow(F(ex.demo_info(), 32).slice(), n / 60); draw(); }, get phys() { return phys; }, get fps() { return fps; } }; requestAnimationFrame(t => { last = t; requestAnimationFrame(frame); });
   } catch (e) { $('msg').textContent = 'Не запустилось: ' + e.message; console.error(e); }
 })();
 </script>
