@@ -1,7 +1,9 @@
 // Windows has OpenGL 1.1 in its headers; the functions and numbers of ES 3.0 beyond that, as far as they are used here.
 #pragma once
 #define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #include <GL/gl.h>
 #undef near
@@ -17,7 +19,7 @@ using GLchar = char; using GLsizeiptr = std::ptrdiff_t; using GLintptr = std::pt
     X(GLenum, CheckFramebufferStatus, (GLenum)) X(GLenum, ClientWaitSync, (GLsync, GLbitfield, std::uint64_t)) X(void, CompileShader, (GLuint)) X(GLuint, CreateProgram, ()) \
     X(GLuint, CreateShader, (GLenum)) X(void, DeleteBuffers, (GLsizei, const GLuint*)) X(void, DeleteFramebuffers, (GLsizei, const GLuint*)) X(void, DeleteProgram, (GLuint)) \
     X(void, DeleteRenderbuffers, (GLsizei, const GLuint*)) X(void, DeleteShader, (GLuint)) X(void, DeleteSync, (GLsync)) X(void, DeleteVertexArrays, (GLsizei, const GLuint*)) \
-    X(void, DrawArraysInstanced, (GLenum, GLint, GLsizei, GLsizei)) X(void, DrawBuffers, (GLsizei, const GLenum*)) X(void, EnableVertexAttribArray, (GLuint)) \
+    X(void, DrawArraysInstanced, (GLenum, GLint, GLsizei, GLsizei)) X(void, DrawElementsInstanced, (GLenum, GLsizei, GLenum, const void*, GLsizei)) X(void, DrawBuffers, (GLsizei, const GLenum*)) X(void, EnableVertexAttribArray, (GLuint)) \
     X(GLsync, FenceSync, (GLenum, GLbitfield)) X(void, FramebufferRenderbuffer, (GLenum, GLenum, GLenum, GLuint)) X(void, FramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint)) \
     X(void, GenBuffers, (GLsizei, GLuint*)) X(void, GenFramebuffers, (GLsizei, GLuint*)) X(void, GenRenderbuffers, (GLsizei, GLuint*)) X(void, GenVertexArrays, (GLsizei, GLuint*)) \
     X(void, GenerateMipmap, (GLenum)) X(void, GetActiveUniform, (GLuint, GLuint, GLsizei, GLsizei*, GLint*, GLenum*, GLchar*)) X(void, GetProgramInfoLog, (GLuint, GLsizei, GLsizei*, GLchar*)) \
@@ -37,5 +39,5 @@ enum : GLenum {
     GL_DEPTH_ATTACHMENT = 0x8D00, GL_DEPTH_COMPONENT24 = 0x81A6, GL_DRAW_FRAMEBUFFER = 0x8CA9, GL_ELEMENT_ARRAY_BUFFER = 0x8893, GL_FRAGMENT_SHADER = 0x8B30, GL_FRAMEBUFFER = 0x8D40,
     GL_FRAMEBUFFER_COMPLETE = 0x8CD5, GL_HALF_FLOAT = 0x140B, GL_LINK_STATUS = 0x8B82, GL_NUM_EXTENSIONS = 0x821D, GL_R32F = 0x822E, GL_R8 = 0x8229, GL_READ_FRAMEBUFFER = 0x8CA8,
     GL_RENDERBUFFER = 0x8D41, GL_RGBA16F = 0x881A, GL_RGBA32F = 0x8814, GL_STATIC_DRAW = 0x88E4, GL_STREAM_DRAW = 0x88E0, GL_SYNC_FLUSH_COMMANDS_BIT = 1, GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117,
-    GL_TEXTURE0 = 0x84C0, GL_TEXTURE_COMPARE_FUNC = 0x884D, GL_TEXTURE_COMPARE_MODE = 0x884C, GL_VERTEX_SHADER = 0x8B31
+    GL_TEXTURE0 = 0x84C0, GL_TEXTURE1 = 0x84C1, GL_TEXTURE_MAX_LEVEL = 0x813D, GL_TEXTURE_COMPARE_FUNC = 0x884D, GL_TEXTURE_COMPARE_MODE = 0x884C, GL_VERTEX_SHADER = 0x8B31
 };
