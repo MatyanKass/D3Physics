@@ -51,11 +51,17 @@ int main() {
             auto until = [](std::chrono::microseconds t) { const auto end = std::chrono::steady_clock::now() + t; while (std::chrono::steady_clock::now() < end) {} };
             Jobs::Step awake(&jobs);
             const Jobs::Stats a = jobs.stats();
-            for (int k = 0; k < 300; ++k) jobs.chunks(32, 1, [&](int, int, int, int w) { until(std::chrono::microseconds(2)); if (w > 0) wait(2000); });   // slow helpers
+            // Slow helpers. Where they come too late to take a chunk, sharing costs nothing and may stay: what counts is how often they were waited for.
+            int waited = 0;
+            for (int k = 0; k < 300; ++k) {
+                std::atomic<bool> helped{false};
+                jobs.chunks(32, 1, [&](int, int, int, int w) { until(std::chrono::microseconds(2)); if (w > 0) { helped = true; wait(2000); } });
+                waited += helped;
+            }
             const Jobs::Stats b = jobs.stats();
             for (int k = 0; k < 40; ++k) jobs.chunks(8, 1, [&](int, int, int, int) { wait(2000); });
             const Jobs::Stats c = jobs.stats();
-            CHECK(b.alone - a.alone > 200, "%d of 300 alone", int(b.alone - a.alone));
+            CHECK(waited < 60, "waited for slow helpers in %d of 300 loops, %d alone", waited, int(b.alone - a.alone));
             CHECK(c.shared - b.shared > 30, "%d of 40 shared", int(c.shared - b.shared));
         }
         // many short loops in one step need one wake-up, not one each
