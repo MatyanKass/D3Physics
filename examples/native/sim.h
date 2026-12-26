@@ -23,7 +23,6 @@ struct Item {          // one shape to draw, see demo_items() in ../phone/demo.c
     int model = -1;    // drawn as this model of the library where there is one,
     float scale = 1;   // so much larger
 };
-struct Drop { float p[3], v[3], r; };                    // m, m/s, m
 struct Spark { float p[3], v[3], kind; };                // demo_sparks()
 struct Skid { float p[3], much; };
 struct HullMesh { int shape; std::vector<float> v; };    // 7 floats a corner
@@ -40,11 +39,12 @@ struct CarPose {
 };
 // A thing that never moves: trees, fences, lamps. Its frame stands on the ground.
 struct Decor { int model; float place[3], yaw, scale; };
-// A surface that is made anew in every step, such as a volume of liquid: room for it, nothing fills it yet. Written on the
-// thread of the physics (its workers may share the work), read by the renderer; keeps its memory from step to step.
+// A surface that is made anew in every step: a volume of liquid. Written on the thread of the physics (its workers share
+// the work), read by the renderer; keeps its memory from step to step.
 struct Skin {
     enum Look { Water } look = Water;
-    std::vector<float> v;         // 6 floats a corner: place, normal
+    std::vector<float> v;         // 10 floats a corner: place, normal, m/s, m of water behind it
+    float hole[4] = {0, 0, 0, 0}; // x0, z0, x1, z1: there it takes the place of the pond's own surface
     std::vector<uint32_t> index;  // triangles, counter-clockwise from outside
 };
 
@@ -62,7 +62,7 @@ struct Frame {
     std::vector<Skin> skins;
     std::vector<float> cloth;       // 7 floats a corner
     std::vector<float> fire;        // demo_fire()
-    std::vector<Drop> drops;
+    std::vector<float> drops;       // demo_drops(): 20 floats each, water in the air
     bool water = false;             // the two below are filled
     int waterN = 0;                 // cells along a side
     std::vector<float> flow;        // 4 a cell
@@ -100,7 +100,7 @@ struct BenchRow {
     bool same() const { for (uint32_t p : print) if (p != print[0]) return false; return true; }
 };
 // What Command::World makes: the yard as it is, or the yard with more in it, to look for the limit of a device.
-constexpr int kWorlds = 6;     // yard, 300, 1000 and 3000 bodies, a large wall, 20 cars
+constexpr int kWorlds = 7;     // yard, 300, 1000 and 3000 bodies, a large wall, 20 cars, a volume of liquid in the pond (a trial)
 constexpr int kScenes = 6;
 extern const uint32_t kExpected[kScenes];   // the fingerprints of the web version
 

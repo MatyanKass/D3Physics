@@ -72,7 +72,7 @@ private:
     void burn(const Frame& f, float dt);
     void puff(V3 p, V3 v, float size, float life, const float* rgb, float a);
     void smoke(float dt);
-    void dots(const Sim::View& v, float mix);
+    void dots();
     void ease(float dt);
     void test(const Sim::View& v, float dt);
     void buildHud(const Sim::View& v);
@@ -97,7 +97,7 @@ private:
 
     // camera
     bool fixed_ = false, snap_ = true;
-    V3 eye_{0, 5, -62}, at_{0, 1, -52};
+    V3 eye_{0, 5, -62}, at_{0, 1, -52}, glide_{};
     float yaw_ = 0, orbit_ = 0, lift_ = 0, held_ = 0;
     int mode_ = 0;
 

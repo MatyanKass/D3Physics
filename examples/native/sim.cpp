@@ -4,6 +4,7 @@
 #endif
 #include "../phone/demo.cpp"
 
+#include "d3/physics/d3/liquidzone3d.h"
 #include "sim.h"
 
 #include <algorithm>
@@ -41,6 +42,21 @@ CarPose poseOf(const Vehicle& car, int preset, int colour) {
     return c;
 }
 struct Rival { Vehicle car; int preset; float stuck = 0; };
+// World 6: the part of the pond where cars plunge in is a volume of liquid. It holds on to the water of the scene, so it
+// goes before that is made anew and comes back after.
+struct Zone {
+    std::unique_ptr<LiquidZone> box;
+    LiquidMesh mesh;
+    void drop() { if (box && ::demo) ::demo->sim.waterStep = nullptr; box.reset(); }
+    void make(Jobs* jobs) {
+        LiquidZoneDesc d;
+        d.centre = {double(kPondX) + 3, -2.85, double(kPondZ) - 5}; d.sizeX = 8; d.sizeZ = 9; d.height = 4; d.every = 2;
+        box = std::make_unique<LiquidZone>(::demo->sim.water(), d);
+        box->liquid().setJobs(jobs);
+        ::demo->sim.waterStep = [this](Simulation& s, float dt) { box->step(dt, &s.world); };
+    }
+} zone;
+
 struct More {
     int world = 0;
     std::vector<Rival> rivals;
@@ -184,6 +200,7 @@ struct Sim::Impl {
 
 // The yard, then what stands around it.
 void makeYard(int preset, const models::Library* l, const std::vector<Decor>& decor) {
+    zone.drop();
 #if D3_DEMO_MODELS
     fitShapes(l);
     demo_init(preset);
@@ -211,7 +228,7 @@ Sim::~Sim() {
         p_->wake.notify_all();
         p_->thread.join();
     }
-    more.rivals.clear(); ::demo.reset(); ::bench.reset();
+    zone.drop(); more.rivals.clear(); ::demo.reset(); ::bench.reset();
 }
 void Sim::start() { p_->thread = std::thread([this] { loop(); }); }
 void Sim::pause(bool on) { { std::lock_guard<std::mutex> l(p_->m); p_->paused = on; } p_->wake.notify_all(); }
@@ -224,7 +241,7 @@ std::vector<float> Sim::land() const { const float* t = demo_terrain(); return {
 void Sim::forgetHulls() { std::lock_guard<std::mutex> l(p_->m); p_->forget = true; p_->events.hulls.clear(); }
 void Sim::bench() { { std::lock_guard<std::mutex> l(p_->m); p_->benchWanted = true; p_->bench = {}; p_->bench.running = true; } p_->wake.notify_all(); }
 Sim::BenchState Sim::benchState() { std::lock_guard<std::mutex> l(p_->m); return p_->bench; }
-uint64_t Sim::hash() { return ::demo->sim.stateHash(); }
+uint64_t Sim::hash() { const uint64_t h = ::demo->sim.stateHash(); return zone.box ? h * 0x100000001B3ULL ^ zone.box->stateHash() : h; }
 
 Sim::View Sim::look(Events& out) {
     out.clear();
@@ -250,6 +267,7 @@ void Sim::attach() {
     s.soft().setJobs(p_->jobs.get());
     s.water().setJobs(p_->jobs.get());
     s.air().setJobs(p_->jobs.get());
+    if (p_->world == 6) zone.make(p_->jobs.get());
     if (threads_ > 2) s.governor.params.budgetMs = 12;   // ms: the picture is drawn by another thread
     const int n = s.water().nx();
     std::vector<float>& known = p_->beds[n > 128];   // 30 ms to work out, and always the same
@@ -263,7 +281,7 @@ void Sim::attach() {
 void Sim::grain(bool fields) {
     Impl& p = *p_;
     const int rung = ::demo->sim.governor.rung(), n = ::demo->sim.water().nx();
-    auto make = [&](float cell) { demo_pond(cell); attach(); p.slow = p.easy = 0; };
+    auto make = [&](float cell) { zone.drop(); demo_pond(cell); attach(); p.slow = p.easy = 0; };
     p.back += kDt;
     if (p.back > 120) p.wait = std::max(12.0f, p.wait - 0.1f * kDt);
     p.slow = rung >= 4 ? p.slow + kDt : 0;
@@ -306,7 +324,7 @@ void Sim::obey() {
         case Command::Blast: demo_blast(); break;
         case Command::Crates: demo_crates(int(c.a[0])); break;
         case Command::Slow: p_->each = c.a[0] > 0 ? 4.0f : 1.0f; break;
-        case Command::Pond: demo_pond(c.a[0]); attach(); break;
+        case Command::Pond: zone.drop(); demo_pond(c.a[0]); attach(); break;
         case Command::Place: demo_place(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4]); break;
         case Command::Quality: p_->quality = int(c.a[0]); quality(); break;
     }
@@ -332,6 +350,16 @@ void Sim::doStep(double due) {
 
     Frame& f = p.pool[take()];
     f.step = p.steps; f.era = p.era; f.pondEra = p.pondEra; f.due = due; f.time = p.time; f.each = kDt * p.each;
+    f.skins.resize(zone.box ? 1 : 0);
+    if (zone.box) {
+        Skin& k = f.skins[0];
+        zone.box->surface(zone.mesh);
+        k.v = zone.mesh.vertices; k.index = zone.mesh.indices;
+        const float x = float(zone.mesh.origin.x), y = float(zone.mesh.origin.y), z = float(zone.mesh.origin.z);
+        for (size_t i = 0; i + 9 < k.v.size(); i += 10) { k.v[i] += x; k.v[i + 1] += y; k.v[i + 2] += z; }
+        const LiquidZone::Rect r = zone.box->rect();
+        const float hole[] = {float(r.x0), float(r.z0), float(r.x1), float(r.z1)}; std::copy(hole, hole + 4, k.hole);
+    }
     // The parts of the picture's data have nothing to do with each other: side by side.
     f.waterN = ::demo->sim.water().nx();
     f.water = water;
@@ -378,8 +406,7 @@ void Sim::doStep(double due) {
     f.cars.clear();
     f.cars.push_back(poseOf(::demo->car, ::demo->preset, ::demo->preset));
     for (size_t i = 0; i < more.rivals.size(); ++i) f.cars.push_back(poseOf(more.rivals[i].car, more.rivals[i].preset, int(i) % 7));
-    f.drops.clear();
-    for (const SprayDrop& q : ::demo->sim.water().drops()) f.drops.push_back({{float(q.position.x), float(q.position.y), float(q.position.z)}, {q.velocity.x, q.velocity.y, q.velocity.z}, q.radius});
+    { const float* a = demo_drops(); f.drops.assign(a, a + size_t(info[27]) * 20); }
     if (water) {
         if (fields) {
             constexpr double kLife = 2.4;   // s a pattern is carried before it starts anew

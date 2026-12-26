@@ -211,7 +211,7 @@ void Simulation::step(float dt) {
     if (focusRadius > 0) { world.setFocus(&viewer, 1, focusRadius); focused_ = true; }
     else if (focused_) { world.setFocus(nullptr, 0, 0); focused_ = false; }
     if (p.air) timed(Part::Air, [&] { p.air->step(dt, &world); });
-    if (p.water) timed(Part::Water, [&] { p.water->step(dt, &world); });
+    if (p.water) timed(Part::Water, [&] { if (waterStep) waterStep(*this, dt); else p.water->step(dt, &world); });
     if (p.particles) timed(Part::Particles, [&] { p.particles->step(dt, &world); });
     if (p.soft) timed(Part::Soft, [&] { p.soft->advance(world, dt); });
     timed(Part::Rigid, [&] { world.step(dt); });

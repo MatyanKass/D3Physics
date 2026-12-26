@@ -56,6 +56,7 @@ public:
     /// (World::setFocus; with several players leave this 0 and call that yourself).
     float focusRadius = 0;
     std::function<void(Simulation&, float dt)> beforeStep;   ///< drive vehicles, characters, ragdolls here
+    std::function<void(Simulation&, float dt)> waterStep;    ///< instead of water().step(dt, &world), e.g. LiquidZone::step()
 
     explicit Simulation(const SimulationDef& def = {});
     ~Simulation();
@@ -84,7 +85,7 @@ public:
     void explode(const DVec3& center, double joules);
 
     /// A copy that goes its own way: for rollback, saves, or asking "what if". Without light (it keeps no
-    /// history that matters) and without beforeStep.
+    /// history that matters) and without beforeStep and waterStep.
     std::unique_ptr<Simulation> clone() const;
 
     const SimulationStats& stats() const { return stats_; }

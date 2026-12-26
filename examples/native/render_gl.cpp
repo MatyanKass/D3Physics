@@ -15,7 +15,7 @@ namespace app {
 namespace {
 
 constexpr float kPondX = 34, kPondZ = -38, kPondSize = 32, kPondLevel = -0.3f, kSunHalf = 30, kLife = 2.4f, kNear = 0.15f, kFar = 900;
-constexpr int kLand = 257, kBed = 129, kTile = 512, kMaxDots = 1500;
+constexpr int kLand = 257, kBed = 129, kTile = 512, kMaxDots = 1500, kMaxDrops = 4000;
 const V3 kSun = unit({0.48f, 0.72f, -0.5f});
 
 // EXT_disjoint_timer_query
@@ -126,7 +126,7 @@ public:
     float waited() const override { return waited_; }
 
 private:
-    enum { Thing, Land, Glass, Shadow, DotP, Sky, Last, Pond, Bed, Fill, Wave, Tile, HudP, MeshP, MeshS, MeshH, kPrograms };
+    enum { Thing, Land, Glass, Shadow, DotP, Sky, Last, Pond, Bed, Fill, Wave, Tile, HudP, SplatP, StreakP, SprayP, LiquidP, MeshP, MeshS, MeshH, kPrograms };
     struct Batch { int kind, first, count; };                      // of instances in ib_
     struct Loose { const HullPiece* piece; float v[12]; };
 
@@ -149,6 +149,8 @@ private:
     void copy(bool depth);
     void hud(const Hud& h, int w, int ht);
     void section(int which);
+    void spray(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side, V3 up, float t, float aspect);
+    void airFree();
 
     const models::Library* library_ = nullptr;
     bool atOnce_ = false;
@@ -169,7 +171,12 @@ private:
     GLuint ib_ = 0, landVao_ = 0, landVb_ = 0, landIb_ = 0, empty_ = 0, shadowFb_ = 0, shadowTex_ = 0, dotVao_ = 0, dotVb_ = 0, hudVao_ = 0, hudVb_ = 0, atlas_ = 0;
     Mesh cloth_;
     int landN_ = 0, shadowSize_ = 1024, atlasVersion_ = -1;
-    struct { int w = 0, h = 0; GLuint color = 0, copy = 0, depth = 0, rb = 0, fb = 0, fb2 = 0; } tgt_;
+    struct { int w = 0, h = 0; GLuint color = 0, copy = 0, depth = 0, below = 0, fb = 0, fb2 = 0; } tgt_;   // below: depths of what lies behind the water
+    struct { int w = 0, h = 0; GLuint t = 0, back = 0, fb = 0, fb2 = 0; } air_;   // thickness of the water in the air, coarse
+    GLuint dropVao_ = 0, dropVb_ = 0, skinVao_ = 0, skinVb_ = 0, skinIb_ = 0;
+    int skinN_ = 0; uint64_t skinStep_ = ~uint64_t(0);
+    void skin(const Frame& f);
+    std::vector<float> dropV_;
     struct {
         int W = 0, era = -1, n = 0, bedN = 0, turn = 0;
         GLuint field = 0, look = 0, ground = 0, fill = 0, wave = 0, go[2] = {}, fbFill[2] = {}, fbWave = 0, vao = 0, ib = 0, bedVao = 0, bedIb = 0, tile = 0, ripple = 0;
@@ -178,7 +185,7 @@ private:
     bool fractions_ = false;
     std::string card_;
     // time on the card: a ring of queries, read when they are ready
-    static constexpr int kSections = 5, kRing = 5;
+    static constexpr int kSections = 6, kRing = 5;
     void (*genQueries_)(GLsizei, GLuint*) = nullptr;
     void (*beginQuery_)(GLenum, GLuint) = nullptr;
     void (*endQuery_)(GLenum) = nullptr;
@@ -206,6 +213,12 @@ bool GlRenderer::program(int which, const char* vs, const char* fs) {
         const std::string mark = "precision highp float;";
         const size_t at = text.find(mark);
         if (at != std::string::npos) text.insert(at + mark.size(), " precision highp sampler2D;");
+        if (k && which == Pond) {   // the surface of a liquid takes its place inside of uHole
+            const std::string start = "void main(){\n  vec2 q";
+            const size_t m = text.find(start);
+            if (m == std::string::npos) { error_ = "pond.frag: no place for the hole"; return false; }
+            text.replace(m, start.size(), "uniform vec4 uHole;\nvoid main(){\n  if (all(greaterThan(vP.xz, uHole.xy)) && all(lessThan(vP.xz, uHole.zw))) discard;\n  vec2 q");
+        }
         const GLuint s = glCreateShader(k ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
         const char* c = text.c_str();
         glShaderSource(s, 1, &c, nullptr);
@@ -295,7 +308,8 @@ bool GlRenderer::make(Sim& sim, int shadowSize) {
         || !program(Shadow, "thing.vert", "none.frag") || !program(DotP, "dot.vert", "dot.frag") || !program(Sky, "full.vert", "sky.frag")
         || !program(Last, "full.vert", "last.frag") || !program(Pond, "pond.vert", "pond.frag") || !program(Bed, "bed.vert", "bed.frag")
         || !program(Fill, "full.vert", "fill.frag") || !program(Wave, "full.vert", "wave.frag") || !program(Tile, "full.vert", "tile.frag")
-        || !program(HudP, "hud.vert", "hud.frag")) return false;
+        || !program(SplatP, "spray.vert", "splat.frag") || !program(StreakP, "spray.vert", "streak.frag") || !program(SprayP, "full.vert", "spray.frag")
+        || !program(LiquidP, "liquid.vert", "liquid.frag") || !program(HudP, "hud.vert", "hud.frag")) return false;
 #if D3_DEMO_MODELS
     if (library_ && (!program(MeshP, "mesh.vert", "mesh.frag") || !program(MeshS, "mesh.vert", "none.frag") || !program(MeshH, "mesh.vert", "holes.frag"))) return false;
 #endif
@@ -340,6 +354,14 @@ bool GlRenderer::make(Sim& sim, int shadowSize) {
     glBindVertexArray(dotVao_); glBindBuffer(GL_ARRAY_BUFFER, dotVb_);
     glEnableVertexAttribArray(0); glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 32, nullptr);
     glEnableVertexAttribArray(1); glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 32, reinterpret_cast<void*>(16));
+
+    glGenVertexArrays(1, &skinVao_); glGenBuffers(1, &skinVb_); glGenBuffers(1, &skinIb_);
+    glBindVertexArray(skinVao_); glBindBuffer(GL_ARRAY_BUFFER, skinVb_); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, skinIb_);
+    for (GLuint a = 0; a < 4; ++a) { glEnableVertexAttribArray(a); glVertexAttribPointer(a, a < 3 ? 3 : 1, GL_FLOAT, GL_FALSE, 40, reinterpret_cast<void*>(size_t(a) * 12)); }
+    glBindVertexArray(0);
+    glGenVertexArrays(1, &dropVao_); glGenBuffers(1, &dropVb_);
+    glBindVertexArray(dropVao_); glBindBuffer(GL_ARRAY_BUFFER, dropVb_);
+    for (GLuint a = 0; a < 5; ++a) { glEnableVertexAttribArray(a); glVertexAttribPointer(a, 4, GL_FLOAT, GL_FALSE, 80, reinterpret_cast<void*>(size_t(a) * 16)); glVertexAttribDivisor(a, 1); }
 
     glGenVertexArrays(1, &hudVao_); glGenBuffers(1, &hudVb_);
     glBindVertexArray(hudVao_); glBindBuffer(GL_ARRAY_BUFFER, hudVb_);
@@ -408,25 +430,26 @@ void GlRenderer::drop(bool gone) {
         for (Program& p : P) glDeleteProgram(p.id);
         for (Mesh& m : geo_) { glDeleteVertexArrays(1, &m.vao); glDeleteBuffers(1, &m.vb); }
         for (auto& h : hulls_) { glDeleteVertexArrays(1, &h.second.vao); glDeleteBuffers(1, &h.second.vb); }
-        const GLuint va[] = {cloth_.vao, empty_, landVao_, dotVao_, hudVao_, pond_.bedVao}, b[] = {cloth_.vb, ib_, landVb_, landIb_, dotVb_, hudVb_, pond_.bedIb}, t[] = {shadowTex_, atlas_, pond_.tile, pond_.ripple};
-        glDeleteVertexArrays(6, va); glDeleteBuffers(7, b); glDeleteTextures(4, t); glDeleteFramebuffers(1, &shadowFb_);
+        const GLuint va[] = {cloth_.vao, empty_, landVao_, dotVao_, hudVao_, pond_.bedVao, dropVao_, skinVao_}, b[] = {cloth_.vb, ib_, landVb_, landIb_, dotVb_, hudVb_, pond_.bedIb, dropVb_, skinVb_, skinIb_}, t[] = {shadowTex_, atlas_, pond_.tile, pond_.ripple};
+        glDeleteVertexArrays(8, va); glDeleteBuffers(10, b); glDeleteTextures(4, t); glDeleteFramebuffers(1, &shadowFb_);
     }
-    hulls_.clear(); tgt_ = {}; pond_ = {}; atlasVersion_ = -1; getQuery_ = nullptr; fence_[0] = fence_[1] = nullptr; gpu_ = {}; open_ = -1; ring_ = 0;
+    hulls_.clear(); tgt_ = {}; air_ = {}; skinStep_ = ~uint64_t(0); skinN_ = 0; pond_ = {}; atlasVersion_ = -1; getQuery_ = nullptr; fence_[0] = fence_[1] = nullptr; gpu_ = {}; open_ = -1; ring_ = 0;
     for (bool& a : asked_) a = false;
 }
 
 void GlRenderer::target(int w, int h) {
     if (tgt_.w == w && tgt_.h == h) return;
-    if (tgt_.w) { const GLuint t[] = {tgt_.color, tgt_.copy, tgt_.depth}, f[] = {tgt_.fb, tgt_.fb2}; glDeleteTextures(3, t); glDeleteFramebuffers(2, f); glDeleteRenderbuffers(1, &tgt_.rb); }
+    if (tgt_.w) { const GLuint t[] = {tgt_.color, tgt_.copy, tgt_.depth, tgt_.below}, f[] = {tgt_.fb, tgt_.fb2}; glDeleteTextures(4, t); glDeleteFramebuffers(2, f); }
+    airFree();
     tgt_ = {};
     if (!w) return;
     tgt_.w = w; tgt_.h = h;
     tgt_.color = texture(w, h, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, GL_LINEAR);
     tgt_.copy = texture(w, h, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, GL_LINEAR);
-    glGenRenderbuffers(1, &tgt_.rb); glBindRenderbuffer(GL_RENDERBUFFER, tgt_.rb); glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
-    tgt_.fb = aim({tgt_.color}); glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, tgt_.rb);
     tgt_.depth = texture(w, h, GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, GL_NEAREST);
-    tgt_.fb2 = aim({tgt_.copy}); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, tgt_.depth, 0);
+    tgt_.fb = aim({tgt_.color}); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, tgt_.depth, 0);
+    tgt_.below = texture(w, h, GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, GL_NEAREST);
+    tgt_.fb2 = aim({tgt_.copy}); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, tgt_.below, 0);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) error_ = "no target with depths";
 }
 
@@ -495,7 +518,7 @@ void GlRenderer::bind(const Program& p, std::initializer_list<std::pair<const ch
     glActiveTexture(GL_TEXTURE0);
 }
 void GlRenderer::pondUse(const Program& p, const Scene& s) {
-    bind(p, {{"uBehind", tgt_.copy}, {"uDepth", tgt_.depth}, {"uFill", pond_.fill}, {"uWave", pond_.wave}, {"uGo", pond_.go[pond_.turn]}, {"uTile", pond_.tile}, {"uRipple", pond_.ripple}, {"uLook", pond_.look}});
+    bind(p, {{"uBehind", tgt_.copy}, {"uDepth", tgt_.below}, {"uFill", pond_.fill}, {"uWave", pond_.wave}, {"uGo", pond_.go[pond_.turn]}, {"uTile", pond_.tile}, {"uRipple", pond_.ripple}, {"uLook", pond_.look}});
     glUniform4f(p["uGrid"], kPondX - kPondSize / 2, kPondZ - kPondSize / 2, kPondSize, kPondLevel);
     glUniform4f(p["uPhase"], 0, 0, pond_.weight, 0);
     glUniform1f(p["uTime"], float(std::fmod(s.now->time - double((1 - s.mix) / 60), 1000.0)));
@@ -647,7 +670,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
                 unsigned long long v[kSections] = {};
                 for (int k = 0; k < kSections; ++k) getQuery_(query_[ring_][k], kQueryResult, &v[k]);
                 if (!broken) {
-                    float* to[] = {&gpu_.water, &gpu_.shadow, &gpu_.solid, &gpu_.clear, &gpu_.last};
+                    float* to[] = {&gpu_.water, &gpu_.shadow, &gpu_.solid, &gpu_.clear, &gpu_.spray, &gpu_.last};
                     gpu_.all = 0; gpu_.known = true;
                     for (int k = 0; k < kSections; ++k) { *to[k] = float(double(v[k]) * 1e-6); gpu_.all += *to[k]; }
                 }
@@ -670,7 +693,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
     if (s.now) {
         target(s.width, s.height);
         sort(s); cloth(s);
-        pond(*s.now); pondPass(*s.now);
+        pond(*s.now); pondPass(*s.now); skin(*s.now);
         const int w = tgt_.w, ht = tgt_.h;
         const float aspect = float(w) / float(ht), fov = aspect > 1 ? 1.0f : 1.35f, t = std::tan(fov / 2);
         const M4 pv = mul(perspective(fov, aspect, kNear, kFar), lookAt(s.eye, s.at));
@@ -717,7 +740,17 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         if (pond_.W && std::hypot(s.eye.x - kPondX, s.eye.z - kPondZ) < 160) {
             copy(s.waterLook > 0); common(P[Pond], pv, sun, s); pondUse(P[Pond], s);
             glUniform2f(P[Pond]["uLens"], (kFar + kNear) / (kNear - kFar), 2 * kFar * kNear / (kNear - kFar)); glUniform3f(P[Pond]["uRise"], f.y, side.y * t * aspect, up.y * t);
+            const float* hole = skinN_ ? s.now->skins[0].hole : nullptr;
+            glUniform4f(P[Pond]["uHole"], hole ? hole[0] : 1, hole ? hole[1] : 1, hole ? hole[2] : 0, hole ? hole[3] : 0);
             glBindVertexArray(pond_.vao); glDrawElements(GL_TRIANGLES, pond_.n, GL_UNSIGNED_INT, nullptr);
+            if (skinN_) {
+                const Program& l = P[LiquidP];
+                common(l, pv, sun, s); pondUse(l, s);
+                glUniform2f(l["uLens"], (kFar + kNear) / (kNear - kFar), 2 * kFar * kNear / (kNear - kFar)); glUniform1f(l["uBack"], (s.mix - 1) / 60);
+                glDisable(GL_CULL_FACE);   // the back of an overturning wave
+                glBindVertexArray(skinVao_); glDrawElements(GL_TRIANGLES, skinN_, GL_UNSIGNED_INT, nullptr);
+                glEnable(GL_CULL_FACE);
+            }
         }
         if (models) {
             common(P[MeshP], pv, sun, s);
@@ -725,6 +758,8 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
             meshes(1, MeshP);
             glDepthMask(GL_TRUE); glDisable(GL_BLEND);
         }
+        section(4);
+        spray(s, pv, sun, f, side, up, t, aspect);
         const int dots = s.dots ? std::min(int(s.dots->size()), kMaxDots) : 0;
         if (dots) {
             glUseProgram(P[DotP].id); glUniformMatrix4fv(P[DotP]["uMat"], 1, GL_FALSE, pv.m); glUniform1f(P[DotP]["uH"], float(ht) / t);
@@ -740,7 +775,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         }
         const GLenum depth = GL_DEPTH_ATTACHMENT;   // a card that works in tiles need not write it out
         glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &depth);
-        section(4);
+        section(5);
         glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(0, 0, windowW, windowH);
         glClear(GL_COLOR_BUFFER_BIT);
         glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE);
@@ -756,6 +791,86 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
     section(-1);
     glBindVertexArray(0);
     fence_[0] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+}
+
+void GlRenderer::skin(const Frame& f) {
+    if (f.skins.empty() || f.skins[0].index.empty()) { skinN_ = 0; skinStep_ = ~uint64_t(0); return; }
+    if (skinStep_ == f.step) return;
+    skinStep_ = f.step;
+    const Skin& k = f.skins[0];
+    skinN_ = int(k.index.size());
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, skinVb_); glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(k.v.size() * 4), k.v.data(), GL_STREAM_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, skinIb_); glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(k.index.size() * 4), k.index.data(), GL_STREAM_DRAW);
+}
+void GlRenderer::airFree() {
+    if (!air_.w) return;
+    const GLuint t[] = {air_.t, air_.back}, f[] = {air_.fb, air_.fb2};
+    glDeleteTextures(2, t); glDeleteFramebuffers(2, f); air_ = {};
+}
+// Water in the air as in the web version: what stands together goes into a coarse field of thickness that is laid over the
+// picture as a body of water, single drops are streaks. Only the part of the picture that they cover is touched.
+void GlRenderer::spray(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side, V3 up, float t, float aspect) {
+    const int n = std::min(int(s.now->drops.size() / 20), kMaxDrops), w = tgt_.w, h = tgt_.h;
+    if (!n) return;
+    dropV_.assign(s.now->drops.begin(), s.now->drops.begin() + std::ptrdiff_t(n) * 20);
+    const float back = (s.mix - 1) / 60;   // they fly on between the steps
+    float x0 = 1, x1 = -1, y0 = 1, y1 = -1;
+    for (int k = 0; k < n; ++k) {
+        float* a = &dropV_[size_t(k) * 20];
+        for (int i = 0; i < 3; ++i) a[i] += a[4 + i] * back;
+        auto row = [&](int r) { return pv.m[r] * a[0] + pv.m[4 + r] * a[1] + pv.m[8 + r] * a[2] + pv.m[12 + r]; };
+        const float W = row(3);
+        if (W < 0.2f) continue;
+        const float speed = len({a[4], a[5], a[6]}), kind = a[11];
+        const float reach = kind == 1 ? 0.5f : kind == 0 && a[12] > 0 ? 1.4f * a[12] + 0.05f + 0.0084f * speed
+                          : kind > 0 ? 2.1f * (len({a[12], a[13], a[14]}) + len({a[16], a[17], a[18]})) + 0.02f : 0.12f + 0.012f * speed;
+        const float m = reach / (W * t) + 0.01f, x = row(0) / W, y = row(1) / W;
+        x0 = std::min(x0, x - m); x1 = std::max(x1, x + m); y0 = std::min(y0, y - m); y1 = std::max(y1, y + m);
+    }
+    x0 = std::max(-1.0f, x0); y0 = std::max(-1.0f, y0); x1 = std::min(1.0f, x1); y1 = std::min(1.0f, y1);
+    if (x1 <= x0 || y1 <= y0) return;
+    auto cut = [&](int W, int H) {
+        const int a = int(std::floor((x0 * 0.5f + 0.5f) * float(W))), b = int(std::floor((y0 * 0.5f + 0.5f) * float(H)));
+        glScissor(a, b, int(std::ceil((x1 * 0.5f + 0.5f) * float(W))) - a, int(std::ceil((y1 * 0.5f + 0.5f) * float(H))) - b);
+    };
+    const int coarse[] = {4, 3, 2}, step = coarse[std::clamp(s.waterLook, 0, 2)], aw = (w + step - 1) / step, ah = (h + step - 1) / step;
+    if (air_.w != aw || air_.h != ah) {
+        airFree();
+        air_.w = aw; air_.h = ah;
+        air_.t = fractions_ ? texture(aw, ah, GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, GL_LINEAR) : texture(aw, ah, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, GL_LINEAR);
+        air_.back = texture(aw, ah, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, GL_LINEAR);
+        air_.fb = aim({air_.t}); air_.fb2 = aim({air_.back});
+        glBindTexture(GL_TEXTURE_2D, shadowTex_);
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, dropVb_); glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(n) * 80, dropV_.data(), GL_STREAM_DRAW);
+    const float gain = fractions_ ? 1.0f : 33.0f, near = float(h) / (2 * t), nearA = float(ah) / (2 * t);   // dots to a metre at 1 m; 8 bits hold up to 3 cm of water
+    glEnable(GL_BLEND); glDepthMask(GL_FALSE); glDisable(GL_CULL_FACE); glDisable(GL_DEPTH_TEST);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, tgt_.fb); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, air_.fb2);
+    glBlitFramebuffer(0, 0, w, h, 0, 0, aw, ah, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    glEnable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_FRAMEBUFFER, air_.fb); glViewport(0, 0, aw, ah); cut(aw, ah); glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
+    glBlendEquationSeparate(GL_FUNC_ADD, GL_MAX); glBlendFunc(GL_ONE, GL_ONE);
+    auto fly = [&](const Program& p, float px, float pass) {
+        common(p, pv, sun, s);
+        glUniform3f(p["uVel"], s.glide.x, s.glide.y, s.glide.z); glUniform2f(p["uPx"], px, near); glUniform1f(p["uPass"], pass); glUniform1i(p["uQ"], s.waterLook);
+    };
+    const Program& splat = P[SplatP];
+    fly(splat, nearA, 0); glUniform1f(splat["uGain"], gain); glUniform4f(splat["uLens"], kNear, kFar, 1 / float(aw), 1 / float(ah));
+    bind(splat, {{"uDepth", tgt_.depth}, {"uTile", pond_.tile}});
+    glBindVertexArray(dropVao_); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n);
+    glBlendEquation(GL_FUNC_ADD); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glBindFramebuffer(GL_FRAMEBUFFER, tgt_.fb); glViewport(0, 0, w, h); cut(w, h);
+    const Program& over = P[SprayP];
+    common(over, pv, sun, s);
+    glUniform3f(over["uF"], f.x, f.y, f.z); glUniform3f(over["uS"], side.x * t * aspect, side.y * t * aspect, side.z * t * aspect); glUniform3f(over["uU"], up.x * t, up.y * t, up.z * t);
+    glUniform1f(over["uPx"], nearA); glUniform1f(over["uGain"], gain); glUniform1i(over["uQ"], s.waterLook);
+    bind(over, {{"uField", air_.t}, {"uBehind", air_.back}});
+    glBindVertexArray(empty_); glDrawArrays(GL_TRIANGLES, 0, 3);
+    glDisable(GL_SCISSOR_TEST); glEnable(GL_DEPTH_TEST);
+    fly(P[StreakP], near, 1); bind(P[StreakP], {{"uTile", pond_.tile}});
+    glBindVertexArray(dropVao_); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n);
+    glDepthMask(GL_TRUE); glEnable(GL_CULL_FACE); glDisable(GL_BLEND);
 }
 
 void GlRenderer::hud(const Hud& h, int w, int ht) {
