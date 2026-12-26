@@ -8,7 +8,7 @@ uniform mat4 uMat; uniform vec3 uEye, uVel; uniform vec2 uPx; uniform float uPas
 out vec2 vQ; out vec2 vS; flat out vec4 fA; flat out vec4 fB; out vec3 vP;
 void main(){
   vec2 c = vec2((gl_VertexID & 1) * 2 - 1, (gl_VertexID & 2) - 1); gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vQ = c; vS = vec2(0.0); fA = fB = vec4(0.0); vP = vec3(0.0);
-  vec3 at = aP.xyz, flip = vec3(1.0); float r = aP.w, kind = aL.w, film = step(1.5, kind), mist = step(0.5, kind) * (1.0 - film), torn = film > 0.5 ? kind - 2.0 : 1.0, cloud = (1.0 - film) * (1.0 - mist) * step(1e-4, aW.x);
+  vec3 at = aP.xyz, flip = vec3(1.0); float r = aP.w, kind = aL.w, film = step(1.5, kind), mist = step(0.5, kind) * (1.0 - film), torn = film > 0.5 ? max(kind - 2.0, 0.8 * smoothstep(0.07, 0.22, aL.z)) : 1.0, /* what has flown a fifth of a second is grain and drops, whole or not */ cloud = (1.0 - film) * (1.0 - mist) * step(1e-4, aW.x);
   if (uPass > 0.5 && uPass < 1.5) { // a ring runs outwards on the water
     if (kind < 3.5) return; float R = 0.03 + 1.2 * r + 0.45 * aL.z; vP = at + vec3(c.x * R, 0.012, c.y * R); if (length(vP - uEye) < 0.5) return; gl_Position = uMat * vec4(vP, 1.0); fA = vec4(aL.z * 2.0, 0.0, 0.0, 0.0); return; }
   if (kind > 3.5) return;
@@ -35,5 +35,5 @@ void main(){
     vS = vec2(aW.w + dot(a, k) * length(aW.xyz), aB.w - aV.w * (1.0 + dot(b, k)));
   } else vS = vec2(c.x * len * (cloud > 0.5 ? 0.45 : 1.0), c.y * wide) + seed * vec2(7.31, 3.17);
   if (uPass > 1.5) thick = min(thick, 0.0025);
-  fA = vec4(thick, aL.x, mist, cloud); fB = vec4(seed, film, torn, wide * px);
+  fA = vec4(thick, aL.x, mist, cloud); fB = vec4(seed, film, film > 0.5 ? torn : cloud * max(smoothstep(0.08, 0.30, aW.x), smoothstep(0.12, 0.35, aL.z)), wide * px); // of a cloud: how far it has come apart
 }

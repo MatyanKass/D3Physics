@@ -16,8 +16,8 @@ void main(){ // x: m of water that scatters (counted as droplets of 1.8 mm), y: 
     float gone = mix(-0.25, 0.60, fB.z) + 0.9 * (1.0 - smoothstep(0.0, 0.45, s)); /* its rim is eaten first, unless the next piece lies over it */ t *= smoothstep(gone, gone + 0.14, solid) * (0.35 + 1.7 * solid);
     t *= mix(1.0, 1.8 * smoothstep(0.42, 0.60, texture(uTile, vS * vec2(3.4, 1.7) + 0.61).r + 0.30 * s - 0.20 * fB.z), clamp(0.2 + 1.5 * fB.z, 0.0, 1.0)); // as it tears it turns to grain, never a smooth patch white = clamp(0.04 + 1.1 * fB.z * fB.z + 0.4 * fA.y + 0.35 * fB.z * solid, 0.0, 1.0);
   } else { // droplets too many to draw: grain, and a ragged edge
-    vec4 n = texture(uTile, vS * 1.3); float full = smoothstep(0.004, 0.02, fA.x), grain = texture(uTile, vS * 2.1 + 0.41).r; if (uQ > 0) grain = 0.45 * grain + 0.55 * texture(uTile, vS * 4.6 + 0.17).r; // drops and the holes between them, never wool
-    t *= smoothstep(0.43, 0.60, grain + 0.30 * s + 0.06 * full) * 1.9 * smoothstep(0.10, 0.55, sqrt(s) + 2.2 * (n.a - 0.5) + 1.2 * (grain - 0.5)) * 0.75;
+    vec2 q = vQ * 0.5 + fB.x * vec2(7.31, 3.17); vec4 n = texture(uTile, vS * 1.3); float full = smoothstep(0.004, 0.02, fA.x), grain = texture(uTile, vS * 2.1 + 0.41).r; if (uQ > 0) grain = 0.45 * grain + 0.55 * texture(uTile, q).r; // drops and the holes between them, never wool: some grain in metres, some as large as the cloud
+    t *= smoothstep(0.43, 0.60, grain + (0.30 - 0.22 * fB.z) * s + 0.06 * full - 0.05 * fB.z) * 1.9 * smoothstep(0.10, 0.55, sqrt(s) + 2.2 * (n.a - 0.5) + 1.2 * (grain - 0.5)) * 0.75;
   }
   o = vec4(t * white, t * (1.0 - white), 0.0, 0.0) * uGain; o.a = 1.0 / max(here, 1.0);
 }
