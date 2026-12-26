@@ -1514,6 +1514,7 @@ void WaterSurface::addDrop(const SprayDrop& s) {
     d_->inflow += s.units;
 }
 const std::vector<SplashEvent>& WaterSurface::splashes() const { return d_->splashes; }
+const std::vector<DropRing>& WaterSurface::rings() const { return d_->rings; }
 const std::vector<CrestEvent>& WaterSurface::crests() const { return d_->crests; }
 void WaterSurface::takeCrests(std::vector<CrestEvent>& out) {
     out.insert(out.end(), d_->crests.begin(), d_->crests.end());
@@ -1575,7 +1576,7 @@ size_t WaterSurface::memoryBytes() const {
     auto add = [&](const auto& v) { s += v.capacity() * sizeof(v[0]); };
     add(d.b); add(d.h); add(d.u); add(d.w); add(d.rest); add(d.rest1); add(d.ground); add(d.headShare); add(d.part); add(d.disp); add(d.load); add(d.limit); add(d.touched); add(d.active); add(d.process); add(d.quiet);
     add(d.speed); add(d.flow); add(d.runs); add(d.edgeU); add(d.edgeW); add(d.edgeH); add(d.sources); add(d.drops); add(d.crests); add(d.hulls); add(d.hullAt); add(d.crestSums); add(d.crestAt); add(d.steep); add(d.steep2); add(d.splashes); add(d.floaters); add(d.floaters2); add(d.columns); add(d.carried); add(d.visits); add(d.heads); add(d.humpCells); add(d.known); add(d.limitRuns);
-    add(d.work.key); add(d.work.key2); add(d.work.cellKey); add(d.work.order); add(d.work.order2); add(d.work.cellStart); add(d.work.x); add(d.work.y); add(d.work.z); add(d.work.r); add(d.work.m); add(d.work.vx); add(d.work.vy); add(d.work.vz); add(d.work.out); add(d.work.dv); add(d.fronts); add(d.edges);
+    add(d.work.key); add(d.work.key2); add(d.work.cellKey); add(d.work.order); add(d.work.order2); add(d.work.cellStart); add(d.work.x); add(d.work.y); add(d.work.z); add(d.work.r); add(d.work.m); add(d.work.vx); add(d.work.vy); add(d.work.vz); add(d.work.out); add(d.work.dv); add(d.fronts); add(d.edges); add(d.rings);
     add(d.air); add(d.foam); add(d.seen); add(d.airy); add(d.airSums); add(d.airRuns); add(d.edgeAir); add(d.edgeFoam); add(d.stands); add(d.vessels); add(d.holds);
     for (int l = 0; l < d.levels; ++l) { add(d.level[l].c); add(d.level[l].acc); add(d.level[l].depth); add(d.level[l].weight); }
     for (const auto& v : d.scratch) add(v);

@@ -176,6 +176,12 @@ struct SprayDrop {
     float loose = 0;              // m/s, growth of `spread`
 };
 
+// Where a drop fell into the water, for pictures: rings on it. The newest are kept for half a second, no more than 192.
+struct DropRing {
+    DVec3 position;               // on the water
+    float size = 0;               // m, radius of what fell
+    float age = 0;                // s
+};
 // Water that left a breaking crest in this step, one per 4 x 4 cells. It is counted in volumeUnits() until somebody takes it.
 struct CrestEvent {
     DVec3 position;               // middle of what was thrown, on the surface
@@ -286,6 +292,9 @@ public:
     void fillLake(double x, double z, double worldLevel);                   // only what is connected to (x, z)
     float addWater(double x, double z, float cubicMetres);                  // to one cell; returns what was added or (negative) taken
     int64_t addUnits(double x, double z, int64_t units);                    // the same in whole units
+    // A charge that goes off at the surface, or less than `radius` above or below: takes water out of the disc and throws it up as
+    // a crown and a column, with no more than `energy` (J) in it. Waves are left to pressure(). Returns cubic metres thrown.
+    float blast(const DVec3& at, float radius, float energy);
     // Springs, pumps, rain and drains: cubic metres per second over a disc. Drains (negative) take what is there.
     int addSource(const DVec3& centre, float radius, float rate);
     void setSourceRate(int source, float rate);
@@ -343,6 +352,7 @@ public:
     void addDrop(const SprayDrop& drop);                                    // takes no water from the grid
     // Crests that broke in the last step (params.breaking). Not taken, they become drops at the start of the next one; whoever
     // takes them must bring the units back with addUnits or addDrop, as with takeDrops.
+    const std::vector<DropRing>& rings() const;       // of livingSpray; not part of stateHash()
     const std::vector<CrestEvent>& crests() const;
     void takeCrests(std::vector<CrestEvent>& out);
     const std::vector<HullCell>& hulls() const;                             // only bodies in or just above the water

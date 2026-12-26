@@ -15,7 +15,7 @@ namespace app {
 namespace {
 
 constexpr float kPondX = 34, kPondZ = -38, kPondSize = 32, kPondLevel = -0.3f, kSunHalf = 30, kLife = 2.4f, kNear = 0.15f, kFar = 900;
-constexpr int kLand = 257, kBed = 129, kTile = 512, kMaxDots = 1500, kMaxDrops = 4000;
+constexpr int kLand = 257, kBed = 129, kTile = 512, kMaxDots = 1500, kMaxDrops = 4200;
 const V3 kSun = unit({0.48f, 0.72f, -0.5f});
 
 // EXT_disjoint_timer_query
@@ -126,7 +126,7 @@ public:
     float waited() const override { return waited_; }
 
 private:
-    enum { Thing, Land, Glass, Shadow, DotP, Sky, Last, Pond, Bed, Fill, Wave, Tile, HudP, SplatP, StreakP, SprayP, LiquidP, MeshP, MeshS, MeshH, kPrograms };
+    enum { Thing, Land, Glass, Shadow, DotP, Sky, Last, Pond, Bed, Fill, Wave, Tile, HudP, SplatP, StreakP, MoteP, SprayP, NearP, LiquidP, MeshP, MeshS, MeshH, kPrograms };
     struct Batch { int kind, first, count; };                      // of instances in ib_
     struct Loose { const HullPiece* piece; float v[12]; };
 
@@ -310,7 +310,7 @@ bool GlRenderer::make(Sim& sim, int shadowSize) {
         || !program(Shadow, "thing.vert", "none.frag") || !program(DotP, "dot.vert", "dot.frag") || !program(Sky, "full.vert", "sky.frag")
         || !program(Last, "full.vert", "last.frag") || !program(Pond, "pond.vert", "pond.frag") || !program(Bed, "bed.vert", "bed.frag")
         || !program(Fill, "full.vert", "fill.frag") || !program(Wave, "full.vert", "wave.frag") || !program(Tile, "full.vert", "tile.frag")
-        || !program(SplatP, "spray.vert", "splat.frag") || !program(StreakP, "spray.vert", "streak.frag") || !program(SprayP, "full.vert", "spray.frag")
+        || !program(SplatP, "spray.vert", "splat.frag") || !program(StreakP, "spray.vert", "streak.frag") || !program(MoteP, "mote.vert", "mote.frag") || !program(SprayP, "full.vert", "spray.frag") || !program(NearP, "full.vert", "near.frag")
         || !program(LiquidP, "liquid.vert", "liquid.frag") || !program(HudP, "hud.vert", "hud.frag")) return false;
 #if D3_DEMO_MODELS
     if (library_ && (!program(MeshP, "mesh.vert", "mesh.frag") || !program(MeshS, "mesh.vert", "none.frag") || !program(MeshH, "mesh.vert", "holes.frag"))) return false;
@@ -858,14 +858,17 @@ void GlRenderer::spray(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 sid
     for (int k = 0; k < n; ++k) {
         float* a = &dropV_[size_t(k) * 20];
         for (int i = 0; i < 3; ++i) a[i] += a[4 + i] * back;
-        auto row = [&](int r) { return pv.m[r] * a[0] + pv.m[4 + r] * a[1] + pv.m[8 + r] * a[2] + pv.m[12 + r]; };
-        const float W = row(3);
-        if (W < 0.2f) continue;
         const float speed = len({a[4], a[5], a[6]}), kind = a[11];
-        const float reach = kind == 1 ? 0.5f : kind == 0 && a[12] > 0 ? 1.4f * a[12] + 0.05f + 0.0084f * speed
+        const float reach = kind == 1 ? 0.7f : kind == 4 ? 0.3f : kind == 0 && a[12] > 0 ? 2.4f * a[12] + 0.05f + 0.0084f * speed
                           : kind > 0 ? 2.1f * (len({a[12], a[13], a[14]}) + len({a[16], a[17], a[18]})) + 0.02f : 0.12f + 0.012f * speed;
-        const float m = reach / (W * t) + 0.01f, x = row(0) / W, y = row(1) / W;
-        x0 = std::min(x0, x - m); x1 = std::max(x1, x + m); y0 = std::min(y0, y - m); y1 = std::max(y1, y + m);
+        for (int k = 0; k < (s.waterLook > 0 ? 2 : 1); ++k) {   // itself and its shadow on the water
+            const float o = float(k) * std::max(0.0f, a[1] - kPondLevel), at[3] = {a[0] - 0.48029f / 0.72043f * o, a[1] - o, a[2] + 0.5003f / 0.72043f * o};
+            auto row = [&](int r) { return pv.m[r] * at[0] + pv.m[4 + r] * at[1] + pv.m[8 + r] * at[2] + pv.m[12 + r]; };
+            const float W = row(3);
+            if (W < 0.2f) continue;
+            const float m = reach / (W * t) + 0.01f, x = row(0) / W, y = row(1) / W;
+            x0 = std::min(x0, x - m); x1 = std::max(x1, x + m); y0 = std::min(y0, y - m); y1 = std::max(y1, y + m);
+        }
     }
     x0 = std::max(-1.0f, x0); y0 = std::max(-1.0f, y0); x1 = std::min(1.0f, x1); y1 = std::min(1.0f, y1);
     if (x1 <= x0 || y1 <= y0) return;
@@ -887,17 +890,23 @@ void GlRenderer::spray(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 sid
     glEnable(GL_BLEND); glDepthMask(GL_FALSE); glDisable(GL_CULL_FACE); glDisable(GL_DEPTH_TEST);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, tgt_.fb); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, air_.fb2);
     glBlitFramebuffer(0, 0, w, h, 0, 0, aw, ah, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    glBindFramebuffer(GL_FRAMEBUFFER, air_.fb2); glViewport(0, 0, aw, ah); glDisable(GL_BLEND); glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+    const Program& behind = P[NearP];   // how near the copy is, for the clear water
+    glUseProgram(behind.id); glUniform4f(behind["uLens"], kNear, kFar, 0, 0); bind(behind, {{"uDepth", tgt_.depth}});
+    glBindVertexArray(empty_); glDrawArrays(GL_TRIANGLES, 0, 3); glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE); glEnable(GL_BLEND);
     glEnable(GL_SCISSOR_TEST);
     glBindFramebuffer(GL_FRAMEBUFFER, air_.fb); glViewport(0, 0, aw, ah); cut(aw, ah); glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
     glBlendEquationSeparate(GL_FUNC_ADD, GL_MAX); glBlendFunc(GL_ONE, GL_ONE);
     auto fly = [&](const Program& p, float px, float pass) {
         common(p, pv, sun, s);
-        glUniform3f(p["uVel"], s.glide.x, s.glide.y, s.glide.z); glUniform2f(p["uPx"], px, near); glUniform1f(p["uPass"], pass); glUniform1i(p["uQ"], s.waterLook);
+        glUniform3f(p["uVel"], s.glide.x, s.glide.y, s.glide.z); glUniform2f(p["uPx"], px, near); glUniform1f(p["uPass"], pass); glUniform1f(p["uLevel"], kPondLevel); glUniform1i(p["uQ"], s.waterLook);
     };
     const Program& splat = P[SplatP];
     fly(splat, nearA, 0); glUniform1f(splat["uGain"], gain); glUniform4f(splat["uLens"], kNear, kFar, 1 / float(aw), 1 / float(ah));
     bind(splat, {{"uDepth", tgt_.depth}, {"uTile", pond_.tile}});
     glBindVertexArray(dropVao_); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n);
+    // its shadow and its mirror picture on the water: these need numbers below 0
+    for (int pass = 2; fractions_ && pass < 2 + std::clamp(s.waterLook, 0, 2); ++pass) { glUniform1f(splat["uPass"], float(pass)); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n); }
     glBlendEquation(GL_FUNC_ADD); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glBindFramebuffer(GL_FRAMEBUFFER, tgt_.fb); glViewport(0, 0, w, h); cut(w, h);
     const Program& over = P[SprayP];
@@ -907,8 +916,13 @@ void GlRenderer::spray(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 sid
     bind(over, {{"uField", air_.t}, {"uBehind", air_.back}});
     glBindVertexArray(empty_); glDrawArrays(GL_TRIANGLES, 0, 3);
     glDisable(GL_SCISSOR_TEST); glEnable(GL_DEPTH_TEST);
-    fly(P[StreakP], near, 1); bind(P[StreakP], {{"uTile", pond_.tile}});
-    glBindVertexArray(dropVao_); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n);
+    glBindVertexArray(dropVao_);
+    if (s.waterLook > 0) { fly(P[StreakP], near, 1); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n); }
+    const Program& mote = P[MoteP];
+    common(mote, pv, sun, s);
+    const int each[] = {5, 14, 32};
+    glUniform3f(mote["uVel"], s.glide.x, s.glide.y, s.glide.z); glUniform1f(mote["uPx"], near); glUniform1i(mote["uQ"], s.waterLook);
+    glDrawArraysInstanced(GL_POINTS, 0, each[std::clamp(s.waterLook, 0, 2)], n);
     glDepthMask(GL_TRUE); glEnable(GL_CULL_FACE); glDisable(GL_BLEND);
 }
 

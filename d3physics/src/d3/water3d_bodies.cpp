@@ -988,7 +988,7 @@ Vec3 WaterSurface::addWheel(const DVec3& hub, Vec3 axle, float radius, float wid
     const bool sheets = params.livingSpray && params.splashes;
     if (sheets) d.wheelSheets(params, hub, ahead, side, radius, width, sink, y, along, v, std::fabs(fa * along), dt);
     const int count = std::min(sheets ? 1 : int(1 + 5 * clampf(params.quality, 0, 1)), d.desc.maxDrops - int(d.drops.size()));
-    if (!params.splashes || fast < 1.5f || count <= 0) return force;
+    if (!params.splashes || fast < 1.5f || count <= 0 || (sheets && std::fabs(tread) <= maxf(1.5f, 0.5f * std::fabs(along)))) return force;
     // a film of 1.5 mm goes round with the tread and leaves behind; the wheel ploughs 2 % of its way through the water aside
     const float volume = (0.0015f * width * std::fabs(tread) + (sheets ? 0.0f : 0.02f) * width * sink * std::fabs(along)) * dt;
     int64_t got = d.takeAround(hub.x, hub.z, reach, int64_t(double(minf(volume, float(count) * 1.2e-4f)) / d.unitVolume()));
@@ -1007,6 +1007,7 @@ Vec3 WaterSurface::addWheel(const DVec3& hub, Vec3 axle, float radius, float wid
             const Vec3 from = ahead * (-turn * radius * up) + side * (0.5f * width * r1);
             s.position = {hub.x + double(from.x), std::max(level, hub.y - double(radius * back)), hub.z + double(from.z)};
             s.velocity = v + ahead * (-tread * back * (0.6f + 0.3f * r3)) + Vec3{0, std::fabs(tread) * up * (0.6f + 0.3f * r3), 0};
+            if (sheets) { s.fine = 0.0012f + 0.0025f * r4; s.spread = 0.07f; s.loose = 0.07f * std::fabs(tread); }   // off a tread it comes as drops
         } else {   // ploughed aside
             const float s1 = r1 < 0 ? -1.0f : 1.0f;
             s.position = {hub.x + double(side.x * s1 * 0.6f * width), level, hub.z + double(side.z * s1 * 0.6f * width)};
@@ -1088,7 +1089,6 @@ void WaterSurface::Data::throwDrops(const DVec3& where, float spread, Vec3 mean,
 }
 
 void WaterSurface::Data::splashStep(const WaterParams& p, World* world, float dt) {
-    (void)world;
     const float g = maxf(p.gravity, 0.01f);
     size_t kept = 0;
     for (size_t q = 0; q < splashes.size(); ++q) {
@@ -1106,6 +1106,16 @@ void WaterSurface::Data::splashStep(const WaterParams& p, World* world, float dt
             if (p.livingSpray) crownSheet(p, e, got, seed);
             else throwDrops(e.position, 0.55f * e.size, {0, 0.55f * e.speed, 0}, 0.3f * e.speed, got, int(8 + 40 * p.quality * minf(1.0f, fr * 0.1f)), seed, 0);
             giveAirAround(e.position.x, e.position.z, 0.8f * e.size + dx, p.airShare * 0.4f * area * e.size * minf(1.0f, fr * 0.2f) * down);
+        }
+        // A small thing that hits fast, as a shot: its cavity tears open and shuts at once. Crown and column, with a
+        // twentieth of its energy of flight (tuned), which it gives up for them.
+        if (e.age == 0 && p.livingSpray && p.crown > 0 && world && e.size < 1.2f && world->alive(e.body) && world->mass(e.body) > 0 && world->mass(e.body) < 200) {   // not a car, of which first only the nose goes in
+            const Vec3 v = world->linearVelocity(e.body);
+            const float speed = length(v), some = clampf((speed - 20) * (1 / 15.0f), 0, 1), share = 0.05f * some;
+            if (share > 0) {
+                const float energy = share * 0.5f * world->mass(e.body) * speed * speed;
+                if (burst(p, e.position, e.level, maxf(1.5f * e.size, 4 * dx), energy, Vec3{v.x, 0, v.z} * 0.12f) > 0) world->setLinearVelocity(e.body, v * std::sqrt(1 - share));
+            }
         }
         ++e.age;
         const float age = float(e.age) * dt;
