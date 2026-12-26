@@ -70,14 +70,18 @@ std::vector<VesselDef> fitHollows(int preset) {
         const Vec3 half = (h->bounds.hi - h->bounds.lo) * 0.5f, at = center(h->bounds) + Vec3{0, lift, 0};
         VesselDef v; v.enclosed = true;
         // Nearly as long and wide as the shell, so that below the waterline it holds what the shell displaces, and as high as
-        // 0.88 of the shell's volume makes it: sheet metal, seats and engine are the rest.
-        const float x = 0.95f * half.x, z = 0.95f * half.z, high = minf(0.88f * h->volume / (4 * x * z), 1.9f * half.y);
+        // 0.94 of the shell's volume makes it: the rest is sheet metal, seats and engine.
+        const float x = 0.95f * half.x, z = 0.95f * half.z, high = minf(0.94f * h->volume / (4 * x * z), 1.9f * half.y);
         const float low = at.y - half.y + 0.02f;
         v.centre = {at.x, low + 0.5f * high, at.z}; v.half = {x, 0.5f * high, z};
-        for (int i = 0; i < 4; ++i) v.leaks[i] = {{at.x + (i & 1 ? 1 : -1) * x, low, at.z + (i & 2 ? 0.8f : -0.8f) * z}, k ? 0.006f : 0.012f, 0};   // gaps around doors and hoods
+        for (int i = 0; i < 4; ++i) v.leaks[i] = {{at.x + (i & 1 ? 1 : -1) * x, low, at.z + (i & 2 ? 0.8f : -0.8f) * z}, 0.012f, 0};   // gaps around doors and hoods
         out.push_back(v);
     }
     if (preset == kPickup) {
+        // the floor of the bed is a box of sheet metal: it floods too, or its solid collision shape would float a ton
+        VesselDef f; f.enclosed = true; f.centre = {0, 0.585f, -1.71f}; f.half = {0.88f, 0.075f, 0.82f};
+        for (int i = 0; i < 2; ++i) f.leaks[i] = {{i ? 0.88f : -0.88f, 0.52f, -2.4f}, 0.012f, 0};
+        out.push_back(f);
         VesselDef v; v.centre = {0, 0.9175f, -1.69f}; v.half = {0.79f, 0.2475f, 0.82f};
         v.rim[3] = 9;                                                                    // the cab
         v.leaks[0] = {{-0.4f, 0.68f, -2.58f}, 0.008f, 0.7f}; v.leaks[1] = {{0.4f, 0.68f, -2.58f}, 0.008f, 0.7f};   // under the tailgate
