@@ -267,7 +267,7 @@ void Sim::volume(bool anew) {
     p.volumeIs = size;
     if (size == 0) return;
     WaterZoneDef z;
-    z.body = body; z.height = 3.5f; z.sizeX = z.sizeZ = size > 1 ? 7.5f : 5.0f;   // high enough for the middle of the pond (2.3 m) and a metre of splash
+    z.body = body; z.height = 3.5f; z.quality = 0.4f; z.sizeX = z.sizeZ = size > 1 ? 7.5f : 5.0f;   // high enough for the middle of the pond (2.3 m) and a metre of splash
     s.waterZone(z);
 }
 

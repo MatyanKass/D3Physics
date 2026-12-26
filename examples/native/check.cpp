@@ -116,7 +116,35 @@ static int pace() {
     return bad;
 }
 
+// d3demo_check live THREADS SECONDS SIZE: the thread of the app at its own pace, in the pond with the box of liquid, and a
+// display of 120 Hz without a picture: how evenly it would move, and what the guard does.
+static int live(int threads, double seconds, int size) {
+    app::Sim sim(threads);
+    sim.send({app::Command::Volume, {float(size)}}); sim.send({app::Command::Place, {37, 0.1f, -52, 0, 6}});
+    app::Input in; in.gas = 0.4f; in.steer = 0.45f; sim.input(in);
+    sim.start();
+    app::Playhead head; app::Events events;
+    double last = app::seconds(), sum = 0; const double from = last;
+    int count = 0, still = 0, jump = 0, boxed = 0, was = -1; uint64_t first = 0, step = 0; float worst = 0;
+    while (last - from < seconds) {
+        std::this_thread::sleep_for(std::chrono::microseconds(8333));
+        const double now = app::seconds(), dt = now - last, before = head.at(), at = head.show(sim.beat(), now, dt);
+        last = now;
+        const app::Sim::View v = sim.look(events, at);
+        if (!v.now) continue;
+        if (v.now->volume != was) { was = v.now->volume; std::printf("  %.1f s: size %d, step %.1f ms\n", now - from, was, double(v.now->stepMs + v.now->copyMs)); }
+        if (now - from < 1) { first = v.now->step; continue; }
+        const double way = (at - before) * double(v.now->each) / dt;
+        ++count; still += way < 0.3; jump += way > 1.5; boxed += v.now->zoneMs > 0;
+        if (v.now->step != step) { step = v.now->step; worst = std::max(worst, v.now->stepMs + v.now->copyMs); sum += double(v.now->stepMs + v.now->copyMs); }
+    }
+    std::printf("size %d, %d threads: %d pictures, %.1f%% stand still, %.1f%% jump, box in %.0f%%; simulation at %.2f of real time, mean step %.1f ms, worst %.1f\n", size, sim.threads(), count, 100.0 * still / count, 100.0 * jump / count, 100.0 * boxed / count,
+                double(step - first) / 60 / (seconds - 1), sum / double(step - first), double(worst));
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc > 1 && !std::strcmp(argv[1], "live")) return live(argc > 2 ? std::atoi(argv[2]) : 0, argc > 3 ? std::atof(argv[3]) : 20, argc > 4 ? std::atoi(argv[4]) : 1);
     if (argc > 1 && !std::strcmp(argv[1], "pace")) return pace();
     if (argc > 1 && !std::strcmp(argv[1], "volume")) return volume(argc > 2 ? std::atoi(argv[2]) : 0, argc > 3 ? std::atoi(argv[3]) : 900, argc > 4 ? std::atoi(argv[4]) : 1);
     if (argc > 1 && !std::strcmp(argv[1], "pond")) return pond(argc > 2 ? std::atoi(argv[2]) : 0, argc > 3 ? std::atoi(argv[3]) : 600);

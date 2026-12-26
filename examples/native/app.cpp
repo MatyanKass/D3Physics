@@ -473,6 +473,7 @@ void App::buildHud(const Sim::View& v) {
                 stat_[1] += say(", потоков %d", sim_.threads());
                 for (const std::string& s : {"  вода " + num(part_[3], 1) + ", воздух " + num(part_[6], 1), "  тела " + num(part_[0] + part_[1], 1) + ", ткань " + num(part_[7], 1), volume_ ? v.now->zoneMs > 0 ? "  объёмная вода " + num(zone_, 1) : std::string(v.now->volume ? "  объёмной воды сейчас нет" : "  объёмная вода убрана: не хватает времени") : std::string(),
                      g.known ? "видеокарта " + num(g.all, 1) + " мс" : "рисование " + num(cpuMs_, 1) + " мс",
+                     "ход картинки " + num(evenLow_, 2) + "–" + num(evenHigh_, 2),   // the way of a picture against its time: 1 is even
                      say("тел %d, движутся %d", int(i[16]), int(i[17])), say("кусков %d", int(i[18])), "память " + num(i[20], 1) + " МБ",
                      say("качество %d из 10", 10 - int(i[28])), say("вода %d×%d, вид %d из 3", v.now->waterN, v.now->waterN, waterLook + 1), say("модели: %d тыс. треугольников", gl_->triangles() / 1000), say("картинка %d×%d", picW_, picH_)}) if (!s.empty()) stat_.push_back(s);
             }

@@ -67,12 +67,12 @@ public:
         mean_ += (took - mean_) * 0.06;           // about 0.3 s: over dear and cheap steps in turn
         for (double& n : need_) n *= 1 - dt / 120; // a device cools down, a scene gets empty
         back_ += dt;
-        over_ = back_ > 1 && mean_ > 0.66 * each ? over_ + dt : 0;   // the last change needs a moment to show
+        over_ = back_ > 1 && mean_ > 0.8 * each ? over_ + dt : 0;   // the last change needs a moment to show
         if (size_ > 0 && over_ > 0.25) {
             need_[size_] = mean_;
             if (back_ < 30 && rose_) wait_ = std::min(2 * wait_, 240.0);
             --size_; over_ = 0; back_ = 0; rose_ = false; mean_ = std::min(mean_, 0.6 * each);
-        } else if (size_ < asked_ && back_ > wait_ && mean_ < 0.45 * each && need_[size_ + 1] < 0.6 * each) { ++size_; back_ = 0; rose_ = true; }
+        } else if (size_ < asked_ && back_ > wait_ && mean_ < 0.45 * each && need_[size_ + 1] < 0.72 * each) { ++size_; back_ = 0; rose_ = true; }
         return size_;
     }
     int size() const { return size_; }
