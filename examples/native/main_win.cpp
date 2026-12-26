@@ -1,7 +1,9 @@
 // Windows: a window through Win32 and WGL. Asks for an OpenGL ES 3.0 context (NVIDIA, AMD and Intel offer one), else for
 // OpenGL 4.3, which understands the same shaders.
 #define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #include <mmsystem.h>
 #include <windowsx.h>
@@ -21,6 +23,9 @@ namespace app {
 void logLine(const std::string& s) { OutputDebugStringA((s + "\n").c_str()); if (FILE* f = std::fopen("d3physicsdemo.log", "a")) { std::fprintf(f, "%s\n", s.c_str()); std::fclose(f); } }
 void* glProc(const char* name) { return reinterpret_cast<void*>(wglGetProcAddress(name)); }
 }  // namespace app
+
+// a laptop with two graphics chips uses the fast one
+extern "C" { __declspec(dllexport) DWORD NvOptimusEnablement = 1; __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1; }
 
 using namespace app;
 
