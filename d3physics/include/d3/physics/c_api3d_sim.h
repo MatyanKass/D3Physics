@@ -87,6 +87,25 @@ void d3p3_water_add_air(d3p3_sim* s, double x, double z, float radius, float cub
 /* a wheel in the water for the next dt seconds; hub 3, axle 3 (unit, left), velocity 3; force_out 3 (N, may be null). See WaterSurface::addWheel. */
 void d3p3_water_add_wheel(d3p3_sim* s, const double* hub, const float* axle, float radius, float width, float spin, const float* velocity, float dt, float* force_out);
 int d3p3_water_drops(const d3p3_sim* s, float* xyzr, int capacity);   /* 4 floats each */
+/* The same with all a picture needs; see SprayDrop in water3d.h. Volumes are whole units of d3p3_water_unit() m^3, so that none gets
+ * lost. Living drops, sheets, breaking waves and bow waves are switched by name: "water/drops/live", "water/drops/cohesion",
+ * "water/break/on", "water/break/throw", "water/bodies/bowWave", "water/splash/bowSpray" ... */
+typedef struct d3p3_water_drop {
+    d3p3_pos position; d3p3_vec velocity; float radius; int units;
+    float air; int mist;                        /* 0..1 white by bubbles; 1: a puff of fine droplets */
+    float span; d3p3_vec wide, along; float torn;  /* span > 0: a piece of a sheet; torn 0 whole .. 1 drops */
+    float fine, spread;                         /* fine > 0: a cloud of droplets of this radius, within `spread` m */
+} d3p3_water_drop;
+int d3p3_water_spray(const d3p3_sim* s, d3p3_water_drop* out, int capacity);
+double d3p3_water_unit(const d3p3_sim* s);
+int d3p3_water_add_drop(d3p3_sim* s, d3p3_pos p, d3p3_vec velocity, int units);   /* new water. 0: too many drops, it went into the grid below */
+/* What breaking waves threw forward in the last step; it becomes drops in the next one unless it is taken. Who takes it owes its
+ * units: bring them back with d3p3_water_add_drop. take 1: takes all, but only if all fit. Returns how many there are. */
+typedef struct d3p3_water_crest { d3p3_pos position; d3p3_vec velocity; int units; float width; } d3p3_water_crest;
+int d3p3_water_crests(d3p3_sim* s, d3p3_water_crest* out, int capacity, int take);
+/* What of the moving bodies stood in the columns of the grid; heights above that of `middle`, share 0..1 of the cell */
+typedef struct d3p3_water_hull { int i, j; float bottom, top, share; d3p3_vec velocity; int body; } d3p3_water_hull;
+int d3p3_water_hulls(const d3p3_sim* s, d3p3_water_hull* out, int capacity);
 float d3p3_water_submerged(const d3p3_sim* s, int body);              /* 0..1 */
 
 /* ---- matter of particles ---- */

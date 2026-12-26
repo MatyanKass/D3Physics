@@ -257,6 +257,44 @@ int d3p3_water_drops(const d3p3_sim* s, float* o, int capacity) {
     if (o) for (int i = 0; i < int(d.size()) && i < capacity; ++i) { const SprayDrop& q = d[size_t(i)]; o[4 * i] = float(q.position.x); o[4 * i + 1] = float(q.position.y); o[4 * i + 2] = float(q.position.z); o[4 * i + 3] = q.radius; }
     return int(d.size());
 }
+int d3p3_water_spray(const d3p3_sim* s, d3p3_water_drop* o, int capacity) {
+    const WaterSurface* w = waterOf(s);
+    if (!w) return 0;
+    const std::vector<SprayDrop>& d = w->drops();
+    if (o) for (int i = 0; i < int(d.size()) && i < capacity; ++i) {
+        const SprayDrop& q = d[size_t(i)];
+        o[i] = {out(q.position), out(q.velocity), q.radius, q.units, q.air, q.mist, q.span, out(q.wide), out(q.along), q.torn, q.fine, q.spread};
+    }
+    return int(d.size());
+}
+double d3p3_water_unit(const d3p3_sim* s) { const WaterSurface* w = waterOf(s); return w ? w->unitVolume() : 0; }
+int d3p3_water_add_drop(d3p3_sim* s, d3p3_pos p, d3p3_vec v, int units) {
+    WaterSurface* w = waterOf(s);
+    if (!w || !ok(p) || !finite(in(v)) || units <= 0) return 0;
+    const size_t n = w->drops().size();
+    SprayDrop q;
+    q.position = in(p); q.velocity = in(v); q.units = units;
+    q.radius = det::cbrt(float(double(units) * w->unitVolume() * 0.2387324146));   // 3 / (4 pi)
+    w->addDrop(q);
+    return w->drops().size() > n;
+}
+int d3p3_water_crests(d3p3_sim* s, d3p3_water_crest* o, int capacity, int take) {
+    WaterSurface* w = waterOf(s);
+    if (!w) return 0;
+    const std::vector<CrestEvent>& c = w->crests();
+    const int n = int(c.size());
+    if (!o) return n;
+    for (int i = 0; i < n && i < capacity; ++i) { const CrestEvent& q = c[size_t(i)]; o[i] = {out(q.position), out(q.velocity), q.units, q.width}; }
+    if (take && n > 0 && n <= capacity) { std::vector<CrestEvent> mine; w->takeCrests(mine); }
+    return n;
+}
+int d3p3_water_hulls(const d3p3_sim* s, d3p3_water_hull* o, int capacity) {
+    const WaterSurface* w = waterOf(s);
+    if (!w) return 0;
+    const std::vector<HullCell>& h = w->hulls();
+    if (o) for (int i = 0; i < int(h.size()) && i < capacity; ++i) { const HullCell& q = h[size_t(i)]; o[i] = {q.i, q.j, q.bottom, q.top, q.share, out(q.velocity), q.body}; }
+    return int(h.size());
+}
 float d3p3_water_submerged(const d3p3_sim* s, int body) { const WaterSurface* w = waterOf(s); return w ? w->bodyWater(body).submerged : 0; }
 
 // ---------------------------------------------------------------- particles
