@@ -140,7 +140,7 @@ void Liquid::clear() {
 
 // Another width of the band. To everywhere: the deep cells get their particles back.
 void Liquid::Data::setBand(int b) {
-    b = b <= 0 ? 255 : std::clamp(b, 3, 60);
+    b = b <= 0 || b >= 250 ? 255 : std::clamp(b, 3, 60);
     if (b == band) return;
     if (b < 250) {
         if (band >= 250) {  // the grid takes over the motion of what will be deep
