@@ -68,9 +68,13 @@ std::vector<VesselDef> fitHollows(int preset) {
         const auto h = shapes.hull(model, k, 1, {-2, 1});
         if (!h) continue;
         const Vec3 half = (h->bounds.hi - h->bounds.lo) * 0.5f, at = center(h->bounds) + Vec3{0, lift, 0};
-        VesselDef v; v.centre = at; v.enclosed = true;
-        v.half = half * det::cbrt(0.88f * h->volume / (8 * half.x * half.y * half.z));   // sheet metal, seats and engine are the rest
-        for (int i = 0; i < 4; ++i) v.leaks[i] = {at + Vec3{(i & 1 ? 1 : -1) * half.x, -half.y, (i & 2 ? 0.4f : -0.4f) * half.z}, k ? 0.02f : 0.06f, 0};   // gaps around doors and hoods
+        VesselDef v; v.enclosed = true;
+        // Nearly as long and wide as the shell, so that below the waterline it holds what the shell displaces, and as high as
+        // 0.88 of the shell's volume makes it: sheet metal, seats and engine are the rest.
+        const float x = 0.95f * half.x, z = 0.95f * half.z, high = minf(0.88f * h->volume / (4 * x * z), 1.9f * half.y);
+        const float low = at.y - half.y + 0.02f;
+        v.centre = {at.x, low + 0.5f * high, at.z}; v.half = {x, 0.5f * high, z};
+        for (int i = 0; i < 4; ++i) v.leaks[i] = {{at.x + (i & 1 ? 1 : -1) * x, low, at.z + (i & 2 ? 0.8f : -0.8f) * z}, k ? 0.006f : 0.012f, 0};   // gaps around doors and hoods
         out.push_back(v);
     }
     if (preset == kPickup) {

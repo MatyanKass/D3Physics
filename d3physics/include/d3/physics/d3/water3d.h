@@ -16,7 +16,8 @@
 //
 // Bodies of a World float (exact submerged volume of balls, boxes, capsules and hulls against the local
 // water plane), are braked, carried and slammed; the water gets the displaced volume and the momentum
-// back. A body that falls in digs a cavity, sends out a ring, the cavity falls shut and throws up a jet
+// back. A shape that can touch nothing (filter category 0 and mask 0) is a weight inside the body, the mass block
+// of a car for example: it displaces no water. A body that falls in digs a cavity, sends out a ring, the cavity falls shut and throws up a jet
 // (Worthington jet) of drops, which carry real water and give it back where they land.
 //
 // Far away there is no grid: with edge = Sea an endless sea of analytic waves (Ocean) continues the
@@ -211,7 +212,8 @@ struct SplashEvent {
 // stands above, through leaks and from drops, sinks deeper, spills when it tilts, and swashes to and fro.
 //
 // Limits, honestly: the surface in it is one plane. It swings about the pull that the vessel feels, with the period of the first
-// wave of a box, 2 pi / sqrt(g k tanh(k h)); shorter waves are left to the picture. No air is caught under a vessel turned over.
+// wave of a box, 2 pi / sqrt(g k tanh(k h)); shorter waves are left to the picture. In a motion faster than that the water goes
+// with the walls, so a shallow water in a long hollow finds its level slowly. No air is caught under a vessel turned over.
 // The walls are not looked at: solid parts inside of the hollow count twice until it is full. Rain on the grid does not fall into it.
 struct VesselLeak {
     Vec3 at;                      // m, in the body frame

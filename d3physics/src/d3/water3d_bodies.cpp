@@ -329,7 +329,8 @@ bool chord(const Shape& s, const Transform& at, Vec3 dir, float x, float z, floa
     }
 }
 
-bool floats(const Shape& s) { return s.c.type <= ShapeType::Hull && !s.sensor; }
+// A shape that can touch nothing is a weight placed inside a body, such as the mass block of a drawn car: it displaces no water.
+bool floats(const Shape& s) { return s.c.type <= ShapeType::Hull && !s.sensor && !(s.filter.category == 0 && s.filter.mask == 0 && s.filter.group <= 0); }
 
 }  // namespace
 

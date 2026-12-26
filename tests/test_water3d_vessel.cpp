@@ -227,6 +227,46 @@ static void sinks() {
     CHECK(s.vessels()[size_t(v)].volume > 2.3f, "%.2f m^3 inside", double(s.vessels()[size_t(v)].volume));
 }
 
+// Shallow water in a long hollow that is knocked about: the water only goes end to end at the pace of its waves
+// (period 2 L / sqrt(g h)), so it cannot throw the body around, and both come to rest.
+static void shallow() {
+    for (float fill : {0.6f, 1.2f}) {
+        World w;
+        WaterSurface s = lake(0, 32);
+        s.params.damping = 1;
+        const Vec3 half{0.9f, 0.5f, 1.8f};
+        BodyDef b; b.position = {0, 0.1, 0};
+        const Crate c = crate(w, s, b, half, 2000);
+        s.giveVessel(c.vessel, int64_t(double(fill) / s.unitVolume()));
+        for (int i = 0; i < 600; ++i) { s.step(kDt, &w); w.step(kDt); }
+        w.applyAngularImpulse(c.body, {2500, 0, 0});
+        float spin = 0, late = 0, push = 0;
+        for (int i = 0; i < 1800; ++i) {
+            s.step(kDt, &w); w.step(kDt);
+            const float now = length(w.angularVelocity(c.body));
+            if (i < 1200) spin = std::max(spin, now); else late = std::max(late, now);
+            push = std::max(push, length(s.vessels()[size_t(c.vessel)].force));
+        }
+        std::printf("%.1f m^3 in a long crate, knocked: up to %.2f rad/s, %.2f after 20 s, the water pushes at most %.0f N (weighs %.0f)\n", double(fill), double(spin), double(late), double(push), double(fill * 1000 * kG));
+        CHECK(spin < 2.0f && late < 0.25f * spin, "%.2f rad/s at most, %.2f at the end", double(spin), double(late));
+        CHECK(push < 1.5f * fill * 1000 * kG, "%.0f N from %.0f N of water", double(push), double(fill * 1000 * kG));
+    }
+}
+
+// A weight inside a body that can touch nothing (the mass block of a drawn car) displaces no water.
+static void weightInside() {
+    World w;
+    WaterSurface s = lake(0);
+    s.params.damping = 1;
+    BodyDef b; b.position = {0, 0.1, 0};
+    const int body = w.createBody(b);
+    ShapeDef hull; hull.density = 100; w.attachBox(body, hull, {1.0f, 0.4f, 0.8f});
+    ShapeDef block; block.filter = {0, 0, 0}; block.position = {0, -0.2f, 0}; block.density = 2000; w.attachBox(body, block, {0.8f, 0.15f, 0.6f});
+    for (int i = 0; i < 900; ++i) { s.step(kDt, &w); w.step(kDt); }
+    const float want = w.mass(body) / 1000 / (2.0f * 1.6f), is = float(-(w.position(body).y - 0.4)) + float(s.sample(8, 8).surface);
+    CHECK(std::fabs(is - want) < 0.01f, "with a weight of %.0f kg in all it lies %.3f m deep, %.3f by its hull alone", double(w.mass(body)), double(is), double(want));
+}
+
 // Drops that fall in stay in; a tilting vessel throws drops; nothing is lost; any number of threads, the same bits; a copy goes on alike.
 static uint64_t sweep(int threads, bool living) {
     Jobs jobs(threads);
@@ -301,7 +341,7 @@ static void wrongInput() {
 }
 
 int main() {
-    archimedes(); overTheRim(); tilted(); leaks(); swash(); momentum(); sinks(); memory(); wrongInput();
+    archimedes(); overTheRim(); tilted(); leaks(); swash(); momentum(); sinks(); shallow(); weightInside(); memory(); wrongInput();
     uint64_t h = 0;
     for (bool living : {false, true}) {
         const uint64_t one = sweep(1, living);

@@ -203,6 +203,9 @@ void WaterSurface::Data::fillVessels(const WaterParams& p, World& world, float d
         }
 
         // ---- the water plane swings
+        // The surface and its swing are kept in the body's own frame: in a motion faster than its waves the water goes with the
+        // walls, and it finds the level at the pace of those waves. (Kept in the world's frame it was level at once however fast
+        // the hollow turned; shallow water in a long hollow then leapt from end to end and threw the body about.)
         const Vec3 was = o.known ? mul(R, o.leant) : v.normal;
         Submerged sub;
         float level;
@@ -217,6 +220,8 @@ void WaterSurface::Data::fillVessels(const WaterParams& p, World& world, float d
             const Vec3 to = strong > 0.05f * g ? felt * (1 / strong) : v.normal;
             if (!begins) { v.normal = to; o.swing = {}; o.drift = {}; }
             else {
+                v.normal = was;
+                Vec3 swing = mul(R, o.swing);
                 levelOf(*o.hull, o.at, v.normal, double(v.units) * unit, sub);
                 const float deep = sub.volume / maxf(sub.waterline, 1e-6f);
                 const Vec3 off = to - v.normal, axis[3] = {R.cx, R.cy, R.cz};
@@ -230,15 +235,16 @@ void WaterSurface::Data::fillVessels(const WaterParams& p, World& world, float d
                 }
                 // walls and eddies: 1 % of the critical damping for a ripple, more the higher it swashes (tuned)
                 const float brake = p.damping + std::sqrt(slowest) * (0.02f + 0.5f * length(off));
-                o.swing = (o.swing + back * dt) * (1 / (1 + brake * dt));
-                v.normal = normalize(v.normal + o.swing * dt);
-                o.swing -= v.normal * dot(o.swing, v.normal);
+                swing = (swing + back * dt) * (1 / (1 + brake * dt));
+                v.normal = normalize(v.normal + swing * dt);
+                swing -= v.normal * dot(swing, v.normal);
                 const float lean = dot(v.normal, to);
                 if (lean < 0.5f) {                         // no steeper than 60 degrees against the pull
                     const Vec3 across = v.normal - to * lean;
                     v.normal = lengthSq(across) > 1e-8f ? normalize(to * 0.5f + normalize(across) * 0.8660254f) : to;
-                    o.swing = {};
+                    swing = {};
                 }
+                o.swing = tmul(R, swing);
             }
         }
         level = levelOf(*o.hull, o.at, v.normal, double(v.units) * unit, sub);
@@ -361,6 +367,11 @@ void WaterSurface::Data::fillVessels(const WaterParams& p, World& world, float d
             drift = (sub.center - old.center) * (1 / dt);
             const float most = 2 * std::sqrt(g * maxf(e.x, e.z));
             if (lengthSq(drift) > most * most) drift = normalize(drift) * most;
+        }
+        {   // water does not speed up faster than the pull on it can drive it: what jumps (a plane held at 60 degrees) is no push
+            const Vec3 more = drift - o.drift;
+            const float most = 2 * g * dt;
+            if (lengthSq(more) > most * most) drift = o.drift + normalize(more) * most;
         }
         o.leant = tmul(R, v.normal);
         o.known = true; o.v = here;
