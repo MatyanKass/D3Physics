@@ -23,6 +23,7 @@
 #include "d3/physics/d3/flux.h"
 #include "d3/physics/d3/fracture.h"
 #include "d3/physics/d3/governor.h"
+#include "d3/physics/d3/liquidzone3d.h"
 #include "d3/physics/d3/particles3d.h"
 #include "d3/physics/d3/soft.h"
 #include "d3/physics/d3/spray3d.h"
@@ -41,6 +42,18 @@ struct SimulationDef {
     bool adaptive = false;     ///< the governor may lower the quality on slow devices
 };
 
+/// A box of real liquid in the water around a body, see liquidzone3d.h. It is there only where it can be: with water in the
+/// box, with its mean level no more than 3/4 of `height` above the lowest ground there, and while the quality of the water is at least `quality`.
+struct WaterZoneDef {
+    int body = -1;             ///< the box follows it; -1, or a body that is gone: the box stays at x, z
+    double x = 0, z = 0;       ///< m
+    float sizeX = 5, height = 2.5f, sizeZ = 5;   ///< m
+    float cell = 0.125f;       ///< m
+    int every = 2;             ///< the liquid steps in every second step of the simulation, twice as far
+    float quality = 0.6f;      ///< share of full quality of the water below which the zone goes
+    float fade = 0.4f;         ///< s in which its shape comes and goes
+};
+
 struct SimulationStats {
     int steps = 0;                                  ///< since the start
     std::array<float, std::size_t(kParts)> ms{};    ///< of the last step, per Part
@@ -56,7 +69,6 @@ public:
     /// (World::setFocus; with several players leave this 0 and call that yourself).
     float focusRadius = 0;
     std::function<void(Simulation&, float dt)> beforeStep;   ///< drive vehicles, characters, ragdolls here
-    std::function<void(Simulation&, float dt)> waterStep;    ///< instead of water().step(dt, &world), e.g. LiquidZone::step()
 
     explicit Simulation(const SimulationDef& def = {});
     ~Simulation();
@@ -74,6 +86,13 @@ public:
     bool has(Part part) const;
     void remove(Part part);                         ///< frees its memory
 
+    /// The water gets a zone of real liquid; replaces the one there is. Needs water(). Off by default.
+    void waterZone(const WaterZoneDef& def);
+    void removeWaterZone();                         ///< at once; the water stays where it is
+    const WaterZoneDef* waterZoneWanted() const;    ///< null: none was asked for
+    LiquidZone* liquid();                           ///< null while there is none, which may change in every step
+    const LiquidZone* liquid() const;
+
     // ---- time
     void step(float dt);
     /// Runs as many fixed steps as `seconds` of real time ask for; returns how many.
@@ -85,7 +104,7 @@ public:
     void explode(const DVec3& center, double joules);
 
     /// A copy that goes its own way: for rollback, saves, or asking "what if". Without light (it keeps no
-    /// history that matters) and without beforeStep and waterStep.
+    /// history that matters) and without beforeStep.
     std::unique_ptr<Simulation> clone() const;
 
     const SimulationStats& stats() const { return stats_; }
@@ -98,6 +117,7 @@ private:
     void makeRadiant();
     void applyQuality();
     void shineFires();
+    void stepWater(float dt);
     SimulationDef def_;
     std::unique_ptr<Jobs> jobs_;
     std::unique_ptr<Parts> p_;

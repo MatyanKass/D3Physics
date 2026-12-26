@@ -87,6 +87,19 @@ int main(int argc, char** argv) {
         bad += h[0] != h[1];
         std::printf("world %d: %016llx %016llx %s, %.2f and %.2f ms a step with the snapshot\n", world, (unsigned long long)h[0], (unsigned long long)h[1], h[0] == h[1] ? "same" : "DIFFERENT", ms[0], ms[1]);
     }
+    if (steps > 0) {   // the box of liquid around the car, in the pond
+        uint64_t h[2]; int seen[2] = {};
+        for (int k = 0; k < 2; ++k) {
+            app::Sim sim(k ? (threads ? threads : c.threads) : 1);
+            sim.send({app::Command::Quality, {0}}); sim.send({app::Command::Volume, {1}}); sim.send({app::Command::Place, {37, 0.1f, -52, 0, 8}});
+            app::Input in; in.gas = 0.3f; sim.input(in);
+            app::Events events;
+            for (int i = 0; i < steps; ++i) { sim.step(); seen[k] += sim.look(events).now->zoneMs > 0; }
+            h[k] = sim.hash();
+        }
+        bad += h[0] != h[1] || !seen[0];
+        std::printf("volume of water: %016llx %016llx %s, there in %d of %d steps\n", (unsigned long long)h[0], (unsigned long long)h[1], h[0] == h[1] ? "same" : "DIFFERENT", seen[0], steps);
+    }
     app::Sim sim(threads);
     sim.pause(true);
     sim.start();
@@ -98,6 +111,15 @@ int main(int argc, char** argv) {
         const bool ok = r.print[0] == app::kExpected[i] && r.same();
         bad += !ok;
         std::printf("%d: ms 1 thread %.2f, 2 %.2f, %d %.2f, near %.2f, warm %.2f; loops %d shared %d alone, %.1f wake-ups; %08x %s\n", i, r.ms[0], r.ms[1], sim.threads(), r.ms[2], r.ms[3], r.ms[4], r.loops, r.alone, double(r.wakes), r.print[0], ok ? "ok" : "WRONG");
+    }
+    for (const auto& size : b.volume) {
+        for (int way = 0; way < 3; ++way) {
+            const app::VolumeRow& r = size[way];
+            const bool ok = r.print == size[0].print && r.missing == 0;
+            bad += !ok;
+            std::printf("volume %dx%dx%d, %d threads: %.2f ms, heavy calls %.2f, mesh %.2f; order %.2f, to grid %.2f, bodies %.2f, pressure %.2f, to particles %.2f; %d particles, missing in %d; %08x %s\n", r.cells[0], r.cells[1], r.cells[2], way < 2 ? way + 1 : sim.threads(),
+                        double(r.mean), double(r.heavy), double(r.surface), double(r.phase[0]), double(r.phase[1]), double(r.phase[2]), double(r.phase[3]), double(r.phase[4]), r.particles, r.missing, r.print, ok ? "ok" : "WRONG");
+        }
     }
     return bad;
 }

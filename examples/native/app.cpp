@@ -13,7 +13,7 @@ namespace {
 
 const char* const kCars[] = {"Аркада", "Дрифт", "Ралли", "Грузовик", "Реалистичная", "Танк", "Мотоцикл", "Пикап"};
 const char* const kSceneNames[kScenes] = {"Куча, 200 тел", "Куча, 1000 тел", "Пирамида, 210", "20 машин", "12 манекенов", "Стена и ядра"};
-const char* const kWorldNames[kWorlds] = {"Двор", "300 тел", "1000 тел", "3000 тел", "Большая стена", "20 машин", "Жидкость (проба)"};
+const char* const kWorldNames[kWorlds] = {"Двор", "300 тел", "1000 тел", "3000 тел", "Большая стена", "20 машин"};
 constexpr float kInk[4] = {0.949f, 0.941f, 0.918f, 1}, kDim[4] = {0.725f, 0.714f, 0.675f, 1}, kPanel[4] = {0.078f, 0.094f, 0.11f, 0.62f}, kHot[4] = {1, 0.541f, 0.239f, 1},
                 kDark[4] = {0.106f, 0.071f, 0.031f, 1}, kBad[4] = {1, 0.35f, 0.3f, 1}, kGood[4] = {0.55f, 0.9f, 0.55f, 1};
 constexpr float kPondX = 34, kPondZ = -38;
@@ -37,7 +37,7 @@ App::App(int threads, bool byHand, int shadowSize, bool simple) : plain(simple),
     if (!font_.loadSystem()) logLine("no font with Russian letters found");
     else logLine("font: " + font_.path());
     buttons_ = {{kCars[0], Key::Car, {}, false}, {"Шар", Key::Ball, {}, false}, {"Взрыв", Key::Blast, {}, false}, {"Ящики", Key::Crates, {}, false}, {"Замедление", Key::Slow, {}, false},
-                {"Камера", Key::Cam, {}, false}, {"На колёса", Key::Upright, {}, false}, {"Заново", Key::Reset, {}, false}, {"Звук", Key::Sound, {}, false}, {"Тест скорости", Key::Test, {}, false}, {"Сцены", Key::Worlds, {}, false}};
+                {"Камера", Key::Cam, {}, false}, {"На колёса", Key::Upright, {}, false}, {"Заново", Key::Reset, {}, false}, {"Звук", Key::Sound, {}, false}, {"Тест скорости", Key::Test, {}, false}, {"Сцены", Key::Worlds, {}, false}, {"Объёмная вода", Key::Volume, {}, false}};
     puffs_.reserve(600);
 #if D3_DEMO_MODELS
     if (!plain) { const double t = seconds(); sim_.useModels(modelLibrary()); logLine("models: " + num((seconds() - t) * 1000, 0) + " ms"); }
@@ -78,7 +78,8 @@ void App::press(Key k) {
         case Key::Sound: soundOn_ = !soundOn_; sound(soundOn_); break;
         case Key::Test: startTest(); break;
         case Key::Worlds: menuOpen_ = !menuOpen_; buttons_[10].on = menuOpen_; break;
-        case Key::Back: if (menuOpen_) press(Key::Worlds); if (test_ == 4) { test_ = 0; sim_.pause(paused_); } break;
+        case Key::Volume: volume_ = !volume_; buttons_[11].on = volume_; sim_.send({Command::Volume, {volumeSize()}}); break;
+        case Key::Back: if (menuOpen_) press(Key::Worlds); if (test_ == 4) { test_ = 0; sim_.send({Command::Volume, {volumeSize()}}); sim_.pause(paused_); } break;
         default: break;
     }
 }
@@ -298,7 +299,7 @@ void App::frame(const View2D& win, double now) {
     if (v.now) {
         const Frame& f = *v.now;
         if (f.era != seenEra_) { seenEra_ = f.era; puffs_.clear(); snap_ = true; }
-        if (f.step != seenStep_) { phys_ += (f.stepMs - phys_) * 0.08f; for (size_t k = 0; k < 8; ++k) part_[k] += (f.ms[k] - part_[k]) * 0.08f; cost_ += (f.stepMs + f.copyMs - cost_) * (f.stepMs + f.copyMs > cost_ ? 0.3f : 0.02f); }
+        if (f.step != seenStep_) { phys_ += (f.stepMs - phys_) * 0.08f; for (size_t k = 0; k < 8; ++k) part_[k] += (f.ms[k] - part_[k]) * 0.08f; zone_ += ((f.zoneMs > 0 ? f.zoneMs + f.surfaceMs : 0) - zone_) * 0.08f; cost_ += (f.stepMs + f.copyMs - cost_) * (f.stepMs + f.copyMs > cost_ ? 0.3f : 0.02f); }
         if (v.before && !byHand_) {   // one step behind, plus what a step takes: then the next one is always there in time
             const double late = double(f.each) + std::min(double(cost_) * 0.00125, double(f.each)), t = clock_ - late;
             mix = f.due > v.before->due ? float(std::clamp((t - v.before->due) / (f.due - v.before->due), 0.0, 1.0)) : 1.0f;
@@ -346,7 +347,7 @@ void App::test(const Sim::View& v, float) {
         test_ = 2; testFrom_ = 0;
         sim_.pause(false);
         sim_.send({Command::Slow, {0}}); slow_ = false; buttons_[4].on = false;
-        sim_.send({Command::Quality, {0}}); sim_.send({Command::World, {0}}); world_ = 0; sim_.send({Command::Place, {37, 0.1f, -70, 0, 14}});
+        sim_.send({Command::Quality, {0}}); sim_.send({Command::Volume, {0}}); sim_.send({Command::World, {0}}); world_ = 0; sim_.send({Command::Place, {37, 0.1f, -70, 0, 14}});
         pond_.seen = v.now ? uint64_t(v.now->era) : 0;
         logLine("test: scenes done, now the pond");
     } else if (test_ == 2 && v.now && uint64_t(v.now->era) != pond_.seen) {
@@ -469,10 +470,10 @@ void App::buildHud(const Sim::View& v) {
             stat_ = {say("%d кадров/с", int(std::lround(fps_))) + (win_.hz > 0 ? say(" из %d", int(std::lround(win_.hz))) : ""), "физика " + num(phys_, 1) + " мс"};
             if (statLong_) {
                 stat_[1] += say(", потоков %d", sim_.threads());
-                for (const std::string& s : {"  вода " + num(part_[3], 1) + ", воздух " + num(part_[6], 1), "  тела " + num(part_[0] + part_[1], 1) + ", ткань " + num(part_[7], 1),
+                for (const std::string& s : {"  вода " + num(part_[3], 1) + ", воздух " + num(part_[6], 1), "  тела " + num(part_[0] + part_[1], 1) + ", ткань " + num(part_[7], 1), volume_ ? v.now->zoneMs > 0 ? "  объёмная вода " + num(zone_, 1) : std::string("  объёмной воды сейчас нет") : std::string(),
                      g.known ? "видеокарта " + num(g.all, 1) + " мс" : "рисование " + num(cpuMs_, 1) + " мс",
                      say("тел %d, движутся %d", int(i[16]), int(i[17])), say("кусков %d", int(i[18])), "память " + num(i[20], 1) + " МБ",
-                     say("качество %d из 10", 10 - int(i[28])), say("вода %d×%d, вид %d из 3", v.now->waterN, v.now->waterN, waterLook + 1), say("модели: %d тыс. треугольников", gl_->triangles() / 1000), say("картинка %d×%d", picW_, picH_)}) stat_.push_back(s);
+                     say("качество %d из 10", 10 - int(i[28])), say("вода %d×%d, вид %d из 3", v.now->waterN, v.now->waterN, waterLook + 1), say("модели: %d тыс. треугольников", gl_->triangles() / 1000), say("картинка %d×%d", picW_, picH_)}) if (!s.empty()) stat_.push_back(s);
             }
         }
         const float x = std::max(12.0f, win_.inset[0] / u + 6), size = low ? 11.0f : 12.0f, step = size * 1.35f;
@@ -553,6 +554,14 @@ void App::testTable() {
         if (pond_.gpuFrames) notes.push_back("видеокарта " + num(pond_.gpu.all / g, 1) + " мс, худшее " + num(pond_.gpuWorst.all, 1) + ": сцена " + num(pond_.gpu.solid / g, 1) + ", пруд " + num(pond_.gpu.clear / g, 1) + ", брызги, дым, стекло " + num(pond_.gpu.spray / g, 2) + ", тени " + num(pond_.gpu.shadow / g, 1)
                         + ", волны " + num(pond_.gpu.water / g, 1) + ", вывод " + num(pond_.gpu.last / g, 1));
         else notes.push_back("видеокарта своё время не сообщает");
+        for (const auto& size : b.volume) {
+            const VolumeRow &r = size[0], &many = size[2];
+            if (!r.cells[0]) { notes.push_back("объёмной воды в тесте не было"); continue; }
+            const auto pair = [&](const VolumeRow& k) { return num(k.mean, 1) + "/" + num(k.heavy, 1); };
+            const bool same = size[1].print == r.print && many.print == r.print && r.missing + size[1].missing + many.missing == 0;
+            notes.push_back(say("объёмная вода %d×%d×%d, в среднем/тяжёлый шаг, мс: 1 поток ", r.cells[0], r.cells[1], r.cells[2]) + pair(r) + ", 2 " + pair(size[1]) + say(", %d ", sim_.threads()) + pair(many) + "; сетка для показа " + num(many.surface, 1)
+                            + "; одному: порядок " + num(r.phase[0], 1) + ", на сетку " + num(r.phase[1], 1) + ", тела " + num(r.phase[2], 1) + ", давление " + num(r.phase[3], 1) + ", на частицы " + num(r.phase[4], 1) + say("; частиц %d тыс., %08x ", r.particles / 1000, r.print) + (same ? "верно" : "НЕ СОШЛОСЬ"));
+        }
         const char* heat[] = {"нет", "слабый", "заметный", "сильный", "критический", "аварийный", "отключение"};
         auto warm = [&](int k) { return std::string(k < 0 || k > 6 ? "неизвестен" : heat[k]); };
         notes.push_back(say("картинка %d×%d, окно %d×%d, вода вид %d из 3", picW_, picH_, win_.w, win_.h, waterLook + 1));

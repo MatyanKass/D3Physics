@@ -8,6 +8,7 @@
 // in the same order with any number of threads.
 #pragma once
 
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -42,6 +43,18 @@ inline float straight(float t) { return t + 1.26f * (t - 0.5f) * t * (1.0f - t);
 constexpr int kPad = 2;
 constexpr int kSlab = 4;
 
+// eight or four bytes at once
+D3_INLINE uint64_t bytes8(const uint8_t* p) { uint64_t v; std::memcpy(&v, p, 8); return v; }
+D3_INLINE uint32_t bytes4(const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return v; }
+D3_INLINE void put8(uint8_t* p, uint64_t v) { std::memcpy(p, &v, 8); }
+
+// bit k: byte k of a or b is at least `least`; the bytes are small, a and b below `least` + 128
+D3_INLINE int reach4(uint32_t a, uint32_t b, int least) {
+    if (least > 127) return 0;
+    const uint32_t up = uint32_t(128 - least) * 0x01010101u, t = ((a + up) | (b + up)) & 0x80808080u;
+    return t ? int((t >> 7) * 0x01020408u >> 24) : 0;
+}
+
 struct alignas(16) Grain {   // a particle: half a cache line
     float x, y, z, tag;   // cells from the corner of the border; tag: number of the seed, for nobody but the user
     float u, v, w, spare; // m/s
@@ -54,6 +67,7 @@ struct Level {
     std::vector<float> ax, ay, az;  // of the lower faces: 0 unless water on both sides
     std::vector<float> diag, inv;
     std::vector<float> q, r, t;
+    std::vector<uint8_t> plain;     // per four cells: 1 when water is all around, so every face is 1; the finest only
     std::vector<Row> rows;
     std::vector<int32_t> first;     // row of every layer in z
     size_t cells() const { return size_t(sx) * size_t(sy) * size_t(sz); }
@@ -94,7 +108,12 @@ namespace d3::phys::dim3 {
 struct Liquid::Data {
     LiquidDesc desc;
     Jobs* jobs = nullptr;
-    std::unique_ptr<Jobs> own;
+    struct Own {                                  // a copy gets one of its own
+        std::unique_ptr<Jobs> p;
+        Own() = default;
+        Own(const Own&) : p(std::make_unique<Jobs>(1)) {}
+        Own& operator=(const Own&) = delete;
+    } own;
     int nx = 0, ny = 0, nz = 0, sx = 0, sy = 0, sz = 0;
     int stride[3] = {};
     float h = 0.125f;
@@ -158,17 +177,19 @@ struct Liquid::Data {
         std::vector<float> level, bed, u, w, rise;  // surface, ground, flow (mean over the depth), dh/dt
         std::vector<float> bendU, bendW;          // (wave number * depth)^2 along x and z: deep down the flow of a short wave is weaker
         std::vector<float> lead;                  // 0 inside .. 1 held
+        std::vector<uint8_t> held;                // per cell: 1 in the outermost two columns
+        std::vector<float> under;                 // three per column: what rimFlow divides by
     } rim;
     void openRim(int width);
     void rimFaces();
+    void rimUnder();                              // after the rim has learnt: its denominators
     void rimPass();
     bool rimHolds(int c) const {                  // one of the two outermost columns
-        const int i = c % sx, k = c / (sx * sy);
-        return i < liq::kPad + 2 || i >= liq::kPad + nx - 2 || k < liq::kPad + 2 || k >= liq::kPad + nz - 2;
+        return rim.held[size_t(c)] != 0;
     }
     int32_t rimWant(int c) const;
     std::vector<std::vector<uint8_t>> eighths;    // per thread
-    std::vector<uint8_t> marks3;                  // per particle
+    std::vector<std::vector<int32_t>> waiting;    // per thread
     Vec3 rimFlow(size_t column, float y) const;
     void shift(int di, int dk);                   // the box moves by whole cells: what was in cell i + di is now in cell i
     int drawn[4] = {0, 0, 1 << 20, 1 << 20};      // columns whose surface is drawn: i0 k0 i1 k1
@@ -184,6 +205,11 @@ struct Liquid::Data {
     void mesh(LiquidMesh& out);
 
     float lastDt = 0, lastSub = 0;
+    // A step in two halves, so that LiquidZone can spread it over two calls: the pressure and the push on the bodies, then
+    // the way of the particles. Nothing may change the particles in between.
+    void stepForces(const LiquidParams& p, float dt, World* world);
+    void stepMotion();
+    float pending = 0;                            // s: a second half to come
     LiquidStats stats;
     std::vector<double> sums;                     // per chunk
 
@@ -210,6 +236,7 @@ struct Liquid::Data {
     void cutCells();                                          // open, room, full
     void touchCells();                                        // after classify
     Vec3 pushedOut(Vec3 x, Vec3* v = nullptr) const;          // of the ground and the bodies; v: loses what goes into them
+    int clearBodies(World* world);    // takes away the particles that are inside of bodies; how many
     void sort();
     void toGridPass(float fall);
     float fastest();

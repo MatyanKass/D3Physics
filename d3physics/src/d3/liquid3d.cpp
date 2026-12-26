@@ -32,6 +32,7 @@ struct Clock {
 
 Liquid::Liquid(const LiquidDesc& desc) : d_(std::make_unique<Data>()) { d_->init(desc); }
 Liquid::~Liquid() = default;
+Liquid::Liquid(const Liquid& o) : params(o.params), d_(std::make_unique<Data>(*o.d_)) { setJobs(nullptr); }
 Liquid::Liquid(Liquid&&) noexcept = default;
 Liquid& Liquid::operator=(Liquid&&) noexcept = default;
 
@@ -46,8 +47,8 @@ void Liquid::Data::init(const LiquidDesc& d) {
     sy = ny + 2 * kPad;
     sz = nz + 2 * kPad;
     stride[0] = 1; stride[1] = sx; stride[2] = sx * sy;
-    own = std::make_unique<Jobs>(1);
-    jobs = own.get();
+    own.p = std::make_unique<Jobs>(1);
+    jobs = own.p.get();
     const size_t n = cells();
     cellStart.assign(n + 1, 0);
     for (int a = 0; a < 3; ++a) {
@@ -76,6 +77,7 @@ void Liquid::Data::init(const LiquidDesc& d) {
         l.sx = x; l.sy = y; l.sz = z;
         const size_t m = l.cells() + 8 + size_t(x) * size_t(y);  // one layer more: the upper faces of the last cells
         for (auto* v : {&l.ax, &l.ay, &l.az, &l.diag, &l.inv, &l.q, &l.r, &l.t}) v->assign(m, 0.0f);
+        l.plain.assign(l.cells() / 4 + 2, 0);
         level.push_back(std::move(l));
         if (std::max(x, std::max(y, z)) <= 8 || level.size() > 10) break;
         x = ((x - 1) / 2 + 3 + 3) & ~3; y = (y - 1) / 2 + 3; z = (z - 1) / 2 + 3;
@@ -84,7 +86,7 @@ void Liquid::Data::init(const LiquidDesc& d) {
 }
 
 void Liquid::setJobs(Jobs* jobs) {
-    d_->jobs = jobs ? jobs : d_->own.get();
+    d_->jobs = jobs ? jobs : d_->own.p.get();
     d_->histo.resize(size_t(d_->jobs->threads()));
 }
 const LiquidDesc& Liquid::desc() const { return d_->desc; }
@@ -139,7 +141,7 @@ void Liquid::clear() {
 
 // Another width of the band. To everywhere: the deep cells get their particles back.
 void Liquid::Data::setBand(int b) {
-    b = b <= 0 ? 255 : std::max(b, 3);
+    b = b <= 0 || b >= 250 ? 255 : std::clamp(b, 3, 60);
     if (b == band) return;
     if (b < 250) {
         if (band >= 250) {  // the grid takes over the motion of what will be deep
@@ -176,8 +178,14 @@ int64_t Liquid::volumeUnits() const { return int64_t(d_->count) + d_->deepUnits(
 int64_t Liquid::owedUnits() const { return d_->ledger; }
 
 void Liquid::step(float dt, World* world) {
-    Data& d = *d_;
     if (!(dt > 0)) return;
+    const Jobs::Step awake(d_->jobs);
+    d_->stepMotion();
+    d_->stepForces(params, dt, world);
+    d_->stepMotion();
+}
+void Liquid::Data::stepForces(const LiquidParams& params, float dt, World* world) {
+    Data& d = *this;
     dt = minf(dt, 0.1f);
     Clock all, part;
     LiquidStats& st = d.stats;
@@ -214,18 +222,27 @@ void Liquid::step(float dt, World* world) {
         st.msPressure += part.lap();
         d.advance(world, ds);
         st.msSolid += part.lap();
-        d.driftPass(ds);
-        d.toGrainsPass(ds);
-        d.rimPass();
-        st.msToParticles += part.lap();
-        d.time += double(ds);
+        d.pending = ds;
+        if (s + 1 < n) { d.stepMotion(); part.lap(); }
     }
     d.release(world, dt);
     d.lastDt = dt;
     d.lastSub = ds;
     ++d.steps;
     st.particles = d.count;
-    st.msTotal = all.lap();
+    st.msTotal = st.msSort + st.msToGrid + st.msSolid + st.msPressure + st.msToParticles;
+}
+void Liquid::Data::stepMotion() {
+    if (!(pending > 0)) return;
+    Clock part;
+    driftPass(pending);
+    toGrainsPass(pending);
+    rimPass();
+    time += double(pending);
+    pending = 0;
+    const float ms = part.lap();
+    stats.msToParticles += ms;
+    stats.msTotal += ms;
 }
 
 int Liquid::count() const { return d_->count; }

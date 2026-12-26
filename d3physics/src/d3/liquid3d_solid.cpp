@@ -351,6 +351,29 @@ void Liquid::Data::advance(World* world, float dt) {
     pose(world);
 }
 
+int Liquid::Data::clearBodies(World* world) {
+    gather(world);
+    pose(world);
+    if (hulls.empty()) return 0;
+    int32_t kept = 0;
+    for (int32_t a = 0; a < count; ++a) {
+        const Grain g = grains[size_t(a)];
+        const Vec3 p{g.x, g.y, g.z};
+        bool in = false;
+        for (const Hull1& u : hulls) {
+            if (!(p.x > u.lo.x && p.y > u.lo.y && p.z > u.lo.z && p.x < u.hi.x && p.y < u.hi.y && p.z < u.hi.z)) continue;
+            Vec3 n;
+            if (distanceTo(u, p, h, n) < 0) { in = true; break; }
+        }
+        if (!in) grains[size_t(kept++)] = g;
+    }
+    const int gone = count - kept;
+    count = kept;
+    grains.resize(size_t(count));
+    keyed = false;
+    return gone;
+}
+
 void Liquid::Data::hold(World* world) {
     if (!world || !(lastDt > 0)) return;
     World::Data& wd = world->data();
@@ -376,7 +399,13 @@ void Liquid::Data::release(World* world, float dt) {
             const Vec3 push = s.push * (1.0f / dt);
             const Sleeper* old = nullptr;
             for (const Sleeper& q : sleepersBefore) if (q.id == s.id) old = &q;
-            if (old && lengthSq(push - old->push) > still * still * b.mass * b.mass) { world->wake(s.id); continue; }
+            if (old && lengthSq(push - old->push) > still * still * b.mass * b.mass) {
+                world->wake(s.id);
+                s.moves = true;     // what carried it in its sleep goes on carrying it, in hold() too: without that it falls until the next step
+                b.force += push;
+                b.torque += s.twist * (1.0f / dt);
+                continue;
+            }
             sleepers.push_back({s.id, old ? old->push : push});
             continue;
         }

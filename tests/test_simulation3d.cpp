@@ -123,17 +123,6 @@ int main() {
         CHECK(s.fracture().params.maxDebris == 200 && s.fracture().params.maxPiecesPerHit == -1, "not given back");
         CHECK_NEAR(s.water().params.quality, 0.5f, 1e-6, "water not given back");
     }
-    {   // the water stepped by the caller: once a step, the simulation leaves it alone
-        SimulationDef d; Simulation s(d), usual(d);
-        s.water(); usual.water();
-        int calls = 0;
-        s.waterStep = [&](Simulation& sim, float dt) { ++calls; if (calls <= 5) sim.water().step(dt, &sim.world); };
-        for (int i = 0; i < 5; ++i) { s.step(kDt); usual.step(kDt); }
-        CHECK(calls == 5 && s.stateHash() == usual.stateHash(), "the same work gave another state, %d calls", calls);
-        const double t = s.water().time();
-        for (int i = 0; i < 5; ++i) s.step(kDt);
-        CHECK(calls == 10 && s.water().time() == t, "stepped twice");
-    }
     {   // settings by name
         Simulation s; s.water(); s.air();
         PropertyRegistry reg; s.registerProperties(reg, "sim/");

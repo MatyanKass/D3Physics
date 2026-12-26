@@ -70,6 +70,7 @@ public:
 
     explicit Liquid(const LiquidDesc& desc = {});
     ~Liquid();
+    Liquid(const Liquid&);                        // a snapshot; it works on one thread until setJobs()
     Liquid(Liquid&&) noexcept;
     Liquid& operator=(Liquid&&) noexcept;
 

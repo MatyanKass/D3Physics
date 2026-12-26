@@ -72,6 +72,7 @@ struct Frame {
     std::vector<float> fields;      // instead of flow, for cards that cannot draw into fractions: demo_fields()
     float weight = 0;               // of the first pattern in `fields`
     std::array<float, 8> ms{};      // of this step, per d3::phys::dim3::Part
+    float zoneMs = 0, surfaceMs = 0; // the volume of liquid, 0: there is none now; its mesh
     float waitMs = 0;                // of the step: waiting for the last pieces of other threads
     std::array<float, 3> waterMs{};  // of the water: bodies, flow, spray
     float stepMs = 0, copyMs = 0;   // the picture's data are the second
@@ -90,7 +91,7 @@ struct Events {            // since the last look
 struct Input { float gas = 0, brake = 0, steer = 0, hand = 0, nitro = 0; };
 
 struct Command {
-    enum Kind { World, Car, Upright, Reset, Ball, Blast, Crates, Slow, Pond, Place, Quality } kind;
+    enum Kind { World, Car, Upright, Reset, Ball, Blast, Crates, Slow, Pond, Place, Quality, Volume } kind;   // Volume: real liquid around the car, 0 off, 1 a box of 5 m, 2 one of 7.5 m
     float a[6] = {};
 };
 
@@ -104,8 +105,16 @@ struct BenchRow {
     bool same() const { for (uint32_t p : print) if (p != print[0]) return false; return true; }
 };
 // What Command::World makes: the yard as it is, or the yard with more in it, to look for the limit of a device.
-constexpr int kWorlds = 7;     // yard, 300, 1000 and 3000 bodies, a large wall, 20 cars, a volume of liquid in the pond (a trial)
+constexpr int kWorlds = 6;     // yard, 300, 1000 and 3000 bodies, a large wall, 20 cars
 constexpr int kScenes = 6;
+constexpr int kVolumes = 2;    // 40 x 20 x 40 and 60 x 24 x 60 cells of liquid
+struct VolumeRow {             // ms a step of 1/60 s
+    float mean = 0, heavy = 0, surface = 0;   // height field included; of the dearer half of the steps; the mesh for drawing
+    float phase[5] = {};       // of the last step of the liquid (it lasts two calls): order, to the grid, bodies, pressure, to the particles
+    int cells[3] = {}, particles = 0, missing = 0;   // steps in which there was no volume
+    uint32_t print = 0;
+};
+VolumeRow volumeRun(bool large, d3::Jobs* jobs, int steps);
 extern const uint32_t kExpected[kScenes];   // the fingerprints of the web version
 
 class Sim {
@@ -135,7 +144,7 @@ public:
     View look(Events& out);          // both stay valid until the next call
 
     void bench();                    // starts the speed test
-    struct BenchState { bool running = false; int scene = 0, done = 0; float ghzBefore = 0; BenchRow rows[kScenes]; };
+    struct BenchState { bool running = false; int scene = 0, done = 0; float ghzBefore = 0; BenchRow rows[kScenes]; VolumeRow volume[kVolumes][3]; };   // volume: on 1, 2 and all threads
     BenchState benchState();
 
 private:
@@ -148,6 +157,7 @@ private:
     void grain(bool fields);
     int take();
     void quality();
+    void volume(bool anew);
     struct Impl;
     std::unique_ptr<Impl> p_;
     int threads_;

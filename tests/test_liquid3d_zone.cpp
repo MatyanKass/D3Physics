@@ -117,6 +117,36 @@ static void halfSteps() {
     CHECK(std::fabs(y - (0.3 - 0.24)) < 0.03, "the box floats at %g m, not 0.06", y);
 }
 
+static void account() {
+    // Every unit is accounted for: a hose beside the zone brings exactly what it says, also in the calls in which the
+    // liquid does not step, and a car that throws up spray costs nothing as long as no drop flies over the edge of the world.
+    for (int every : {1, 2}) {
+        WaterSurface w = pond(240, 240, 0.5f, 1.5);
+        World world;
+        BodyDef b;
+        b.position = {-3, 0.8, 0};
+        b.linearVelocity = {9, 0, 0};
+        b.density = 350;
+        const int id = world.addBox(b, {2, 0.6f, 0.9f});
+        LiquidZoneDesc d;
+        d.centre = {-3, -1.5, 0};
+        d.height = 3; d.sizeX = d.sizeZ = 6; d.every = every;
+        LiquidZone z(w, d);
+        const int64_t v0 = z.volumeUnits();
+        int64_t hose = 0, wrong = 0;
+        for (int s = 0; s < 300; ++s) {
+            const DVec3 p = world.position(id);
+            z.moveTo(p.x, p.z);
+            if (s % 3 == 0) hose += w.addUnits(-20, 10, 40000);
+            z.step(kDt, &world);
+            world.step(kDt);
+            for (const SprayDrop& q : w.drops()) if (std::fabs(q.position.x) > 60 || std::fabs(q.position.z) > 60) ++wrong;
+            if (z.volumeUnits() != v0 + hose) { CHECK(false, "every %d, step %d: %lld units too many", every, s, (long long)(z.volumeUnits() - v0 - hose)); break; }
+        }
+        CHECK(wrong == 0 && hose > 0, "the scene is not what it should be: drops beyond the edge, or no hose");
+    }
+}
+
 static uint64_t carDrives(int threads, double* worst = nullptr) {
     // A box is thrown into a sea with a slope, the zone runs after it, a spring adds water outside.
     Jobs jobs(threads);
@@ -217,7 +247,7 @@ static void spray() {
 }
 
 int main(int argc, char** argv) {
-    struct { const char* name; void (*run)(); } all[] = {{"still", still}, {"wave", wavePasses}, {"wide", wideRim}, {"half", halfSteps}, {"driving", driving}, {"spray", spray}};
+    struct { const char* name; void (*run)(); } all[] = {{"still", still}, {"wave", wavePasses}, {"wide", wideRim}, {"account", account}, {"half", halfSteps}, {"driving", driving}, {"spray", spray}};
     for (auto& t : all) if (argc < 2 || std::strcmp(argv[1], t.name) == 0) t.run();
     return finish("liquid3d_zone");
 }
