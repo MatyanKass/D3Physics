@@ -35,7 +35,35 @@ static int pond(int threads, int steps) {
     return 0;
 }
 
+// d3demo_check volume THREADS STEPS SIZE: a drive from the shore into the pond and around with the box of liquid.
+static int volume(int threads, int steps, int size) {
+    app::Sim sim(threads);
+    sim.send({app::Command::Quality, {0}}); sim.send({app::Command::Volume, {float(size)}});
+    sim.send({app::Command::Place, {37, 0.1f, -74, 0, 9}});
+    std::vector<double> half[2], all;
+    int boxes = 0, there = 0; double copy = 0, mesh = 0, grains = 0, high = 0;
+    app::Events events;
+    std::printf("new boxes (step: ms, cells high):");
+    for (int i = 0; i < steps; ++i) {
+        app::Input in; in.gas = 0.55f; in.steer = i % 600 < 200 ? 0.0f : 0.45f; sim.input(in);
+        sim.step(1);
+        const app::Frame& f = *sim.look(events).now;
+        const double ms = threads == 1 ? double(f.cpuMs) : double(f.stepMs + f.copyMs);
+        if (f.zoneNew != boxes) { boxes = f.zoneNew; std::printf(" %d: %.1f, %d;", i, ms, f.zoneCells[1]); }
+        if (std::getenv("D3_SLOW") && ms > std::atof(std::getenv("D3_SLOW"))) std::printf("\n  step %d: %.1f ms, zone %.1f, mesh %.1f, copy %.1f, parts %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f", i, ms, double(f.zoneMs), double(f.surfaceMs), double(f.copyMs), double(f.ms[0]), double(f.ms[1]), double(f.ms[2]), double(f.ms[3]), double(f.ms[4]), double(f.ms[5]), double(f.ms[6]), double(f.ms[7]));
+        if (!(f.zoneMs > 0)) continue;
+        ++there; half[i & 1].push_back(ms); all.push_back(ms); copy += double(f.copyMs); mesh += double(f.surfaceMs); grains += f.zoneGrains; high += f.zoneCells[1];
+    }
+    std::printf("\n");
+    if (!there) { std::printf("no box at all\n"); return 1; }
+    auto at = [](std::vector<double>& v, double q) { std::sort(v.begin(), v.end()); return v.empty() ? 0 : v[size_t(q * double(v.size() - 1))]; };
+    std::printf("size %d, %d threads: box in %d of %d steps, %d boxes, %.1f cells high, %.0f particles; whole step %s median %.2f and %.2f in turn, 95%% %.2f, 99%% %.2f, worst %.2f; snapshot %.2f with the mesh %.2f\n", size, sim.threads(), there, steps, boxes, high / there, grains / there,
+                threads == 1 ? "(processor time)" : "", at(half[0], 0.5), at(half[1], 0.5), at(all, 0.95), at(all, 0.99), at(all, 1), copy / there, mesh / there);
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc > 1 && !std::strcmp(argv[1], "volume")) return volume(argc > 2 ? std::atoi(argv[2]) : 0, argc > 3 ? std::atoi(argv[3]) : 900, argc > 4 ? std::atoi(argv[4]) : 1);
     if (argc > 1 && !std::strcmp(argv[1], "pond")) return pond(argc > 2 ? std::atoi(argv[2]) : 0, argc > 3 ? std::atoi(argv[3]) : 600);
     const int threads = argc > 1 ? std::atoi(argv[1]) : 0;
     const int steps = argc > 2 ? std::atoi(argv[2]) : 240;

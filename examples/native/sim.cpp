@@ -172,6 +172,7 @@ struct Sim::Impl {
     int era = 0, pondEra = 0, preset = 0, world = 0;
     double time = 0;
     float steer = 0, each = 1;
+    double zoneFloor = 1e9; int zones = 0;
     struct Known { const void* hull = nullptr; uint32_t birth = 0; uint64_t seen = 0; };
     std::vector<Known> known;
     uint32_t births = 0;
@@ -254,7 +255,7 @@ void Sim::volume(bool anew) {
     const int body = ::demo->car.body();
     if (!anew && s.waterZoneWanted() && s.waterZoneWanted()->body == body) return;
     WaterZoneDef z;
-    z.body = body; z.height = 3.25f; z.sizeX = z.sizeZ = p_->volume > 1 ? 7.5f : 5.0f;
+    z.body = body; z.height = 3.5f; z.sizeX = z.sizeZ = p_->volume > 1 ? 7.5f : 5.0f;
     s.waterZone(z);
 }
 
@@ -355,6 +356,13 @@ void Sim::doStep(double due) {
     LiquidZone* zone = ::demo->sim.liquid();   // comes and goes by itself
     f.skins.resize(zone ? 1 : 0);
     f.zoneMs = zone ? zone->msTotal() : 0;
+    if (zone) {
+        const LiquidDesc& d = zone->liquid().desc();
+        if (d.origin.y != p.zoneFloor) ++p.zones;   // a new one always has another floor, or there was none
+        p.zoneFloor = d.origin.y;
+        f.zoneCells[0] = d.nx; f.zoneCells[1] = d.ny; f.zoneCells[2] = d.nz; f.zoneGrains = zone->liquid().stats().particles;
+    } else { p.zoneFloor = 1e9; f.zoneGrains = 0; }
+    f.zoneNew = p.zones;
     if (zone) {
         Skin& k = f.skins[0];
         zone->surface(p.mesh);

@@ -157,7 +157,10 @@ void Liquid::Data::shift(int di, int dk) {
 
 struct LiquidZone::Data {
     WaterSurface* water;
-    Liquid liquid;
+    Liquid liquid{LiquidDesc{{}, 4, 4, 4, 0.125f, 1}};  // the box makes it as large as it must be
+    int built = 0;              // parts done, of kParts
+    static constexpr int kParts = 3;
+    void build();
     LiquidZoneDesc desc;
     int part = 4;               // cells of liquid along a cell of the height field
     int ni = 0, nk = 0;         // the box, in cells of the height field
@@ -566,6 +569,7 @@ void LiquidZone::Data::pour(const std::vector<uint8_t>& fresh) {
         for (int i = std::max(i0 - 1, 0); i <= std::min(i0 + ni, s.nx - 1); ++i) { const size_t c = s.at(i, k); peak = std::max(peak, double(s.b[c]) + double(s.h[c])); }
     const double roof = std::min(o.y + double(l.ny) * double(l.h), s.desc.origin.y + peak / double(kUnits) + double(l.h));
     if (!(roof > o.y)) return;
+    if (l.count == 0) l.grains.reserve(size_t(std::min(double(l.desc.maxParticles), 1.05 * 8 * double(l.nx) * double(l.nz) * (roof - o.y) / double(l.h))));
     for (int k = 0; k < nk; ++k)
         for (int a = 0; a < ni;) {
             if (!fresh[size_t(a + ni * k)]) { ++a; continue; }
@@ -611,52 +615,69 @@ std::function<double(double, double)> groundOf(const WaterSurface* from) {
 }
 }  // namespace
 
-LiquidZone::LiquidZone(WaterSurface& water, const LiquidZoneDesc& desc) : d_(std::make_unique<Data>()) {
+LiquidZone::LiquidZone(WaterSurface& water, const LiquidZoneDesc& desc, InParts) : d_(std::make_unique<Data>()) {
     Data& d = *d_;
     d.water = &water;
     d.desc = desc;
     d.every = std::clamp(desc.every, 1, 4);
-    WaterSurface::Data& s = water.data();
-    d.part = std::clamp(int(s.dx / maxf(desc.cell, 1e-3f) + 0.5f), 1, 16);
-    const float cell = s.dx / float(d.part);
-    d.rim = desc.rim > 0 ? desc.rim : std::max(1, (8 + d.part - 1) / d.part);
-    d.rim = std::clamp(d.rim, 1, std::max(1, (std::min(s.nx, s.nz) - 6) / 2));  // two cells of core must fit into the height field
-    d.ni = std::clamp(int(desc.sizeX / s.dx + 0.5f), 2 * d.rim + 2, s.nx - 4);
-    d.nk = std::clamp(int(desc.sizeZ / s.dx + 0.5f), 2 * d.rim + 2, s.nz - 4);
-    const int i0 = std::clamp(int(std::floor((desc.centre.x - s.left()) / double(s.dx) - 0.5 * d.ni + 0.5)), 2, s.nx - 2 - d.ni);
-    const int k0 = std::clamp(int(std::floor((desc.centre.z - s.top()) / double(s.dx) - 0.5 * d.nk + 0.5)), 2, s.nz - 2 - d.nk);
-    LiquidDesc l;
-    l.origin = {s.left() + double(i0) * double(s.dx), desc.centre.y, s.top() + double(k0) * double(s.dx)};
-    l.cell = cell;
-    l.nx = d.ni * d.part; l.nz = d.nk * d.part;
-    l.ny = std::max(4, int(desc.height / cell + 0.5f));
-    l.maxParticles = l.nx * l.ny * l.nz * 8;
-    d.liquid.data().init(l, false);
-    d.liquid.setJobs(s.jobs);
-    d.liquid.params.gravity = water.params.gravity;
-    d.liquid.params.density = water.params.density;
-    d.liquid.data().groundFn = groundOf(d.water);
-    d.liquid.data().openRim(d.rim * d.part);
-    d.per = std::max<int64_t>(1, int64_t(double(d.liquid.particleVolume()) / s.unitVolume() + 0.5));
-    d.total = water.volumeUnits();
-    d.inflow = s.inflow;
-    d.lead(0);
-    d.pour(std::vector<uint8_t>(size_t(d.ni * d.nk), 1));
-    d.countColumns();
-    d.findDepths();
-    d.copyBack();
-    d.owed = d.total - d.outside() - d.inside() * d.per;
-    d.keepOut();
-    Liquid::Data& ld = d.liquid.data();
-    const int half = d.rim * d.part / 2;
+}
+LiquidZone::LiquidZone(WaterSurface& water, const LiquidZoneDesc& desc) : LiquidZone(water, desc, InParts{}) { while (!build()) {} }
+bool LiquidZone::live() const { return d_->built == Data::kParts; }
+bool LiquidZone::build() {
+    if (!live()) d_->build();
+    return live();
+}
+void LiquidZone::Data::build() {
+    WaterSurface::Data& s = w();
+    if (built == 0) {
+        part = std::clamp(int(s.dx / maxf(desc.cell, 1e-3f) + 0.5f), 1, 16);
+        const float cell = s.dx / float(part);
+        rim = desc.rim > 0 ? desc.rim : std::max(1, (8 + part - 1) / part);
+        rim = std::clamp(rim, 1, std::max(1, (std::min(s.nx, s.nz) - 6) / 2));  // two cells of core must fit into the height field
+        ni = std::clamp(int(desc.sizeX / s.dx + 0.5f), 2 * rim + 2, s.nx - 4);
+        nk = std::clamp(int(desc.sizeZ / s.dx + 0.5f), 2 * rim + 2, s.nz - 4);
+        const int i0 = std::clamp(int(std::floor((desc.centre.x - s.left()) / double(s.dx) - 0.5 * ni + 0.5)), 2, s.nx - 2 - ni);
+        const int k0 = std::clamp(int(std::floor((desc.centre.z - s.top()) / double(s.dx) - 0.5 * nk + 0.5)), 2, s.nz - 2 - nk);
+        LiquidDesc l;
+        l.origin = {s.left() + double(i0) * double(s.dx), desc.centre.y, s.top() + double(k0) * double(s.dx)};
+        l.cell = cell;
+        l.nx = ni * part; l.nz = nk * part;
+        l.ny = std::max(4, int(desc.height / cell + 0.5f));
+        l.maxParticles = l.nx * l.ny * l.nz * 8;
+        liquid.data().init(l, false);
+        liquid.params.gravity = water->params.gravity;
+        liquid.params.density = water->params.density;
+        built = 1;
+        return;
+    }
+    liquid.setJobs(s.jobs);
+    if (built == 1) {
+        liquid.data().groundFn = groundOf(water);
+        liquid.data().openRim(rim * part);
+        built = 2;
+        return;
+    }
+    per = std::max<int64_t>(1, int64_t(double(liquid.particleVolume()) / s.unitVolume() + 0.5));
+    total = water->volumeUnits();
+    inflow = s.inflow;
+    lead(0);
+    pour(std::vector<uint8_t>(size_t(ni * nk), 1));
+    countColumns();
+    findDepths();
+    copyBack();
+    owed = total - outside() - inside() * per;
+    keepOut();
+    Liquid::Data& l = liquid.data();
+    const int half = rim * part / 2;
     // a cell more than rect(): under the first cells of the height field
-    ld.drawn[0] = kPad + half - 2; ld.drawn[1] = kPad + half - 2; ld.drawn[2] = kPad + l.nx - half + 1; ld.drawn[3] = kPad + l.nz - half + 1;
+    l.drawn[0] = kPad + half - 2; l.drawn[1] = kPad + half - 2; l.drawn[2] = kPad + l.nx - half + 1; l.drawn[3] = kPad + l.nz - half + 1;
+    built = 3;
 }
 LiquidZone::LiquidZone(const LiquidZone& o, WaterSurface& water) : d_(std::make_unique<Data>(*o.d_)) {
     d_->water = &water;
     d_->liquid.data().groundFn = groundOf(d_->water);
 }
-LiquidZone::~LiquidZone() { if (d_ && d_->water) d_->giveBack(); }
+LiquidZone::~LiquidZone() { if (d_ && d_->water && live()) d_->giveBack(); }
 
 // The end of the zone: the height field keeps the surface it has copied, what flies becomes drops, and what is left of the
 // account is spread out, to the last unit.
@@ -752,6 +773,7 @@ void LiquidZone::step(float dt, World* world) {
 bool LiquidZone::moveTo(double x, double z) {
     Data& d = *d_;
     if (!std::isfinite(x) || !std::isfinite(z)) return false;
+    if (d.turn != 0) return false;  // now it would have to pay for both halves in one call
     WaterSurface::Data& s = d.w();
     const DVec3 o = d.liquid.desc().origin;
     const double wide = double(s.dx);

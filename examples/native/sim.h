@@ -79,6 +79,7 @@ struct Frame {
     float gridMs = 0;               // of stepMs: the pond got another grid
     float cpuMs = 0;                // that this thread really ran in both; less: it waited or was put aside
     int loops = 0, alone = 0, wakes = 0;   // of the workers, see Jobs::Stats
+    int zoneCells[3] = {}, zoneGrains = 0, zoneNew = 0;   // box of liquid: its cells, particles, how many boxes there have been
 };
 
 struct Events {            // since the last look
