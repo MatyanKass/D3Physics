@@ -19,7 +19,7 @@
 namespace d3::phys::dim3 {
 namespace {
 
-constexpr float kJet = 0.12f;       // thickness of the sheet before a hull, of the depth it stands in the water (tuned)
+constexpr float kJet = 0.2f;        // thickness of the sheet before a hull, of the depth it stands in the water (tuned)
 constexpr float kPlough = 0.22f;    // the same beside a wheel, of what it ploughs through (tuned)
 constexpr float kLeast = 2.0f;      // m/s: slower ones push waves and no sheets
 
@@ -153,7 +153,7 @@ void WaterSurface::Data::hullSheets(const WaterParams& p, const World& world, fl
             const Vec3 side{-n.z, 0, n.x};
             const DVec3 edge{left() + (double(q.i) + 0.5) * double(dx) + double(float(si) * (q.share - 0.5f) * dx + n.x * 0.03f), 0, top() + (double(q.j) + 0.5) * double(dx) + double(float(sj) * (q.share - 0.5f) * dx + n.z * 0.03f)};
             Front o;
-            o.i = ai; o.j = aj;
+            o.i = ai; o.j = aj; o.n = n;
             SprayDrop& d = o.piece;
             const float s = float(edge.x - body.x.x) * side.x + float(edge.z - body.x.z) * side.z, t = float(steps & 0xFFFFF) * dt;
             const uint64_t seed = uint64_t(f.body) * 7919u + 11;
@@ -179,9 +179,14 @@ void WaterSurface::Data::hullSheets(const WaterParams& p, const World& world, fl
         for (Front& o : fronts) {
             const float far = o.piece.grain[0] / half;
             Vec3& w1 = o.piece.velocity;
-            w1.y *= 1 - 0.5f * std::fabs(far);
-            Vec3 more = normalize(o.piece.wide) * (0.8f * o.in * far);
-            const float have = w1.y * w1.y + 0.04f * o.in * o.in, most = 0.94f * o.in * o.in;
+            // The flanks of the nose do not take the water along: there it goes aside and up, and the car passes it. That is the
+            // curtain beside it.
+            const float flank = std::fabs(far);
+            w1 += o.n * (-0.5f * flank * maxf(0.0f, dot(w1, o.n)));
+            w1.y *= 1 - 0.1f * flank;
+            if (w1.y > 4.5f) w1.y = 4.5f + 0.3f * (w1.y - 4.5f);   // fast noses do not throw it over the camera
+            Vec3 more = normalize(o.piece.wide) * (0.85f * o.in * std::sqrt(flank) * (far < 0 ? -1.0f : 1.0f));
+            const float back = minf(0.0f, dot(w1, o.n) - o.in), have = w1.y * w1.y + maxf(back * back, 0.04f * o.in * o.in), most = 0.94f * o.in * o.in;
             if (have + lengthSq(more) > most) more = more * std::sqrt(maxf(0.0f, most - have) / lengthSq(more));
             w1 += more;
             sum += 0.5f * p.density * o.volume * lengthSq(w1);
@@ -243,9 +248,10 @@ void WaterSurface::Data::wheelSheets(const WaterParams& p, const DVec3& hub, Vec
             float up, out;
             det::sincos(0.22f + 1.05f * high, up, out);
             SprayDrop d;
-            // seen from the wheel: 0.55 back, 0.64 aside or up, 0.84 at most of the speed with which the water comes
-            const float go1 = go * (0.53f + 0.09f * quick) * (1 - 0.15f * high);
-            d.velocity = Vec3{v.x, 0, v.z} * 0.45f + side * (s1 * go1 * out) + Vec3{0, go1 * up, 0};
+            // seen from the wheel: 0.5 back, 0.84 aside or up, 0.98 at most of the speed with which the water comes. Fast
+            // cars give it a smaller part: their fan would be a wall.
+            const float go1 = go * (0.70f + 0.14f * quick) * (1 - 0.08f * high) / (1 + go * (1 / 60.0f));
+            d.velocity = Vec3{v.x, 0, v.z} * 0.5f + side * (s1 * go1 * out) + Vec3{0, go1 * up, 0};
             d.source = {v.x, 0, v.z};
             d.span = 0.5f * dt;
             bool alone = false;

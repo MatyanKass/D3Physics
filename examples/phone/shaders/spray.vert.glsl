@@ -27,7 +27,7 @@ void main(){
   vec2 x = root > 1e-7 * mid ? (abs(dif + root) > abs(xy) ? normalize(vec2(dif + root, xy)) : normalize(vec2(xy, root - dif))) : vec2(1.0, 0.0), y = vec2(-x.y, x.x); float len = sqrt(l1), wide = sqrt(l2);
   vec2 q = x * (c.x * len) + y * (c.y * wide); float volume = 4.18879 * r * r * r, thick = body * volume * 0.95493 / (len * wide); // (1 - s^2)^2 over the ellipse is pi / 3
   if (cloud > 0.5) thick *= 0.0018 / clamp(aW.y, 0.0004, 0.006); // droplets hide by their cross-section, 0.75 / radius per m of water; the field counts 420 / m
-  thick *= mix(1.0, 0.08, cloud * smoothstep(0.05, 0.24, aW.x)); // far apart they are seen one by one: mote.vert
+  thick *= mix(1.0, 0.3, cloud * smoothstep(0.08, 0.32, aW.x)); // far apart they are seen one by one: mote.vert
   if (mist > 0.5) thick = body * 0.0022 * smoothstep(0.0, 0.12, aL.z) * (1.0 - smoothstep(0.3, 1.1, aL.z)) / (wide * len);
   vP = at + B * film + e1 * q.x + e2 * q.y; gl_Position = uMat * vec4(vP, 1.0);
   if (film > 0.5) { // where this dot is in its sheet: along the edge that threw it, and back in time
