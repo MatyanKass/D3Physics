@@ -165,7 +165,7 @@ void Jobs::open() {
 Jobs::Stats Jobs::stats() const { return impl_ ? Stats{impl_->shared, impl_->alone, impl_->chunks, impl_->wakes, double(impl_->waited) * 1e-9} : Stats{}; }
 std::vector<Jobs::Loop> Jobs::loops() const {
     std::vector<Loop> out;
-    if (impl_) for (const Impl::Cost& c : impl_->costs) if (c.fn) out.push_back({c.what, c.count, c.sharedRuns, c.aloneRuns, c.shared * float(c.count) * 1e-6f, c.alone * float(c.count) * 1e-6f, float(c.total * 1e-6), c.share});
+    if (impl_) for (const Impl::Cost& c : impl_->costs) if (c.fn) out.push_back({c.what, c.count, c.runs - c.aloneRuns, c.aloneRuns, c.shared * float(c.count) * 1e-6f, c.alone * float(c.count) * 1e-6f, float(c.total * 1e-6), c.share});
     std::sort(out.begin(), out.end(), [](const Loop& a, const Loop& b) { return a.total > b.total; });
     return out;
 }
