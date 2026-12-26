@@ -16,7 +16,8 @@ void main(){
   // the ellipse x' S^-1 x = 1
   vec2 a = vec2(dot(aW.xyz, e1), dot(aW.xyz, e2)) * film, b = vec2(dot(aB.xyz, e1), dot(aB.xyz, e2)) * film, v = vec2(dot(aV.xyz - uVel, e1), dot(aV.xyz - uVel, e2)) / 120.0;
   v *= min(1.0, 0.035 * far / max(length(v), 1e-5)); // half the way in 1/60 s, and no more than a small share of the picture
-  float seed = aL.y, round = film > 0.5 ? 0.008 : mist > 0.5 ? 0.08 + 0.4 * aL.z : cloud > 0.5 ? 1.35 * aW.x + 0.01 : uPass > 0.5 ? min(0.8 * r + 0.002, r * r * 90.0 + 0.8 * r) + step(0.005, r) * 1.6 * r : r * mix(2.8, 3.2, aV.w) + 0.015; round = max(round, (uPass > 0.5 ? 0.6 : 1.4) / px);
+  float seed = aL.y; vec2 way = vec2(dot(aV.xyz, e1), dot(aV.xyz, e2)); v += cloud * way * 0.9 * aW.x / max(length(aV.xyz), 1.0); // large droplets run ahead, fine ones stay behind
+  float round = film > 0.5 ? 0.008 : mist > 0.5 ? 0.08 + 0.4 * aL.z : cloud > 0.5 ? 1.35 * aW.x + 0.01 : uPass > 0.5 ? min(0.8 * r + 0.002, r * r * 90.0 + 0.8 * r) + step(0.005, r) * 1.6 * r : r * mix(2.8, 3.2, aV.w) + 0.015; round = max(round, (uPass > 0.5 ? 0.6 : 1.4) / px);
   float w = 4.4, xx = w * (a.x * a.x + b.x * b.x) + v.x * v.x * (1.0 - film) + round * round, yy = w * (a.y * a.y + b.y * b.y) + v.y * v.y * (1.0 - film) + round * round, xy = w * (a.x * a.y + b.x * b.y) + v.x * v.y * (1.0 - film);
   float mid = 0.5 * (xx + yy), dif = 0.5 * (xx - yy), root = sqrt(dif * dif + xy * xy), l1 = mid + root, l2 = max(mid - root, 1e-8);
   vec2 x = root > 1e-7 * mid ? (abs(dif + root) > abs(xy) ? normalize(vec2(dif + root, xy)) : normalize(vec2(xy, root - dif))) : vec2(1.0, 0.0), y = vec2(-x.y, x.x); float len = sqrt(l1), wide = sqrt(l2);

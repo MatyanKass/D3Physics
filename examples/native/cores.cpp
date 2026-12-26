@@ -126,15 +126,21 @@ double threadCpu() {
 
 #if defined(__ANDROID__)
 namespace {
-struct HintApi {   // by the names and types of the NDK documentation, there from API 33 on
+// By the names and types of the NDK documentation (developer.android.com/ndk/reference/group/a-performance-hint): sessions
+// from Android 13 on, setPreferPowerEfficiency from 15, notifyWorkloadIncrease and isFeatureSupported from 16.
+struct HintApi {
     void* (*manager)() = nullptr;
     void* (*create)(void*, const int32_t*, size_t, int64_t) = nullptr;
     int (*report)(void*, int64_t) = nullptr;
     void (*close)(void*) = nullptr;
+    int (*efficient)(void*, bool) = nullptr;
+    int (*increase)(void*, bool, bool, const char*) = nullptr;
+    bool (*supported)(int) = nullptr;
     HintApi() {
         auto get = [](auto& f, const char* n) { f = reinterpret_cast<std::remove_reference_t<decltype(f)>>(dlsym(RTLD_DEFAULT, n)); };
         get(manager, "APerformanceHint_getManager"); get(create, "APerformanceHint_createSession");
         get(report, "APerformanceHint_reportActualWorkDuration"); get(close, "APerformanceHint_closeSession");
+        get(efficient, "APerformanceHint_setPreferPowerEfficiency"); get(increase, "APerformanceHint_notifyWorkloadIncrease"); get(supported, "APerformanceHint_isFeatureSupported");
     }
     bool ok() const { return manager && create && report && close; }
 };
@@ -143,15 +149,33 @@ const HintApi& hintApi() { static const HintApi a; return a; }
 WorkHint::~WorkHint() { if (session_) hintApi().close(session_); }
 void WorkHint::make(const std::vector<int>& threads, double target) {
     const HintApi& a = hintApi();
-    if (session_ || !a.ok()) return;
+    if (asked_.exchange(1) || !a.ok()) return;
     std::vector<int32_t> t(threads.begin(), threads.end());
     if (void* m = a.manager()) session_ = a.create(m, t.data(), t.size(), int64_t(target * 1e9));
+    if (session_ && a.efficient) efficient_ = a.efficient(session_, false);
+    if (session_) asked_ = 2;
 }
-void WorkHint::report(double took) { if (session_ && took > 0) hintApi().report(session_, int64_t(took * 1e9)); }
+void WorkHint::report(double took) {
+    if (!session_ || !(took > 0)) return;
+    ++sent_;
+    if (const int e = hintApi().report(session_, int64_t(took * 1e9))) { ++failed_; error_ = e; }
+}
+void WorkHint::more(const char* why) { if (session_ && hintApi().increase && hintApi().increase(session_, true, false, why) == 0) ++notes_; }
+std::string WorkHint::state() const {
+    if (asked_ < 2) return hintApi().ok() ? "не дали" : "нет";
+    std::string s = "есть, отчётов " + std::to_string(sent_);
+    if (hintApi().supported && !hintApi().supported(0)) s += ", но телефон их не поддерживает";   // APERF_HINT_SESSIONS
+    if (failed_) s += ", отказов " + std::to_string(failed_) + " (" + std::to_string(error_) + ")";
+    s += efficient_ == 0 ? ", бережливость снята" : "";
+    if (hintApi().increase) s += ", предупреждений " + std::to_string(notes_);
+    return s;
+}
 #else
 WorkHint::~WorkHint() = default;
 void WorkHint::make(const std::vector<int>&, double) {}
 void WorkHint::report(double) {}
+void WorkHint::more(const char*) {}
+std::string WorkHint::state() const { return "нет"; }
 #endif
 
 }  // namespace app

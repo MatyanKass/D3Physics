@@ -72,7 +72,14 @@ std::vector<Decor> plant(const models::Library& l) {
     uint32_t seed = 11;
     auto rnd = [&seed](float lo, float hi) { seed = seed * 1664525u + 1013904223u; return lo + (hi - lo) * float(seed >> 8) / 16777216.0f; };
     auto put = [&](int model, float x, float z, float yaw, float scale, float deeper = 0) { if (model >= 0) out.push_back({model, {x, bedAt(double(x), double(z)) - deeper, z}, yaw, scale}); };
-    const int tree[3] = {s.find("tree oak"), s.find("tree birch"), s.find("tree pine")}, bush = s.find("bush"), grass = s.find("grass");
+    const int tree[3][3] = {{s.find("tree oak"), s.find("tree oak 2"), s.find("tree oak 3")}, {s.find("tree birch"), s.find("tree birch 2"), -1}, {s.find("tree pine"), s.find("tree pine 2"), s.find("tree pine 3")}};
+    const int bush[3] = {s.find("bush"), s.find("bush 2"), -1}, grass = s.find("grass");
+    // which of the variants: from the place, so that the rest of the scenery stays where it is
+    auto variant = [](const int (&of)[3], float x, float z) {
+        int n = 1; while (n < 3 && of[n] >= 0) ++n;
+        const uint32_t h = (uint32_t(int32_t(x * 4)) * 73856093u) ^ (uint32_t(int32_t(z * 4)) * 19349663u);
+        return of[(h * 2654435761u >> 16) % uint32_t(n)];
+    };
     const int fence = s.find("fence"), lamp = s.find("lamp post"), gate = s.find("start gate"), barrier = s.find("barrier"), stack = s.find("tyre stack"), wall = s.find("tyre wall");
     const float turnAll = 6.2831853f;
     auto spot = [](float a, float side) { const float r = lineAt(a) + side; return Vec3{r * det::cos(a), 0, r * det::sin(a)}; };
@@ -102,8 +109,8 @@ std::vector<Decor> plant(const models::Library& l) {
     for (int i = 0; i < 90; ++i) {
         const float a = turnAll * (float(i) + rnd(0, 1)) / 90, side = rnd(0, 1) < 0.65f ? rnd(17, 48) : rnd(-24, -15); const Vec3 p = spot(a, side);
         if (std::hypot(p.x, p.z) < 72) continue;
-        put(tree[int(rnd(0, 2.99f))], p.x, p.z, rnd(0, turnAll), rnd(0.8f, 1.25f), 0.1f);
-        if (i % 2 == 0) put(bush, p.x + rnd(2, 4), p.z + rnd(-3, 3), rnd(0, turnAll), rnd(0.7f, 1.2f), 0.05f);
+        put(variant(tree[int(rnd(0, 2.99f))], p.x, p.z), p.x, p.z, rnd(0, turnAll), rnd(0.8f, 1.25f), 0.1f);
+        if (i % 2 == 0) put(variant(bush, p.x, p.z), p.x + rnd(2, 4), p.z + rnd(-3, 3), rnd(0, turnAll), rnd(0.7f, 1.2f), 0.05f);
     }
     for (int i = 0; i < 150; ++i) { const float a = rnd(0, turnAll); const Vec3 p = spot(a, (i % 2 ? 1.0f : -1.0f) * rnd(9, 15)); if (std::hypot(p.x, p.z) > 68) put(grass, p.x, p.z, rnd(0, turnAll), rnd(0.8f, 1.6f), 0.02f); }
     // around the pond, not in the way to the ramp and not on the beach where the waves run up
@@ -111,8 +118,8 @@ std::vector<Decor> plant(const models::Library& l) {
         const float a = rnd(0, turnAll), r = rnd(18.5f, 27), x = kPondX + r * det::cos(a), z = kPondZ + r * det::sin(a);
         const bool tall = std::hypot(x, z) > 68 && r > 20.5f;
         if ((std::fabs(x - (kPondX + 3)) < 6 && z < kPondZ) || (x < kPondX - 8 && std::fabs(z - kPondZ) < 14)) continue;
-        if (tall && i % 3 == 0) put(tree[int(rnd(0, 2.99f))], x, z, rnd(0, turnAll), rnd(0.7f, 1.0f), 0.1f);
-        else if (tall && i % 3 == 1) put(bush, x, z, rnd(0, turnAll), rnd(0.6f, 1.1f), 0.05f);
+        if (tall && i % 3 == 0) put(variant(tree[int(rnd(0, 2.99f))], x, z), x, z, rnd(0, turnAll), rnd(0.7f, 1.0f), 0.1f);
+        else if (tall && i % 3 == 1) put(variant(bush, x, z), x, z, rnd(0, turnAll), rnd(0.6f, 1.1f), 0.05f);
         else if (r < 21 || tall) put(grass, x, z, rnd(0, turnAll), rnd(0.8f, 1.5f), 0.02f);
     }
     return out;

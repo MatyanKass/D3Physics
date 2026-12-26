@@ -10,7 +10,7 @@
 namespace models { struct Library; }
 namespace app {
 
-struct Dot { float p[3], size, c[4]; };   // smoke, dust, drops: see dot.frag.glsl; c[3] > 1: a drop
+struct Dot { float p[3], size, c[4]; };   // smoke, dust, flames: see dot.frag.glsl
 
 struct MeshItem {                         // one part of a model, see models/models.h
     int model = 0, part = 0;
@@ -27,6 +27,7 @@ struct Scene {
     const Frame* now = nullptr;
     float mix = 1;                        // 0: before, 1: now
     V3 eye, at;
+    V3 glide{};                           // m/s, of the eye: what flies along with it is not blurred
     const std::vector<HullMesh>* hulls = nullptr;   // new since the last picture
     const std::vector<Dot>* dots = nullptr;         // far ones first
     const std::vector<MeshItem>* meshes = nullptr;
@@ -47,7 +48,7 @@ struct Hud {
 };
 constexpr int kAtlas = 1024;
 
-struct GpuTimes { bool known = false; float water = 0, shadow = 0, solid = 0, clear = 0, last = 0, all = 0; };   // ms
+struct GpuTimes { bool known = false; float water = 0, shadow = 0, solid = 0, clear = 0, spray = 0, last = 0, all = 0; };   // ms
 
 class Renderer {
 public:

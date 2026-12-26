@@ -49,7 +49,7 @@ struct Runner {
     Jobs* jobs = nullptr;  // null: in place
     int worker = 0;
     template <class F> void chunks(int count, int grain, F&& fn) const {
-        if (jobs) { jobs->chunks(count, grain, fn); return; }
+        if (jobs) { jobs->chunks(count, grain, fn, "soft"); return; }
         for (int c = 0, b = 0; b < count; ++c, b += grain) fn(c, b, b + grain < count ? b + grain : count, worker);
     }
 };

@@ -175,6 +175,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-hud") o.hud = false;
         else if (a == "--touch") o.touch = true;
         else if (a == "--full") o.commands.push_back({Command::Quality, {0}});
+        else if (a == "--volume") o.commands.push_back({Command::Volume, {float(std::atof(next()))}});
         else if (a == "--world") o.commands.push_back({Command::World, {float(std::atof(next()))}});
         else if (a == "--plain") o.plain = true;
         else if (a == "--stat") o.stat = true;

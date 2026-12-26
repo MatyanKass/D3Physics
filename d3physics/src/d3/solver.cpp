@@ -248,7 +248,7 @@ void ContactSolver::run(Jobs& jobs, Op&& op) {
         if (!n) continue;
         const int grain = std::max(kLeast, n / (jobs.threads() * 3) + 1);
         if (jobs.threads() == 1 || n < 2 * kLeast || c == kSerial0 || c == kSerial1) runPart(c, 0, n, op);
-        else jobs.range(n, grain, [&](int b, int e, int) { runPart(c, b, e, op); });
+        else jobs.range(n, grain, [&](int b, int e, int) { runPart(c, b, e, op); }, "bodies: solver");
     }
 }
 

@@ -37,7 +37,7 @@ App::App(int threads, bool byHand, int shadowSize, bool simple) : plain(simple),
     if (!font_.loadSystem()) logLine("no font with Russian letters found");
     else logLine("font: " + font_.path());
     buttons_ = {{kCars[0], Key::Car, {}, false}, {"Шар", Key::Ball, {}, false}, {"Взрыв", Key::Blast, {}, false}, {"Ящики", Key::Crates, {}, false}, {"Замедление", Key::Slow, {}, false},
-                {"Камера", Key::Cam, {}, false}, {"На колёса", Key::Upright, {}, false}, {"Заново", Key::Reset, {}, false}, {"Звук", Key::Sound, {}, false}, {"Тест скорости", Key::Test, {}, false}, {"Сцены", Key::Worlds, {}, false}};
+                {"Камера", Key::Cam, {}, false}, {"На колёса", Key::Upright, {}, false}, {"Заново", Key::Reset, {}, false}, {"Звук", Key::Sound, {}, false}, {"Тест скорости", Key::Test, {}, false}, {"Сцены", Key::Worlds, {}, false}, {"Объёмная вода", Key::Volume, {}, false}};
     puffs_.reserve(600);
 #if D3_DEMO_MODELS
     if (!plain) { const double t = seconds(); sim_.useModels(modelLibrary()); logLine("models: " + num((seconds() - t) * 1000, 0) + " ms"); }
@@ -78,7 +78,8 @@ void App::press(Key k) {
         case Key::Sound: soundOn_ = !soundOn_; sound(soundOn_); break;
         case Key::Test: startTest(); break;
         case Key::Worlds: menuOpen_ = !menuOpen_; buttons_[10].on = menuOpen_; break;
-        case Key::Back: if (menuOpen_) press(Key::Worlds); if (test_ == 4) { test_ = 0; sim_.pause(paused_); } break;
+        case Key::Volume: volume_ = !volume_; buttons_[11].on = volume_; sim_.send({Command::Volume, {volumeSize()}}); break;
+        case Key::Back: if (menuOpen_) press(Key::Worlds); if (test_ == 4) { test_ = 0; sim_.send({Command::Volume, {volumeSize()}}); sim_.pause(paused_); } break;
         default: break;
     }
 }
@@ -136,7 +137,8 @@ void App::control() {
         case Stick: in.steer += std::clamp((f.x - stick_.x - stick_.w / 2) / (stick_.w / 2 - 26), -1.0f, 1.0f); break;
         default: break;
     }
-    in.steer = std::clamp(in.steer, -1.0f, 1.0f);
+    in.gas = std::max(in.gas, pad_.gas); in.brake = std::max(in.brake, pad_.brake); in.hand = std::max(in.hand, pad_.hand); in.nitro = std::max(in.nitro, pad_.nitro);
+    in.steer = std::clamp(in.steer + pad_.steer, -1.0f, 1.0f);
     if (test_) in = {};
     sim_.input(in);
 }
@@ -160,6 +162,7 @@ void App::follow(const Sim::View& v, float mix, float dt) {
     const float reach[] = {6.2f, 13, 0}, high[] = {2.1f, 5, 0};
     const float y = yaw_ + orbit_, far = reach[mode_] * (preset_ == 3 || preset_ == 5 ? 1.5f : 1.0f) + fast * 0.03f, up = high[mode_] * (preset_ == 3 ? 1.6f : 1.0f) + far * std::sin(lift_);
     snap_ = false;
+    glide_ = fixed_ ? V3{} : vel;
     if (fixed_) return;
     if (mode_ == 2) { eye_ = p + turn(q, {0, preset_ == 3 ? 2.6f : 1.25f, 0.5f}); at_ = eye_ + turn(q, {std::sin(orbit_), -lift_ * 0.5f, std::cos(orbit_)}); }
     else { at_ = p + V3{0, 1.1f, 0}; eye_ = p + V3{-std::sin(y) * far, 1 + up, -std::cos(y) * far}; }
@@ -227,7 +230,7 @@ void App::burn(const Frame& f, float dt) {
         puff(p, v, 1, 2.2f + random(), grey, 0.16f);
     }
 }
-void App::dots(const Sim::View& v, float mix) {
+void App::dots() {
     dots_.clear(); far_.clear();
     for (size_t i = 0; i < puffs_.size(); ++i) { const V3 d = puffs_[i].p - eye_; far_.push_back({-dot(d, d), int(i)}); }
     std::sort(far_.begin(), far_.end());
@@ -236,18 +239,6 @@ void App::dots(const Sim::View& v, float mix) {
         const float t = s.age / s.life;
         if (s.flame) dots_.push_back({{s.p.x, s.p.y, s.p.z}, s.size * (1 - 0.75f * t), {1, 0.86f - 0.68f * t, 0.45f * (1 - t) * (1 - t), s.a * std::min(1.0f, t * 8) * (1 - t * t)}});
         else dots_.push_back({{s.p.x, s.p.y, s.p.z}, s.size * (0.4f + 1.3f * t), {s.rgb[0], s.rgb[1], s.rgb[2], s.a * (1 - t)}});
-    }
-    // the drops fly on between the steps
-    const size_t n = std::min(v.now->drops.size(), size_t(1500) - dots_.size());
-    const float back = (mix - 1) / 60;
-    for (size_t k = 0; k < n; ++k) {
-        const Drop& d = v.now->drops[k];
-        dots_.push_back({{d.p[0] + d.v[0] * back, d.p[1] + d.v[1] * back, d.p[2] + d.v[2] * back}, std::max(0.05f, d.r * 6), {0.92f, 0.95f, 0.97f, 2 + 2 * float(int(std::round(d.r * 1e6f)) % 97)}});
-    }
-    const float mist = std::min(0.16f, float(n) * 0.0004f);   // many drops are a mist
-    if (n > 60) for (size_t k = 0; k < n && dots_.size() < 1500; k += 3) {
-        const Drop& d = v.now->drops[k];
-        dots_.push_back({{d.p[0] + d.v[0] * back, d.p[1] + d.v[1] * back, d.p[2] + d.v[2] * back}, 0.28f, {0.93f, 0.96f, 0.98f, mist}});
     }
 }
 
@@ -308,7 +299,7 @@ void App::frame(const View2D& win, double now) {
     if (v.now) {
         const Frame& f = *v.now;
         if (f.era != seenEra_) { seenEra_ = f.era; puffs_.clear(); snap_ = true; }
-        if (f.step != seenStep_) { phys_ += (f.stepMs - phys_) * 0.08f; for (size_t k = 0; k < 8; ++k) part_[k] += (f.ms[k] - part_[k]) * 0.08f; cost_ += (f.stepMs + f.copyMs - cost_) * (f.stepMs + f.copyMs > cost_ ? 0.3f : 0.02f); }
+        if (f.step != seenStep_) { phys_ += (f.stepMs - phys_) * 0.08f; for (size_t k = 0; k < 8; ++k) part_[k] += (f.ms[k] - part_[k]) * 0.08f; zone_ += ((f.zoneMs > 0 ? f.zoneMs + f.surfaceMs : 0) - zone_) * 0.08f; cost_ += (f.stepMs + f.copyMs - cost_) * (f.stepMs + f.copyMs > cost_ ? 0.3f : 0.02f); }
         if (v.before && !byHand_) {   // one step behind, plus what a step takes: then the next one is always there in time
             const double late = double(f.each) + std::min(double(cost_) * 0.00125, double(f.each)), t = clock_ - late;
             mix = f.due > v.before->due ? float(std::clamp((t - v.before->due) / (f.due - v.before->due), 0.0, 1.0)) : 1.0f;
@@ -316,7 +307,7 @@ void App::frame(const View2D& win, double now) {
         const float slow = byHand_ ? 1 / 60.0f : dt * (1 / 60.0f) / f.each;
         effects(events_); burn(f, slow); smoke(slow);
         if (test_ != 2 && test_ != 3) follow(v, mix, dt);
-        dots(v, mix);
+        dots();
         synth_.set(f.info[11], f.info[13], f.info[14]);
         seenStep_ = f.step;
     }
@@ -326,7 +317,7 @@ void App::frame(const View2D& win, double now) {
 
     Scene s;
     s.before = v.before; s.now = test_ == 1 || test_ == 2 ? nullptr : v.now; s.mix = mix;
-    s.eye = eye_; s.at = at_; s.hulls = &events_.hulls; s.dots = &dots_; std::copy(fire_, fire_ + 4, s.fire); s.waterLook = waterLook; s.coarser = waterLook == 0 || level_ < 2 || sizeof(void*) == 4;
+    s.eye = eye_; s.at = at_; s.hulls = &events_.hulls; s.dots = &dots_; std::copy(fire_, fire_ + 4, s.fire); s.waterLook = waterLook; s.glide = glide_; s.coarser = waterLook == 0 || level_ < 2 || sizeof(void*) == 4;
     const float scale = forceScale > 0 ? forceScale : std::min(1.0f, float(kSides[level_]) / float(std::min(win.w, win.h)));
     s.width = picW_ = std::max(2, int(std::lround(float(win.w) * scale))); s.height = picH_ = std::max(2, int(std::lround(float(win.h) * scale)));
 #if D3_DEMO_MODELS
@@ -336,6 +327,8 @@ void App::frame(const View2D& win, double now) {
     gl_->draw(s, hud_, win.w, win.h);
     cpuMs_ = float((seconds() - now) * 1000) - gl_->waited();
     cpuOwn_ = float((threadCpu() - cpu) * 1000);
+    hint_.make({threadId()}, 0.003);
+    hint_.report(double(cpuOwn_) * 1e-3);
 }
 
 // ---------------------------------------------------------------- the speed test
@@ -354,7 +347,7 @@ void App::test(const Sim::View& v, float) {
         test_ = 2; testFrom_ = 0;
         sim_.pause(false);
         sim_.send({Command::Slow, {0}}); slow_ = false; buttons_[4].on = false;
-        sim_.send({Command::Quality, {0}}); sim_.send({Command::World, {0}}); world_ = 0; sim_.send({Command::Place, {37, 0.1f, -70, 0, 14}});
+        sim_.send({Command::Quality, {0}}); sim_.send({Command::Volume, {0}}); sim_.send({Command::World, {0}}); world_ = 0; sim_.send({Command::Place, {37, 0.1f, -70, 0, 14}});
         pond_.seen = v.now ? uint64_t(v.now->era) : 0;
         logLine("test: scenes done, now the pond");
     } else if (test_ == 2 && v.now && uint64_t(v.now->era) != pond_.seen) {
@@ -374,13 +367,13 @@ void App::test(const Sim::View& v, float) {
                 if (pond_.steps % 60 == 30) pond_.ghz = std::max(pond_.ghz, fastestNow());
                 if (double(v.now->stepMs) > pond_.stepWorst) {   // where its time went, without the big fields
                     pond_.stepWorst = double(v.now->stepMs);
-                    Frame& w = pond_.worst_; w.step = v.now->step; w.ms = v.now->ms; w.stepMs = v.now->stepMs; w.copyMs = v.now->copyMs; w.gridMs = v.now->gridMs; w.cpuMs = v.now->cpuMs;
+                    Frame& w = pond_.worst_; w.step = v.now->step; w.ms = v.now->ms; w.stepMs = v.now->stepMs; w.copyMs = v.now->copyMs; w.gridMs = v.now->gridMs; w.cpuMs = v.now->cpuMs; w.waitMs = v.now->waitMs;
                 } pond_.copy += double(v.now->copyMs);
             }
             const GpuTimes g = gl_->times();
             if (g.known) {
                 ++pond_.gpuFrames;
-                pond_.gpu.water += g.water; pond_.gpu.shadow += g.shadow; pond_.gpu.solid += g.solid; pond_.gpu.clear += g.clear; pond_.gpu.last += g.last; pond_.gpu.all += g.all;
+                pond_.gpu.water += g.water; pond_.gpu.shadow += g.shadow; pond_.gpu.solid += g.solid; pond_.gpu.clear += g.clear; pond_.gpu.spray += g.spray; pond_.gpu.last += g.last; pond_.gpu.all += g.all;
                 pond_.gpuWorst.all = std::max(pond_.gpuWorst.all, g.all);
             }
         }
@@ -477,10 +470,10 @@ void App::buildHud(const Sim::View& v) {
             stat_ = {say("%d кадров/с", int(std::lround(fps_))) + (win_.hz > 0 ? say(" из %d", int(std::lround(win_.hz))) : ""), "физика " + num(phys_, 1) + " мс"};
             if (statLong_) {
                 stat_[1] += say(", потоков %d", sim_.threads());
-                for (const std::string& s : {"  вода " + num(part_[3], 1) + ", воздух " + num(part_[6], 1), "  тела " + num(part_[0] + part_[1], 1) + ", ткань " + num(part_[7], 1),
+                for (const std::string& s : {"  вода " + num(part_[3], 1) + ", воздух " + num(part_[6], 1), "  тела " + num(part_[0] + part_[1], 1) + ", ткань " + num(part_[7], 1), volume_ ? v.now->zoneMs > 0 ? "  объёмная вода " + num(zone_, 1) : std::string("  объёмной воды сейчас нет") : std::string(),
                      g.known ? "видеокарта " + num(g.all, 1) + " мс" : "рисование " + num(cpuMs_, 1) + " мс",
                      say("тел %d, движутся %d", int(i[16]), int(i[17])), say("кусков %d", int(i[18])), "память " + num(i[20], 1) + " МБ",
-                     say("качество %d из 10", 10 - int(i[28])), say("вода %d×%d, вид %d из 3", v.now->waterN, v.now->waterN, waterLook + 1), say("модели: %d тыс. треугольников", gl_->triangles() / 1000), say("картинка %d×%d", picW_, picH_)}) stat_.push_back(s);
+                     say("качество %d из 10", 10 - int(i[28])), say("вода %d×%d, вид %d из 3", v.now->waterN, v.now->waterN, waterLook + 1), say("модели: %d тыс. треугольников", gl_->triangles() / 1000), say("картинка %d×%d", picW_, picH_)}) if (!s.empty()) stat_.push_back(s);
             }
         }
         const float x = std::max(12.0f, win_.inset[0] / u + 6), size = low ? 11.0f : 12.0f, step = size * 1.35f;
@@ -546,21 +539,37 @@ void App::testTable() {
         {
             const Frame& w = pond_.worst_;
             notes.push_back("худший шаг " + num(w.stepMs, 1) + " мс: вода " + num(w.ms[3], 1) + ", тела " + num(w.ms[0], 1) + ", мягкое " + num(w.ms[7], 1) + ", воздух " + num(w.ms[6], 1) + ", разрушение " + num(w.ms[1], 1) + ", сетка пруда " + num(w.gridMs, 1)
-                            + "; работал " + num(w.cpuMs, 1) + " из " + num(w.stepMs + w.copyMs, 1));
+                            + "; работал " + num(w.cpuMs, 1) + " из " + num(w.stepMs + w.copyMs, 1) + ", ждал другие потоки " + num(w.waitMs, 1));
+            std::string kinds;   // ms alone / shared, * what is in use
+            int shown = 0;
+            for (const d3::Jobs::Loop& k : sim_.loops()) {
+                if (!*k.what || shown == 8) continue;
+                kinds += (shown++ ? "; " : "") + std::string(k.what) + " " + num(k.aloneMs, 2) + (k.share ? "/" : "*/") + num(k.sharedMs, 2) + (k.share ? "*" : "");
+            }
+            notes.push_back("циклы, мс одному/с потоками, * выбрано: " + kinds);
         }
         const double low = frameTimes_.empty() ? 0 : frameTimes_[size_t(double(frameTimes_.size() - 1) * 0.99)];
         notes.push_back("кадры: " + num(f / std::max(0.001, pond_.time), 0) + " в секунду" + (win_.hz > 0 ? say(" из %d Гц", int(std::lround(win_.hz))) : "") + ", худший " + num(pond_.worst * 1000, 1) + " мс, 99% до " + num(low * 1000, 1)
                         + " мс; процессор на кадр " + num(pond_.own / f, 1) + " мс (с ожиданием " + num(pond_.cpu / f, 1) + ")");
-        if (pond_.gpuFrames) notes.push_back("видеокарта " + num(pond_.gpu.all / g, 1) + " мс, худшее " + num(pond_.gpuWorst.all, 1) + ": сцена " + num(pond_.gpu.solid / g, 1) + ", пруд и стекло " + num(pond_.gpu.clear / g, 1) + ", тени " + num(pond_.gpu.shadow / g, 1)
+        if (pond_.gpuFrames) notes.push_back("видеокарта " + num(pond_.gpu.all / g, 1) + " мс, худшее " + num(pond_.gpuWorst.all, 1) + ": сцена " + num(pond_.gpu.solid / g, 1) + ", пруд " + num(pond_.gpu.clear / g, 1) + ", брызги, дым, стекло " + num(pond_.gpu.spray / g, 2) + ", тени " + num(pond_.gpu.shadow / g, 1)
                         + ", волны " + num(pond_.gpu.water / g, 1) + ", вывод " + num(pond_.gpu.last / g, 1));
         else notes.push_back("видеокарта своё время не сообщает");
+        for (const auto& size : b.volume) {
+            const VolumeRow &r = size[0], &many = size[2];
+            if (!r.cells[0]) { notes.push_back("объёмной воды в тесте не было"); continue; }
+            const auto pair = [&](const VolumeRow& k) { return num(k.mean, 1) + "/" + num(k.heavy, 1); };
+            const bool same = size[1].print == r.print && many.print == r.print && r.missing + size[1].missing + many.missing == 0;
+            notes.push_back(say("объёмная вода %d×%d×%d, в среднем/тяжёлый шаг, мс: 1 поток ", r.cells[0], r.cells[1], r.cells[2]) + pair(r) + ", 2 " + pair(size[1]) + say(", %d ", sim_.threads()) + pair(many) + "; сетка для показа " + num(many.surface, 1)
+                            + "; одному: порядок " + num(r.phase[0], 1) + ", на сетку " + num(r.phase[1], 1) + ", тела " + num(r.phase[2], 1) + ", давление " + num(r.phase[3], 1) + ", на частицы " + num(r.phase[4], 1) + say("; частиц %d тыс., %08x ", r.particles / 1000, r.print) + (same ? "верно" : "НЕ СОШЛОСЬ"));
+        }
         const char* heat[] = {"нет", "слабый", "заметный", "сильный", "критический", "аварийный", "отключение"};
         auto warm = [&](int k) { return std::string(k < 0 || k > 6 ? "неизвестен" : heat[k]); };
         notes.push_back(say("картинка %d×%d, окно %d×%d, вода вид %d из 3", picW_, picH_, win_.w, win_.h, waterLook + 1));
         notes.push_back("нагрев: до теста " + warm(pond_.thermalBefore) + ", после " + warm(win_.thermal) + (win_.headroom >= 0 ? ", доля до замедления " + num(win_.headroom, 2) : ""));
         if (b.rows[1].ghz[0] > 0) notes.push_back("такт быстрейшего ядра, ГГц: до теста " + num(b.ghzBefore, 1) + ", 1 поток " + num(b.rows[1].ghz[kOne], 1) + ", 2 " + num(b.rows[1].ghz[kTwo], 1) + ", все " + num(b.rows[1].ghz[kMany], 1) + ", тепло " + num(b.rows[1].ghz[kWarm], 1) + ", пруд " + num(pond_.ghz, 1));
         else notes.push_back("такт ядер прочитать нельзя");
-        notes.push_back(win_.device + (win_.device.empty() ? "" : "; ") + gl_->card() + "; ядра " + findCores().text + (sim_.hinted() ? ", подсказки системе есть" : ", подсказок системе нет"));
+        notes.push_back(win_.device + (win_.device.empty() ? "" : "; ") + gl_->card() + "; ядра " + findCores().text + (win_.power.empty() ? "" : "; " + win_.power));
+        notes.push_back("подсказки системе: физика " + sim_.hinted() + "; рисование " + hint_.state());
     }
     // the size of the letters follows from the room there is
     const float width = r - l;

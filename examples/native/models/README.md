@@ -5,8 +5,8 @@ Everything is made by code in this folder: smooth bodies as fields, meshed, cut 
 
 ## Getting them
 - `models_bake models.bin [models.gen.h]` writes all models once, at build time. In the program: `load(library, bytes, size)`.
-- `texture(id)` makes the textures at start: 6.9 MB with all sizes, 0.55 s together on one core of a busy PC, so use
-  several threads or the loading screen. `TreeCards` is a picture of the baked plants: take it from `library.textures`.
+- `texture(id)` makes the textures at start: 6.9 MB with all sizes, 0.14 to 0.19 s together on one core of a busy PC.
+  Each may be made on a thread of its own. `TreeCards` is a picture of the baked plants: take it from `library.textures`.
   Upload as RGBA8, all sizes are there, `GL_REPEAT`, trilinear; anisotropy 2..4 helps the ground view of planks and treads.
 
 ## Drawing
@@ -20,8 +20,10 @@ Everything is made by code in this folder: smooth bodies as fields, meshed, cut 
    `ao` multiplies the light of the sky (not the sun). `coat` is a second smooth layer: Fresnel 0.04, mirror of the sky.
    `detail`: height in the texture's alpha; bump with `dFdx/dFdy` of the height, or leave it out on weak phones.
    `emission` counts when its `lamp` is on (`Always`: always). `tint` materials may get another colour per object.
-   `cutout`: `discard` below alpha 0.5; the small sizes keep the coverage. Do not turn the normals of leaves for back
-   faces: they are those of the whole crown, so that a heap of flat cards is lit like one round thing.
+   `cutout`: `discard` below alpha 0.5; the small sizes keep the coverage. Leaves need three things:
+   never turn their normals for back faces (they are those of the clump and the crown); soft sun, as light comes
+   through: `sun * max(0.0, dot(n, SUN) * 0.6 + 0.4) * (0.35 + 0.65 * ao)`; and look up their shadow some 0.35 m towards
+   the sun. The far pictures (`CardTree`) take no shadow from trees, or one half of the cross turns black.
 4. Cars: `Body` parts at the pose of the chassis body. `Wheel` at `Vehicle::wheelPose()`, times half a turn about Y for
    wheels with x < 0 (the outside of the wheel is +X). `Caliper` at the same hub with the steering but without the spin,
    on the right hand side mirrored (x -> -x, front faces turn over). `SteeringWheel`: `pivot`, `turn`, then about local Z.
@@ -35,13 +37,20 @@ Wheels rise more on hard landings than the drawn wings allow: draw them at most 
 Plants: `Body` LODs near, the `Card` part from about 60 m (two crossed pictures; one turned to the eye also works).
 Wind: move x and z by `n.w` (0 at the ground, 1 at the tips) times some cm.
 
+## The same bytes everywhere
+The baked file and the textures are equal, byte by byte, from gcc and clang on x64 (libstdc++) and from clang on arm64 (libc++, qemu): only
++ - * / and sqrt, the rest in `det.h`, and `-ffp-contract=off` (set in CMakeLists.txt; a build without it must set
+the flag itself). Never call the dice twice in one list of arguments: compilers work them out in different order;
+and give every sort a full order, as C++ libraries leave equal things in different places.
+`models_test` holds the two checksums; new shapes or pictures need new numbers, checked with a second compiler.
+
 ## What there is
 Sizes in metres; origin: g = on the ground in the middle, c = in the middle of the body.
 
 | Model | Size, origin | Triangles by LOD | Hulls |
 |---|---|---|---|
-| coupe | 1.98 x 1.16 x 4.20, g | 34060 / 5350 / 1380 | 2 |
-| pickup | 2.15 x 1.71 x 5.23, g | 37974 / 6278 / 1840 | 8 |
+| coupe | 1.98 x 1.16 x 4.20, g | 33944 / 5350 / 1544 | 2 |
+| pickup | 2.15 x 1.71 x 5.23, g | 37792 / 6278 / 1836 | 8 |
 | crate | 0.80 x 0.80 x 0.80, c | 1068 / 292 / 12 | 1 |
 | crate 2 | 0.80 x 0.80 x 0.80, c | 1068 / 292 / 12 | 1 |
 | plank | 0.20 x 1.60 x 0.80, c | 352 / 12 | 1 |
@@ -63,20 +72,27 @@ Sizes in metres; origin: g = on the ground in the middle, c = in the middle of t
 | fence | 2.58 x 1.27 x 0.14, g | 248 / 48 / 48 | 1 |
 | lamp post | 0.48 x 6.08 x 2.26, g | 678 / 226 / 72 | 2 |
 | start gate | 10.84 x 5.28 x 0.84, g | 2496 / 952 / 148 | 3 |
-| stone 1 | 2.35 x 1.31 x 1.81, c | 1376 / 408 / 106 | 1 |
-| stone 2 | 2.40 x 1.32 x 1.84, c | 1356 / 416 / 106 | 1 |
-| stone 3 | 2.39 x 1.45 x 1.88, c | 1382 / 416 / 112 | 1 |
-| stone 4 | 2.36 x 1.29 x 1.88, c | 1360 / 396 / 112 | 1 |
-| stone 5 | 2.32 x 1.43 x 1.87, c | 1460 / 432 / 120 | 1 |
-| tree oak | 6.33 x 7.45 x 5.78, g | 568 / 136 / card 4 | 1 |
-| tree birch | 4.16 x 8.21 x 4.31, g | 408 / 118 / card 4 | 1 |
-| tree pine | 3.88 x 8.49 x 4.04, g | 434 / 204 / card 4 | 1 |
-| bush | 1.79 x 1.30 x 1.87, g | 68 / 18 / card 4 | 0 |
+| stone 1 | 2.32 x 1.34 x 1.79, c | 1386 / 394 / 112 | 1 |
+| stone 2 | 2.34 x 1.28 x 1.79, c | 1374 / 396 / 106 | 1 |
+| stone 3 | 2.37 x 1.47 x 1.88, c | 1466 / 416 / 122 | 1 |
+| stone 4 | 2.32 x 1.24 x 1.86, c | 1340 / 376 / 104 | 1 |
+| stone 5 | 2.30 x 1.43 x 1.83, c | 1446 / 430 / 120 | 1 |
+| tree oak | 8.31 x 7.16 x 6.76, g | 544 / 136 / card 4 | 1 |
+| tree birch | 5.48 x 8.59 x 4.60, g | 408 / 118 / card 4 | 1 |
+| tree pine | 3.95 x 8.78 x 3.93, g | 432 / 200 / card 4 | 1 |
+| bush | 2.58 x 1.45 x 2.43, g | 68 / 18 / card 4 | 0 |
 | grass | 0.52 x 0.43 x 0.59, g | 8 / 4 | 0 |
+| tree oak 2 | 6.89 x 8.43 x 8.46, g | 544 / 136 / card 4 | 1 |
+| tree oak 3 | 6.82 x 6.03 x 6.65, g | 526 / 136 / card 4 | 1 |
+| tree birch 2 | 4.60 x 7.24 x 4.32, g | 408 / 118 / card 4 | 1 |
+| tree pine 2 | 3.66 x 7.39 x 3.77, g | 432 / 200 / card 4 | 1 |
+| tree pine 3 | 4.16 x 10.50 x 4.18, g | 432 / 200 / card 4 | 1 |
+| bush 2 | 2.37 x 1.51 x 2.77, g | 68 / 18 / card 4 | 0 |
 
 The numbers of the vehicles are with four wheels. Stones and the ball are made with a radius of about 1 to be scaled
 evenly; the ball has no hull, use a sphere. The rest fits the shapes of the demo (crate 0.4, barrel 0.3 x 0.45, half brick
 0.125 x 0.055 x 0.06, wedge 5 x 1.7 x 8, raft 3 x 0.3 x 2). Put a bigger crate as `crate` with a scale.
+Variants of a tree share the far picture of the first one, in their own size.
 Fences: one piece every 2.5 m along x. The start gate is passed along z.
 
 ## Physics

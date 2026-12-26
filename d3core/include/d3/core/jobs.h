@@ -25,6 +25,7 @@
 #include <functional>
 #include <memory>
 #include <type_traits>
+#include <vector>
 
 namespace d3 {
 
@@ -66,13 +67,24 @@ public:
         uint64_t alone = 0;    // done by the caller because that is quicker
         uint64_t chunks = 0;   // in the shared ones
         uint64_t wakes = 0;    // times that sleeping workers had to be woken
+        double waited = 0;     // s the caller had nothing left to do in a loop but the last chunks of others
     };
     Stats stats() const;
+    // What was learnt about every kind of loop (place in the program and size), for tuning. Ask between steps.
+    struct Loop {
+        const char* what = "";     // the name given to chunks() or range()
+        int count = 0;             // chunks of the last one
+        uint64_t shared = 0, alone = 0;   // runs each way
+        float sharedMs = 0, aloneMs = 0;  // a whole loop, as last measured; 0: not known
+        float total = 0;           // ms spent in it since the start, on the clock
+        bool share = false;        // the choice of the last run that was no trial
+    };
+    std::vector<Loop> loops() const;
 
     // fn(chunk, begin, end, worker) over pieces of `grain` items. The pieces do not depend on
     // the number of threads.
     template <class F>
-    void chunks(int count, int grain, F&& fn) {
+    void chunks(int count, int grain, F&& fn, const char* what = "") {
         if (count <= 0) return;
         if (grain < 1) grain = 1;
         const int n = (count + grain - 1) / grain;
@@ -83,20 +95,20 @@ public:
             (*x.fn)(chunk, b, e, worker);
         };
         if (threads_ <= 1 || n == 1) { for (int i = 0; i < n; ++i) call(&ctx, i, 0); return; }
-        dispatch(n, call, &ctx);
+        dispatch(n, call, &ctx, what);
     }
     // fn(begin, end, worker) when the pieces do not matter.
     template <class F>
-    void range(int count, int grain, F&& fn) {
+    void range(int count, int grain, F&& fn, const char* what = "") {
         if (count <= 0) return;
         if (threads_ <= 1 || count <= grain) { fn(0, count, 0); return; }
-        chunks(count, grain, [&](int, int b, int e, int w) { fn(b, e, w); });
+        chunks(count, grain, [&](int, int b, int e, int w) { fn(b, e, w); }, what);
     }
 
 private:
     void open();
     void close();
-    void dispatch(int count, void (*fn)(void*, int, int), void* ctx);
+    void dispatch(int count, void (*fn)(void*, int, int), void* ctx, const char* what);
     struct Impl;
     std::unique_ptr<Impl> impl_;
     ExternalJobs external_;

@@ -724,7 +724,7 @@ void WaterSurface::Data::flowStep(const WaterParams& p, const Ocean& ocean, floa
     const size_t need = size_t(stride) * 26;
     if (scratch.size() < size_t(pool.threads())) scratch.resize(size_t(pool.threads()));
     for (auto& s : scratch) if (s.size() < need) s.resize(need);
-    auto eachRun = [&](auto&& fn) { pool.chunks(count, 1, [&](int, int from, int to, int worker) { for (int q = from; q < to; ++q) fn(runs[size_t(q)], scratch[size_t(worker)].data()); }); };
+    auto eachRun = [&](const char* what, auto&& fn) { pool.chunks(count, 1, [&](int, int from, int to, int worker) { for (int q = from; q < to; ++q) fn(runs[size_t(q)], scratch[size_t(worker)].data()); }, what); };
     auto saveEdges = [&](auto& grid, auto& edges) {
         const size_t bytes = size_t(stride) * 4;
         for (int t = 0; t < tz; ++t) {
@@ -744,12 +744,12 @@ void WaterSurface::Data::flowStep(const WaterParams& p, const Ocean& ocean, floa
             for (float& r : part) r = maxf(r, 1e-3f);
             balance(1);
         }
-        eachRun([&](const Run& r, float* s) { downPass(r, s); });
+        eachRun("water: to coarse", [&](const Run& r, float* s) { downPass(r, s); });
         coarsePass();
     }
     saveEdges(u, edgeU);
     saveEdges(w, edgeW);
-    eachRun([&](const Run& r, float* s) { velocityPass(r, s, p, dt, dispersion, deepest); });
+    eachRun("water: speed", [&](const Run& r, float* s) { velocityPass(r, s, p, dt, dispersion, deepest); });
 
     // cells that could be drained: only where |v| dt / dx is large
     const float risky = 0.24f * dx / dt;
@@ -772,11 +772,11 @@ void WaterSurface::Data::flowStep(const WaterParams& p, const Ocean& ocean, floa
             limitRuns.push_back({r.row, t, end});
         }
     }
-    if (anyFast) pool.chunks(int(limitRuns.size()), 1, [&](int, int from, int to, int worker) { for (int q = from; q < to; ++q) limitPass(limitRuns[size_t(q)], scratch[size_t(worker)].data(), dt, deepest); });
+    if (anyFast) pool.chunks(int(limitRuns.size()), 1, [&](int, int from, int to, int worker) { for (int q = from; q < to; ++q) limitPass(limitRuns[size_t(q)], scratch[size_t(worker)].data(), dt, deepest); }, "water: limits");
     saveEdges(h, edgeH);
     // limits of the run itself and of the cells around it count
     auto limited = [&](const Run& r) { for (const Run& q : limitRuns) if (q.row >= r.row - 1 && q.row <= r.row + 1 && q.x0 <= r.x1 && q.x1 >= r.x0) return true; return false; };
-    eachRun([&](const Run& r, float* s) { limited(r) ? depthPass<true>(r, s, dt, deepest) : depthPass<false>(r, s, dt, deepest); });
+    eachRun("water: depth", [&](const Run& r, float* s) { limited(r) ? depthPass<true>(r, s, dt, deepest) : depthPass<false>(r, s, dt, deepest); });
     for (const Run& r : limitRuns) for (int j = r.row * kTile; j < (r.row + 1) * kTile; ++j) std::fill_n(limit.data() + at(r.x0 * kTile, j), (r.x1 - r.x0) * kTile, 1.0f);
     ++flowSteps;
     if (desc.edge == WaterDesc::Sea) seaEdges(ocean, dt);
@@ -941,9 +941,12 @@ bool WaterSurface::Data::levelAt(double x, double z, float& y) const {
 // or below the ring. Only where the sum is lower does it count: there is a real hole, or a trough behind. Over a body deep
 // under the surface the push is broad and low and real waves run across it: there the sum stays.
 void WaterSurface::Data::drawn(float* out, size_t step) const {
-    const auto cell = [&](int i, int j) -> float& { return out[(size_t(j) * size_t(nx) + size_t(i)) * step]; };
     for (int j = 0; j < nz; ++j)
-        for (int i = 0; i < nx; ++i) { const size_t c = at(i, j); cell(i, j) = surfaceUnits(c) + disp[c]; }
+        for (int i = 0; i < nx; ++i) { const size_t c = at(i, j); out[(size_t(j) * size_t(nx) + size_t(i)) * step] = surfaceUnits(c) + disp[c]; }
+    drawnBodies(out, step);
+}
+void WaterSurface::Data::drawnBodies(float* out, size_t step) const {
+    const auto cell = [&](int i, int j) -> float& { return out[(size_t(j) * size_t(nx) + size_t(i)) * step]; };
     // a cell of the ring that no body pushes on
     const auto free = [&](double x, double z, float& y) {
         const double fx = (x - left()) / double(dx) - 0.5, fz = (z - top()) / double(dx) - 0.5;
@@ -976,6 +979,7 @@ void WaterSurface::Data::drawn(float* out, size_t step) const {
             const float b2 = sn / l3, a = (cs - l2 * b2) / l1, out1 = 1 + 1.2f * dx / std::sqrt(a * a + b2 * b2);
             if (free(u.x + double(a * out1), u.z + double(b2 * out1), ry[ring])) { rx[ring] = cs; rz[ring] = sn; ++ring; }
         }
+        for (int k = ring; k % 4; ++k) { rx[k] = rz[k] = 1e12f; ry[k] = 0; }   // whole lanes: these weigh nothing
         const Box box = boxOf(u);
         for (int j = box.j0; j <= box.j1; ++j)
             for (int i = box.i0; i <= box.i1; ++i) {
@@ -983,11 +987,13 @@ void WaterSurface::Data::drawn(float* out, size_t step) const {
                 const float a = float(left() + (double(i) + 0.5) * double(dx) - u.x), b2 = float(top() + (double(j) + 0.5) * double(dx) - u.z);
                 const float px = l1 * a + l2 * b2, pz = l3 * b2, s = 1 - (px * px + pz * pz);
                 if (!(s > 0)) continue;
-                float sum = 0, weight = 0;
-                for (int k = 0; k < ring; ++k) {
-                    const float ex = px - rx[k], ez = pz - rz[k], w1 = 1 / (ex * ex + ez * ez + 1e-4f);
-                    sum += w1 * ry[k]; weight += w1;
+                F4 sums = zero(), weights = zero();
+                for (int k = 0; k < ring; k += 4) {
+                    const F4 ex = splat(px) - loadu(rx + k), ez = splat(pz) - loadu(rz + k), w1 = splat(1) / (ex * ex + ez * ez + splat(1e-4f));
+                    sums += w1 * loadu(ry + k); weights += w1;
                 }
+                const auto whole = [](F4 a) { return (lane(a, 0) + lane(a, 1)) + (lane(a, 2) + lane(a, 3)); };
+                const float sum = whole(sums), weight = whole(weights);
                 const float level = ring > 0 ? sum / weight : f.level + f.slopeX * a + f.slopeZ * b2;
                 float& y = cell(i, j);
                 const float share = h[c] > 0 ? minf(1.0f, 4 * s) * u.near : 1.0f;   // no step at the rim

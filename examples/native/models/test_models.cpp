@@ -54,7 +54,10 @@ static int openEdges(const Model& m, const Lod& d) {
     return open;
 }
 
+static uint64_t mixIn(uint64_t h, const void* p, size_t n) { for (size_t i = 0; i < n; ++i) h = (h ^ static_cast<const uint8_t*>(p)[i]) * 1099511628211ull; return h; }     // FNV-1a
+
 int main() {
+    uint64_t shapes = 14695981039346656037ull;
     // solid all around in every LOD; the rest is open where nobody looks (boards on a core, the cone on its plate, wells, seats, leaves)
     const std::set<std::string> solid{"plank", "brick 1", "brick 2", "brick 3", "brick 4", "stone 1", "stone 2", "stone 3", "stone 4", "stone 5", "beach ball"};
     const std::map<std::string, std::vector<uint32_t>> budget = {   // whole vehicles with four wheels; else the parts together
@@ -62,6 +65,7 @@ int main() {
     for (const std::string& name : modelNames()) {
         const Model m = buildModel(name), again = buildModel(name);
         CHECK(m.vertices.size() == again.vertices.size() && m.indices == again.indices && std::memcmp(m.vertices.data(), again.vertices.data(), m.vertices.size() * sizeof(Vertex)) == 0, "%s differs between two runs", name.c_str());
+        shapes = mixIn(mixIn(shapes, m.vertices.data(), m.vertices.size() * sizeof(Vertex)), m.indices.data(), m.indices.size() * 2);
         CHECK(!m.parts.empty(), "%s is empty", name.c_str());
         std::vector<uint32_t> sum;
         for (const Part& p : m.parts) {
@@ -121,11 +125,14 @@ int main() {
     kit::Dice dice(5); int taken = 0;
     for (int i = 0; i < 40; ++i) { std::vector<uint8_t> g = f; for (int k = 0; k < 4; ++k) g[size_t(dice() * 4000)] ^= uint8_t(1 + int(dice() * 254)); taken += load(r, g.data(), g.size()); }   // must not crash
     // textures
-    size_t bytes = 0;
+    size_t bytes = 0; uint64_t sum = 14695981039346656037ull;
     for (int i = 1; i < int(TextureId::Count); ++i) if (TextureId(i) != TextureId::TreeCards) {
         const Texture t = texture(TextureId(i)), t2 = texture(TextureId(i)); size_t want = 0; for (int s = t.width; s; s /= 2) want += size_t(s * s) * 4;
-        CHECK(t.bytes.size() == want && t.bytes == t2.bytes && t.width <= 512, "texture %d", i); bytes += t.bytes.size();
+        CHECK(t.bytes.size() == want && t.bytes == t2.bytes && t.width <= 512, "texture %d", i); bytes += t.bytes.size(); sum = mixIn(sum, t.bytes.data(), t.bytes.size());
     }
+    // the same on every compiler and processor (seen: gcc and clang on x64, clang on arm64). New pictures: a new number
+    CHECK(shapes == 0x9b2df2a484e53c1cull, "models: %016llx", (unsigned long long)shapes);
+    CHECK(sum == 0x6c7b1af615c134c6ull, "textures: %016llx", (unsigned long long)sum);
     std::printf("textures %.1f MB\n%s\n", double(bytes) / 1048576, bad ? "FAILED" : "ok");
     return bad != 0;
 }

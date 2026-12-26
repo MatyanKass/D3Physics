@@ -51,7 +51,7 @@ struct Skin {
     // The edge of a round wheel opening (radius r about y, z) and the black well behind it down to x = inner.
     // The opening itself must already be cut out of m.
     void arch(double y, double z, double r, double inner, double up, double below, MaterialId lipMaterial) {
-        const auto off = [&](V p) { return std::fabs(std::hypot(p.z - z, p.y - y) - r); };
+        const auto off = [&](V p) { return std::fabs(det::hypot(p.z - z, p.y - y) - r); };
         if (lod < 2) {
             Mesh lip; const V in{-0.018, 0, 0};
             for (const auto& l : kit::rims(m)) for (size_t i = 1; i < l.size(); ++i) {
@@ -65,7 +65,7 @@ struct Skin {
         Mesh w; std::vector<std::array<int, 4>> ring;
         const double r2 = r * 1.018, stretch = up / r2;
         for (int i = 0; i <= bow; ++i) {
-            const double t = kit::lerp(-below, kit::kPi + below, double(i) / bow), s = std::sin(t), c = std::cos(t);
+            const double t = kit::lerp(-below, kit::kPi + below, double(i) / bow), s = det::sin(t), c = det::cos(t);
             const V hit = kit::reach(F, {1.12, y + r * s * 1.002, z + r * c * 1.002}, {-1, 0, 0}, 0.6);
             const double o = std::min(hit.x, 1.02) - 0.014, qz = z + r2 * c;
             double yo = y + r2 * s * (s > 0 ? stretch : 1), yi = yo;       // under the skin

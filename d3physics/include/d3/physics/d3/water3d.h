@@ -127,7 +127,7 @@ struct WaterParams {
     bool breaking = false;
     float breakSlope = 0.58f;     // 30 degrees, the steepest a wave stands: Stokes' limit for steady waves
     float crestThrow = 0.3f;      // share of the surplus of a fast crest that is thrown (tuned); none at a hull at rest
-    float bowSpray = 0;           // share of the power of its drag with which a fast body throws water up before it, at most; 0.05 .. 0.2, off
+    float bowSpray = 0;           // share of the power of its drag with which a fast body throws water up before it, at most; 0.05 .. 0.3, off
     // Air in the water, foam on it and wet ground, for pictures: the flow does not feel them. Off: costs nothing.
     bool air = false;
     float airShare = 0.25f;       // of the energy lost in a breaking front that drags bubbles down (tuned). Bores in cells of 0.125 m make
@@ -200,6 +200,7 @@ struct SplashEvent {
     int body = -1;
     int32_t age = 0;              // steps
     bool thrown = false;
+    Vec3 slide;                   // m/s, horizontal, of the body when it hit; only with livingSpray
     float level = 0;              // of the calm water, above origin.y
 };
 
@@ -284,6 +285,13 @@ public:
     void addAir(double x, double z, float radius, float cubicMetres);       // a screw, a hose; as much as the water can hold
     struct AirBalance { int64_t born = 0, risen = 0, gone = 0, there = 0; double unit = 0; };  // unit: m^3
     AirBalance airBalance() const;                                          // born = risen + gone (left with moveTo or clear) + there
+
+    // For a picture every step, without a copy between: nx * nz cells of 4 floats as copyFlow() makes them, and of 4 bytes
+    // (air: 255 sqrt(4 m^3/m^2), foam and wetness: * 255, 0). Threads may share the rows j0..j1; when all rows are
+    // done, flowBodies() once.
+    void flowRows(float* out, int j0, int j1) const;
+    void flowBodies(float* out) const;
+    void lookRows(uint8_t* out, int j0, int j1) const;
 
     // ---- drops
     const std::vector<SprayDrop>& drops() const;

@@ -11,6 +11,8 @@
 #include <thread>
 #include <vector>
 
+#include "d3/core/jobs.h"
+
 namespace models { struct Library; }
 namespace app {
 
@@ -23,7 +25,6 @@ struct Item {          // one shape to draw, see demo_items() in ../phone/demo.c
     int model = -1;    // drawn as this model of the library where there is one,
     float scale = 1;   // so much larger
 };
-struct Drop { float p[3], v[3], r; };                    // m, m/s, m
 struct Spark { float p[3], v[3], kind; };                // demo_sparks()
 struct Skid { float p[3], much; };
 struct HullMesh { int shape; std::vector<float> v; };    // 7 floats a corner
@@ -40,11 +41,12 @@ struct CarPose {
 };
 // A thing that never moves: trees, fences, lamps. Its frame stands on the ground.
 struct Decor { int model; float place[3], yaw, scale; };
-// A surface that is made anew in every step, such as a volume of liquid: room for it, nothing fills it yet. Written on the
-// thread of the physics (its workers may share the work), read by the renderer; keeps its memory from step to step.
+// A surface that is made anew in every step: a volume of liquid. Written on the thread of the physics (its workers share
+// the work), read by the renderer; keeps its memory from step to step.
 struct Skin {
     enum Look { Water } look = Water;
-    std::vector<float> v;         // 6 floats a corner: place, normal
+    std::vector<float> v;         // 10 floats a corner: place, normal, m/s, m of water behind it
+    float hole[4] = {0, 0, 0, 0}; // x0, z0, x1, z1: there it takes the place of the pond's own surface
     std::vector<uint32_t> index;  // triangles, counter-clockwise from outside
 };
 
@@ -62,7 +64,7 @@ struct Frame {
     std::vector<Skin> skins;
     std::vector<float> cloth;       // 7 floats a corner
     std::vector<float> fire;        // demo_fire()
-    std::vector<Drop> drops;
+    std::vector<float> drops;       // demo_drops(): 20 floats each, water in the air
     bool water = false;             // the two below are filled
     int waterN = 0;                 // cells along a side
     std::vector<float> flow;        // 4 a cell
@@ -70,6 +72,9 @@ struct Frame {
     std::vector<float> fields;      // instead of flow, for cards that cannot draw into fractions: demo_fields()
     float weight = 0;               // of the first pattern in `fields`
     std::array<float, 8> ms{};      // of this step, per d3::phys::dim3::Part
+    float zoneMs = 0, surfaceMs = 0; // the volume of liquid, 0: there is none now; its mesh
+    float waitMs = 0;                // of the step: waiting for the last pieces of other threads
+    std::array<float, 3> waterMs{};  // of the water: bodies, flow, spray
     float stepMs = 0, copyMs = 0;   // the picture's data are the second
     float gridMs = 0;               // of stepMs: the pond got another grid
     float cpuMs = 0;                // that this thread really ran in both; less: it waited or was put aside
@@ -86,7 +91,7 @@ struct Events {            // since the last look
 struct Input { float gas = 0, brake = 0, steer = 0, hand = 0, nitro = 0; };
 
 struct Command {
-    enum Kind { World, Car, Upright, Reset, Ball, Blast, Crates, Slow, Pond, Place, Quality } kind;
+    enum Kind { World, Car, Upright, Reset, Ball, Blast, Crates, Slow, Pond, Place, Quality, Volume } kind;   // Volume: real liquid around the car, 0 off, 1 a box of 5 m, 2 one of 7.5 m
     float a[6] = {};
 };
 
@@ -102,6 +107,14 @@ struct BenchRow {
 // What Command::World makes: the yard as it is, or the yard with more in it, to look for the limit of a device.
 constexpr int kWorlds = 6;     // yard, 300, 1000 and 3000 bodies, a large wall, 20 cars
 constexpr int kScenes = 6;
+constexpr int kVolumes = 2;    // 40 x 20 x 40 and 60 x 24 x 60 cells of liquid
+struct VolumeRow {             // ms a step of 1/60 s
+    float mean = 0, heavy = 0, surface = 0;   // height field included; of the dearer half of the steps; the mesh for drawing
+    float phase[5] = {};       // of the last step of the liquid (it lasts two calls): order, to the grid, bodies, pressure, to the particles
+    int cells[3] = {}, particles = 0, missing = 0;   // steps in which there was no volume
+    uint32_t print = 0;
+};
+VolumeRow volumeRun(bool large, d3::Jobs* jobs, int steps);
 extern const uint32_t kExpected[kScenes];   // the fingerprints of the web version
 
 class Sim {
@@ -123,14 +136,15 @@ public:
     std::vector<float> land() const; // kSide * kSide corners of 8 floats, demo_terrain(); does not touch the running scene
     void forgetHulls();              // the card lost them: send all again
     int threads() const { return threads_; }
-    bool hinted() const { return hinted_; }
+    std::string hinted();            // what the system said to the hints about the work
+    std::vector<d3::Jobs::Loop> loops(); // what the threads learnt about each kind of loop, renewed every second
     uint64_t hash();                 // by hand only
 
     struct View { const Frame* before = nullptr; const Frame* now = nullptr; };
     View look(Events& out);          // both stay valid until the next call
 
     void bench();                    // starts the speed test
-    struct BenchState { bool running = false; int scene = 0, done = 0; float ghzBefore = 0; BenchRow rows[kScenes]; };
+    struct BenchState { bool running = false; int scene = 0, done = 0; float ghzBefore = 0; BenchRow rows[kScenes]; VolumeRow volume[kVolumes][3]; };   // volume: on 1, 2 and all threads
     BenchState benchState();
 
 private:
@@ -143,12 +157,12 @@ private:
     void grain(bool fields);
     int take();
     void quality();
+    void volume(bool anew);
     struct Impl;
     std::unique_ptr<Impl> p_;
     int threads_;
     const models::Library* library_ = nullptr;
     std::vector<Decor> decor_;
-    std::atomic<bool> hinted_{false};
 };
 
 // How many threads for the physics, and which processors they may use (bit mask, 0: any).
@@ -166,15 +180,18 @@ float fastestNow();             // GHz of the fastest core at this moment, 0: no
 double threadCpu();             // s of processor time of the calling thread
 
 // Android 13 and newer: tells the system how long the work of these threads takes and how long it should take; it
-// chooses clocks and cores by that instead of guessing from the load. Elsewhere nothing.
+// chooses clocks and cores by that instead of guessing from the load. Elsewhere nothing. One session for each group of
+// threads with a duration of its own.
 class WorkHint {
 public:
     ~WorkHint();
     void make(const std::vector<int>& threads, double target);   // s
     void report(double took);
-    bool works() const { return session_ != nullptr; }
+    void more(const char* why);      // much more work than usual is about to come (Android 16)
+    std::string state() const;       // for the speed test
 private:
     void* session_ = nullptr;
+    std::atomic<int> sent_{0}, failed_{0}, error_{0}, notes_{0}, efficient_{-1}, asked_{0};
 };
 
 }  // namespace app

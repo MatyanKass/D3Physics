@@ -304,7 +304,12 @@ void LiquidZone::Data::exchangeDrops() {
         const Vec3 x = l.toGrid(q.position);
         const int n = int(q.units / per);
         const bool in = x.x > float(kPad + 2) && x.z > float(kPad + 2) && x.x < float(kPad + l.nx - 2) && x.z < float(kPad + l.nz - 2) && x.y > float(kPad) && x.y < roof - 2;
-        if (!in || n < 1 || n > 8 || int64_t(n) * per != q.units || q.velocity.y > 0 || l.count + n > l.desc.maxParticles) { s.drops[kept++] = q; continue; }
+        const bool living = water->params.livingSpray;
+        if (!in || n < 1 || n > 8 || (!living && int64_t(n) * per != q.units) || q.velocity.y > 0 || l.count + n > l.desc.maxParticles) { s.drops[kept++] = q; continue; }
+        if (living) {   // spray stays spray until it falls in, and mist until it is gone; what is less than a particle goes on as a drop
+            const size_t c = size_t((int(x.x) - kPad) / part + ni * ((int(x.z) - kPad) / part));
+            if (q.mist || depths.size() != size_t(ni) * size_t(nk) || x.y > float(kPad) + depths[c] + 1.5f) { s.drops[kept++] = q; continue; }
+        }
         for (int a = 0; a < n; ++a) {
             Grain g{};
             g.x = x.x + (a & 1 ? 0.2f : 0.0f); g.y = x.y + (a & 2 ? 0.2f : 0.0f); g.z = x.z + (a & 4 ? 0.2f : 0.0f);
@@ -313,7 +318,13 @@ void LiquidZone::Data::exchangeDrops() {
         }
         l.count += n;
         l.keyed = false;
-        moved -= q.units;
+        moved -= int64_t(n) * per;
+        if (const int64_t rest = q.units - int64_t(n) * per; rest > 0) {
+            SprayDrop d = q;
+            d.units = int32_t(rest);
+            d.radius = det::cbrt(float(double(rest) * s.unitVolume() * 0.2387324146));
+            s.drops[kept++] = d;
+        }
     }
     s.drops.resize(kept);
     // out: through the roof, or over the sides

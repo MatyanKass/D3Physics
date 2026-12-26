@@ -165,6 +165,7 @@ struct Sim::Impl {
     std::unique_ptr<Jobs> jobs;
     std::vector<int> ids;     // of the threads, this one first
     WorkHint hint;
+    std::vector<Jobs::Loop> kinds;     // see Sim::loops()
     int quality = -1;         // -1: by itself
     std::vector<float> beds[2];   // ground under the pond with 128 and 256 cells a side
     uint64_t mask = 0, steps = 0;
@@ -177,6 +178,8 @@ struct Sim::Impl {
     std::vector<HullMesh> fresh;
     float slow = 0, easy = 0, wait = 12, back = 1e9f;   // s, see grain()
     bool fields = false;
+    int volume = 0;        // see Command::Volume
+    LiquidMesh mesh;
     double clock = 0;      // of the carried patterns, for `fields`
     std::vector<float> bed;
     int bedN = 0;
@@ -236,10 +239,23 @@ Sim::View Sim::look(Events& out) {
     if (p_->before >= 0) v.before = &p_->pool[p_->before];
     return v;
 }
+std::string Sim::hinted() { return p_->hint.state(); }
+std::vector<d3::Jobs::Loop> Sim::loops() { std::lock_guard<std::mutex> l(p_->m); return p_->kinds; }
 int Sim::take() {
     std::lock_guard<std::mutex> l(p_->m);
     for (int i = 0; i < Impl::kPool; ++i) if (i != p_->before && i != p_->now && i != p_->heldBefore && i != p_->heldNow) return i;
     return 0;   // cannot happen: four at most are in use
+}
+
+// The box of real liquid follows the car; a new car is a new body. The pond is 2.3 m deep in the middle, which takes 3.25 m of height.
+void Sim::volume(bool anew) {
+    Simulation& s = ::demo->sim;
+    if (p_->volume == 0) { if (s.waterZoneWanted()) s.removeWaterZone(); return; }
+    const int body = ::demo->car.body();
+    if (!anew && s.waterZoneWanted() && s.waterZoneWanted()->body == body) return;
+    WaterZoneDef z;
+    z.body = body; z.height = 3.25f; z.sizeX = z.sizeZ = p_->volume > 1 ? 7.5f : 5.0f;
+    s.waterZone(z);
 }
 
 // After the scene or its pond was made: every module works on the same threads (the results do not depend on how
@@ -250,6 +266,7 @@ void Sim::attach() {
     s.soft().setJobs(p_->jobs.get());
     s.water().setJobs(p_->jobs.get());
     s.air().setJobs(p_->jobs.get());
+    volume(true);
     if (threads_ > 2) s.governor.params.budgetMs = 12;   // ms: the picture is drawn by another thread
     const int n = s.water().nx();
     std::vector<float>& known = p_->beds[n > 128];   // 30 ms to work out, and always the same
@@ -303,11 +320,12 @@ void Sim::obey() {
         case Command::World: p_->world = std::clamp(int(c.a[0]), 0, kWorlds - 1); [[fallthrough]];
         case Command::Reset: more.rivals.clear(); makeYard(p_->preset, library_, decor_); makeMore(p_->world); attach(); quality(); ++p_->era; p_->known.clear(); p_->slow = p_->easy = 0; break;
         case Command::Ball: demo_ball(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4], c.a[5]); break;
-        case Command::Blast: demo_blast(); break;
-        case Command::Crates: demo_crates(int(c.a[0])); break;
+        case Command::Blast: p_->hint.more("blast"); demo_blast(); break;
+        case Command::Crates: p_->hint.more("crates"); demo_crates(int(c.a[0])); break;
         case Command::Slow: p_->each = c.a[0] > 0 ? 4.0f : 1.0f; break;
         case Command::Pond: demo_pond(c.a[0]); attach(); break;
         case Command::Place: demo_place(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4]); break;
+        case Command::Volume: p_->volume = std::clamp(int(c.a[0]), 0, 2); volume(true); break;
         case Command::Quality: p_->quality = int(c.a[0]); quality(); break;
     }
 }
@@ -323,6 +341,7 @@ void Sim::doStep(double due) {
     p.steer += std::clamp(in.steer - p.steer, -most, most);
     demo_input(in.gas, in.brake, p.steer, in.hand, in.nitro);
     stepMore();
+    volume(false);
     demo_step();
     p.time += double(kDt);
     ++p.steps;
@@ -332,18 +351,38 @@ void Sim::doStep(double due) {
 
     Frame& f = p.pool[take()];
     f.step = p.steps; f.era = p.era; f.pondEra = p.pondEra; f.due = due; f.time = p.time; f.each = kDt * p.each;
+    const double ts = seconds();
+    LiquidZone* zone = ::demo->sim.liquid();   // comes and goes by itself
+    f.skins.resize(zone ? 1 : 0);
+    f.zoneMs = zone ? zone->msTotal() : 0;
+    if (zone) {
+        Skin& k = f.skins[0];
+        zone->surface(p.mesh);
+        k.v = p.mesh.vertices; k.index = p.mesh.indices;
+        const float x = float(p.mesh.origin.x), y = float(p.mesh.origin.y), z = float(p.mesh.origin.z);
+        for (size_t i = 0; i + 9 < k.v.size(); i += 10) { k.v[i] += x; k.v[i + 1] += y; k.v[i + 2] += z; }
+        const LiquidZone::Rect r = zone->rect();
+        const float hole[] = {float(r.x0), float(r.z0), float(r.x1), float(r.z1)}; std::copy(hole, hole + 4, k.hole);
+    }
+    f.surfaceMs = float((seconds() - ts) * 1000);
     // The parts of the picture's data have nothing to do with each other: side by side.
     f.waterN = ::demo->sim.water().nx();
     f.water = water;
-    p.jobs->chunks(5, 1, [&](int part, int, int, int) {
-        switch (part) {
-            case 0: if (water && !fields) ::demo->sim.water().copyFlow(f.flow); break;
-            case 1: if (water) { const uint8_t* l = demo_look(); f.look.assign(l, l + size_t(f.waterN) * size_t(f.waterN) * 4); } break;
-            case 2: { const float* fire = demo_fire(); f.fire.assign(fire, fire + size_t(info[25]) * 6); break; }
-            case 3: { const float* cloth = demo_cloth(); f.cloth.assign(cloth, cloth + size_t(info[26]) * 7); break; }
-            default: demo_items(); moreItems(); break;
-        }
-    });
+    {
+        const WaterSurface& w = ::demo->sim.water();
+        const size_t cells = size_t(f.waterN) * size_t(f.waterN);
+        const bool flow = water && !fields;
+        if (flow) f.flow.resize(cells * 4);
+        if (water) f.look.resize(cells * 4);
+        const int rows = 32, slices = water ? (f.waterN + rows - 1) / rows : 0;
+        p.jobs->chunks(slices + 3, 1, [&](int part, int, int, int) {
+            if (part < slices) { if (flow) w.flowRows(f.flow.data(), part * rows, (part + 1) * rows); w.lookRows(f.look.data(), part * rows, (part + 1) * rows); }
+            else if (part == slices) { const float* fire = demo_fire(); f.fire.assign(fire, fire + size_t(info[25]) * 6); }
+            else if (part == slices + 1) { const float* cloth = demo_cloth(); f.cloth.assign(cloth, cloth + size_t(info[26]) * 7); }
+            else { demo_items(); moreItems(); }
+        }, "snapshot");
+        if (flow) w.flowBodies(f.flow.data());
+    }
     f.items.clear();
     if (forget) p.known.clear();
     p.fresh.clear();
@@ -378,8 +417,7 @@ void Sim::doStep(double due) {
     f.cars.clear();
     f.cars.push_back(poseOf(::demo->car, ::demo->preset, ::demo->preset));
     for (size_t i = 0; i < more.rivals.size(); ++i) f.cars.push_back(poseOf(more.rivals[i].car, more.rivals[i].preset, int(i) % 7));
-    f.drops.clear();
-    for (const SprayDrop& q : ::demo->sim.water().drops()) f.drops.push_back({{float(q.position.x), float(q.position.y), float(q.position.z)}, {q.velocity.x, q.velocity.y, q.velocity.z}, q.radius});
+    { const float* a = demo_drops(); f.drops.assign(a, a + size_t(info[27]) * 20); }
     if (water) {
         if (fields) {
             constexpr double kLife = 2.4;   // s a pattern is carried before it starts anew
@@ -397,7 +435,11 @@ void Sim::doStep(double due) {
     const SimulationStats& st = ::demo->sim.stats();
     f.ms = st.ms; f.stepMs = float((t1 - t0) * 1000); f.gridMs = float((t1 - tg) * 1000);
 
+    { const auto& w = ::demo->sim.water().stats(); f.waterMs = {w.msBodies, w.msFlow, w.msSpray}; }
+
     const Jobs::Stats j1 = p.jobs->stats();
+    f.waitMs = float((j1.waited - j0.waited) * 1000);
+    if (p.steps % 60 == 0) { auto kinds = p.jobs->loops(); std::lock_guard<std::mutex> l(p.m); p.kinds.swap(kinds); }
     f.loops = int(j1.shared - j0.shared); f.alone = int(j1.alone - j0.alone); f.wakes = int(j1.wakes - j0.wakes);
     const double t2 = seconds();
     f.copyMs = float((t2 - t1) * 1000); f.cpuMs = float((threadCpu() - cpu0) * 1000);
@@ -418,8 +460,7 @@ void Sim::step(int n) {
 void Sim::loop() {
     begin();
     Impl& p = *p_;
-    p.hint.make(p.ids, 0.006);   // a step should be done long before the next one is due
-    hinted_ = p.hint.works();
+    p.hint.make(p.ids, 0.005);   // the caller and its workers. A step should be done long before the next one is due
     double next = seconds();
     while (true) {
         bool test;
@@ -440,6 +481,49 @@ void Sim::loop() {
         if (seconds() - next > 3 * double(kDt)) next = seconds();
     }
     p.jobs.reset();
+}
+
+// A volume of liquid around a box that is driven in a circle through water of 1.5 m: what its steps cost. The liquid works in
+// every second call twice as far, so heavy and light calls take turns; the heavy ones decide whether a frame is late.
+VolumeRow volumeRun(bool large, Jobs* jobs, int steps) {
+    VolumeRow r;
+    Simulation s;
+    s.governor.params.fixed = 0;
+    WaterDesc d; d.nx = d.nz = 96; d.cell = 0.25f;
+    WaterSurface& w = s.water(d);
+    w.setGround([](double, double) { return -1.5; });
+    w.fill(0);
+    s.world.setJobs(jobs); w.setJobs(jobs);
+    BodyDef b; b.position = {4, 0.1, 0}; b.density = 400;
+    const int box = s.world.addBox(b, {0.9f, 0.4f, 1.6f});
+    WaterZoneDef z; z.body = box;
+    if (large) { z.sizeX = z.sizeZ = 7.5f; z.height = 3; }
+    s.waterZone(z);
+    LiquidMesh mesh;
+    double calls[2] = {}, surface = 0;
+    const int first = 60;
+    steps = steps / 2 * 2;
+    for (int i = 0; i < first + steps; ++i) {
+        const float a = 0.02f * float(i);
+        s.world.setLinearVelocity(box, {-4.5f * det::sin(a), s.world.linearVelocity(box).y, 4.5f * det::cos(a)});
+        const Jobs::Step awake(jobs);
+        s.step(kDt);
+        LiquidZone* q = s.liquid();
+        if (i < first) continue;
+        if (!q) { ++r.missing; continue; }
+        const double t = seconds();
+        q->surface(mesh);
+        surface += (seconds() - t) * 1000;
+        calls[i & 1] += double(q->msTotal());
+        const LiquidStats& l = q->liquid().stats();
+        const float ms[] = {l.msSort, l.msToGrid, l.msSolid, l.msPressure, l.msToParticles};
+        for (int k = 0; k < 5; ++k) r.phase[k] += ms[k] / float(steps);
+        r.particles = l.particles; r.cells[0] = q->liquid().desc().nx; r.cells[1] = q->liquid().desc().ny; r.cells[2] = q->liquid().desc().nz;
+    }
+    r.mean = float((calls[0] + calls[1]) / steps); r.heavy = float(std::max(calls[0], calls[1]) * 2 / steps); r.surface = float(surface / steps);
+    const uint64_t h = s.stateHash();
+    r.print = uint32_t(h ^ (h >> 32));
+    return r;
 }
 
 // The same scenes, steps and order as the speed test of the web page, so the fingerprints can be compared.
@@ -486,6 +570,12 @@ void Sim::runBench() {
         }
         std::lock_guard<std::mutex> l(p.m);
         p.bench.rows[i] = row; p.bench.done = i + 1;
+    }
+    for (int size = 0; size < kVolumes && !quit; ++size) for (int way = 0; way < 3 && !quit; ++way) {
+        const VolumeRow r = volumeRun(size > 0, way == kOne ? nullptr : way == kTwo ? &two : p.jobs.get(), 120);
+        std::lock_guard<std::mutex> l(p.m);
+        p.bench.volume[size][way] = r;
+        quit = p.quit;
     }
     over = true;
     for (std::thread& b : burners) b.join();

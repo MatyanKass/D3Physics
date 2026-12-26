@@ -1,0 +1,36 @@
+name: windows-demo
+
+# The native demo for Windows: built on Windows itself, its physics compared with the fingerprints of the web version.
+# The program is an artifact of the run. Nothing is published.
+on:
+  push:
+    branches: [main, "claude/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: windows-demo-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build   # with the GCC (MinGW-w64) that the image brings; libraries linked in, so that one file is enough
+        run: |
+          g++ --version && cmake --version
+          cmake -S examples/native -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_EXE_LINKER_FLAGS="-static"
+          cmake --build build/win -j4
+      - name: The same physics as in the browser, on one thread and on several
+        run: build/win/d3demo_check.exe 3 120
+      - uses: actions/upload-artifact@v4
+        with:
+          name: D3Physics-demo-windows
+          path: build/win/d3physicsdemo.exe

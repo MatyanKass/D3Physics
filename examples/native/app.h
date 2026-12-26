@@ -22,10 +22,11 @@ struct View2D {
     int thermal = -1;                    // Android's PowerManager.THERMAL_STATUS_*, -1: unknown
     float headroom = -1;                 // 1: about to be slowed down; < 0: unknown
     std::string device;
+    std::string power;                    // what the phone is told about saving power, for the speed test
     bool touch = true;                   // show the pads
 };
 
-enum class Key { Up, Down, Left, Right, Hand, Nitro, Car, Ball, Blast, Crates, Slow, Cam, Upright, Reset, Sound, Test, Worlds, Back };
+enum class Key { Up, Down, Left, Right, Hand, Nitro, Car, Ball, Blast, Crates, Slow, Cam, Upright, Reset, Sound, Test, Worlds, Volume, Back };
 
 class App {
 public:
@@ -40,6 +41,7 @@ public:
     void move(int id, float x, float y);
     void sound(bool on);
     void letGo();                          // all fingers and keys
+    void pad(const Input& in) { pad_ = in; }   // a gamepad, every frame
     void key(Key k, bool down);
     bool testing() const { return test_ != 0; }
     void startTest();
@@ -72,7 +74,7 @@ private:
     void burn(const Frame& f, float dt);
     void puff(V3 p, V3 v, float size, float life, const float* rgb, float a);
     void smoke(float dt);
-    void dots(const Sim::View& v, float mix);
+    void dots();
     void ease(float dt);
     void test(const Sim::View& v, float dt);
     void buildHud(const Sim::View& v);
@@ -97,7 +99,12 @@ private:
 
     // camera
     bool fixed_ = false, snap_ = true;
-    V3 eye_{0, 5, -62}, at_{0, 1, -52};
+    V3 eye_{0, 5, -62}, at_{0, 1, -52}, glide_{};
+    Input pad_;                           // a gamepad
+    WorkHint hint_;                       // of the thread that draws
+    bool volume_ = false;                 // real liquid around the car
+    float zone_ = 0;                      // ms, of it
+    float volumeSize() const { return !volume_ ? 0.0f : win_.touch ? 1.0f : 2.0f; }
     float yaw_ = 0, orbit_ = 0, lift_ = 0, held_ = 0;
     int mode_ = 0;
 

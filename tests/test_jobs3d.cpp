@@ -1,6 +1,7 @@
 // Jobs: every chunk runs exactly once, whatever sleeps, nests or competes.
 #include <atomic>
 #include <chrono>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -63,6 +64,13 @@ int main() {
             const Jobs::Stats c = jobs.stats();
             CHECK(waited < 60, "waited for slow helpers in %d of 300 loops, %d alone", waited, int(b.alone - a.alone));
             CHECK(c.shared - b.shared > 30, "%d of 40 shared", int(c.shared - b.shared));
+        }
+        // what is known about a kind of loop
+        for (int i = 0; i < 30; ++i) jobs.chunks(8, 1, [](int, int, int, int) { const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds(20); while (std::chrono::steady_clock::now() < end) {} }, "named");
+        if (jobs.threads() > 1) {
+            int found = 0;
+            for (const Jobs::Loop& l : jobs.loops()) if (std::string(l.what) == "named") { ++found; CHECK(l.count == 8 && l.shared + l.alone == 30 && l.total >= l.aloneMs, "%d chunks, %d + %d", l.count, int(l.shared), int(l.alone)); }
+            CHECK(found == 1, "%d", found);
         }
         // many short loops in one step need one wake-up, not one each
         if (jobs.threads() > 1) {

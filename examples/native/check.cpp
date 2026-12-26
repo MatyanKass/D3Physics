@@ -1,5 +1,6 @@
 // Runs the physics without a picture: the speed test against the fingerprints of the web version, and the whole
 // scene on one thread against several. Exit code 0: all equal.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -10,7 +11,32 @@
 namespace app { const models::Library* modelLibrary(); }
 #endif
 
+// d3demo_check pond THREADS STEPS: where the time of the pond with a car and 50 crates goes. Compare only runs on the same
+// processors with nothing else on them: taskset -c 2,3 d3demo_check pond 2 600
+static int pond(int threads, int steps) {
+    app::Sim sim(threads);
+    sim.send({app::Command::Quality, {0}});
+    app::Input in; in.gas = 0.3f; in.steer = 0.4f; sim.input(in);
+    sim.send({app::Command::Place, {37, 0.1f, -70, 0, 14}}); sim.step(90); sim.send({app::Command::Crates, {50}}); sim.step(60);
+    double ms[8] = {}, water[3] = {}, step = 0, copy = 0, worst = 0, cpu = 0, wait = 0;
+    for (int i = 0; i < steps; ++i) {
+        sim.step(1);
+        app::Events events;
+        const app::Frame& f = *sim.look(events).now;
+        for (size_t k = 0; k < 8; ++k) ms[k] += double(f.ms[k]);
+        for (size_t k = 0; k < 3; ++k) water[k] += double(f.waterMs[k]);
+        step += double(f.stepMs); copy += double(f.copyMs); cpu += double(f.cpuMs); wait += double(f.waitMs); worst = std::max(worst, double(f.stepMs));
+    }
+    const double n = steps;
+    std::printf("%d threads: step %.2f ms (worst %.1f), snapshot %.2f, own time on the processor %.2f of %.2f, waiting for others %.2f; water %.2f = bodies %.2f + flow %.2f + spray %.2f; bodies %.2f, soft %.2f, air %.2f\n", sim.threads(), step / n, worst, copy / n, cpu / n, (step + copy) / n, wait / n,
+                ms[3] / n, water[0] / n, water[1] / n, water[2] / n, ms[0] / n, ms[7] / n, ms[6] / n);
+    std::printf("%-20s %6s %8s %8s %10s %10s %7s %9s\n", "loop", "chunks", "shared", "alone", "ms shared", "ms alone", "choice", "ms/step");
+    for (const d3::Jobs::Loop& l : sim.loops()) if (double(l.total) / (n + 150) > 0.02) std::printf("%-20s %6d %8llu %8llu %10.3f %10.3f %7s %9.3f\n", l.what, l.count, (unsigned long long)l.shared, (unsigned long long)l.alone, double(l.sharedMs), double(l.aloneMs), l.share ? "shared" : "alone", double(l.total) / (n + 150));
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc > 1 && !std::strcmp(argv[1], "pond")) return pond(argc > 2 ? std::atoi(argv[2]) : 0, argc > 3 ? std::atoi(argv[3]) : 600);
     const int threads = argc > 1 ? std::atoi(argv[1]) : 0;
     const int steps = argc > 2 ? std::atoi(argv[2]) : 240;
     const app::Cores c = app::findCores();
@@ -61,6 +87,19 @@ int main(int argc, char** argv) {
         bad += h[0] != h[1];
         std::printf("world %d: %016llx %016llx %s, %.2f and %.2f ms a step with the snapshot\n", world, (unsigned long long)h[0], (unsigned long long)h[1], h[0] == h[1] ? "same" : "DIFFERENT", ms[0], ms[1]);
     }
+    if (steps > 0) {   // the box of liquid around the car, in the pond
+        uint64_t h[2]; int seen[2] = {};
+        for (int k = 0; k < 2; ++k) {
+            app::Sim sim(k ? (threads ? threads : c.threads) : 1);
+            sim.send({app::Command::Quality, {0}}); sim.send({app::Command::Volume, {1}}); sim.send({app::Command::Place, {37, 0.1f, -52, 0, 8}});
+            app::Input in; in.gas = 0.3f; sim.input(in);
+            app::Events events;
+            for (int i = 0; i < steps; ++i) { sim.step(); seen[k] += sim.look(events).now->zoneMs > 0; }
+            h[k] = sim.hash();
+        }
+        bad += h[0] != h[1] || !seen[0];
+        std::printf("volume of water: %016llx %016llx %s, there in %d of %d steps\n", (unsigned long long)h[0], (unsigned long long)h[1], h[0] == h[1] ? "same" : "DIFFERENT", seen[0], steps);
+    }
     app::Sim sim(threads);
     sim.pause(true);
     sim.start();
@@ -72,6 +111,15 @@ int main(int argc, char** argv) {
         const bool ok = r.print[0] == app::kExpected[i] && r.same();
         bad += !ok;
         std::printf("%d: ms 1 thread %.2f, 2 %.2f, %d %.2f, near %.2f, warm %.2f; loops %d shared %d alone, %.1f wake-ups; %08x %s\n", i, r.ms[0], r.ms[1], sim.threads(), r.ms[2], r.ms[3], r.ms[4], r.loops, r.alone, double(r.wakes), r.print[0], ok ? "ok" : "WRONG");
+    }
+    for (const auto& size : b.volume) {
+        for (int way = 0; way < 3; ++way) {
+            const app::VolumeRow& r = size[way];
+            const bool ok = r.print == size[0].print && r.missing == 0;
+            bad += !ok;
+            std::printf("volume %dx%dx%d, %d threads: %.2f ms, heavy calls %.2f, mesh %.2f; order %.2f, to grid %.2f, bodies %.2f, pressure %.2f, to particles %.2f; %d particles, missing in %d; %08x %s\n", r.cells[0], r.cells[1], r.cells[2], way < 2 ? way + 1 : sim.threads(),
+                        double(r.mean), double(r.heavy), double(r.surface), double(r.phase[0]), double(r.phase[1]), double(r.phase[2]), double(r.phase[3]), double(r.phase[4]), r.particles, r.missing, r.print, ok ? "ok" : "WRONG");
+        }
     }
     return bad;
 }
