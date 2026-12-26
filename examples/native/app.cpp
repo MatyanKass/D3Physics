@@ -136,7 +136,8 @@ void App::control() {
         case Stick: in.steer += std::clamp((f.x - stick_.x - stick_.w / 2) / (stick_.w / 2 - 26), -1.0f, 1.0f); break;
         default: break;
     }
-    in.steer = std::clamp(in.steer, -1.0f, 1.0f);
+    in.gas = std::max(in.gas, pad_.gas); in.brake = std::max(in.brake, pad_.brake); in.hand = std::max(in.hand, pad_.hand); in.nitro = std::max(in.nitro, pad_.nitro);
+    in.steer = std::clamp(in.steer + pad_.steer, -1.0f, 1.0f);
     if (test_) in = {};
     sim_.input(in);
 }
@@ -325,6 +326,8 @@ void App::frame(const View2D& win, double now) {
     gl_->draw(s, hud_, win.w, win.h);
     cpuMs_ = float((seconds() - now) * 1000) - gl_->waited();
     cpuOwn_ = float((threadCpu() - cpu) * 1000);
+    hint_.make({threadId()}, 0.003);
+    hint_.report(double(cpuOwn_) * 1e-3);
 }
 
 // ---------------------------------------------------------------- the speed test
@@ -363,7 +366,7 @@ void App::test(const Sim::View& v, float) {
                 if (pond_.steps % 60 == 30) pond_.ghz = std::max(pond_.ghz, fastestNow());
                 if (double(v.now->stepMs) > pond_.stepWorst) {   // where its time went, without the big fields
                     pond_.stepWorst = double(v.now->stepMs);
-                    Frame& w = pond_.worst_; w.step = v.now->step; w.ms = v.now->ms; w.stepMs = v.now->stepMs; w.copyMs = v.now->copyMs; w.gridMs = v.now->gridMs; w.cpuMs = v.now->cpuMs;
+                    Frame& w = pond_.worst_; w.step = v.now->step; w.ms = v.now->ms; w.stepMs = v.now->stepMs; w.copyMs = v.now->copyMs; w.gridMs = v.now->gridMs; w.cpuMs = v.now->cpuMs; w.waitMs = v.now->waitMs;
                 } pond_.copy += double(v.now->copyMs);
             }
             const GpuTimes g = gl_->times();
@@ -535,7 +538,14 @@ void App::testTable() {
         {
             const Frame& w = pond_.worst_;
             notes.push_back("худший шаг " + num(w.stepMs, 1) + " мс: вода " + num(w.ms[3], 1) + ", тела " + num(w.ms[0], 1) + ", мягкое " + num(w.ms[7], 1) + ", воздух " + num(w.ms[6], 1) + ", разрушение " + num(w.ms[1], 1) + ", сетка пруда " + num(w.gridMs, 1)
-                            + "; работал " + num(w.cpuMs, 1) + " из " + num(w.stepMs + w.copyMs, 1));
+                            + "; работал " + num(w.cpuMs, 1) + " из " + num(w.stepMs + w.copyMs, 1) + ", ждал другие потоки " + num(w.waitMs, 1));
+            std::string kinds;   // ms alone / shared, * what is in use
+            int shown = 0;
+            for (const d3::Jobs::Loop& k : sim_.loops()) {
+                if (!*k.what || shown == 8) continue;
+                kinds += (shown++ ? "; " : "") + std::string(k.what) + " " + num(k.aloneMs, 2) + (k.share ? "/" : "*/") + num(k.sharedMs, 2) + (k.share ? "*" : "");
+            }
+            notes.push_back("циклы, мс одному/с потоками, * выбрано: " + kinds);
         }
         const double low = frameTimes_.empty() ? 0 : frameTimes_[size_t(double(frameTimes_.size() - 1) * 0.99)];
         notes.push_back("кадры: " + num(f / std::max(0.001, pond_.time), 0) + " в секунду" + (win_.hz > 0 ? say(" из %d Гц", int(std::lround(win_.hz))) : "") + ", худший " + num(pond_.worst * 1000, 1) + " мс, 99% до " + num(low * 1000, 1)
@@ -549,7 +559,8 @@ void App::testTable() {
         notes.push_back("нагрев: до теста " + warm(pond_.thermalBefore) + ", после " + warm(win_.thermal) + (win_.headroom >= 0 ? ", доля до замедления " + num(win_.headroom, 2) : ""));
         if (b.rows[1].ghz[0] > 0) notes.push_back("такт быстрейшего ядра, ГГц: до теста " + num(b.ghzBefore, 1) + ", 1 поток " + num(b.rows[1].ghz[kOne], 1) + ", 2 " + num(b.rows[1].ghz[kTwo], 1) + ", все " + num(b.rows[1].ghz[kMany], 1) + ", тепло " + num(b.rows[1].ghz[kWarm], 1) + ", пруд " + num(pond_.ghz, 1));
         else notes.push_back("такт ядер прочитать нельзя");
-        notes.push_back(win_.device + (win_.device.empty() ? "" : "; ") + gl_->card() + "; ядра " + findCores().text + (sim_.hinted() ? ", подсказки системе есть" : ", подсказок системе нет"));
+        notes.push_back(win_.device + (win_.device.empty() ? "" : "; ") + gl_->card() + "; ядра " + findCores().text + (win_.power.empty() ? "" : "; " + win_.power));
+        notes.push_back("подсказки системе: физика " + sim_.hinted() + "; рисование " + hint_.state());
     }
     // the size of the letters follows from the room there is
     const float width = r - l;

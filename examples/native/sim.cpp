@@ -181,6 +181,7 @@ struct Sim::Impl {
     std::unique_ptr<Jobs> jobs;
     std::vector<int> ids;     // of the threads, this one first
     WorkHint hint;
+    std::vector<Jobs::Loop> kinds;     // see Sim::loops()
     int quality = -1;         // -1: by itself
     std::vector<float> beds[2];   // ground under the pond with 128 and 256 cells a side
     uint64_t mask = 0, steps = 0;
@@ -253,6 +254,8 @@ Sim::View Sim::look(Events& out) {
     if (p_->before >= 0) v.before = &p_->pool[p_->before];
     return v;
 }
+std::string Sim::hinted() { return p_->hint.state(); }
+std::vector<d3::Jobs::Loop> Sim::loops() { std::lock_guard<std::mutex> l(p_->m); return p_->kinds; }
 int Sim::take() {
     std::lock_guard<std::mutex> l(p_->m);
     for (int i = 0; i < Impl::kPool; ++i) if (i != p_->before && i != p_->now && i != p_->heldBefore && i != p_->heldNow) return i;
@@ -321,8 +324,8 @@ void Sim::obey() {
         case Command::World: p_->world = std::clamp(int(c.a[0]), 0, kWorlds - 1); [[fallthrough]];
         case Command::Reset: more.rivals.clear(); makeYard(p_->preset, library_, decor_); makeMore(p_->world); attach(); quality(); ++p_->era; p_->known.clear(); p_->slow = p_->easy = 0; break;
         case Command::Ball: demo_ball(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4], c.a[5]); break;
-        case Command::Blast: demo_blast(); break;
-        case Command::Crates: demo_crates(int(c.a[0])); break;
+        case Command::Blast: p_->hint.more("blast"); demo_blast(); break;
+        case Command::Crates: p_->hint.more("crates"); demo_crates(int(c.a[0])); break;
         case Command::Slow: p_->each = c.a[0] > 0 ? 4.0f : 1.0f; break;
         case Command::Pond: zone.drop(); demo_pond(c.a[0]); attach(); break;
         case Command::Place: demo_place(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4]); break;
@@ -363,15 +366,21 @@ void Sim::doStep(double due) {
     // The parts of the picture's data have nothing to do with each other: side by side.
     f.waterN = ::demo->sim.water().nx();
     f.water = water;
-    p.jobs->chunks(5, 1, [&](int part, int, int, int) {
-        switch (part) {
-            case 0: if (water && !fields) ::demo->sim.water().copyFlow(f.flow); break;
-            case 1: if (water) { const uint8_t* l = demo_look(); f.look.assign(l, l + size_t(f.waterN) * size_t(f.waterN) * 4); } break;
-            case 2: { const float* fire = demo_fire(); f.fire.assign(fire, fire + size_t(info[25]) * 6); break; }
-            case 3: { const float* cloth = demo_cloth(); f.cloth.assign(cloth, cloth + size_t(info[26]) * 7); break; }
-            default: demo_items(); moreItems(); break;
-        }
-    });
+    {
+        const WaterSurface& w = ::demo->sim.water();
+        const size_t cells = size_t(f.waterN) * size_t(f.waterN);
+        const bool flow = water && !fields;
+        if (flow) f.flow.resize(cells * 4);
+        if (water) f.look.resize(cells * 4);
+        const int rows = 32, slices = water ? (f.waterN + rows - 1) / rows : 0;
+        p.jobs->chunks(slices + 3, 1, [&](int part, int, int, int) {
+            if (part < slices) { if (flow) w.flowRows(f.flow.data(), part * rows, (part + 1) * rows); w.lookRows(f.look.data(), part * rows, (part + 1) * rows); }
+            else if (part == slices) { const float* fire = demo_fire(); f.fire.assign(fire, fire + size_t(info[25]) * 6); }
+            else if (part == slices + 1) { const float* cloth = demo_cloth(); f.cloth.assign(cloth, cloth + size_t(info[26]) * 7); }
+            else { demo_items(); moreItems(); }
+        }, "snapshot");
+        if (flow) w.flowBodies(f.flow.data());
+    }
     f.items.clear();
     if (forget) p.known.clear();
     p.fresh.clear();
@@ -424,7 +433,11 @@ void Sim::doStep(double due) {
     const SimulationStats& st = ::demo->sim.stats();
     f.ms = st.ms; f.stepMs = float((t1 - t0) * 1000); f.gridMs = float((t1 - tg) * 1000);
 
+    { const auto& w = ::demo->sim.water().stats(); f.waterMs = {w.msBodies, w.msFlow, w.msSpray}; }
+
     const Jobs::Stats j1 = p.jobs->stats();
+    f.waitMs = float((j1.waited - j0.waited) * 1000);
+    if (p.steps % 60 == 0) { auto kinds = p.jobs->loops(); std::lock_guard<std::mutex> l(p.m); p.kinds.swap(kinds); }
     f.loops = int(j1.shared - j0.shared); f.alone = int(j1.alone - j0.alone); f.wakes = int(j1.wakes - j0.wakes);
     const double t2 = seconds();
     f.copyMs = float((t2 - t1) * 1000); f.cpuMs = float((threadCpu() - cpu0) * 1000);
@@ -445,8 +458,7 @@ void Sim::step(int n) {
 void Sim::loop() {
     begin();
     Impl& p = *p_;
-    p.hint.make(p.ids, 0.006);   // a step should be done long before the next one is due
-    hinted_ = p.hint.works();
+    p.hint.make(p.ids, 0.005);   // the caller and its workers. A step should be done long before the next one is due
     double next = seconds();
     while (true) {
         bool test;

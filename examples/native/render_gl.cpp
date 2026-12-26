@@ -191,6 +191,7 @@ private:
     void (*endQuery_)(GLenum) = nullptr;
     void (*getQueryU_)(GLuint, GLenum, GLuint*) = nullptr;
     GetQuery64 getQuery_ = nullptr;
+    bool disjoint_ = false;               // the card may say that a measurement is worth nothing
     GLuint query_[kRing][kSections] = {};
     bool asked_[kRing] = {};
     int ring_ = 0, open_ = -1;
@@ -328,6 +329,15 @@ bool GlRenderer::make(Sim& sim, int shadowSize) {
         endQuery_ = reinterpret_cast<decltype(endQuery_)>(glProc("glEndQueryEXT"));
         getQueryU_ = reinterpret_cast<decltype(getQueryU_)>(glProc("glGetQueryObjectuivEXT"));
         getQuery_ = reinterpret_cast<GetQuery64>(glProc("glGetQueryObjectui64vEXT"));
+        disjoint_ = true;
+    } else if (glGetString(GL_VERSION) && !std::strstr(reinterpret_cast<const char*>(glGetString(GL_VERSION)), "OpenGL ES")) {   // OpenGL 3.3 has the same as a part of itself
+        genQueries_ = reinterpret_cast<decltype(genQueries_)>(glProc("glGenQueries"));
+        beginQuery_ = reinterpret_cast<decltype(beginQuery_)>(glProc("glBeginQuery"));
+        endQuery_ = reinterpret_cast<decltype(endQuery_)>(glProc("glEndQuery"));
+        getQueryU_ = reinterpret_cast<decltype(getQueryU_)>(glProc("glGetQueryObjectuiv"));
+        getQuery_ = reinterpret_cast<GetQuery64>(glProc("glGetQueryObjectui64v"));
+    }
+    if (getQuery_) {
         if (!genQueries_ || !beginQuery_ || !endQuery_ || !getQueryU_) getQuery_ = nullptr;
         if (getQuery_) genQueries_(kRing * kSections, &query_[0][0]);
     }
@@ -663,7 +673,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         if (asked_[ring_]) {
             GLuint ready = 0; GLint broken = 0;
             getQueryU_(query_[ring_][kSections - 1], kQueryReady, &ready);
-            glGetIntegerv(kDisjoint, &broken);
+            if (disjoint_) glGetIntegerv(kDisjoint, &broken);
             if (!ready) counting_ = false;   // never wait for it
             else {
                 asked_[ring_] = false;

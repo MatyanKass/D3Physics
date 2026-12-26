@@ -1,6 +1,8 @@
 package com.matyankass.d3physics;
 
 import android.app.AlertDialog;
+import android.app.GameManager;
+import android.app.GameState;
 import android.app.NativeActivity;
 import android.graphics.Rect;
 import android.os.Build;
@@ -83,6 +85,22 @@ public class DemoActivity extends NativeActivity {
     public void showError(String text) {
         runOnUiThread(() -> { if (!isFinishing()) new AlertDialog.Builder(this).setTitle("Не запустилось").setMessage(text)
                 .setPositiveButton("Закрыть", (d, w) -> finish()).setCancelable(false).show(); });
+    }
+
+    /** What the owner told the phone about power, as far as Android shows it: a low clock can come from there. */
+    public String powerMode() {
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        String s = pm != null && pm.isPowerSaveMode() ? "экономия включена" : "экономия выключена";
+        if (Build.VERSION.SDK_INT < 31) return s;
+        GameManager g = (GameManager) getSystemService(GAME_SERVICE);
+        if (g == null) return s;
+        if (Build.VERSION.SDK_INT >= 33) g.setGameState(new GameState(false, GameState.MODE_GAMEPLAY_UNINTERRUPTIBLE));
+        switch (g.getGameMode()) {
+            case GameManager.GAME_MODE_STANDARD: return s + ", режим игр обычный";
+            case GameManager.GAME_MODE_PERFORMANCE: return s + ", режим игр быстрый";
+            case GameManager.GAME_MODE_BATTERY: return s + ", режим игр бережливый";
+            default: return s + ", режим игр " + g.getGameMode();
+        }
     }
 
     public String deviceName() { return Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE; }

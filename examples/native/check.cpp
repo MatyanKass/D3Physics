@@ -1,5 +1,6 @@
 // Runs the physics without a picture: the speed test against the fingerprints of the web version, and the whole
 // scene on one thread against several. Exit code 0: all equal.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -10,7 +11,32 @@
 namespace app { const models::Library* modelLibrary(); }
 #endif
 
+// d3demo_check pond THREADS STEPS: where the time of the pond with a car and 50 crates goes. Compare only runs on the same
+// processors with nothing else on them: taskset -c 2,3 d3demo_check pond 2 600
+static int pond(int threads, int steps) {
+    app::Sim sim(threads);
+    sim.send({app::Command::Quality, {0}});
+    app::Input in; in.gas = 0.3f; in.steer = 0.4f; sim.input(in);
+    sim.send({app::Command::Place, {37, 0.1f, -70, 0, 14}}); sim.step(90); sim.send({app::Command::Crates, {50}}); sim.step(60);
+    double ms[8] = {}, water[3] = {}, step = 0, copy = 0, worst = 0, cpu = 0, wait = 0;
+    for (int i = 0; i < steps; ++i) {
+        sim.step(1);
+        app::Events events;
+        const app::Frame& f = *sim.look(events).now;
+        for (size_t k = 0; k < 8; ++k) ms[k] += double(f.ms[k]);
+        for (size_t k = 0; k < 3; ++k) water[k] += double(f.waterMs[k]);
+        step += double(f.stepMs); copy += double(f.copyMs); cpu += double(f.cpuMs); wait += double(f.waitMs); worst = std::max(worst, double(f.stepMs));
+    }
+    const double n = steps;
+    std::printf("%d threads: step %.2f ms (worst %.1f), snapshot %.2f, own time on the processor %.2f of %.2f, waiting for others %.2f; water %.2f = bodies %.2f + flow %.2f + spray %.2f; bodies %.2f, soft %.2f, air %.2f\n", sim.threads(), step / n, worst, copy / n, cpu / n, (step + copy) / n, wait / n,
+                ms[3] / n, water[0] / n, water[1] / n, water[2] / n, ms[0] / n, ms[7] / n, ms[6] / n);
+    std::printf("%-20s %6s %8s %8s %10s %10s %7s %9s\n", "loop", "chunks", "shared", "alone", "ms shared", "ms alone", "choice", "ms/step");
+    for (const d3::Jobs::Loop& l : sim.loops()) if (double(l.total) / (n + 150) > 0.02) std::printf("%-20s %6d %8llu %8llu %10.3f %10.3f %7s %9.3f\n", l.what, l.count, (unsigned long long)l.shared, (unsigned long long)l.alone, double(l.sharedMs), double(l.aloneMs), l.share ? "shared" : "alone", double(l.total) / (n + 150));
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc > 1 && !std::strcmp(argv[1], "pond")) return pond(argc > 2 ? std::atoi(argv[2]) : 0, argc > 3 ? std::atoi(argv[3]) : 600);
     const int threads = argc > 1 ? std::atoi(argv[1]) : 0;
     const int steps = argc > 2 ? std::atoi(argv[2]) : 240;
     const app::Cores c = app::findCores();

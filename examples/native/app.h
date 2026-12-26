@@ -22,6 +22,7 @@ struct View2D {
     int thermal = -1;                    // Android's PowerManager.THERMAL_STATUS_*, -1: unknown
     float headroom = -1;                 // 1: about to be slowed down; < 0: unknown
     std::string device;
+    std::string power;                    // what the phone is told about saving power, for the speed test
     bool touch = true;                   // show the pads
 };
 
@@ -40,6 +41,7 @@ public:
     void move(int id, float x, float y);
     void sound(bool on);
     void letGo();                          // all fingers and keys
+    void pad(const Input& in) { pad_ = in; }   // a gamepad, every frame
     void key(Key k, bool down);
     bool testing() const { return test_ != 0; }
     void startTest();
@@ -98,6 +100,8 @@ private:
     // camera
     bool fixed_ = false, snap_ = true;
     V3 eye_{0, 5, -62}, at_{0, 1, -52}, glide_{};
+    Input pad_;                           // a gamepad
+    WorkHint hint_;                       // of the thread that draws
     float yaw_ = 0, orbit_ = 0, lift_ = 0, held_ = 0;
     int mode_ = 0;
 

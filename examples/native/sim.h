@@ -11,6 +11,8 @@
 #include <thread>
 #include <vector>
 
+#include "d3/core/jobs.h"
+
 namespace models { struct Library; }
 namespace app {
 
@@ -70,6 +72,8 @@ struct Frame {
     std::vector<float> fields;      // instead of flow, for cards that cannot draw into fractions: demo_fields()
     float weight = 0;               // of the first pattern in `fields`
     std::array<float, 8> ms{};      // of this step, per d3::phys::dim3::Part
+    float waitMs = 0;                // of the step: waiting for the last pieces of other threads
+    std::array<float, 3> waterMs{};  // of the water: bodies, flow, spray
     float stepMs = 0, copyMs = 0;   // the picture's data are the second
     float gridMs = 0;               // of stepMs: the pond got another grid
     float cpuMs = 0;                // that this thread really ran in both; less: it waited or was put aside
@@ -123,7 +127,8 @@ public:
     std::vector<float> land() const; // kSide * kSide corners of 8 floats, demo_terrain(); does not touch the running scene
     void forgetHulls();              // the card lost them: send all again
     int threads() const { return threads_; }
-    bool hinted() const { return hinted_; }
+    std::string hinted();            // what the system said to the hints about the work
+    std::vector<d3::Jobs::Loop> loops(); // what the threads learnt about each kind of loop, renewed every second
     uint64_t hash();                 // by hand only
 
     struct View { const Frame* before = nullptr; const Frame* now = nullptr; };
@@ -148,7 +153,6 @@ private:
     int threads_;
     const models::Library* library_ = nullptr;
     std::vector<Decor> decor_;
-    std::atomic<bool> hinted_{false};
 };
 
 // How many threads for the physics, and which processors they may use (bit mask, 0: any).
@@ -166,15 +170,18 @@ float fastestNow();             // GHz of the fastest core at this moment, 0: no
 double threadCpu();             // s of processor time of the calling thread
 
 // Android 13 and newer: tells the system how long the work of these threads takes and how long it should take; it
-// chooses clocks and cores by that instead of guessing from the load. Elsewhere nothing.
+// chooses clocks and cores by that instead of guessing from the load. Elsewhere nothing. One session for each group of
+// threads with a duration of its own.
 class WorkHint {
 public:
     ~WorkHint();
     void make(const std::vector<int>& threads, double target);   // s
     void report(double took);
-    bool works() const { return session_ != nullptr; }
+    void more(const char* why);      // much more work than usual is about to come (Android 16)
+    std::string state() const;       // for the speed test
 private:
     void* session_ = nullptr;
+    std::atomic<int> sent_{0}, failed_{0}, error_{0}, notes_{0}, efficient_{-1}, asked_{0};
 };
 
 }  // namespace app

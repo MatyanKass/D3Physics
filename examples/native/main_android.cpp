@@ -65,13 +65,15 @@ struct Engine {
     void askHeadroom() {   // the system answers this one at most every ten seconds
         if (const jmethodID m = method("thermalHeadroom", "()F")) { const float h = env->CallFloatMethod(android->activity->clazz, m); ok(); win.headroom = std::isfinite(h) ? h : -1; }
     }
-    void askName() {
-        const jmethodID m = method("deviceName", "()Ljava/lang/String;");
+    std::string askText(const char* what) {
+        const jmethodID m = method(what, "()Ljava/lang/String;");
         auto s = m ? static_cast<jstring>(env->CallObjectMethod(android->activity->clazz, m)) : nullptr;
         ok();
-        if (!s) return;
-        if (const char* c = env->GetStringUTFChars(s, nullptr)) { win.device = c; env->ReleaseStringUTFChars(s, c); }
+        std::string out;
+        if (!s) return out;
+        if (const char* c = env->GetStringUTFChars(s, nullptr)) { out = c; env->ReleaseStringUTFChars(s, c); }
         env->DeleteLocalRef(s);
+        return out;
     }
 
     void complain(const std::string& text) {
@@ -150,7 +152,7 @@ struct Engine {
         const double now = seconds();
         if (w != win.w || h != win.h || now - asked > 2) { asked = now; askDevice(); }
         static double heat = -100;
-        if (now - heat > 12) { heat = now; askHeadroom(); }
+        if (now - heat > 12) { heat = now; askHeadroom(); win.power = askText("powerMode"); }
         win.w = w; win.h = h;
         app->frame(win, now);
         if (!eglSwapBuffers(display, surface)) {
@@ -213,7 +215,7 @@ void android_main(android_app* a) {
     ANativeActivity_setWindowFlags(a->activity, AWINDOW_FLAG_KEEP_SCREEN_ON | AWINDOW_FLAG_FULLSCREEN, 0);
     raisePriority(-8);
     e.win.density = float(std::max(120, AConfiguration_getDensity(a->config))) / 160;
-    e.askName();
+    e.win.device = e.askText("deviceName");
     logLine(e.win.device + ", cores big/all " + findCores().text);
     e.app = std::make_unique<App>(0, false, 1024);
     e.app->pause(true);
