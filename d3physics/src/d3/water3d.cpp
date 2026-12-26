@@ -135,8 +135,12 @@ void WaterSurface::Data::makeRoom() {
     limitRuns.reserve(active.size());
     drops.reserve(size_t(desc.maxDrops));
     splashes.reserve(kSplashes);
-    touched.reserve(1024);
-    carried.reserve(128);   // some per floating body; else it grew late where a library enlarges its lists in small steps (MSVC)
+    // Lists that grow with the cells under floating things. Room for a few cars or boats at the start: else they grow late, when a
+    // wave or a swashing hollow first pushes a body further down, and sooner where a library enlarges by half (MSVC).
+    touched.reserve(4096);
+    carried.reserve(4096);
+    humpCells.reserve(8192);
+    heads.reserve(8192);
 }
 
 void WaterSurface::Data::wakeTile(int i, int j) {
