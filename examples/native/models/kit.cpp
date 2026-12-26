@@ -10,9 +10,9 @@
 
 namespace models::kit {
 
-M3 turnX(double a) { const double c = std::cos(a), s = std::sin(a); return {{1, 0, 0}, {0, c, s}, {0, -s, c}}; }
-M3 turnY(double a) { const double c = std::cos(a), s = std::sin(a); return {{c, 0, -s}, {0, 1, 0}, {s, 0, c}}; }
-M3 turnZ(double a) { const double c = std::cos(a), s = std::sin(a); return {{c, s, 0}, {-s, c, 0}, {0, 0, 1}}; }
+M3 turnX(double a) { const double c = det::cos(a), s = det::sin(a); return {{1, 0, 0}, {0, c, s}, {0, -s, c}}; }
+M3 turnY(double a) { const double c = det::cos(a), s = det::sin(a); return {{c, 0, -s}, {0, 1, 0}, {s, 0, c}}; }
+M3 turnZ(double a) { const double c = det::cos(a), s = det::sin(a); return {{c, s, 0}, {-s, c, 0}, {0, 0, 1}}; }
 M3 operator*(const M3& a, const M3& b) { return {a * b.x, a * b.y, a * b.z}; }
 
 // ---- curves
@@ -49,15 +49,15 @@ Outline::Outline(std::vector<P> c, int arc) {
     for (size_t i = 0; i < n; ++i) {
         const P &a = c[(i + n - 1) % n], &b = c[i], &d = c[(i + 1) % n];
         const V u = unit(V{a.x - b.x, a.y - b.y, 0}), w = unit(V{d.x - b.x, d.y - b.y, 0});
-        const double half = std::acos(std::clamp(dot(u, w), -1.0, 1.0)) / 2;
+        const double half = det::acos(std::clamp(dot(u, w), -1.0, 1.0)) / 2;
         if (b.r <= 0 || half > 1.55) { p_.push_back({b.x, b.y}); continue; }
-        const double most = 0.48 * std::min(std::hypot(a.x - b.x, a.y - b.y), std::hypot(d.x - b.x, d.y - b.y));
-        const double back = std::min(b.r / std::tan(half), most), r = back * std::tan(half);
-        const V mid = V{b.x, b.y, 0} + unit(u + w) * (r / std::sin(half));
+        const double most = 0.48 * std::min(det::hypot(a.x - b.x, a.y - b.y), det::hypot(d.x - b.x, d.y - b.y));
+        const double back = std::min(b.r / det::tan(half), most), r = back * det::tan(half);
+        const V mid = V{b.x, b.y, 0} + unit(u + w) * (r / det::sin(half));
         const V s = V{b.x, b.y, 0} + u * back - mid, e = V{b.x, b.y, 0} + w * back - mid;
-        const double whole = std::atan2(s.x * e.y - s.y * e.x, dot(s, e));
+        const double whole = det::atan2(s.x * e.y - s.y * e.x, dot(s, e));
         for (int k = 0; k <= arc; ++k) {
-            const double t = whole * k / arc, cs = std::cos(t), sn = std::sin(t);
+            const double t = whole * k / arc, cs = det::cos(t), sn = det::sin(t);
             p_.push_back({mid.x + cs * s.x - sn * s.y, mid.y + sn * s.x + cs * s.y});
         }
     }
@@ -65,7 +65,7 @@ Outline::Outline(std::vector<P> c, int arc) {
 static double toSegment(double ax, double ay, double bx, double by, double x, double y) {
     const double ux = bx - ax, uy = by - ay, l = ux * ux + uy * uy;
     const double t = l > 0 ? std::clamp(((x - ax) * ux + (y - ay) * uy) / l, 0.0, 1.0) : 0;
-    return std::hypot(ax + ux * t - x, ay + uy * t - y);
+    return det::hypot(ax + ux * t - x, ay + uy * t - y);
 }
 double Outline::operator()(double x, double y) const {
     double best = 1e9; bool in = false;
@@ -503,7 +503,7 @@ void put(Out& o, const Mesh& m, MaterialId mat, double crease, const Uv& uv) {
         g[i] = cross(m.p[size_t(v[1])] - m.p[size_t(v[0])], m.p[size_t(v[2])] - m.p[size_t(v[0])]);
         for (int k = 0; k < 3; ++k) of[size_t(v[k])].push_back(int(i));
     }
-    const double c = std::cos(crease);
+    const double c = det::cos(crease);
     for (size_t i = 0; i < m.t.size(); ++i) {
         V p[3], n[3];
         for (int k = 0; k < 3; ++k) {
@@ -532,16 +532,16 @@ Out mirrored(const Out& o) {
 static void turned(Out& o, MaterialId m, const std::vector<Turned>& p, int sides, double u, double from, double to, bool aboutX) {
     const int n = int(p.size());
     std::vector<double> along(size_t(n), 0);
-    for (int i = 1; i < n; ++i) along[size_t(i)] = along[size_t(i - 1)] + std::hypot(p[size_t(i)].r - p[size_t(i - 1)].r, p[size_t(i)].a - p[size_t(i - 1)].a);
+    for (int i = 1; i < n; ++i) along[size_t(i)] = along[size_t(i - 1)] + det::hypot(p[size_t(i)].r - p[size_t(i - 1)].r, p[size_t(i)].a - p[size_t(i - 1)].a);
     auto normal = [&](int i, int side) {   // of segment before (-1) or after (+1), smoothed if not sharp
-        auto seg = [&](int k) { const Turned &a = p[size_t(k)], &b = p[size_t(k + 1)]; const double x = b.r - a.r, y = b.a - a.a, l = std::hypot(x, y); return std::array<double, 2>{l > 0 ? y / l : 0, l > 0 ? -x / l : 0}; };
+        auto seg = [&](int k) { const Turned &a = p[size_t(k)], &b = p[size_t(k + 1)]; const double x = b.r - a.r, y = b.a - a.a, l = det::hypot(x, y); return std::array<double, 2>{l > 0 ? y / l : 0, l > 0 ? -x / l : 0}; };
         std::array<double, 2> s{0, 0};
         if (p[size_t(i)].sharp) s = side < 0 ? seg(i - 1) : seg(i);
-        else { if (i > 0) { auto q = seg(i - 1); s[0] += q[0]; s[1] += q[1]; } if (i + 1 < n) { auto q = seg(i); s[0] += q[0]; s[1] += q[1]; } const double l = std::hypot(s[0], s[1]); if (l > 0) { s[0] /= l; s[1] /= l; } }
+        else { if (i > 0) { auto q = seg(i - 1); s[0] += q[0]; s[1] += q[1]; } if (i + 1 < n) { auto q = seg(i); s[0] += q[0]; s[1] += q[1]; } const double l = det::hypot(s[0], s[1]); if (l > 0) { s[0] /= l; s[1] /= l; } }
         return s;
     };
     auto corner = [&](int i, int k, int side) {
-        const double t = from + (to - from) * k / sides, c = std::cos(t), s = std::sin(t);
+        const double t = from + (to - from) * k / sides, c = det::cos(t), s = det::sin(t);
         const auto q = normal(i, side); const Turned& w = p[size_t(i)];
         Out::Corner r;
         if (aboutX) { r.p = {w.a, w.r * c, w.r * s}; r.n = {q[1], q[0] * c, q[0] * s}; }
@@ -566,7 +566,7 @@ void tube(Out& o, MaterialId m, const std::vector<V>& line, double r, int sides,
         const V bend = unit(b - a); const bool bends = len(b - a) > 1e-6;
         if (i) along += len(line[i] - line[i - 1]);
         for (int k = 0; k <= sides; ++k) {
-            const double t = 2 * kPi * k / sides; V q = side * std::cos(t) + w * std::sin(t);
+            const double t = 2 * kPi * k / sides; V q = side * det::cos(t) + w * det::sin(t);
             Out::Corner c; c.n = q;
             V off = q * r; if (bends) off += bend * (dot(off, bend) * (wide - 1));
             c.p = line[i] + off; c.u = along * uv; c.v = double(k) / sides * std::max(1.0, std::round(2 * kPi * r * uv));
@@ -633,7 +633,7 @@ Hull hullOf(const std::vector<V>& points) {
 
 Hull fit(const std::vector<V>& p, int most) {
     std::vector<V> dirs{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}, c;
-    for (int i = 0; i < 600; ++i) { const double y = 1 - 2 * (i + 0.5) / 600, a = i * 2.39996322972865332, r = std::sqrt(1 - y * y); dirs.push_back({r * std::cos(a), y, r * std::sin(a)}); }
+    for (int i = 0; i < 600; ++i) { const double y = 1 - 2 * (i + 0.5) / 600, a = i * 2.39996322972865332, r = std::sqrt(1 - y * y); dirs.push_back({r * det::cos(a), y, r * det::sin(a)}); }
     // one after the other the corner that adds most
     std::vector<double> far(dirs.size(), -1e9), top(dirs.size(), -1e9); std::vector<size_t> who(dirs.size(), 0);
     for (size_t i = 0; i < dirs.size(); ++i) for (size_t k = 0; k < p.size(); ++k) if (dot(p[k], dirs[i]) > top[i]) { top[i] = dot(p[k], dirs[i]); who[i] = k; }
@@ -651,7 +651,7 @@ Hull fit(const std::vector<V>& p, int most) {
 
 void occlude(std::vector<PartIn*> parts, const Occlusion& how, const std::vector<std::pair<const Out*, V>>& also) {
     std::vector<V> dirs;
-    for (int i = 0; i < how.rays; ++i) { const double u = (i + 0.5) / how.rays, t = i * 2.39996322972865332, r = std::sqrt(u); dirs.push_back({r * std::cos(t), r * std::sin(t), std::sqrt(1 - u)}); }
+    for (int i = 0; i < how.rays; ++i) { const double u = (i + 0.5) / how.rays, t = i * 2.39996322972865332, r = std::sqrt(u); dirs.push_back({r * det::cos(t), r * det::sin(t), std::sqrt(1 - u)}); }
     size_t most = 0; for (PartIn* p : parts) most = std::max(most, p->lods.size());
     for (size_t l = 0; l < most; ++l) {
         Bvh b;

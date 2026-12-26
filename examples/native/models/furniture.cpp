@@ -27,7 +27,7 @@ Out seat(double x, double y, double z, double error) {
 Out steeringWheel(double radius) {   // turns about Z
     Out o, r;
     std::vector<Turned> ring;
-    for (int i = 0; i <= 8; ++i) { const double t = 2 * kPi * i / 8; ring.push_back({radius + 0.0155 * std::cos(t), 0.0155 * std::sin(t)}); }
+    for (int i = 0; i <= 8; ++i) { const double t = 2 * kPi * i / 8; ring.push_back({radius + 0.0155 * det::cos(t), 0.0155 * det::sin(t)}); }
     turnedX(r, MaterialId::InteriorDark, ring, 24, 4);
     put(o, r, turnY(-kPi / 2), {});
     block(o, MaterialId::InteriorDark, {0, -0.005, 0.012}, {0.058, 0.045, 0.018}, 0.012);
@@ -51,7 +51,7 @@ Model assemble(const char* name, PartIn body, const WheelLook& look, const std::
     occlude({&t}, how, {{&body.lods[0], V{}}});
     Model r; r.name = name;
     finish(r, {body, w, c, t});
-    r.parts.back().turn[0] = float(std::sin(lean / 2)); r.parts.back().turn[3] = float(std::cos(lean / 2));   // the column goes up to the driver
+    r.parts.back().turn[0] = float(det::sin(lean / 2)); r.parts.back().turn[3] = float(det::cos(lean / 2));   // the column goes up to the driver
     return r;
 }
 

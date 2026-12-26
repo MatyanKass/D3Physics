@@ -16,7 +16,7 @@ struct Truck {
     Curve roof{{1.75, 0.850}, {1.36, 1.060}, {1.02, 1.305}, {0.70, 1.530}, {0.52, 1.655}, {0.34, 1.745}, {0.10, 1.795}, {-0.25, 1.810}, {-0.60, 1.795}, {-1.00, 1.765}};
     Curve nose{{0.45, -0.12}, {0.56, -0.02}, {0.66, 0.010}, {0.74, -0.004}, {0.90, -0.014}, {1.02, -0.030}, {1.12, -0.07}};
 
-    static double arch(V p) { return std::hypot(p.z - (p.z > 0 ? kFrontZ : kRearZ), p.y - kHubY); }
+    static double arch(V p) { return det::hypot(p.z - (p.z > 0 ? kFrontZ : kRearZ), p.y - kHubY); }
     double operator()(V p) const {
         const double x = std::fabs(p.x), y = p.y, z = p.z, u = x / 0.9;
         const double press = step(0.915, 0.945, y) * 0.011;                  // the pressing that runs along the whole side
@@ -218,7 +218,7 @@ Model makePickup() {
             gap([](V p) { return p.x - 0.770; }, [&](V p) { return p.z < -2.50 && p.y > 0.74 && turned(p).z < 0.5; });    // tailgate
         }
         drop(m, [](int k) { return k == kHole; });
-        thin(m, err[l], &F, fine ? 0.35 : 0.8, 0, fine ? 0.0018 : err[l]);
+        thin(m, fine ? 0.0021 : err[l], &F, fine ? 0.35 : 0.8, 0, fine ? 0.0018 : err[l]);
 
         s.put({kPaint}, MaterialId::Paint);
         s.put({kBlack, kCowl, kLiner}, MaterialId::PlasticBlack);

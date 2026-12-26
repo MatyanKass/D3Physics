@@ -58,7 +58,7 @@ Out wheel(const WheelLook& w, int lod) {
         const double x1 = h - 0.022, x0 = h - 0.052;
         Mesh m;
         for (int i = 0; i < n; ++i) for (int q = w.offRoad ? 0 : -1; q <= 1; q += 2) {
-            const double a = 2 * kPi * i / n, wide = w.offRoad ? 0.034 : 0.015, c = std::cos(a), s = std::sin(a);
+            const double a = 2 * kPi * i / n, wide = w.offRoad ? 0.034 : 0.015, c = det::cos(a), s = det::sin(a);
             auto at = [&](double along, double side, double x) { return m.add({x, along * c - side * s, along * s + side * c}); };
             const double r1 = r - 0.006, m0 = q * 0.014, m1 = q * 0.045;
             const int a0 = at(0.03, m0 - wide, x0), b0 = at(0.03, m0 + wide, x0), a1 = at(r1, m1 - wide, x1), b1 = at(r1, m1 + wide, x1);
@@ -75,11 +75,11 @@ Out wheel(const WheelLook& w, int lod) {
     // spokes and hub as one smooth body
     const double hubR = w.offRoad ? 0.072 : 0.062;
     const Field f = [&](V p) {
-        const double q = std::hypot(p.y, p.z), a0 = std::atan2(p.z, p.y), part = 2 * kPi / n;
+        const double q = det::hypot(p.y, p.z), a0 = det::atan2(p.z, p.y), part = 2 * kPi / n;
         const double a = a0 - part * std::round(a0 / part);
         const double t = std::clamp((q - 0.05) / (r - 0.05), 0.0, 1.1);
         const double face = h - 0.050 + 0.032 * t * t;                       // hollow towards the hub
-        const double across = std::fabs(q * std::sin(a));
+        const double across = std::fabs(q * det::sin(a));
         double bar;
         if (w.offRoad) bar = across - lerp(0.040, 0.030, t);
         else { const double mid = lerp(0.016, 0.047, t); bar = std::fabs(across - mid) - lerp(0.017, 0.0125, t); }     // twin spokes, a slim V
@@ -92,7 +92,7 @@ Out wheel(const WheelLook& w, int lod) {
         d = smin(d, cap, 0.002);
         for (int i = 0; i < 1; ++i) {                                         // holes of the wheel bolts
             const double b = part * (std::round(a0 / part - 0.5) + 0.5);
-            d = smax(d, -smax(std::hypot(p.y - 0.046 * std::cos(b), p.z - 0.046 * std::sin(b)) - 0.0085, (h - 0.062) - p.x, 0.003), 0.004);
+            d = smax(d, -smax(det::hypot(p.y - 0.046 * det::cos(b), p.z - 0.046 * det::sin(b)) - 0.0085, (h - 0.062) - p.x, 0.003), 0.004);
         }
         return d;
     };
@@ -116,7 +116,7 @@ Out caliper(const WheelLook& w, int lod, bool) {
     Out o;
     const double h = w.width / 2, x0 = h - 0.115, D = w.disc;
     const Field f = [&](V p) {   // a curved box over the edge of the disc, behind the axle
-        const double q = std::hypot(p.y, p.z), a = std::atan2(p.y, -p.z);
+        const double q = det::hypot(p.y, p.z), a = det::atan2(p.y, -p.z);
         const double ring = std::fabs(q - (D - 0.020)) - 0.034, arc = std::fabs(a) * q - 0.085, thick = std::fabs(p.x - x0) - 0.040;
         const double body = smax(smax(ring, arc, 0.02), thick, 0.018);
         const double slot = smax(std::fabs(p.x - x0) - 0.0165, q - D - 0.004, 0.004);

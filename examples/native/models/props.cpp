@@ -37,7 +37,7 @@ Thing crate(uint32_t seed) {   // half size 0.4
         if (l == 0) block(o, MaterialId::GapDark, {}, {in - 0.011, in - 0.011, in - 0.011}, 0);
         for (int s = 0; s < 6; ++s) {
             const V n = side[s][0], u = side[s][1], v = cross(n, u);
-            if (l == 0) for (int i = 0; i < 6; ++i) { const double w = (2 * in) / 6; board(o, MaterialId::Wood, n * (in - 0.003 * dice()) + v * (-in + w * (i + 0.5)), u, n, in, w / 2 - 0.0025 - 0.002 * dice(), 0.012, 0, dice() * 4); }
+            if (l == 0) for (int i = 0; i < 6; ++i) { const double w = (2 * in) / 6, down = 0.003 * dice(), gap = 0.002 * dice(), at = dice() * 4; board(o, MaterialId::Wood, n * (in - down) + v * (-in + w * (i + 0.5)), u, n, in, w / 2 - 0.0025 - gap, 0.012, 0, at); }
             else board(o, MaterialId::Wood, n * in, u, n, in, in, 0, 0, dice() * 4);
             const double b = l == 0 ? 0.004 : 0;
             const double cut = s < 2 ? h : s < 4 ? h - 0.017 : h;      // whose ends show
@@ -45,11 +45,11 @@ Thing crate(uint32_t seed) {   // half size 0.4
                 board(o, MaterialId::Wood, n * h + v * (q * (h - f)), u, n, cut, f, 0.017, b, dice() * 4);
                 board(o, MaterialId::Wood, n * (h - 0.0005) + u * (q * (h - f)), v, n, h - 2 * f, f, 0.017, b, dice() * 4);
             }
-            const double a = (s & 1 ? -1 : 1) * kPi / 4; const V d = u * std::cos(a) + v * std::sin(a);
+            const double a = (s & 1 ? -1 : 1) * kPi / 4; const V d = u * det::cos(a) + v * det::sin(a);
             if (s < 4) board(o, MaterialId::Wood, n * (h - 0.003), d, n, (h - 2 * f) * std::sqrt(2.0) - f * 0.0, f * 0.92, 0.014, b, dice() * 4);
             if (l == 0) for (int q = 0; q < 8; ++q) {   // nails
                 const double a1 = (q & 1 ? 1 : -1) * (h - f - 0.020 + 0.006 * dice()), b1 = (q & 2 ? 1 : -1) * (q & 4 ? h - f + 0.020 : h - f - 0.018), r = 0.0055;
-                Out::Corner c[6]; for (int k = 0; k < 6; ++k) { c[k].p = n * (h + 0.0012) + u * (a1 + r * std::cos(k * kPi / 3)) + v * (b1 + r * std::sin(k * kPi / 3)); c[k].n = n; }
+                Out::Corner c[6]; for (int k = 0; k < 6; ++k) { c[k].p = n * (h + 0.0012) + u * (a1 + r * det::cos(k * kPi / 3)) + v * (b1 + r * det::sin(k * kPi / 3)); c[k].n = n; }
                 for (int k = 1; k < 5; ++k) o.tri(MaterialId::Steel, c[0], c[size_t(k)], c[size_t(k) + 1]);
             }
         }
@@ -96,7 +96,7 @@ Thing barrel(bool red) {   // radius 0.3, half height 0.45
         }
         t.lods.push_back(o); t.errors.push_back(l * 0.006);
     }
-    std::vector<V> c; for (int i = 0; i < 16; ++i) for (double y : {-0.45, 0.45}) c.push_back({0.3 * std::cos(i * kPi / 8), y, 0.3 * std::sin(i * kPi / 8)});
+    std::vector<V> c; for (int i = 0; i < 16; ++i) for (double y : {-0.45, 0.45}) c.push_back({0.3 * det::cos(i * kPi / 8), y, 0.3 * det::sin(i * kPi / 8)});
     t.hulls = {hullOf(c)};
     return t;
 }
@@ -118,7 +118,7 @@ Thing cone() {   // origin a quarter up, as makeConeHull(0.2, 0.6) has it: from 
         t.lods.push_back(o); t.errors.push_back(l * 0.006);
     }
     std::vector<V> c; for (int i = 0; i < 4; ++i) c.push_back({i & 1 ? 0.15 : -0.15, -0.15, i & 2 ? 0.15 : -0.15});
-    for (int i = 0; i < 10; ++i) { c.push_back({0.134 * std::cos(i * kPi / 5), -0.12, 0.134 * std::sin(i * kPi / 5)}); c.push_back({0.028 * std::cos(i * kPi / 5), 0.45, 0.028 * std::sin(i * kPi / 5)}); }
+    for (int i = 0; i < 10; ++i) { c.push_back({0.134 * det::cos(i * kPi / 5), -0.12, 0.134 * det::sin(i * kPi / 5)}); c.push_back({0.028 * det::cos(i * kPi / 5), 0.45, 0.028 * det::sin(i * kPi / 5)}); }
     t.hulls = {hullOf(c)};
     return t;
 }
@@ -154,7 +154,7 @@ Out looseTyre(int lod) {   // axis up
     put(r, o, turnZ(kPi / 2), {});
     return r;
 }
-Hull tyreHull(V at, double high) { std::vector<V> c; for (int i = 0; i < 14; ++i) for (double y : {0.0, high}) c.push_back(at + V{0.32 * std::cos(i * kPi / 7), y, 0.32 * std::sin(i * kPi / 7)}); return hullOf(c); }
+Hull tyreHull(V at, double high) { std::vector<V> c; for (int i = 0; i < 14; ++i) for (double y : {0.0, high}) c.push_back(at + V{0.32 * det::cos(i * kPi / 7), y, 0.32 * det::sin(i * kPi / 7)}); return hullOf(c); }
 Thing tyre() { Thing t; for (int l = 0; l < 3; ++l) { t.lods.push_back(looseTyre(l)); t.errors.push_back(l * 0.008); } t.hulls = {tyreHull({0, -0.103, 0}, 0.206)}; return t; }
 void recolour(Out& o, MaterialId from, MaterialId to) { for (Out::Group& g : o.groups) if (g.material == from) g.material = to; }
 Out farColumn(double high, MaterialId top) {   // of tyres
@@ -178,7 +178,7 @@ Thing tyreWall() {   // 3.2 m along x, 3 rows high, red and white tops, a belt
         for (int c = 0; c < 5; ++c) for (int i = 0; i < 3; ++i) {
             if (l == 2) { if (i == 0) put(o, farColumn(0.612, c % 2 ? MaterialId::PaintWhite : MaterialId::PaintRed), {}, {-1.28 + 0.64 * c, 0, 0}); continue; }
             Out q = looseTyre(std::min(l + 1, 2)); if (i == 2) recolour(q, MaterialId::Rubber, c % 2 ? MaterialId::PaintWhite : MaterialId::PaintRed);
-            put(o, q, turnY(dice() * 6), {-1.28 + 0.64 * c, 0.103 + 0.204 * i, 0.012 * (dice() - 0.5)});
+            const double turn = dice() * 6, off = 0.012 * (dice() - 0.5); put(o, q, turnY(turn), {-1.28 + 0.64 * c, 0.103 + 0.204 * i, off});
         }
         if (l < 2) for (int s = -1; s <= 1; s += 2) block(o, MaterialId::PlasticBlack, {0, 0.31, s * 0.327}, {1.30, 0.085, 0.006}, 0);
         t.lods.push_back(o); t.errors.push_back(0.006 + l * 0.01);
@@ -191,7 +191,7 @@ Thing tyreWall() {   // 3.2 m along x, 3 rows high, red and white tops, a belt
 void drawnOut(Out& o, MaterialId m, const std::vector<std::array<double, 2>>& p, double x0, double x1, double bevel, double uv) {
     Mesh a; const size_t n = p.size(); double cy = 0, cz = 0; for (const auto& q : p) { cz += q[0] / double(n); cy += q[1] / double(n); }
     const double x[4] = {x0, x0 + bevel, x1 - bevel, x1}; std::vector<std::array<int, 4>> v(n);
-    for (size_t i = 0; i < n; ++i) for (size_t k = 0; k < 4; ++k) { const double s = k == 0 || k == 3 ? 1 - bevel / std::hypot(p[i][0] - cz, p[i][1] - cy) : 1; v[i][k] = a.add({x[k], cy + (p[i][1] - cy) * s, cz + (p[i][0] - cz) * s}); }
+    for (size_t i = 0; i < n; ++i) for (size_t k = 0; k < 4; ++k) { const double s = k == 0 || k == 3 ? 1 - bevel / det::hypot(p[i][0] - cz, p[i][1] - cy) : 1; v[i][k] = a.add({x[k], cy + (p[i][1] - cy) * s, cz + (p[i][0] - cz) * s}); }
     const int c0 = a.add({x0, cy, cz}), c1 = a.add({x1, cy, cz});
     for (size_t i = 0; i < n; ++i) { const auto &q = v[i], &r = v[(i + 1) % n]; for (size_t k = bevel > 0 ? 0 : 1; k < (bevel > 0 ? 3u : 2u); ++k) a.quad(q[k], q[k + 1], r[k + 1], r[k]); a.tri(c0, q[bevel > 0 ? 0 : 1], r[bevel > 0 ? 0 : 1]); a.tri(c1, r[bevel > 0 ? 3 : 2], q[bevel > 0 ? 3 : 2]); }
     put(o, a, m, 0.5, boxUv(uv));
@@ -216,7 +216,7 @@ Thing barrier() {   // 2 m along x, 0.82 high, 0.6 deep, on the ground
 }
 
 Thing ramp() {   // the wedge of the demo: x +-2.5, z -4..4, up to 1.7
-    Thing t; t.floor = 0; const double tilt = std::atan2(1.7, 8.0), length = std::hypot(8.0, 1.7); const V up{0, std::cos(tilt), -std::sin(tilt)}, on{0, std::sin(tilt), std::cos(tilt)};
+    Thing t; t.floor = 0; const double tilt = det::atan2(1.7, 8.0), length = det::hypot(8.0, 1.7); const V up{0, det::cos(tilt), -det::sin(tilt)}, on{0, det::sin(tilt), det::cos(tilt)};
     auto at = [&](double s, double down) { return V{0, 0, -4} + on * s - up * down; };     // s along the slope from the foot
     for (int l = 0; l < 3; ++l) {
         Out o; Dice dice(3);
@@ -231,7 +231,7 @@ Thing ramp() {   // the wedge of the demo: x +-2.5, z -4..4, up to 1.7
         for (int i = 0; i < planks; ++i) {
             const double s = foot + w * (i + 0.5), j = l ? 0 : 0.012 * (dice() - 0.5);
             const M3 r{{1, 0, 0}, up, on};
-            if (l == 0) block(o, MaterialId::Wood, at(s, 0.027 + 0.004 * dice()) + V{j, 0, 0}, {2.49, 0.0225, w / 2 - 0.004}, 0.004, r, 0, 0.8, dice() * 5);
+            if (l == 0) { const double down = 0.004 * dice(), grain = dice() * 5; block(o, MaterialId::Wood, at(s, 0.027 + down) + V{j, 0, 0}, {2.49, 0.0225, w / 2 - 0.004}, 0.004, r, 0, 0.8, grain); }
             else if (i % 4 == 0) block(o, MaterialId::Wood, at(foot + w * (i + 2), 0.025), {2.49, 0.0225, w * 2}, 0, r, 0, 0.8, i * 0.4);
             if (l == 0) for (double x : {-2.3, 2.3}) block(o, MaterialId::Steel, at(s, 0.003) + V{x, 0, 0}, {0.012, 0.0025, 0.012}, 0, r);
         }
@@ -271,7 +271,7 @@ Thing flagPole() {   // 4.4 m, origin in the middle
         turnedY(o, MaterialId::Steel, {{0.12, -2.2, true}, {0.12, -2.175, true}, {0.055, -2.17, true}, {0.050, -2.05, true}, {0.043, -2.045, true}}, n);
         turnedY(o, MaterialId::Chrome, {{0.030, 2.12, true}, {0.040, 2.125, true}, {0.048, 2.155}, {0.036, 2.188}, {0.0, 2.2}}, n);
         if (l == 0) {
-            for (int i = 0; i < 6; ++i) { const double a = i * kPi / 3; Out b; turnedY(b, MaterialId::Steel, {{0.011, 0, true}, {0.011, 0.010, true}, {0.0, 0.010, true}}, 6); put(o, b, {}, {0.09 * std::cos(a), -2.175, 0.09 * std::sin(a)}); }
+            for (int i = 0; i < 6; ++i) { const double a = i * kPi / 3; Out b; turnedY(b, MaterialId::Steel, {{0.011, 0, true}, {0.011, 0.010, true}, {0.0, 0.010, true}}, 6); put(o, b, {}, {0.09 * det::cos(a), -2.175, 0.09 * det::sin(a)}); }
             block(o, MaterialId::Steel, {0, -1.1, 0.048}, {0.008, 0.055, 0.007}, 0.003);
             tube(o, MaterialId::RopeFibre, {{0.0, -1.1, 0.058}, {0.0, 0.4, 0.052}, {0.0, 2.05, 0.046}}, 0.005, 4, false, 8);
         }
@@ -294,10 +294,10 @@ Thing raft() {   // half size 1.5, 0.15, 1
             for (int s = -1; s <= 1; s += 2) { Out c; turnedX(c, MaterialId::WoodEnd, {{r * (s > 0 ? 0.94 : 0.96), 0, true}, {0, 0.004, true}}, sides); auto& g = c.of(MaterialId::WoodEnd); for (Out::Corner& k : g) { k.u = k.p.z / 0.22 + 0.5; k.v = k.p.y / 0.22 + 1.05; } put(o, c, s > 0 ? M3{} : turnY(kPi), {s > 0 ? e1 : -e0, -0.150 + r, z}); }
         }
         const int planks = 13;
-        for (int i = 0; i < planks; ++i) { const double w = 2.96 / planks; block(o, MaterialId::Wood, {-1.48 + w * (i + 0.5), 0.119 + 0.004 * dice(), 0.012 * (dice() - 0.5)}, {w / 2 - 0.006 - 0.004 * dice(), 0.027, 0.98}, l == 0 ? 0.005 : 0, turnY(0.008 * (dice() - 0.5)), 2, 1.0, dice() * 5); }
+        for (int i = 0; i < planks; ++i) { const double w = 2.96 / planks, up = 0.004 * dice(), off = 0.012 * (dice() - 0.5), gap = 0.004 * dice(), turn = 0.008 * (dice() - 0.5), grain = dice() * 5; block(o, MaterialId::Wood, {-1.48 + w * (i + 0.5), 0.119 + up, off}, {w / 2 - 0.006 - gap, 0.027, 0.98}, l == 0 ? 0.005 : 0, turnY(turn), 2, 1.0, grain); }
         if (l == 0) {
             for (double x : {-1.33, 0.0, 1.33}) for (double z : {-0.875, 0.875}) for (int k = -1; k <= 1; ++k) {   // lashings
-                std::vector<V> loop; for (int i = 0; i <= 10; ++i) { const double a = -2.3 + 4.6 * i / 10; loop.push_back({x + k * 0.022, -0.045 + 0.112 * std::cos(a) * -1 + 0.0, z + 0.112 * std::sin(a)}); }
+                std::vector<V> loop; for (int i = 0; i <= 10; ++i) { const double a = -2.3 + 4.6 * i / 10; loop.push_back({x + k * 0.022, -0.045 + 0.112 * det::cos(a) * -1 + 0.0, z + 0.112 * det::sin(a)}); }
                 tube(o, MaterialId::RopeFibre, loop, 0.011, 5, false, 8);
             }
         }
@@ -311,7 +311,7 @@ Thing beachBall() {   // radius 1, to be scaled
     Thing t;
     for (int l = 0; l < 3; ++l) {
         Out o; const int n = l == 0 ? 36 : l == 1 ? 18 : 12, m = l == 0 ? 18 : l == 1 ? 9 : 6; const MaterialId c[6] = {MaterialId::BallRed, MaterialId::BallPanels, MaterialId::BallBlue, MaterialId::BallPanels, MaterialId::BallRed, MaterialId::BallPanels};
-        auto at = [&](int i, int j) { const double a = 2 * kPi * i / n, b = kPi * j / m - kPi / 2; Out::Corner k; k.n = {std::cos(b) * std::sin(a), std::sin(b), std::cos(b) * std::cos(a)}; const double seam = l == 0 && i % 6 == 0 ? 0.996 : 1; k.p = k.n * seam; k.u = double(i) / n; k.v = double(j) / m; return k; };
+        auto at = [&](int i, int j) { const double a = 2 * kPi * i / n, b = kPi * j / m - kPi / 2; Out::Corner k; k.n = {det::cos(b) * det::sin(a), det::sin(b), det::cos(b) * det::cos(a)}; const double seam = l == 0 && i % 6 == 0 ? 0.996 : 1; k.p = k.n * seam; k.u = double(i) / n; k.v = double(j) / m; return k; };
         for (int i = 0; i < n; ++i) for (int j = 0; j < m; ++j) o.quad(j == m - 1 || j == 0 ? MaterialId::BallPanels : c[size_t(i * 6 / n)], at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
         t.lods.push_back(o); t.errors.push_back(l * 0.02);
     }
@@ -322,10 +322,10 @@ Thing stone(int variant) {   // about 1.25 x flat x 1 (radius), to be scaled eve
     Thing t; Dice dice(uint32_t(400 + variant * 13)); const double flat = 0.62 + 0.16 * dice(); const uint32_t seed = uint32_t(variant * 31);
     // a pebble worn from a block: many smooth planes, then a skin of small bumps
     std::vector<std::pair<V, double>> cut;
-    for (int i = 0; i < 15; ++i) { const double y = 1 - 2 * (i + 0.5) / 15, a = i * 2.39996 + dice() * 0.9, r = std::sqrt(1 - y * y); const V n = unit(V{r * std::cos(a) / 1.25, y / flat, r * std::sin(a)}); const V q{n.x * 1.25, n.y * flat, n.z}; cut.push_back({n, len(q) * (0.80 + 0.15 * dice())}); }
+    for (int i = 0; i < 13; ++i) { const double y = 1 - 2 * (i + 0.5) / 13, a = i * 2.39996 + dice() * 0.9, r = std::sqrt(1 - y * y); const V n = unit(V{r * det::cos(a) / 1.25, y / flat, r * det::sin(a)}); const V q{n.x * 1.25, n.y * flat, n.z}; cut.push_back({n, len(q) * (0.74 + 0.20 * dice())}); }
     const Field f = [=](V p) {
         double d = std::sqrt(sq(p.x / 1.22) + sq(p.y / flat) + sq(p.z / 0.98)); d = (d - 1) * std::min(0.98, flat) * 1.05;
-        for (const auto& [n, far] : cut) d = smax(d, dot(p, n) - far, 0.15);
+        for (const auto& [n, far] : cut) d = smax(d, dot(p, n) - far, 0.13);
         return d + 0.013 * noise(p * 3.1, seed) + 0.0055 * noise(p * 8.3, seed + 5);
     };
     const double cell[3] = {0.075, 0.12, 0.26}, err[3] = {0.0035, 0.013, 0.05};
@@ -341,7 +341,7 @@ Thing fence() {   // 2.5 m along x: a post at x = 0 and three rails to the next 
     for (int l = 0; l < 3; ++l) {
         Out o; Dice dice(31); const double b = l == 0 ? 0.006 : 0;
         block(o, MaterialId::Wood, {0, l == 2 ? 0.58 : 0.55, 0}, {0.055, 0.62, 0.055}, l == 0 ? 0.012 : 0, {}, 1, 1, 0.4);
-        for (int i = 0; i < 3; ++i) { const double y = 0.34 + 0.34 * i; block(o, MaterialId::Wood, {1.25, y + 0.008 * dice(), 0.068}, {1.275, 0.058, 0.016}, b, turnZ(0.008 * (dice() - 0.5)), 0, 1, dice() * 6); if (l == 0) for (double q : {-0.022, 0.022}) block(o, MaterialId::Steel, {q, y + q, 0.0855}, {0.006, 0.006, 0.002}, 0); }
+        for (int i = 0; i < 3; ++i) { const double y = 0.34 + 0.34 * i, up = 0.008 * dice(), turn = 0.008 * (dice() - 0.5), grain = dice() * 6; block(o, MaterialId::Wood, {1.25, y + up, 0.068}, {1.275, 0.058, 0.016}, b, turnZ(turn), 0, 1, grain); if (l == 0) for (double q : {-0.022, 0.022}) block(o, MaterialId::Steel, {q, y + q, 0.0855}, {0.006, 0.006, 0.002}, 0); }
         t.lods.push_back(o); t.errors.push_back(l * 0.008);
     }
     t.hulls = {boxHull({1.22, 0.6, 0.03}, {1.28, 0.6, 0.09})};
@@ -353,7 +353,7 @@ Thing lampPost() {   // 6 m, the arm goes towards +z
     for (int l = 0; l < 3; ++l) {
         Out o; const int n = l == 0 ? 12 : l == 1 ? 8 : 4;
         turnedY(o, MaterialId::Steel, {{0.115, 0, true}, {0.115, 1.0, true}, {0.080, 1.05, true}, {0.055, 5.2, true}}, n, 1);
-        std::vector<V> arm; const int k = l == 0 ? 7 : l == 1 ? 4 : 2; for (int i = 0; i <= k; ++i) { const double a = kPi / 2 * i / k; arm.push_back({0, 5.2 + 0.75 * std::sin(a), 0.75 * (1 - std::cos(a))}); } arm.push_back({0, 5.98, 1.35});
+        std::vector<V> arm; const int k = l == 0 ? 7 : l == 1 ? 4 : 2; for (int i = 0; i <= k; ++i) { const double a = kPi / 2 * i / k; arm.push_back({0, 5.2 + 0.75 * det::sin(a), 0.75 * (1 - det::cos(a))}); } arm.push_back({0, 5.98, 1.35});
         tube(o, MaterialId::Steel, arm, 0.045, n, false);
         const Field head = [](V p) { const V q = p - V{0, 5.985, 1.62}; return smax((std::sqrt(sq(q.x / 0.17) + sq(q.y / 0.10) + sq(q.z / 0.40)) - 1) * 0.095, -(q.y + 0.015), 0.012); };
         if (l < 2) { Mesh m = net(head, {-0.22, 5.92, 1.15}, {0.22, 6.13, 2.1}, l ? 0.07 : 0.035); thin(m, l ? 0.015 : 0.004, &head, 1); put(o, m, MaterialId::Steel, head, boxUv(1)); } else block(o, MaterialId::Steel, {0, 6.01, 1.62}, {0.15, 0.045, 0.37}, 0);
@@ -361,7 +361,7 @@ Thing lampPost() {   // 6 m, the arm goes towards +z
         if (l == 0) { block(o, MaterialId::GapDark, {0, 0.62, 0.1105}, {0.045, 0.16, 0.0045}, 0.002); turnedY(o, MaterialId::Concrete, {{0.24, 0.0, true}, {0.22, 0.05, true}, {0.115, 0.055, true}}, 16, 2); }
         t.lods.push_back(o); t.errors.push_back(l * 0.02);
     }
-    std::vector<V> c; for (int i = 0; i < 8; ++i) for (double y : {0.0, 5.3}) c.push_back({0.11 * std::cos(i * kPi / 4), y, 0.11 * std::sin(i * kPi / 4)});
+    std::vector<V> c; for (int i = 0; i < 8; ++i) for (double y : {0.0, 5.3}) c.push_back({0.11 * det::cos(i * kPi / 4), y, 0.11 * det::sin(i * kPi / 4)});
     t.hulls = {hullOf(c), boxHull({0, 5.95, 1.05}, {0.17, 0.13, 1.0})};
     return t;
 }
