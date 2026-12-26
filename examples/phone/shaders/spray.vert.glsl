@@ -10,7 +10,7 @@ void main(){
   vec2 c = vec2((gl_VertexID & 1) * 2 - 1, (gl_VertexID & 2) - 1); gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vQ = c; vS = vec2(0.0); fA = fB = vec4(0.0); vP = vec3(0.0);
   vec3 at = aP.xyz, flip = vec3(1.0); float r = aP.w, kind = aL.w, film = step(1.5, kind), mist = step(0.5, kind) * (1.0 - film), torn = film > 0.5 ? max(kind - 2.0, 0.8 * smoothstep(0.07, 0.22, aL.z)) : 1.0, /* what has flown a fifth of a second is grain and drops, whole or not */ cloud = (1.0 - film) * (1.0 - mist) * step(1e-4, aW.x);
   if (uPass > 0.5 && uPass < 1.5) { // a ring runs outwards on the water
-    if (kind < 3.5) return; float R = 0.03 + 1.2 * r + 0.45 * aL.z; vP = at + vec3(c.x * R, 0.012, c.y * R); if (length(vP - uEye) < 0.5) return; gl_Position = uMat * vec4(vP, 1.0); fA = vec4(aL.z * 2.0, 0.0, 0.0, 0.0); return; }
+    if (kind < 3.5) return; float R = 0.03 + 1.2 * r + 0.45 * aL.z; vP = at + vec3(c.x * R, 0.012, c.y * R); if (length(vP - uEye) < 0.5) return; gl_Position = uMat * vec4(vP, 1.0); fA = vec4(aL.z * 2.0, (0.05 + 3.0 * r) / R, 0.0, 0.0); return; } // how old, and how far the speckle of foam reaches
   if (kind > 3.5) return;
   float body = max(0.7 * smoothstep(0.35, 0.8, aV.w) * (1.0 - mist), max(max(film, cloud), mist)); if (body < 0.02) return;
   float over = at.y - uLevel; if (uPass > 1.5) { if (over < 0.05) return; if (uPass > 2.5) { at.y = uLevel - over; flip.y = -1.0; } else at -= SUN * (over / SUN.y); }
