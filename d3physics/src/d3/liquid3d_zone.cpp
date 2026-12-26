@@ -163,6 +163,7 @@ struct LiquidZone::Data {
     void countColumns();
     void findDepths();
     void exchangeDrops();
+    void finish();              // the second half of the liquid's step, if it is still to come
     int64_t outside() const;    // units the height field holds for itself
     int64_t inside() const;     // particles in the core
     void lead(float dt);        // the rim learns from the height field
@@ -311,6 +312,13 @@ void LiquidZone::Data::exchangeDrops() {
     inflow += moved;
     if (left1 != l.count) l.keyed = false;
     l.count = left1;
+}
+
+void LiquidZone::Data::finish() {
+    if (!(liquid.data().pending > 0)) return;
+    liquid.data().stepMotion();
+    exchangeDrops();
+    countColumns();
 }
 
 int64_t LiquidZone::Data::outside() const {
@@ -604,12 +612,12 @@ void LiquidZone::step(float dt, World* world) {
         d.lead(all);
         d.liquid.setJobs(d.w().jobs);
         d.liquid.params.band = 3;  // particles further down slowly pump at the rim
-        d.liquid.step(all, world);
-        d.exchangeDrops();
-        d.countColumns();
+        d.liquid.data().stepForces(d.liquid.params, all, world);
+        if (d.every == 1) d.finish();
         d.depthsBefore.swap(d.depths);
         d.findDepths();
     } else {
+        d.finish();  // the other half of the work
         d.liquid.data().hold(world);
     }
     d.reflux(dt);
@@ -630,6 +638,7 @@ bool LiquidZone::moveTo(double x, double z) {
     const int i1 = std::clamp(i0 + int(std::floor(clampf(float(fx), -1e6f, 1e6f) + 0.5f)), 2, s.nx - 2 - d.ni), k1 = std::clamp(k0 + int(std::floor(clampf(float(fz), -1e6f, 1e6f) + 0.5f)), 2, s.nz - 2 - d.nk);
     const int mi = i1 - i0, mk = k1 - k0;
     if (mi == 0 && mk == 0) return false;
+    d.finish();
     d.settle();
     d.liquid.data().shift(mi * d.part, mk * d.part);
     std::vector<uint8_t> fresh(size_t(d.ni * d.nk));
@@ -687,6 +696,7 @@ uint64_t LiquidZone::stateHash() const {
     s.u64(d_->liquid.stateHash());
     s.u64(d_->water->stateHash());
     s.u64(uint64_t(d_->total));
+    if (d_->every > 1) s.u64(uint64_t(d_->turn));
     return s.value();
 }
 float LiquidZone::msTotal() const { return d_->ms; }

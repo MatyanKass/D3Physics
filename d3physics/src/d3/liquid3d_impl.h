@@ -197,6 +197,11 @@ struct Liquid::Data {
     void mesh(LiquidMesh& out);
 
     float lastDt = 0, lastSub = 0;
+    // A step in two halves, so that LiquidZone can spread it over two calls: the pressure and the push on the bodies, then
+    // the way of the particles. Nothing may change the particles in between.
+    void stepForces(const LiquidParams& p, float dt, World* world);
+    void stepMotion();
+    float pending = 0;                            // s: a second half to come
     LiquidStats stats;
     std::vector<double> sums;                     // per chunk
 

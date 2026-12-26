@@ -177,8 +177,13 @@ int64_t Liquid::volumeUnits() const { return int64_t(d_->count) + d_->deepUnits(
 int64_t Liquid::owedUnits() const { return d_->ledger; }
 
 void Liquid::step(float dt, World* world) {
-    Data& d = *d_;
     if (!(dt > 0)) return;
+    d_->stepMotion();
+    d_->stepForces(params, dt, world);
+    d_->stepMotion();
+}
+void Liquid::Data::stepForces(const LiquidParams& params, float dt, World* world) {
+    Data& d = *this;
     dt = minf(dt, 0.1f);
     Clock all, part;
     LiquidStats& st = d.stats;
@@ -215,18 +220,27 @@ void Liquid::step(float dt, World* world) {
         st.msPressure += part.lap();
         d.advance(world, ds);
         st.msSolid += part.lap();
-        d.driftPass(ds);
-        d.toGrainsPass(ds);
-        d.rimPass();
-        st.msToParticles += part.lap();
-        d.time += double(ds);
+        d.pending = ds;
+        if (s + 1 < n) { d.stepMotion(); part.lap(); }
     }
     d.release(world, dt);
     d.lastDt = dt;
     d.lastSub = ds;
     ++d.steps;
     st.particles = d.count;
-    st.msTotal = all.lap();
+    st.msTotal = st.msSort + st.msToGrid + st.msSolid + st.msPressure + st.msToParticles;
+}
+void Liquid::Data::stepMotion() {
+    if (!(pending > 0)) return;
+    Clock part;
+    driftPass(pending);
+    toGrainsPass(pending);
+    rimPass();
+    time += double(pending);
+    pending = 0;
+    const float ms = part.lap();
+    stats.msToParticles += ms;
+    stats.msTotal += ms;
 }
 
 int Liquid::count() const { return d_->count; }
