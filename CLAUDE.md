@@ -8,6 +8,8 @@
 - Всё: `cmake -S . -B build && cmake --build build -j4 && ctest --test-dir build -j4 --output-on-failure`
 - Только 3D, быстро: `tools/build3d.sh world3d` (собрать и запустить `tests/test_world3d.cpp`), `-s` ASan+UBSan, `-t` TSan.
 - Демо в браузере: `WASM_CXX="zig c++ -target wasm32-wasi" tools/build_demo.sh` → `build/d3physics-demo.html`.
+- Родное демо: `cmake -S examples/native -B build/native && cmake --build build/native -j2`; `build/native/d3demo_check 3 60`
+  (хеши на 1 и 3 потоках), `node tools/demo_hash.mjs 60` (то же в веб-версии), APK: `ANDROID_HOME=... tools/build_apk.sh`.
 - `tools/check_names.sh`: нет ли двух разных внутренних типов с одним именем (компоновщик молча путает их код). Внутренние
   типы модуля держать в своём пространстве имён или в безымянном.
 - Новые файлы `d3physics/src/d3/*.cpp`, `tests/test_*3d*.cpp`, `bench/bench_*3d*.cpp` CMake находит сам.

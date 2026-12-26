@@ -1,0 +1,40 @@
+#include "common.glsl"
+#include "light.glsl"
+in vec3 vP, vN; in vec2 vUv; in float vAo; flat in vec4 fTint, fLamps; out vec4 o;
+uniform sampler2D uTex; uniform vec4 uBase, uSurf, uGlow; uniform vec2 uKind;
+// uBase: colour, alpha. uSurf: roughness, metal, lacquer, bump. uGlow: light, which lamp (0 always). uKind: takes the tint, has holes
+vec3 around(vec3 r, float rough){   // what a surface sees in the direction r: sharp sky for smooth ones, its mean for rough ones
+  vec3 even = mix(vec3(0.20,0.19,0.16), vec3(0.42,0.50,0.60), smoothstep(-0.6, 0.6, r.y));
+  return mix(sky(r), even, smoothstep(0.15, 0.75, rough));
+}
+vec3 share(vec3 f0, float rough, float nv){   // of the light around that is reflected; fit of B. Karis, "Physically Based Shading on Mobile", 2014
+  vec4 r = rough * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
+  float a = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y; vec2 k = vec2(-1.04, 1.04) * a + r.zw; return f0 * k.x + k.y;
+}
+float glint(float nh, float rough){ float a = max(rough * rough, 0.003), q = nh * nh * (a * a - 1.0) + 1.0; return min(a * a / (3.14159 * q * q), 60.0); }
+void main(){
+  vec4 t = texture(uTex, vUv); if (uKind.y > 0.5 && t.a < 0.5) discard;
+  vec3 n0 = normalize(vN) * (gl_FrontFacing || uKind.y > 0.5 ? 1.0 : -1.0)   /* leaves have the normals of the whole crown */, n = n0, d = normalize(vP - uEye);
+  if (uSurf.w > 0.0) {   // the height in the texture as a slope, from the neighbours on the screen; gone in the distance
+    vec3 px = dFdx(vP), py = dFdy(vP), a = cross(py, n0), b = cross(n0, px); float det = dot(px, a), hx = dFdx(t.a), hy = dFdy(t.a), far = length(vP - uEye);
+    n = normalize(abs(det) * n0 - 0.004 * uSurf.w * exp(-far * 0.12) * sign(det) * (hx * a + hy * b) + n0 * 1e-9);
+  }
+  vec3 base = (uKind.x > 0.5 ? mix(uBase.rgb, fTint.rgb, fTint.a) : uBase.rgb) * t.rgb * 2.0;
+  float rough = uSurf.x, metal = uSurf.y, nl = max(dot(n, SUN), 0.0), nv = max(dot(n, -d), 0.02), s = dot(n0, SUN) > 0.0 ? shade(vP, n0) : 0.0;
+  vec3 f0 = mix(vec3(0.04), base, metal), body = base * (1.0 - metal), h = normalize(SUN - d), sun = vec3(1.55,1.38,1.12) * s;
+  vec3 amb = mix(vec3(0.16,0.15,0.13), vec3(0.34,0.42,0.54), n.y * 0.5 + 0.5) * vAo;
+  float open = clamp(vAo * 1.6 - 0.15, 0.0, 1.0);   // a corner that sees little sky does not mirror it either
+  vec3 mirror = around(reflect(d, n), rough) * share(f0, rough, nv) * open + f0 * sun * glint(max(dot(n, h), 0.0), rough) * nl * 0.8;
+  vec3 c = body * (amb + sun * nl);
+  vec3 tf = uFire.xyz - vP; float rf = dot(tf, tf); c += base * vec3(1.0, 0.42, 0.13) * uFire.w * max(dot(n, tf) / sqrt(rf + 0.01), 0.0) / (0.4 + rf);
+  c += mirror; float alpha = uBase.a;
+  if (uSurf.z > 0.0) {
+    float f = uSurf.z * (0.04 + 0.96 * pow(1.0 - max(dot(n0, -d), 0.0), 5.0)); vec3 r = reflect(d, n0);
+    c = c * (1.0 - f) + f * around(r, 0.0) * open + uSurf.z * sun * 0.04 * glint(max(dot(n0, h), 0.0), 0.08);
+  }
+  float lamp = uGlow.w < 0.5 ? 1.0 : uGlow.w < 1.5 ? fLamps.x : uGlow.w < 2.5 ? fLamps.y : uGlow.w < 3.5 ? fLamps.z : fLamps.w;
+  c += uGlow.rgb * lamp;
+  if (alpha < 1.0) alpha = clamp(alpha + 0.96 * pow(1.0 - nv, 5.0) + dot(mirror, vec3(0.33)) * 0.25, 0.0, 1.0);
+  float far = length(vP - uEye);
+  o = vec4(tone(mix(c, sky(vec3(d.x, max(d.y, 0.01), d.z)), 1.0 - exp(-far * far * 0.000006))), alpha);
+}

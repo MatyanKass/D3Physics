@@ -2,6 +2,7 @@
 // Built by tools/build_demo.sh into one HTML file that works offline.
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -71,6 +72,17 @@ struct Demo {
 std::unique_ptr<Demo> demo;
 std::vector<float> items, hullOut, info(32), terrain, sparks;
 
+// The program around this file may have shapes that fit its drawings better (examples/native/fit.h). Empty in the browser.
+struct Fit {
+    std::function<int(World&, VehicleDef&, int preset, const BodyDef&)> car;            // the body, -1: the usual boxes
+    std::function<std::shared_ptr<const Hull>(const char* what, float size)> hull;      // null: the usual one
+} fit;
+std::shared_ptr<const Hull> fitted(const char* what, float size, std::shared_ptr<const Hull> usual) {
+    auto h = fit.hull ? fit.hull(what, size) : nullptr;
+    return h ? h : usual;
+}
+int presets() { return fit.car ? 8 : 7; }   // the eighth is only known to the program around
+
 int add(Demo& d, BodyType type, Vec3 p, Vec3 half, Look look, float density, float turn = 0) {
     BodyDef b;
     b.type = type; b.position = p; b.density = density; b.material = look;
@@ -81,11 +93,13 @@ int add(Demo& d, BodyType type, Vec3 p, Vec3 half, Look look, float density, flo
 
 void placeCar(Demo& d, int preset, Vec3 at, Quat turn) {
     if (d.car.body() >= 0) d.w.destroyBody(d.car.body());
-    VehicleDef def = vehiclePreset(VehiclePreset(preset));
+    VehicleDef def = vehiclePreset(VehiclePreset(std::min(preset, 6)));
+    BodyDef where; where.position = at; where.rotation = turn;
+    const int body = fit.car ? fit.car(d.w, def, preset, where) : -1;
     auto surfaces = std::make_shared<SurfaceTable>();
     surfaces->of[kGrass] = {0.72f, 1.1f, 0.03f, 0};
     def.surfaces = surfaces;
-    d.car = Vehicle(d.w, def, at, turn);
+    d.car = body >= 0 ? Vehicle(d.w, def, body) : Vehicle(d.w, def, at, turn);
     d.preset = preset;
 }
 
@@ -105,7 +119,21 @@ void makePond(Demo& d, float cell) {
     d.sim.remove(Part::Water);
     WaterDesc wd; wd.origin = {kPondX, 0, kPondZ}; wd.cell = cell; wd.nx = wd.nz = int(2 * kPondHalf / cell); wd.maxDrops = 3000;
     WaterSurface& water = d.sim.water(wd);
-    water.setGround([](double x, double z) { return double(bedAt(x, z)); });
+    // The same places every time and slow to work out, so kept for each cell size. Only exact cell centres use the table.
+    static std::vector<std::pair<int, std::vector<float>>> grounds;
+    const int side = wd.nx;
+    const double left = kPondX - double(side) * cell / 2, top = kPondZ - double(side) * cell / 2, step = cell;
+    auto known = std::find_if(grounds.begin(), grounds.end(), [&](const auto& g) { return g.first == side; });
+    if (known == grounds.end()) {
+        std::vector<float> h;
+        for (int j = 0; j < side; ++j) for (int i = 0; i < side; ++i) h.push_back(bedAt(left + (i + 0.5) * step, top + (j + 0.5) * step));
+        grounds.emplace_back(side, std::move(h)); known = grounds.end() - 1;
+    }
+    water.setGround([=, heights = known->second](double x, double z) {
+        const int i = int(std::floor((x - left) / step)), j = int(std::floor((z - top) / step));
+        if (i >= 0 && j >= 0 && i < side && j < side && x == left + (i + 0.5) * step && z == top + (j + 0.5) * step) return double(heights[size_t(j * side + i)]);
+        return double(bedAt(x, z));
+    });
     QueryFilter stones;
     for (int j = 0; j < wd.nz; ++j) for (int i = 0; i < wd.nx; ++i) {
         const float x = (float(i) + 0.5f) * cell - kPondHalf, z = (float(j) + 0.5f) * cell - kPondHalf;
@@ -183,13 +211,13 @@ void build(int preset) {
     // a pyramid, a tower of crates, dominoes, barrels
     for (int row = 0; row < 9; ++row) for (int i = 0; i < 9 - row; ++i) add(d, BodyType::Dynamic, {-30 + 0.82f * (float(i) + 0.5f * float(row)), 0.4f + 0.8f * float(row), 26}, {0.4f, 0.4f, 0.4f}, kBox, 200);
     for (int i = 0; i < 24; ++i) add(d, BodyType::Dynamic, {-44 + 0.8f * float(i), 0.8f, -14 - 0.02f * float(i * i)}, {0.1f, 0.8f, 0.4f}, kBox, 300);
-    const auto barrel = makeCylinderHull(0.3f, 0.45f, 14);
+    const auto barrel = fitted("barrel", 1, makeCylinderHull(0.3f, 0.45f, 14));
     for (int i = 0; i < 12; ++i) { BodyDef b; b.position = {30 + 0.7 * (i % 4), 0.45 + 0.9 * (i / 4), -12}; b.density = 250; b.material = kMetal; d.w.addHull(b, barrel); }
-    const auto cone = makeConeHull(0.2f, 0.6f, 10);
+    const auto cone = fitted("cone", 1, makeConeHull(0.2f, 0.6f, 10));
     for (int i = 0; i < 9; ++i) { BodyDef b; b.position = {4.0 * (i % 2) - 2, 0.15, -30.0 + 5 * i}; b.density = 60; b.material = kCone; d.w.addHull(b, cone); }
     // ramps
     const Vec3 wedge[] = {{-2.5f, 0, -4}, {2.5f, 0, -4}, {-2.5f, 0, 4}, {2.5f, 0, 4}, {-2.5f, 1.7f, 4}, {2.5f, 1.7f, 4}};
-    const auto ramp = buildHull(wedge, 6);
+    const auto ramp = fitted("ramp", 1, buildHull(wedge, 6));
     for (int i = 0; i < 2; ++i) { BodyDef b; b.type = BodyType::Static; b.position = i ? DVec3{-30, 0, 10} : DVec3{42, 0, 10}; b.material = kMetal; d.w.addHull(b, ramp); }
     // the pond, a ramp into it, stones on the beach, things that float
     {
@@ -201,7 +229,7 @@ void build(int preset) {
                 const float y = 1 - 2 * (float(i) + 0.5f) / 26, a = 2.3999632f * float(i), s = std::sqrt(1 - y * y), k = rnd(0.86f, 1.06f) * r;
                 p.push_back({k * s * det::cos(a) * 1.25f, k * y * flat, k * s * det::sin(a)});
             }
-            return buildHull(p.data(), int(p.size()));
+            return fitted("stone", r, buildHull(p.data(), int(p.size())));
         };
         for (const Rock& r : kRocks) {
             BodyDef b; b.type = BodyType::Static; b.material = kStone; b.rotation = axisAngle({0, 1, 0}, r.x * 3 + r.z);
@@ -277,7 +305,7 @@ void item(float kind, float mesh, Vec3 p, Quat q, Vec3 s, float look, float seed
 
 }  // namespace
 
-EX(demo_init) void demo_init(int preset) { build(std::clamp(preset, 0, 6)); }
+EX(demo_init) void demo_init(int preset) { build(std::clamp(preset, 0, presets() - 1)); }
 
 EX(demo_input) void demo_input(float throttle, float brake, float steer, float handbrake, float nitro) {
     VehicleInput& in = demo->car.input;
@@ -573,6 +601,7 @@ EX(demo_ms) const float* demo_ms() {
     out[kParts] = w.msBodies; out[kParts + 1] = w.msFlow; out[kParts + 2] = w.msSpray;
     return out;
 }
+EX(demo_hash) uint32_t demo_hash() { const uint64_t h = demo->sim.stateHash(); return uint32_t(h ^ (h >> 32)); }   // fingerprint of the whole scene
 EX(demo_rung) void demo_rung(int rung) { demo->sim.governor.params.fixed = rung; }   // -1: by itself
 EX(demo_buffer) float* demo_buffer() { static float b[64]; return b; }
 
@@ -580,7 +609,7 @@ EX(demo_car) void demo_car(int preset) {
     Demo& d = *demo;
     const Vec3 at = d.w.position(d.car.body());
     const Vec3 ahead = rotate(d.w.rotation(d.car.body()), {0, 0, 1});
-    placeCar(d, std::clamp(preset, 0, 6), at + Vec3{0, 0.6f, 0}, axisAngle({0, 1, 0}, det::atan2(ahead.x, ahead.z)));
+    placeCar(d, std::clamp(preset, 0, presets() - 1), at + Vec3{0, 0.6f, 0}, axisAngle({0, 1, 0}, det::atan2(ahead.x, ahead.z)));
 }
 // Back on the wheels where it is.
 EX(demo_upright) void demo_upright() { demo_car(demo->preset); }

@@ -262,6 +262,7 @@ public:
     // Threads to use, owned by the caller and shared between worlds if you like; null = one thread.
     // The result is the same with any number.
     void setJobs(Jobs* jobs);
+    Jobs* jobs() const;
     void step(float dt);                         // s; less than 1e-6 does nothing, more than 1 counts as 1
 
     // ---- bodies. Numbers stay valid until the body is destroyed; an old number is never mistaken

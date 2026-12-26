@@ -426,6 +426,7 @@ void World::Data::step(float dt) {
     if (!(dt > 1e-6f)) return;
     dt = minf(dt, 1);
     tame(*params);
+    const Jobs::Step awake(jobs);
     auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<float, std::milli>(b - a).count(); };
     const auto t0 = Clock::now();
     stats = {};
@@ -519,6 +520,7 @@ World& World::operator=(World&& o) noexcept {
     if (d_) d_->params = &params;
     return *this;
 }
+Jobs* World::jobs() const { return d_->jobs; }
 void World::setJobs(Jobs* jobs) { d_->jobs = jobs; }
 void World::step(float dt) { d_->step(dt); }
 

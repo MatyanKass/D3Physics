@@ -3,7 +3,13 @@
 // parallelFor() of parallel.h wakes sleeping threads through a mutex, which costs tens of
 // microseconds: fine for one long job per step, too slow for a solver that needs a hundred
 // short ones. Here the workers keep spinning for a moment between loops, so a loop starts
-// in about a microsecond, and go to sleep when the step is over.
+// in about a microsecond, and go to sleep when the step is over. Jobs::Step around a whole step keeps
+// them awake through its serial parts too: one wake-up a step instead of one per loop, which on a phone
+// costs 20..200 us each.
+//
+// A loop that is not quicker shared runs on the caller. Both ways are timed while it runs, per place in the
+// program and size, and the quicker one is kept (the other is tried again now and then); the results never
+// depend on it.
 //
 // Determinism: chunks() always cuts the work into the same pieces, whatever the number of
 // threads. Work that gathers output per chunk and joins it in chunk order gives the same
@@ -16,6 +22,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <type_traits>
 
@@ -32,12 +39,35 @@ struct ExternalJobs {
 class Jobs {
 public:
     explicit Jobs(int threads = 1);  // counts the calling thread; 0 = all cores
+    // `started` runs first on every new thread (1..threads-1), e.g. to choose its processors or priority.
+    Jobs(int threads, const std::function<void(int worker)>& started);
     explicit Jobs(const ExternalJobs& external);
     ~Jobs();
     Jobs(const Jobs&) = delete;
     Jobs& operator=(const Jobs&) = delete;
 
     int threads() const { return threads_; }
+
+    // Around one step of a simulation: wakes the workers and keeps them from falling asleep in it (for 2 ms
+    // without work at most). May be nested. Null or one thread: does nothing.
+    class Step {
+    public:
+        explicit Step(Jobs* j) : j_(j) { if (j_) j_->open(); }
+        ~Step() { if (j_) j_->close(); }
+        Step(const Step&) = delete;
+        Step& operator=(const Step&) = delete;
+    private:
+        Jobs* j_;
+    };
+
+    // Since the start, for tests and tuning.
+    struct Stats {
+        uint64_t shared = 0;   // loops given to the workers
+        uint64_t alone = 0;    // done by the caller because that is quicker
+        uint64_t chunks = 0;   // in the shared ones
+        uint64_t wakes = 0;    // times that sleeping workers had to be woken
+    };
+    Stats stats() const;
 
     // fn(chunk, begin, end, worker) over pieces of `grain` items. The pieces do not depend on
     // the number of threads.
@@ -64,6 +94,8 @@ public:
     }
 
 private:
+    void open();
+    void close();
     void dispatch(int count, void (*fn)(void*, int, int), void* ctx);
     struct Impl;
     std::unique_ptr<Impl> impl_;

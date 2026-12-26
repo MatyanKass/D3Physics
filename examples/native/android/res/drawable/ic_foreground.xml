@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- three crates and a ball -->
+    <path android:fillColor="#C98A4B" android:pathData="M30,56h17v17h-17z M49,56h17v17h-17z M39.5,37h17v17h-17z" />
+    <path android:fillColor="#FF8A3D" android:pathData="M72,64.5m-8.5,0a8.5,8.5 0,1 1,17 0a8.5,8.5 0,1 1,-17 0" />
+    <path android:strokeColor="#F2F0EA" android:strokeWidth="2.5" android:pathData="M27,75.5L82,75.5" />
+</vector>
