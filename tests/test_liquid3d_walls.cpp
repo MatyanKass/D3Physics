@@ -67,7 +67,9 @@ static void floats() {
     BodyDef b; b.position = {0.03, 1.40, 0.02};
     const float mass = 500, area = 4 * (kIn.x + 2 * kWall) * (kIn.z + 2 * kWall);
     const int box = openBox(w, b, mass);
+    const int poured = l.count();
     bail(w, box, l);
+    const double taken = double(poured - l.count()) * double(l.particleVolume());   // what stood where the box is put
     int most = 0, wall = 0;
     double sum = 0; int n = 0;
     for (int i = 0; i < 600; ++i) {
@@ -75,7 +77,7 @@ static void floats() {
         most = std::max(most, count(w, box, l)); wall = std::max(wall, within(l));
         if (i >= 420) { sum += w.position(box).y; ++n; }
     }
-    const double level = (1.25 * 12 + double(mass) / 1000) / 12, bottom = sum / n - double(kIn.y + 2 * kWall), draught = level - bottom;
+    const double level = (1.25 * 12 - taken + double(mass) / 1000) / 12, bottom = sum / n - double(kIn.y + 2 * kWall), draught = level - bottom;
     std::printf("floats: draught %.3f m, %.3f by its weight; %d particles inside, %d in walls\n", draught, double(mass / 1000 / area), most, wall);
     CHECK(most == 0 && wall == 0, "%d particles came in, %d are in walls", most, wall);
     CHECK(std::fabs(draught - double(mass / 1000 / area)) < 0.02, "draught %g m", draught);

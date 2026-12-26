@@ -65,6 +65,26 @@ inline float shareOf(float d, Vec3 n) {
     return clampf(0.5f - d / (std::fabs(n.x) + std::fabs(n.y) + std::fabs(n.z)), 0.0f, 1.0f);
 }
 
+// The same for a thin wall, which shareOf() would take for a half space: as much of its thickness as lies in the cube of
+// one cell around `at`, times the part inside of its outline. Exact for walls along the grid.
+float thinShare(const Hull1& u, const Thin& t, Vec3 at, float h) {
+    const Vec3 n = mul(u.R, t.n);
+    const float s = dot(n, at - u.p) - t.mid / h, half = t.half / h, wide = std::fabs(n.x) + std::fabs(n.y) + std::fabs(n.z);
+    float share = clampf((minf(0.5f * wide, half - s) - maxf(-0.5f * wide, -half - s)) / wide, 0.0f, 1.0f);
+    if (share <= 0) return 0;
+    const Vec3 l = tmul(u.R, at - n * s - u.p);        // the nearest place on the middle surface, axes of the shape, cells
+    auto edge = [&](Vec3 m, float off) {               // dot(m, x) <= off is inside
+        const float across = dot(m, t.n);
+        if (std::fabs(across) >= 0.7f) return;         // one of the two large faces
+        const Vec3 g = mul(u.R, m - t.n * across);
+        const float d = dot(m, l) - off, slant = std::fabs(g.x) + std::fabs(g.y) + std::fabs(g.z);
+        share *= clampf(0.5f - d / slant, 0.0f, 1.0f);
+    };
+    if (u.type == ShapeType::Hull) for (int f = 0; f < u.faces; ++f) edge(u.normals[f], u.offsets[f] / h);
+    else for (int k = 0; k < 3; ++k) { Vec3 m{}; setAt(m, k, 1.0f); edge(m, get(u.half, k)); edge(-m, get(u.half, k)); }
+    return share;
+}
+
 }  // namespace
 
 void Liquid::Data::bakeGround() {
@@ -268,7 +288,9 @@ void Liquid::Data::cutCells() {
                         float part = mid < -1.5f ? 1.0f : 0.0f;
                         if (part == 0.0f)
                             for (int u = s.hull0; u < s.hull1; ++u) {
-                                const float d = distanceTo(hulls[size_t(u)], Vec3{float(i), float(j), float(k)} + off[a], h, n);
+                                const Vec3 x = Vec3{float(i), float(j), float(k)} + off[a];
+                                if (thinOf[size_t(u)].on) { part = maxf(part, thinShare(hulls[size_t(u)], thinOf[size_t(u)], x, h)); continue; }
+                                const float d = distanceTo(hulls[size_t(u)], x, h, n);
                                 part = maxf(part, shareOf(d, n));
                             }
                         int by = 0;

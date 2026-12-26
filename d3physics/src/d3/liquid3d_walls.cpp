@@ -207,6 +207,29 @@ bool Liquid::Data::shutFace(int axis, int i, int j, int k, uint64_t which, int& 
     return false;
 }
 
+// How much of the cell around `m` is room for water of the side that `from` is on. Where a wall goes through it, that is
+// the part on this side, whichever side the middle is on: counted whole or not at all, cells in corners seem half empty,
+// and the water around them pushes into them without end.
+float Liquid::Data::ownRoom(int c, Vec3 from, Vec3 m, uint64_t which) const {
+    float part[3] = {1, 1, 1};     // by the axis a wall stands across: pieces of one wall overlap, walls of a corner multiply
+    bool cut = false;
+    for (size_t q = 0; which; ++q, which >>= 1) {
+        if (!(which & 1)) continue;
+        const Plate& p = plates[q];
+        const float wide = std::fabs(p.n.x) + std::fabs(p.n.y) + std::fabs(p.n.z);
+        const float here = dot(p.n, from) - p.mid, there = dot(p.n, m) - p.mid;
+        const float side = here >= 0 ? there : -there;         // of the middle: negative across the wall
+        if (side >= 0.5f * wide + p.half) continue;            // the wall does not reach into the cell
+        Vec3 n;
+        if (distanceTo(p.u, m - p.n * there, h, n) > p.margin) continue;   // past its edge
+        const Vec3 n2 = vabs(p.n);
+        float& mine = part[n2.x >= n2.y && n2.x >= n2.z ? 0 : (n2.y >= n2.z ? 1 : 2)];
+        mine = minf(mine, clampf((side - p.half) / wide + 0.5f, 0.0f, 1.0f));
+        cut = true;
+    }
+    return cut ? part[0] * part[1] * part[2] * roomStatic[size_t(c)] : room[size_t(c)];
+}
+
 // Next to a plate the faces of a cell get weight from this side only: what would it be if all there were full?
 void Liquid::Data::besideCells() {
     beside.clear();
@@ -228,8 +251,7 @@ void Liquid::Data::besideCells() {
                 float free[27];
                 for (int q = 0; q < 27; ++q) {
                     const int di = q % 3 - 1, dj = q / 3 % 3 - 1, dk = q / 9 - 1;
-                    const float r = room[size_t(c + di + dj * sx + dk * sx * sy)];
-                    free[q] = r > 0 && (q == 13 || !parted(which, middle, middle + Vec3{float(di), float(dj), float(dk)})) ? r : 0.0f;
+                    free[q] = ownRoom(c + di + dj * sx + dk * sx * sy, middle, middle + Vec3{float(di), float(dj), float(dk)}, which);
                 }
                 static const float w[3] = {0.125f, 0.75f, 0.125f};
                 float all = 0;

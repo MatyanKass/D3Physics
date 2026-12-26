@@ -204,6 +204,7 @@ struct Liquid::Data {
     void makePlates();
     bool parted(uint64_t which, Vec3 a, Vec3 b) const;        // a plate stands between
     bool shutFace(int axis, int i, int j, int k, uint64_t which, int& by) const;
+    float ownRoom(int c, Vec3 from, Vec3 m, uint64_t which) const;
     void besideCells();
     void fillBeside();
     void airBeside();
