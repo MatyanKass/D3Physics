@@ -136,6 +136,7 @@ void WaterSurface::Data::makeRoom() {
     drops.reserve(size_t(desc.maxDrops));
     splashes.reserve(kSplashes);
     touched.reserve(1024);
+    carried.reserve(128);   // some per floating body; else it grew late where a library enlarges its lists in small steps (MSVC)
 }
 
 void WaterSurface::Data::wakeTile(int i, int j) {
