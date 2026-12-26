@@ -202,6 +202,7 @@ void Liquid::Data::stepForces(const LiquidParams& params, float dt, World* world
     d.setBand(params.band);
     d.gather(world);
     d.pose(world);
+    d.carry(world);
     st.msSolid += part.lap();
     for (int s = 0; s < n; ++s) {
         d.cutCells();
@@ -210,11 +211,14 @@ void Liquid::Data::stepForces(const LiquidParams& params, float dt, World* world
         d.sort();
         d.findRows();
         st.msSort += part.lap();
+        d.fallNow = -params.gravity * ds;
         d.toGridPass(-params.gravity * ds);
         d.rimFaces();
         st.msToGrid += part.lap();
         d.classify();
         d.touchCells();
+        d.impulseUnit = params.density * d.h * d.h * d.h;
+        d.capture();
         d.buildLevels();
         d.solve(params, ds);
         d.pushAbove(-params.gravity * ds);

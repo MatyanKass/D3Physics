@@ -311,6 +311,7 @@ void Liquid::Data::toGridPass(float fall) {
                 alignas(16) float f[4], m[4], fi[4], mi[4];
                 store(f, x - ix); store(m, y - iy); store(fi, ix); store(mi, iy);
                 const int ci = int(fi[0]), cj = int(fi[1]), ck = int(fi[2]), mx = int(mi[0]), my = int(mi[1]), mz = int(mi[2]);
+                if (nearby[size_t(ci + sx * cj + sxy * ck)] & 4) { giveCut(g, cellPlates[size_t(ci + sx * cj + sxy * ck)]); continue; }
                 auto give = [&](float* p, int c, float vel1, float wx, float wy, float wz) {
                     const F4 v = set((1.0f - wx) * vel1, 1.0f - wx, wx * vel1, wx);
                     const F4 near = v * splat(1.0f - wz), far = v * splat(wz);
@@ -373,11 +374,14 @@ void Liquid::Data::toGrainsPass(float dt) {
     const F4 toCells = splat(dt / h), keep = splat(flip), shift = splat(0.5f);
     const Vec3 lo{float(kPad) + 1e-3f, float(kPad) + 1e-3f, float(kPad) + 1e-3f};
     const Vec3 hi{float(kPad + nx) - 1e-3f, float(kPad + ny) - 1e-3f, float(kPad + nz) - 1e-3f};
+    const bool thinWalls = sweeps;
+    if (thinWalls) crushed.assign(size_t(n), 0);
     const F4 least = set(lo.x, lo.y, lo.z, -1e30f), most = set(hi.x, hi.y, hi.z, 1e30f);
     jobs->chunks(n, kChunk / 4, [&](int, int b, int e, int) {
         const float *pu = pair[0].data(), *pv = pair[1].data(), *pw = pair[2].data();
         for (int a = b; a < e; ++a) {
             Grain& g = grains[size_t(a)];
+            const Vec3 from{g.x, g.y, g.z};
             const F4 x = load(&g.x), own = load(&g.u), y = x - shift;
             const F4 ix = tofloat(trunc(x)), iy = tofloat(trunc(y));
             alignas(16) float f[4], m[4], fi[4], mi[4], d[4];
@@ -397,6 +401,13 @@ void Liquid::Data::toGrainsPass(float dt) {
                 ahead = (d0 + (d1 - d0) * fz) * splat(d[1]) + gz * splat(d[2]);
                 return a0 + gz * fz;
             };
+            F4 to;
+            if (const int c0 = ci + sx * cj + sxy * ck; nearby[size_t(c0)] & 4) {
+                Vec3 way;
+                const Vec3 v = takeCut(g, cellPlates[size_t(c0)], way);
+                g.u = v.x; g.v = v.y; g.w = v.z;
+                to = min(max(x + set(way.x, way.y, way.z, 0.0f) * toCells, least), most);
+            } else {
             F4 au, av, aw, none = zero(), none2 = zero();
             F4 su = take(pu, ci + sx * my + sxy * mz, m[1], m[2], au);
             F4 sv = take(pv, mx + sx * cj + sxy * mz, f[1], m[2], av);
@@ -408,7 +419,8 @@ void Liquid::Data::toGrainsPass(float dt) {
             const F4 pic = su + across * fx, change = sv + (none - sv) * fx;
             const F4 bent = pic + across * splat(d[0]) + au + (aw - au) * fx;
             store(&g.u, pic + keep * (own + change - pic));
-            F4 to = min(max(x + bent * toCells, least), most);
+            to = min(max(x + bent * toCells, least), most);
+            }
             alignas(16) float q[4];
             store(q, to);
             int c = int(q[0]) + sx * int(q[1]) + sxy * int(q[2]);
@@ -419,11 +431,23 @@ void Liquid::Data::toGrainsPass(float dt) {
                 q[0] = o.x; q[1] = o.y; q[2] = o.z;
                 c = int(q[0]) + sx * int(q[1]) + sxy * int(q[2]);
             }
+            if (thinWalls) {
+                Vec3 v{g.u, g.v, g.w};
+                bool stuck = false;
+                const Vec3 o = swept(from, {q[0], q[1], q[2]}, &v, stuck);
+                // squeezed between a body and the ground or a side it waits outside of the box, not in the wall; and if there is no room either, on the account
+                g.u = v.x; g.v = v.y; g.w = v.z;
+                const Vec3 beyond{0.9f, 0.9f, 0.9f}, p = vmin(vmax(o, lo - beyond), hi + beyond);
+                if (stuck || ((p.x != o.x || p.y != o.y || p.z != o.z) && inHulls(p, 0))) crushed[size_t(a)] = 1;
+                q[0] = p.x; q[1] = p.y; q[2] = p.z;
+                c = int(q[0]) + sx * int(q[1]) + sxy * int(q[2]);
+            }
             g.x = q[0]; g.y = q[1]; g.z = q[2];
             keys[size_t(a)] = c;
         }
     });
     keyed = true;
+    if (thinWalls) dropCrushed();
 }
 
 }  // namespace d3::phys::dim3

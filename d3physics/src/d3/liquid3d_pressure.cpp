@@ -70,6 +70,7 @@ void Liquid::Data::classify() {
             storeu(&gap[size_t(c0 + i)], maskz((loadu(ro + i) >= half) & (f >= half), one));
         }
     });
+    fillBeside();
     // Cells more than half in a wall are water if free water stands at an open face of theirs.
     countRows.assign(size_t(sz), 0);
     eachRow([&](int c0, int k) {
@@ -108,6 +109,7 @@ void Liquid::Data::classify() {
     eachRow([&](int c0, int) {
         for (int c = c0; c < c0 + sx; c += 4) storeu(&gap[size_t(c)], maskz((loadu(&room[size_t(c)]) >= half) & (loadu(&wet[size_t(c)]) == zero()), one));
     });
+    airBeside();
     int64_t total = 0;
     for (int32_t n : countRows) total += n;
     stats.waterCells = int(total);
@@ -303,7 +305,13 @@ void Liquid::Data::pushBodies(const std::vector<float>& q, std::vector<float>* o
             t[0] += p * double(o.t.x); t[1] += p * double(o.t.y); t[2] += p * double(o.t.z);
         }
         const Vec3 F = Vec3{float(f[0]), float(f[1]), float(f[2])} * impulseUnit, T = Vec3{float(t[0]), float(t[1]), float(t[2])} * impulseUnit;
-        const Vec3 dv = F * s.invMass, dw = mul(s.invI, T);
+        Vec3 dv = F * s.invMass, dw = mul(s.invI, T);
+        if (s.loaded) {
+            const float y[6] = {F.x, F.y, F.z, T.x, T.y, T.z};
+            float r[6];
+            for (int a = 0; a < 6; ++a) { r[a] = 0; for (int b = 0; b < 6; ++b) r[a] += s.K[a][b] * y[b]; }
+            dv = {r[0], r[1], r[2]}; dw = {r[3], r[4], r[5]};
+        }
         if (!out) { s.gain = F; s.gainTurn = T; s.dv = dv; s.dw = dw; continue; }
         for (int a = s.cell0; a < s.cell1; ++a) {
             const Touch& o = touches[size_t(a)];
@@ -510,7 +518,15 @@ void Liquid::Data::toPairs() {
                 if (closed) {
                     alignas(16) float t[4];
                     store(t, nv);
-                    for (int q = 0; q < 4; ++q) if (closed >> q & 1) t[q] = alongWall(a, i + q, j, k, p[2 * (i + q)]);
+                    for (int q = 0; q < 4; ++q) {
+                        if (!(closed >> q & 1)) continue;
+                        if (const int by = plates.empty() ? 0 : shut[a][size_t(c0 + i + q)]) {   // it moves as the wall does
+                            const Swimmer& s = swimmers[size_t(plates[size_t(by - 1)].swimmer)];
+                            Vec3 at0{float(i + q) + 0.5f, float(j) + 0.5f, float(k) + 0.5f};
+                            setAt(at0, a, get(at0, a) - 0.5f);
+                            t[q] = get(s.v + s.dv + cross(s.w + s.dw, (at0 - s.x) * h), a);
+                        } else t[q] = alongWall(a, i + q, j, k, p[2 * (i + q)]);
+                    }
                     now4 = load(t);
                                     }
                 const F4 change = maskz(there, now4 - old);
