@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include "water3d_impl.h"
 
 namespace d3::phys::dim3 {
 
@@ -31,7 +32,7 @@ struct Simulation::Parts {
     std::unique_ptr<WaterSurface> water;
     std::unique_ptr<LiquidZone> zone;     // after the water: it gives back to it when it goes
     WaterZoneDef zoneDef;
-    bool zoneWanted = false;
+    bool zoneWanted = false, zoneLeaves = false;
     float zoneShown = 0, zoneRest = 0;    // share of its shape; s until it may come again
     double zoneFloor = 0;                 // y of its lower side
     std::unique_ptr<ParticleMatter> particles;
@@ -97,17 +98,21 @@ void Simulation::waterZone(const WaterZoneDef& def) {
     d.sizeX = size(def.sizeX, 1, 200, 5); d.height = size(def.height, 0.5f, 50, 2.5f); d.sizeZ = size(def.sizeZ, 1, 200, 5);
     d.cell = size(def.cell, 0.01f, 5, 0.125f);
     d.every = std::clamp(def.every, 1, 4);
+    d.travel = size(def.travel, 0.5f, 100, 6); d.maxSubsteps = std::clamp(def.maxSubsteps, 1, 16);
     d.quality = size(def.quality, 0, 1, 0.6f); d.fade = size(def.fade, 0, 10, 0.4f);
     if (!std::isfinite(def.x) || !std::isfinite(def.z)) d.x = d.z = 0;
     // not more cells than anybody can mean by it
     while (double(d.sizeX) * double(d.sizeZ) * double(d.height) / (double(d.cell) * double(d.cell) * double(d.cell)) > 2e7) d.cell *= 1.25f;
-    p_->zoneWanted = true;
+    p_->zoneWanted = true; p_->zoneLeaves = false;
     p_->zoneShown = p_->zoneRest = 0;
 }
-void Simulation::removeWaterZone() { p_->zone.reset(); p_->zoneWanted = false; }
+void Simulation::removeWaterZone(bool fade) {
+    if (fade && liquid()) { p_->zoneLeaves = true; return; }
+    p_->zone.reset(); p_->zoneWanted = p_->zoneLeaves = false;
+}
 const WaterZoneDef* Simulation::waterZoneWanted() const { return p_->zoneWanted ? &p_->zoneDef : nullptr; }
-LiquidZone* Simulation::liquid() { return p_->zone.get(); }
-const LiquidZone* Simulation::liquid() const { return p_->zone.get(); }
+LiquidZone* Simulation::liquid() { return p_->zone && p_->zone->live() ? p_->zone.get() : nullptr; }
+const LiquidZone* Simulation::liquid() const { return p_->zone && p_->zone->live() ? p_->zone.get() : nullptr; }
 
 void Simulation::stepWater(float dt) {
     Parts& p = *p_;
@@ -130,32 +135,46 @@ void Simulation::stepWater(float dt) {
     if (w.nx() >= 8 && w.nz() >= 8)
         for (int k = -nk / 2; k <= nk / 2; ++k)
             for (int i = -ni / 2; i <= ni / 2; ++i) {
-                const WaterSample q = w.sample(x + double(i) * double(cell), z + double(k) * double(cell));
-                if (!q.wet || q.depth < 0.02f) continue;
-                const double ground = q.surface - double(q.depth);
+                const double qx = x + double(i) * double(cell), qz = z + double(k) * double(cell);
+                const WaterSample q = w.sample(qx, qz);
+                int a, b;
+                if (!q.wet || q.depth < 0.02f || !w.data().cellOf(qx, qz, a, b)) continue;
+                const double ground = w.ground(a, b);   // not surface - depth: between cells that differs by the slope of the waves
                 lowest = std::min(lowest, ground);
                 sum += q.surface;
                 ++wetCells;
             }
     const double tall = double(d.height), level = wetCells ? sum / wetCells : 0;
     // The mean level decides, not the highest wave; and a zone that is there may stay a little longer than a new one may come.
-    const double floor = std::min(lowest - double(d.cell), level - 0.5 * tall);
+    // Low, so that one box serves from the shore to the deep, but with a metre above the water for what splashes.
+    const double floor = std::min(lowest - double(d.cell), level - std::clamp(tall - 1.0, 0.5 * tall, 0.75 * tall));
     const bool comes = wetCells > 0 && level - floor <= 0.75 * tall;
     const bool stays = p.zone && wetCells > 0 && lowest >= p.zoneFloor && level - p.zoneFloor <= 0.85 * tall;
-    const bool rich = governor.quality()[Part::Water] >= d.quality;
+    const bool rich = !p.zoneLeaves && governor.quality()[Part::Water] >= d.quality;
     const bool may = rich && (p.zone ? stays : comes);
     p.zoneRest = std::max(0.0f, p.zoneRest - dt);
     const float pace = d.fade > 0 ? dt / d.fade : 1.0f;
+    if (p.zone && !p.zone->live()) {   // still being built, a part in every step
+        w.step(dt, &world);
+        if (!may) p.zone.reset();
+        else if (p.zone->build()) { p.zone->liquid().params.travel = d.travel; p.zone->liquid().params.maxSubsteps = d.maxSubsteps; }
+        return;
+    }
     if (p.zone && !stays && comes && rich) { p.zone.reset(); p.zoneShown = 0; }   // another floor: a new box in the same place
     if (p.zone && !may && p.zoneShown <= pace) { p.zone.reset(); p.zoneShown = 0; p.zoneRest = 0.5f; }
-    if (!p.zone && rich && comes && p.zoneRest <= 0) {
+    if (!p.zone && p.zoneLeaves) p.zoneWanted = p.zoneLeaves = false;
+    if (p.zone) p.zoneShown = clampf(p.zoneShown + (may ? pace : -pace), 0.0f, 1.0f);
+    else {
+        w.step(dt, &world);
+        if (!rich || !comes || p.zoneRest > 0) return;
         LiquidZoneDesc q;
         q.centre = {x, floor, z};
         q.sizeX = d.sizeX; q.height = d.height; q.sizeZ = d.sizeZ; q.cell = d.cell; q.every = d.every;
-        p.zone = std::make_unique<LiquidZone>(w, q);
+        p.zone = std::make_unique<LiquidZone>(w, q, LiquidZone::InParts{});
+        p.zone->build();
         p.zoneFloor = floor;
-    } else if (p.zone) p.zoneShown = clampf(p.zoneShown + (may ? pace : -pace), 0.0f, 1.0f);
-    if (!p.zone) { w.step(dt, &world); return; }
+        return;
+    }
     p.zone->show(p.zoneShown);
     p.zone->moveTo(x, z);
     p.zone->step(dt, &world);
@@ -337,7 +356,7 @@ std::unique_ptr<Simulation> Simulation::clone() const {
     if (p.soft) { s.p_->soft = std::make_unique<SoftWorld>(*p.soft); s.p_->soft->setJobs(s.jobs_.get()); }
     if (p.water) { s.p_->water = std::make_unique<WaterSurface>(*p.water); s.p_->water->setJobs(s.jobs_.get()); }
     if (p.zone) s.p_->zone = std::make_unique<LiquidZone>(*p.zone, *s.p_->water);
-    s.p_->zoneDef = p.zoneDef; s.p_->zoneWanted = p.zoneWanted; s.p_->zoneShown = p.zoneShown; s.p_->zoneRest = p.zoneRest; s.p_->zoneFloor = p.zoneFloor;
+    s.p_->zoneDef = p.zoneDef; s.p_->zoneWanted = p.zoneWanted; s.p_->zoneLeaves = p.zoneLeaves; s.p_->zoneShown = p.zoneShown; s.p_->zoneRest = p.zoneRest; s.p_->zoneFloor = p.zoneFloor;
     if (p.particles) { s.p_->particles = std::make_unique<ParticleMatter>(*p.particles); s.p_->particles->setJobs(s.jobs_.get()); }
     if (p.spray) s.p_->spray = std::make_unique<Spray>(*p.spray);
     if (p.air) { s.p_->air = std::make_unique<Environment>(*p.air); s.p_->air->setJobs(s.jobs_.get()); s.p_->air->setRadiant(nullptr, nullptr); }
@@ -370,6 +389,7 @@ uint64_t Simulation::stateHash() const {
     if (p.water) mix(p.water->stateHash());
     if (p.zoneWanted) {
         if (p.zone) mix(p.zone->stateHash());
+        if (p.zoneLeaves) mix(1);
         for (float v : {p.zoneShown, p.zoneRest, float(p.zoneDef.x), float(p.zoneDef.z)}) { uint32_t u; std::memcpy(&u, &v, 4); mix(u); }
     }
     if (p.particles) mix(p.particles->stateHash());

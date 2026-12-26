@@ -36,7 +36,7 @@ Liquid::Liquid(const Liquid& o) : params(o.params), d_(std::make_unique<Data>(*o
 Liquid::Liquid(Liquid&&) noexcept = default;
 Liquid& Liquid::operator=(Liquid&&) noexcept = default;
 
-void Liquid::Data::init(const LiquidDesc& d) {
+void Liquid::Data::init(const LiquidDesc& d, bool bake) {
     desc = d;
     desc.nx = nx = std::clamp(d.nx, 4, 2048);
     desc.ny = ny = std::clamp(d.ny, 4, 1024);
@@ -82,7 +82,7 @@ void Liquid::Data::init(const LiquidDesc& d) {
         if (std::max(x, std::max(y, z)) <= 8 || level.size() > 10) break;
         x = ((x - 1) / 2 + 3 + 3) & ~3; y = (y - 1) / 2 + 3; z = (z - 1) / 2 + 3;
     }
-    bakeGround();
+    if (bake) bakeGround();
 }
 
 void Liquid::setJobs(Jobs* jobs) {
@@ -109,14 +109,19 @@ int Liquid::Data::add(const DVec3& lo, const DVec3& hi, const std::function<bool
     const int k0 = std::max(0, int(std::floor(2 * a.z))), k1 = std::min(2 * d.sz, int(std::ceil(2 * b.z)));
     d.grains.resize(size_t(d.count));
     const size_t had = d.grains.size();
-    for (int k = k0; k < k1; ++k)
+    std::vector<double> floor(size_t(std::max(0, i1 - i0)));  // the ground under a row; the same for all heights
+    for (int k = k0; k < k1; ++k) {
+        for (int i = i0; i < i1 && d.groundFn; ++i) {
+            const DVec3 w = d.toWorld(0.5f * float(i) + 0.25f, 0, 0.5f * float(k) + 0.25f);
+            floor[size_t(i - i0)] = d.groundFn(w.x, w.z);
+        }
         for (int j = j0; j < j1; ++j)
             for (int i = i0; i < i1; ++i) {
                 const Vec3 g{0.5f * float(i) + 0.25f, 0.5f * float(j) + 0.25f, 0.5f * float(k) + 0.25f};
                 if (g.x < a.x || g.y < a.y || g.z < a.z || g.x >= b.x || g.y >= b.y || g.z >= b.z) continue;
                 if (g.x < kPad || g.y < kPad || g.z < kPad || g.x > float(kPad + d.nx) || g.y > float(kPad + d.ny) || g.z > float(kPad + d.nz)) continue;
                 const DVec3 w = d.toWorld(g.x, g.y, g.z);
-                if (d.groundFn && w.y < d.groundFn(w.x, w.z)) continue;
+                if (d.groundFn && w.y < floor[size_t(i - i0)]) continue;
                 if (inside && !inside(w)) continue;
                 if (int(d.grains.size()) >= d.desc.maxParticles) { d.count = int(d.grains.size()); d.keyed = false; return int(d.grains.size() - had); }
                 Grain p{};
@@ -127,6 +132,7 @@ int Liquid::Data::add(const DVec3& lo, const DVec3& hi, const std::function<bool
                 if (velocity) { const Vec3 v = velocity(w); p.u = v.x; p.v = v.y; p.w = v.z; }
                 d.grains.push_back(p);
             }
+    }
     d.count = int32_t(d.grains.size());
     d.keyed = false;
     d.stats.particles = d.count;
