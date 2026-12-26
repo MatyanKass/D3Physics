@@ -294,16 +294,17 @@ void App::frame(const View2D& win, double now) {
 
     control();
     sim_.wantWater(away(eye_) < 170);
-    const Sim::View v = sim_.look(events_);
+    const double was = playhead_.at(), at = byHand_ ? 1e300 : playhead_.show(sim_.beat(), clock_, clock_ - clockWas_);
+    clockWas_ = clock_;
+    const Sim::View v = sim_.look(events_, at);
     float mix = 1;
     if (v.now) {
         const Frame& f = *v.now;
         if (f.era != seenEra_) { seenEra_ = f.era; puffs_.clear(); snap_ = true; }
-        if (f.step != seenStep_) { phys_ += (f.stepMs - phys_) * 0.08f; for (size_t k = 0; k < 8; ++k) part_[k] += (f.ms[k] - part_[k]) * 0.08f; zone_ += ((f.zoneMs > 0 ? f.zoneMs + f.surfaceMs : 0) - zone_) * 0.08f; cost_ += (f.stepMs + f.copyMs - cost_) * (f.stepMs + f.copyMs > cost_ ? 0.3f : 0.02f); }
-        if (v.before && !byHand_) {   // one step behind, plus what a step takes: then the next one is always there in time
-            const double late = double(f.each) + std::min(double(cost_) * 0.00125, double(f.each)), t = clock_ - late;
-            mix = f.due > v.before->due ? float(std::clamp((t - v.before->due) / (f.due - v.before->due), 0.0, 1.0)) : 1.0f;
-        }
+        if (f.step != seenStep_) { phys_ += (f.stepMs - phys_) * 0.08f; for (size_t k = 0; k < 8; ++k) part_[k] += (f.ms[k] - part_[k]) * 0.08f; zone_ += ((f.zoneMs > 0 ? f.zoneMs + f.surfaceMs : 0) - zone_) * 0.08f; }
+        if (v.before && !byHand_) mix = float(std::clamp((at - double(v.before->step)) / double(v.now->step - v.before->step), 0.0, 1.0));
+        // how evenly the pictures move: the largest and the smallest way of the last seconds, in steps, against the time that passed
+        if (raw > 0 && raw < 0.2 && !byHand_) { const double way = (at - was) * double(f.each) / raw; if (last_ - evenFrom_ > 2) { evenFrom_ = last_; evenLow_ = evenMin_; evenHigh_ = evenMax_; evenMin_ = 9; evenMax_ = 0; } evenMin_ = std::min(evenMin_, float(way)); evenMax_ = std::max(evenMax_, float(way)); }
         const float slow = byHand_ ? 1 / 60.0f : dt * (1 / 60.0f) / f.each;
         effects(events_); burn(f, slow); smoke(slow);
         if (test_ != 2 && test_ != 3) follow(v, mix, dt);
@@ -470,7 +471,7 @@ void App::buildHud(const Sim::View& v) {
             stat_ = {say("%d кадров/с", int(std::lround(fps_))) + (win_.hz > 0 ? say(" из %d", int(std::lround(win_.hz))) : ""), "физика " + num(phys_, 1) + " мс"};
             if (statLong_) {
                 stat_[1] += say(", потоков %d", sim_.threads());
-                for (const std::string& s : {"  вода " + num(part_[3], 1) + ", воздух " + num(part_[6], 1), "  тела " + num(part_[0] + part_[1], 1) + ", ткань " + num(part_[7], 1), volume_ ? v.now->zoneMs > 0 ? "  объёмная вода " + num(zone_, 1) : std::string("  объёмной воды сейчас нет") : std::string(),
+                for (const std::string& s : {"  вода " + num(part_[3], 1) + ", воздух " + num(part_[6], 1), "  тела " + num(part_[0] + part_[1], 1) + ", ткань " + num(part_[7], 1), volume_ ? v.now->zoneMs > 0 ? "  объёмная вода " + num(zone_, 1) : std::string(v.now->volume ? "  объёмной воды сейчас нет" : "  объёмная вода убрана: не хватает времени") : std::string(),
                      g.known ? "видеокарта " + num(g.all, 1) + " мс" : "рисование " + num(cpuMs_, 1) + " мс",
                      say("тел %d, движутся %d", int(i[16]), int(i[17])), say("кусков %d", int(i[18])), "память " + num(i[20], 1) + " МБ",
                      say("качество %d из 10", 10 - int(i[28])), say("вода %d×%d, вид %d из 3", v.now->waterN, v.now->waterN, waterLook + 1), say("модели: %d тыс. треугольников", gl_->triangles() / 1000), say("картинка %d×%d", picW_, picH_)}) if (!s.empty()) stat_.push_back(s);

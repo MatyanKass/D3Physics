@@ -133,8 +133,10 @@ private:
     int seenEra_ = 0;
 
     // time
-    double last_ = 0, clock_ = 0;
-    float fps_ = 60, phys_ = 0, cost_ = 0, cpuMs_ = 0, cpuOwn_ = 0, part_[8] = {};
+    double last_ = 0, clock_ = 0, clockWas_ = 0, evenFrom_ = 0;
+    Playhead playhead_;
+    float evenMin_ = 9, evenMax_ = 0, evenLow_ = 1, evenHigh_ = 1;
+    float fps_ = 60, phys_ = 0, cpuMs_ = 0, cpuOwn_ = 0, part_[8] = {};
     double shownAt_ = 0;
     std::vector<std::string> stat_;
     std::string speed_ = "0", gear_ = "км/ч";

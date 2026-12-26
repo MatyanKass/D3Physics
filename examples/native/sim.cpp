@@ -149,7 +149,7 @@ const uint32_t kExpected[kScenes] = {0xec256084, 0x0dc61eb0, 0x025cee5b, 0x890af
 double seconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 struct Sim::Impl {
-    static constexpr int kPool = 5;   // two shown, two published, one being written
+    static constexpr int kPool = Playhead::kSteps + 3;   // published, two shown, one being written
     Frame pool[kPool];
     std::mutex m;
     std::condition_variable wake;
@@ -158,7 +158,8 @@ struct Sim::Impl {
     std::deque<Command> commands;
     Input input;
     Events events;
-    int before = -1, now = -1, heldBefore = -1, heldNow = -1;
+    int line[Playhead::kSteps] = {-1, -1, -1, -1}, held[2] = {-1, -1};   // the newest frames, newest first; those the picture uses
+    Beat beat;
     bool quit = false, paused = false, water = true, forget = false, benchWanted = false;
     BenchState bench;
     // of the thread that steps
@@ -179,7 +180,9 @@ struct Sim::Impl {
     std::vector<HullMesh> fresh;
     float slow = 0, easy = 0, wait = 12, back = 1e9f;   // s, see grain()
     bool fields = false;
-    int volume = 0;        // see Command::Volume
+    int volume = 0, volumeIs = 0;   // see Command::Volume: asked for, and there
+    bool live = false;        // the thread steps, at its own pace
+    VolumeGuard guard;
     LiquidMesh mesh;
     double clock = 0;      // of the carried patterns, for `fields`
     std::vector<float> bed;
@@ -230,32 +233,41 @@ void Sim::bench() { { std::lock_guard<std::mutex> l(p_->m); p_->benchWanted = tr
 Sim::BenchState Sim::benchState() { std::lock_guard<std::mutex> l(p_->m); return p_->bench; }
 uint64_t Sim::hash() { return ::demo->sim.stateHash(); }
 
-Sim::View Sim::look(Events& out) {
-    out.clear();
-    std::lock_guard<std::mutex> l(p_->m);
-    p_->heldBefore = p_->before; p_->heldNow = p_->now;
-    std::swap(out, p_->events);
-    View v;
-    if (p_->now >= 0) v.now = &p_->pool[p_->now];
-    if (p_->before >= 0) v.before = &p_->pool[p_->before];
-    return v;
-}
 std::string Sim::hinted() { return p_->hint.state(); }
 std::vector<d3::Jobs::Loop> Sim::loops() { std::lock_guard<std::mutex> l(p_->m); return p_->kinds; }
+Beat Sim::beat() { std::lock_guard<std::mutex> l(p_->m); return p_->beat; }
+Sim::View Sim::look(Events& out, double at) {
+    out.clear();
+    std::lock_guard<std::mutex> l(p_->m);
+    std::swap(out, p_->events);
+    int k = 0;   // the oldest that is not before the moment
+    while (k + 1 < Playhead::kSteps && p_->line[k + 1] >= 0 && double(p_->pool[p_->line[k + 1]].step) >= at) ++k;
+    p_->held[0] = p_->line[k]; p_->held[1] = k + 1 < Playhead::kSteps ? p_->line[k + 1] : -1;
+    View v;
+    if (p_->held[0] >= 0) v.now = &p_->pool[p_->held[0]];
+    if (p_->held[1] >= 0) v.before = &p_->pool[p_->held[1]];
+    return v;
+}
 int Sim::take() {
     std::lock_guard<std::mutex> l(p_->m);
-    for (int i = 0; i < Impl::kPool; ++i) if (i != p_->before && i != p_->now && i != p_->heldBefore && i != p_->heldNow) return i;
-    return 0;   // cannot happen: four at most are in use
+    for (int i = 0; i < Impl::kPool; ++i) if (std::count(p_->line, std::end(p_->line), i) + std::count(p_->held, std::end(p_->held), i) == 0) return i;
+    return 0;   // cannot happen: one more than can be in use
 }
 
 // The box of real liquid follows the car; a new car is a new body. The pond is 2.3 m deep in the middle, which takes 3.25 m of height.
 void Sim::volume(bool anew) {
     Simulation& s = ::demo->sim;
-    if (p_->volume == 0) { if (s.waterZoneWanted()) s.removeWaterZone(); return; }
+    Impl& p = *p_;
+    const int size = p.live && p.quality < 0 ? std::min(p.volume, p.guard.size()) : p.volume;   // by hand and with a fixed quality time plays no part
+    if (anew) s.removeWaterZone();
+    const WaterZoneDef* there = s.waterZoneWanted();
     const int body = ::demo->car.body();
-    if (!anew && s.waterZoneWanted() && s.waterZoneWanted()->body == body) return;
+    if (there && size == p.volumeIs && there->body == body) return;
+    if (there) { s.removeWaterZone(p.live && there->body == body); if (s.waterZoneWanted()) return; }   // another size: this one fades out first
+    p.volumeIs = size;
+    if (size == 0) return;
     WaterZoneDef z;
-    z.body = body; z.height = 3.5f; z.sizeX = z.sizeZ = p_->volume > 1 ? 7.5f : 5.0f;
+    z.body = body; z.height = 3.5f; z.sizeX = z.sizeZ = size > 1 ? 7.5f : 5.0f;   // high enough for the middle of the pond (2.3 m) and a metre of splash
     s.waterZone(z);
 }
 
@@ -326,7 +338,7 @@ void Sim::obey() {
         case Command::Slow: p_->each = c.a[0] > 0 ? 4.0f : 1.0f; break;
         case Command::Pond: demo_pond(c.a[0]); attach(); break;
         case Command::Place: demo_place(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4]); break;
-        case Command::Volume: p_->volume = std::clamp(int(c.a[0]), 0, 2); volume(true); break;
+        case Command::Volume: p_->volume = std::clamp(int(c.a[0]), 0, 2); if (!p_->live) volume(true); break;
         case Command::Quality: p_->quality = int(c.a[0]); quality(); break;
     }
 }
@@ -452,12 +464,17 @@ void Sim::doStep(double due) {
     const double t2 = seconds();
     f.copyMs = float((t2 - t1) * 1000); f.cpuMs = float((threadCpu() - cpu0) * 1000);
     p.hint.report(t2 - t0);
+    p.guard.next(p.volume, (t2 - t0) * 1000, double(kDt) * 1000);
+    f.volume = p.volumeIs;
     std::lock_guard<std::mutex> l(p.m);
     if (p.forget) p.fresh.clear();   // asked in between: the next step sends everything
     for (HullMesh& h : p.fresh) p.events.hulls.push_back(std::move(h));
     if (p.events.sparks.size() < 2000) for (size_t i = 0; i < sparkN; ++i, s += 7) p.events.sparks.push_back({{s[0], s[1], s[2]}, {s[3], s[4], s[5]}, s[6]});
     if (p.events.skids.size() < 200) { float b[64]; const int n = demo_skids(b); for (int i = 0; i < n; ++i) p.events.skids.push_back({{b[4 * i], b[4 * i + 1], b[4 * i + 2]}, b[4 * i + 3]}); }
-    p.before = p.now; p.now = int(&f - p.pool);
+    for (int k = Playhead::kSteps - 1; k > 0; --k) p.line[k] = p.line[k - 1];
+    p.line[0] = int(&f - p.pool);
+    p.beat.next(due, seconds(), double(f.each), f.era);
+    p.beat.step = f.step;
 }
 
 void Sim::step(int n) {
@@ -468,6 +485,7 @@ void Sim::step(int n) {
 void Sim::loop() {
     begin();
     Impl& p = *p_;
+    p.live = true;
     p.hint.make(p.ids, 0.005);   // the caller and its workers. A step should be done long before the next one is due
     double next = seconds();
     while (true) {
@@ -483,10 +501,9 @@ void Sim::loop() {
         if (now < next) { std::this_thread::sleep_for(std::chrono::duration<double>(next - now)); continue; }
         obey();
         const double period = double(kDt * p.each);
+        next = beginOf(next, seconds(), period);
         doStep(next);
         next += period;
-        // too slow for real time: the game slows down, it does not try to catch up for ever
-        if (seconds() - next > 3 * double(kDt)) next = seconds();
     }
     p.jobs.reset();
 }

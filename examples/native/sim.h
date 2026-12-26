@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "d3/core/jobs.h"
+#include "pace.h"
 
 namespace models { struct Library; }
 namespace app {
@@ -72,6 +73,7 @@ struct Frame {
     std::vector<float> fields;      // instead of flow, for cards that cannot draw into fractions: demo_fields()
     float weight = 0;               // of the first pattern in `fields`
     std::array<float, 8> ms{};      // of this step, per d3::phys::dim3::Part
+    int volume = 0;                 // size of the box of liquid there may be now, see Command::Volume
     float zoneMs = 0, surfaceMs = 0; // the volume of liquid, 0: there is none now; its mesh
     float waitMs = 0;                // of the step: waiting for the last pieces of other threads
     std::array<float, 3> waterMs{};  // of the water: bodies, flow, spray
@@ -142,7 +144,8 @@ public:
     uint64_t hash();                 // by hand only
 
     struct View { const Frame* before = nullptr; const Frame* now = nullptr; };
-    View look(Events& out);          // both stay valid until the next call
+    Beat beat();                     // of the newest step
+    View look(Events& out, double at = 1e300);   // the steps on both sides of the moment `at` (Playhead); both stay valid until the next call
 
     void bench();                    // starts the speed test
     struct BenchState { bool running = false; int scene = 0, done = 0; float ghzBefore = 0; BenchRow rows[kScenes]; VolumeRow volume[kVolumes][3]; };   // volume: on 1, 2 and all threads

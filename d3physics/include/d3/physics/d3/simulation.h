@@ -90,7 +90,8 @@ public:
 
     /// The water gets a zone of real liquid; replaces the one there is. Needs water(). Off by default.
     void waterZone(const WaterZoneDef& def);
-    void removeWaterZone();                         ///< at once; the water stays where it is
+    /// The water stays where it is. `fade`: its shape goes first, in WaterZoneDef::fade s; until then it is still wanted.
+    void removeWaterZone(bool fade = false);
     const WaterZoneDef* waterZoneWanted() const;    ///< null: none was asked for
     LiquidZone* liquid();                           ///< null while there is none, which may change in every step
     const LiquidZone* liquid() const;
