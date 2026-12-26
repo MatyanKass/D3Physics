@@ -372,6 +372,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
     ++knownStep;
     auto look = [&](int slot, const Floater* old, bool moves) {
         const Body& b = wd.bodies[size_t(slot)];
+        if (b.x.x > keepOut[0] && b.x.x < keepOut[2] && b.x.z > keepOut[1] && b.x.z < keepOut[3]) return;
         Aabb box;
         bool any = false;
         float bodyVolume = 0;

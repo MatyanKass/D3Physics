@@ -1,0 +1,384 @@
+// D3 Physics 3D, Liquid: the ground and the bodies.
+//
+// A face of the grid stands for the cube of one cell around it. The share of that cube which is solid closes the face.
+// With these shares the push of still water on a body is the weight of the water it displaces, exactly as far as the
+// shares add up to its volume (Batty, Bertails & Bridson 2007).
+#include <algorithm>
+#include <cmath>
+
+#include "liquid3d_impl.h"
+#include "world_impl.h"
+
+namespace d3::phys::dim3 {
+
+using namespace liq;
+
+namespace {
+
+// Distance to a convex shape in cells, positive outside, and its direction.
+float distanceTo(const Hull1& s, Vec3 at, float h, Vec3& n) {
+    const Vec3 l = tmul(s.R, at - s.p);
+    Vec3 m;
+    float d;
+    if (s.type == ShapeType::Box) {
+        const Vec3 a = vabs(l) - s.half;
+        const Vec3 o = vmax(a, Vec3{});
+        const float out2 = lengthSq(o);
+        if (out2 > 0) {
+            d = std::sqrt(out2);
+            m = o * (1.0f / d);
+        } else if (a.x >= a.y && a.x >= a.z) { d = a.x; m = {1, 0, 0}; }
+        else if (a.y >= a.z) { d = a.y; m = {0, 1, 0}; }
+        else { d = a.z; m = {0, 0, 1}; }
+        if (l.x < 0) m.x = -m.x;
+        if (l.y < 0) m.y = -m.y;
+        if (l.z < 0) m.z = -m.z;
+    } else if (s.type == ShapeType::Hull) {
+        d = -1e30f;
+        const Vec3 metres = l * h;
+        for (int f = 0; f < s.faces; ++f) {
+            const float e = dot(s.normals[f], metres) - s.offsets[f];
+            if (e > d) { d = e; m = s.normals[f]; }
+        }
+        d /= h;
+    } else {
+        Vec3 o = l;
+        if (s.type == ShapeType::Capsule) o.y -= clampf(o.y, -s.half.y, s.half.y);
+        const float len = length(o);
+        m = len > 1e-6f ? o * (1.0f / len) : Vec3{0, 1, 0};
+        d = len - s.radius;
+    }
+    n = mul(s.R, m);
+    return d;
+}
+
+// Share of the unit cube that a wall at distance d with normal n fills; exact for walls along the grid.
+inline float shareOf(float d, Vec3 n) {
+    return clampf(0.5f - d / (std::fabs(n.x) + std::fabs(n.y) + std::fabs(n.z)), 0.0f, 1.0f);
+}
+
+}  // namespace
+
+void Liquid::Data::bakeGround() {
+    const float edge = float(kPad);
+    std::vector<float> hy(size_t(2 * sx + 1) * size_t(2 * sz + 1), -1e6f);  // heights every half cell, in cells of the grid
+    const int wide = 2 * sx + 1;
+    if (groundFn)
+        for (int k = 0; k <= 2 * sz; ++k)
+            for (int i = 0; i < wide; ++i) {
+                const DVec3 w = toWorld(0.5f * float(i), 0, 0.5f * float(k));
+                hy[size_t(i + wide * k)] = float((groundFn(w.x, w.z) - desc.origin.y) / double(h)) + edge;
+            }
+    // at half cell indices (i, k)
+    auto ground = [&](int i, int k, float y, Vec3& n) {
+        const int i0 = std::max(i - 1, 0), i1 = std::min(i + 1, 2 * sx), k0 = std::max(k - 1, 0), k1 = std::min(k + 1, 2 * sz);
+        const float gx = (hy[size_t(i1 + wide * k)] - hy[size_t(i0 + wide * k)]) / (0.5f * float(i1 - i0));
+        const float gz = (hy[size_t(i + wide * k1)] - hy[size_t(i + wide * k0)]) / (0.5f * float(k1 - k0));
+        const float l = 1.0f / std::sqrt(1 + gx * gx + gz * gz);
+        n = {-gx * l, l, -gz * l};
+        return (y - hy[size_t(i + wide * k)]) * l;
+    };
+    jobs->chunks(sz, 1, [&](int, int k, int, int) {
+        for (int j = 0; j < sy; ++j)
+            for (int i = 0; i < sx; ++i) {
+                const size_t c = size_t(at(i, j, k));
+                const bool inX = i >= kPad && i < kPad + nx, inY = j >= kPad && j < kPad + ny, inZ = k >= kPad && k < kPad + nz;
+                Vec3 n;
+                float d = ground(2 * i + 1, 2 * k + 1, float(j) + 0.5f, n);
+                const bool in = inX && inZ && j >= kPad;
+                roomStatic[c] = in ? 1.0f - shareOf(d, n) : 0.0f;
+                wall[c] = d;
+                units[c] = uint8_t(int(roomStatic[c] * 8.0f + 0.5f));
+                nearby[c] = d < 1.8f ? 1 : 0;
+                openStatic[0][c] = inZ && j >= kPad && i > kPad - rim.on && i < kPad + nx + rim.on ? 1.0f - shareOf(ground(2 * i, 2 * k + 1, float(j) + 0.5f, n), n) : 0.0f;
+                openStatic[1][c] = inX && inZ && j > kPad ? 1.0f - shareOf(ground(2 * i + 1, 2 * k + 1, float(j), n), n) : 0.0f;
+                openStatic[2][c] = inX && j >= kPad && k > kPad - rim.on && k < kPad + nz + rim.on ? 1.0f - shareOf(ground(2 * i + 1, 2 * k, float(j) + 0.5f, n), n) : 0.0f;
+                (void)inY;
+            }
+    });
+    room = roomStatic;
+    for (int a = 0; a < 3; ++a) open[a] = openStatic[a];
+    const int all[6] = {1, 1, 1, sx - 2, sy - 2, sz - 2};
+    convolveRoom(all);
+    fullStatic = full;
+}
+
+// What the weights of particles that fill all open room add up to, seen from the middle of a cell.
+void Liquid::Data::convolveRoom(const int* b) {
+    const float w0 = 2.0f / 3.0f, w1 = 1.0f / 6.0f;
+    const int sxy = sx * sy;
+    jobs->chunks(b[5] - b[2] + 1, 4, [&](int, int k0, int k1, int) {
+        for (int k = b[2] + k0; k < b[2] + k1; ++k)
+            for (int j = b[1]; j <= b[4]; ++j)
+                for (int i = b[0]; i <= b[3]; ++i) {
+                    const int c = at(i, j, k);
+                    float s = 0;
+                    for (int dk = -1; dk <= 1; ++dk) {
+                        float t = 0;
+                        for (int dj = -1; dj <= 1; ++dj) {
+                            const float* r = &room[size_t(c + dj * sx + dk * sxy)];
+                            t += (dj ? w1 : w0) * (w0 * r[0] + w1 * (r[-1] + r[1]));
+                        }
+                        s += (dk ? w1 : w0) * t;
+                    }
+                    full[size_t(c)] = s;
+                }
+    });
+}
+
+void Liquid::Data::gather(World* world) {
+    swimmers.clear();
+    if (!world) return;
+    World::Data& wd = world->data();
+    for (size_t slot = 0; slot < wd.bodies.size(); ++slot) {
+        const Body& b = wd.bodies[slot];
+        if (!b.alive || b.shape < 0) continue;
+        Swimmer s;
+        s.slot = int32_t(slot);
+        s.id = makeId(int(slot), b.gen);
+        s.q = b.q;
+        s.x = toGrid(b.x);
+        const float reach = b.outer / h + 1.0f;
+        if (!(s.x.x + reach > 0 && s.x.y + reach > 0 && s.x.z + reach > 0 && s.x.x - reach < float(sx) && s.x.y - reach < float(sy) && s.x.z - reach < float(sz))) continue;
+        bool any = false;
+        for (int32_t i = b.shape; i >= 0; i = wd.shapes[size_t(i)].next) {
+            const Shape& sh = wd.shapes[size_t(i)];
+            any = any || (!sh.sensor && !sh.concave() && sh.c.type != ShapeType::Plane);
+        }
+        if (!any) continue;
+        s.v = b.v; s.w = b.w;
+        s.mass = b.mass;
+        s.moves = b.type == BodyType::Dynamic && b.awake >= 0 && b.invMass > 0;
+        if (s.moves) {
+            s.invMass = b.invMass;
+            const Mat3 R = toMat3(b.q);
+            Sym3 I{};
+            I.xx = b.invI.x; I.yy = b.invI.y; I.zz = b.invI.z;
+            s.invI = rotated(I, R);
+            // what else pulls: gravity, the user, and what it leaned on in the last step
+            const BodyForces f = world->forces(s.id);
+            s.force = world->params.gravity * b.gravityScale + (b.force + f.contact + f.joint) * b.invMass;  // m/s^2 for now
+            s.torque = mul(s.invI, b.torque + f.contactTorque + f.jointTorque);
+        } else if (b.type != BodyType::Kinematic) s.v = s.w = Vec3{};
+        swimmers.push_back(s);
+    }
+    stats.bodies = int(swimmers.size());
+}
+
+void Liquid::Data::pose(World* world) {
+    hulls.clear();
+    if (!world) return;
+    World::Data& wd = world->data();
+    for (Swimmer& s : swimmers) {
+        const Body& b = wd.bodies[size_t(s.slot)];
+        s.hull0 = int32_t(hulls.size());
+        Vec3 lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
+        for (int32_t i = b.shape; i >= 0; i = wd.shapes[size_t(i)].next) {
+            const Shape& sh = wd.shapes[size_t(i)];
+            if (sh.sensor || sh.concave() || sh.c.type == ShapeType::Plane) continue;
+            Hull1 u;
+            u.type = sh.c.type;
+            u.p = s.x + rotate(s.q, sh.local.p) * (1.0f / h);
+            u.R = toMat3(s.q * sh.local.q);
+            u.half = sh.c.half * (1.0f / h);
+            u.radius = sh.c.radius / h;
+            Vec3 mid = u.p, e;
+            if (u.type == ShapeType::Hull) {
+                const HullView v = viewOf(*sh.hull);
+                u.normals = v.normals; u.offsets = v.offsets; u.faces = v.faceCount;
+                const Aabb& hb = sh.hull->bounds;
+                const Vec3 half = (hb.hi - hb.lo) * (0.5f / h);
+                mid = u.p + mul(u.R, center(hb)) * (1.0f / h);
+                e = vabs(u.R.cx) * half.x + vabs(u.R.cy) * half.y + vabs(u.R.cz) * half.z;
+            } else {
+                const Vec3 half = u.type == ShapeType::Sphere ? Vec3{} : (u.type == ShapeType::Capsule ? Vec3{0, u.half.y, 0} : u.half);
+                const float r = u.type == ShapeType::Box ? 0.0f : u.radius;
+                e = vabs(u.R.cx) * half.x + vabs(u.R.cy) * half.y + vabs(u.R.cz) * half.z + Vec3{r, r, r};
+            }
+            u.lo = mid - e; u.hi = mid + e;
+            lo = vmin(lo, u.lo); hi = vmax(hi, u.hi);
+            hulls.push_back(u);
+        }
+        s.hull1 = int32_t(hulls.size());
+        const int size[3] = {sx, sy, sz};
+        for (int a = 0; a < 3; ++a) {
+            s.box[a] = int(clampf(std::floor(get(lo, a)) - 1.0f, 1.0f, float(size[a] - 2)));
+            s.box[a + 3] = int(clampf(std::floor(get(hi, a)) + 2.0f, 1.0f, float(size[a] - 2)));
+        }
+    }
+}
+
+void Liquid::Data::cutCells() {
+    // undo the last cuts
+    for (const Swimmer& s : before)
+        for (int k = std::max(1, s.box[2] - 1); k <= std::min(sz - 2, s.box[5] + 1); ++k)
+            for (int j = std::max(1, s.box[1] - 1); j <= std::min(sy - 2, s.box[4] + 1); ++j) {
+                const int i0 = std::max(1, s.box[0] - 1), n = std::min(sx - 2, s.box[3] + 1) - i0 + 1, c = at(i0, j, k);
+                for (int a = 0; a < 3; ++a) std::copy_n(&openStatic[a][size_t(c)], n, &open[a][size_t(c)]);
+                std::copy_n(&roomStatic[size_t(c)], n, &room[size_t(c)]);
+                std::copy_n(&fullStatic[size_t(c)], n, &full[size_t(c)]);
+                for (int i = 0; i < n; ++i) nearby[size_t(c + i)] &= uint8_t(1);
+            }
+    skin.clear();
+    const Vec3 off[4] = {{0, 0.5f, 0.5f}, {0.5f, 0, 0.5f}, {0.5f, 0.5f, 0}, {0.5f, 0.5f, 0.5f}};
+    for (Swimmer& s : swimmers) {
+        s.face0 = int32_t(skin.size());
+        const int layers = s.box[5] - s.box[2] + 1;
+        if (skinParts.size() < size_t((layers + 1) / 2)) skinParts.resize(size_t((layers + 1) / 2));
+        jobs->chunks(layers, 2, [&](int part2, int k0, int k1, int) {
+            std::vector<SkinFace>& mine = skinParts[size_t(part2)];
+            mine.clear();
+            const size_t need = size_t(s.box[3] - s.box[0] + 1) * size_t(s.box[4] - s.box[1] + 1) * 6;
+            if (mine.capacity() < need) mine.reserve(2 * need);  // it turns and grows: not every step anew
+            for (int k = s.box[2] + k0; k < s.box[2] + k1; ++k)
+              for (int j = s.box[1]; j <= s.box[4]; ++j)
+                for (int i = s.box[0]; i <= s.box[3]; ++i) {
+                    const int c = at(i, j, k);
+                    // one question for the middle: far from the skin the answer holds for the faces too
+                    float mid = 1e9f;
+                    Vec3 n;
+                    for (int u = s.hull0; u < s.hull1; ++u) mid = minf(mid, distanceTo(hulls[size_t(u)], Vec3{float(i), float(j), float(k)} + off[3], h, n));
+                    if (mid < 1.8f) nearby[size_t(c)] |= 2;
+                    if (mid > 1.5f) continue;
+                    for (int a = 0; a < 4; ++a) {
+                        float part = mid < -1.5f ? 1.0f : 0.0f;
+                        if (part == 0.0f)
+                            for (int u = s.hull0; u < s.hull1; ++u) {
+                                const float d = distanceTo(hulls[size_t(u)], Vec3{float(i), float(j), float(k)} + off[a], h, n);
+                                part = maxf(part, shareOf(d, n));
+                            }
+                        if (part <= 0) continue;
+                        float& have = a < 3 ? open[a][size_t(c)] : room[size_t(c)];
+                        part = minf(part, have);
+                        have -= part;
+                        if (have < 1e-3f) have = 0;
+                        if (a < 3 && part > 0) mine.push_back({c, a, part});
+                    }
+                }
+        });
+        for (int q = 0; q < (layers + 1) / 2; ++q) skin.insert(skin.end(), skinParts[size_t(q)].begin(), skinParts[size_t(q)].end());
+        s.face1 = int32_t(skin.size());
+    }
+    for (const Swimmer& s : swimmers) {
+        const int b[6] = {std::max(1, s.box[0] - 1), std::max(1, s.box[1] - 1), std::max(1, s.box[2] - 1),
+                          std::min(sx - 2, s.box[3] + 1), std::min(sy - 2, s.box[4] + 1), std::min(sz - 2, s.box[5] + 1)};
+        convolveRoom(b);
+    }
+    before = swimmers;
+}
+
+void Liquid::Data::touchCells() {
+    touches.clear();
+    for (Swimmer& s : swimmers) {
+        s.cell0 = int32_t(touches.size());
+        for (int f = s.face0; f < s.face1; ++f) {
+            const SkinFace& o = skin[size_t(f)];
+            const int i = o.c % sx, j = (o.c / sx) % sy, k = o.c / (sx * sy);
+            Vec3 at0{float(i) + 0.5f, float(j) + 0.5f, float(k) + 0.5f}, n;
+            setAt(at0, o.axis, get(at0, o.axis) - 0.5f);
+            setAt(n, o.axis, o.part);
+            const Vec3 arm = (at0 - s.x) * h, t = cross(arm, n);
+            // the lower cell loses what the body pushes through, the upper one gains it
+            for (int side = 0; side < 2; ++side) {
+                const int c = side ? o.c : o.c - stride[o.axis];
+                if (wet[size_t(c)] <= 0) continue;
+                int32_t& slot = touchOf[size_t(c)];
+                if (slot < s.cell0) { slot = int32_t(touches.size()); touches.push_back({c, {}, {}}); }
+                Touch& to = touches[size_t(slot)];
+                to.f += side ? -n : n;
+                to.t += side ? -t : t;
+            }
+        }
+        s.cell1 = int32_t(touches.size());
+        for (int c = s.cell0; c < s.cell1; ++c) touchOf[size_t(touches[size_t(c)].c)] = -1;
+    }
+}
+
+Vec3 Liquid::Data::pushedOut(Vec3 x, Vec3* v) const {
+    const uint8_t what = nearby[size_t(at(int(x.x), int(x.y), int(x.z)))];
+    if (what & 2) {
+        for (const Swimmer& s : swimmers) {
+            if (x.x < float(s.box[0]) || x.y < float(s.box[1]) || x.z < float(s.box[2]) || x.x > float(s.box[3] + 1) || x.y > float(s.box[4] + 1) || x.z > float(s.box[5] + 1)) continue;
+            for (int u = s.hull0; u < s.hull1; ++u) {
+                Vec3 n;
+                const float d = distanceTo(hulls[size_t(u)], x, h, n);
+                if (d >= 0) continue;
+                x += n * -d;
+                if (v) *v -= n * minf(0.0f, dot(*v - s.v - cross(s.w, (x - s.x) * h), n));
+            }
+        }
+    }
+    if (what & 1) {
+        const float fx = x.x - 0.5f, fy = x.y - 0.5f, fz = x.z - 0.5f;
+        const int i = std::max(0, int(fx)), j = std::max(0, int(fy)), k = std::max(0, int(fz));
+        const float a = fx - float(i), b = fy - float(j), c = fz - float(k);
+        const float* w = &wall[size_t(at(i, j, k))];
+        const int up = sx, in = sx * sy;
+        auto mixX = [&](int o) { return w[o] + a * (w[o + 1] - w[o]); };
+        const float m00 = mixX(0), m10 = mixX(up), m01 = mixX(in), m11 = mixX(up + in);
+        const float l0 = m00 + b * (m10 - m00), l1 = m01 + b * (m11 - m01), d = l0 + c * (l1 - l0);
+        if (d < 0) {
+            auto dx = [&](int o) { return w[o + 1] - w[o]; };
+            const float g0 = dx(0) + b * (dx(up) - dx(0)), g1 = dx(in) + b * (dx(up + in) - dx(in));
+            Vec3 n{g0 + c * (g1 - g0), (m10 - m00) + c * ((m11 - m01) - (m10 - m00)), l1 - l0};
+            const float l = length(n);
+            n = l > 1e-4f ? n * (1.0f / l) : Vec3{0, 1, 0};
+            x += n * -d;
+            if (v) *v -= n * minf(0.0f, dot(*v, n));
+        }
+    }
+    return x;
+}
+
+void Liquid::Data::predict(float dt) {
+    for (Swimmer& s : swimmers)
+        if (s.moves) { s.v += s.force * dt; s.w += s.torque * dt; }
+}
+
+void Liquid::Data::advance(World* world, float dt) {
+    for (Swimmer& s : swimmers) {
+        s.v += s.dv; s.w += s.dw;
+        s.push += s.gain; s.twist += s.gainTurn;
+        s.x += s.v * (dt / h);
+        s.q = integrate(s.q, s.w * dt);
+    }
+    pose(world);
+}
+
+void Liquid::Data::hold(World* world) {
+    if (!world || !(lastDt > 0)) return;
+    World::Data& wd = world->data();
+    for (const Swimmer& s : swimmers) {
+        if (!s.moves || !wd.valid(s.id) || !world->isAwake(s.id)) continue;
+        Body& b = wd.bodies[size_t(s.slot)];
+        b.force += s.push * (1.0f / lastDt);
+        b.torque += s.twist * (1.0f / lastDt);
+    }
+}
+
+void Liquid::Data::release(World* world, float dt) {
+    if (!world) return;
+    World::Data& wd = world->data();
+    std::swap(sleepers, sleepersBefore);
+    sleepers.clear();
+    const float still = 0.02f * length(world->params.gravity);  // m/s^2
+    for (Swimmer& s : swimmers) {
+        Body& b = wd.bodies[size_t(s.slot)];
+        if (!s.moves) {
+            if (b.type != BodyType::Dynamic || !(b.invMass > 0)) continue;
+            // asleep: it wakes up when the water pushes otherwise than when it fell asleep
+            const Vec3 push = s.push * (1.0f / dt);
+            const Sleeper* old = nullptr;
+            for (const Sleeper& q : sleepersBefore) if (q.id == s.id) old = &q;
+            if (old && lengthSq(push - old->push) > still * still * b.mass * b.mass) { world->wake(s.id); continue; }
+            sleepers.push_back({s.id, old ? old->push : push});
+            continue;
+        }
+        // slow is not at rest: at the turning point of a bob the forces are out of balance
+        if (lengthSq(s.force + s.push * (b.invMass / dt)) > still * still) b.sleepTime = 0;
+        b.force += s.push * (1.0f / dt);
+        b.torque += s.twist * (1.0f / dt);
+    }
+}
+
+}  // namespace d3::phys::dim3
