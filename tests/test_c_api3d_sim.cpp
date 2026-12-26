@@ -29,7 +29,46 @@ static d3p3_sim* scene(int threads) {
     return s;
 }
 
+// Crests, hulls and drops of the water: every unit that is taken comes back.
+static void water() {
+    d3p3_sim* s = d3p3_sim_create(1, 0);
+    CHECK(d3p3_water_spray(s, nullptr, 0) == 0 && d3p3_water_crests(s, nullptr, 0, 1) == 0 && d3p3_water_hulls(s, nullptr, 0) == 0 && d3p3_water_unit(s) == 0 && !d3p3_water_add_drop(s, {0, 1, 0}, {0, 0, 0}, 5), "water that is not there");
+    CHECK(d3p3_water_make(s, {0, 0, 0}, 64, 64, 0.25f, 0) == 1, "make");
+    d3p3_water_ground(s, std::vector<float>(64 * 64, -1.0f).data());
+    d3p3_water_fill(s, 0);
+    const double unit = d3p3_water_unit(s);
+    CHECK(std::fabs(unit * 1048576 - 0.0625) < 1e-12, "unit %g", unit);
+    for (const char* n : {"water/break/on", "water/drops/live"}) CHECK(d3p3_sim_set(s, n, 1) == 0 && d3p3_sim_get(s, n) == 1, "%s", n);
+    for (const char* n : {"water/break/throw", "water/break/slope", "water/bodies/bowWave", "water/splash/bowSpray", "water/drops/cohesion", "water/drops/breakup", "water/drops/wallDrag", "water/drops/landingBlow", "water/splash/dropDrag"}) CHECK(d3p3_sim_set(s, n, 0.5) == 0 && d3p3_sim_get(s, n) == 0.5, "%s", n);
+    d3p3_body_def bd = d3p3_body_def_default(); bd.position = {-4, 0.5, 0}; bd.velocity = {14, -3, 0};
+    const int box = d3p3_body_create(d3p3_sim_world(s), &bd);
+    d3p3_shape_def sd = d3p3_shape_def_default(); sd.density = 900;
+    d3p3_add_box(d3p3_sim_world(s), box, &sd, 1, 0.4f, 0.7f);
+    std::vector<d3p3_water_crest> c(512); std::vector<d3p3_water_hull> h(1024); std::vector<d3p3_water_drop> d(4096);
+    int64_t taken = 0; int thrown = 0, cells = 0, most = 0; bool sane = true;
+    const double before = d3p3_sim_get(s, "water/volume");
+    for (int i = 0; i < 90; ++i) {
+        d3p3_sim_step(s, kDt);
+        const int n = d3p3_water_crests(s, c.data(), 512, 1);
+        thrown += n;
+        if (n > 0) CHECK(d3p3_water_crests(s, nullptr, 0, 0) == 0, "taken crests are still there");
+        for (int q = 0; q < n; ++q) { sane = sane && c[size_t(q)].units > 0 && c[size_t(q)].width > 0; taken += c[size_t(q)].units; d3p3_water_add_drop(s, c[size_t(q)].position, c[size_t(q)].velocity, c[size_t(q)].units); }
+        const int m = std::min(d3p3_water_hulls(s, h.data(), 1024), 1024);
+        for (int q = 0; q < m; ++q) { const d3p3_water_hull& x = h[size_t(q)]; sane = sane && x.body == box && x.i >= 0 && x.j >= 0 && x.i < 64 && x.j < 64 && x.top >= x.bottom && x.share > 0 && x.share < 1.001f; }
+        cells = std::max(cells, m);
+        const int k = std::min(d3p3_water_spray(s, d.data(), 4096), 4096);
+        for (int q = 0; q < k; ++q) sane = sane && d[size_t(q)].units > 0 && d[size_t(q)].radius > 0 && std::isfinite(d[size_t(q)].position.y);
+        most = std::max(most, k);
+    }
+    CHECK(sane && thrown > 0 && taken > 0 && cells >= 30 && most > 0, "%d crests, %d cells under the box, %d drops", thrown, cells, most);
+    CHECK(std::fabs(d3p3_sim_get(s, "water/volume") - before) < 1e-4 * before, "volume %g, before %g", d3p3_sim_get(s, "water/volume"), before);
+    CHECK(!d3p3_water_add_drop(s, {NAN, 0, 0}, {0, 0, 0}, 5) && !d3p3_water_add_drop(s, {0, 1, 0}, {0, INFINITY, 0}, 5) && !d3p3_water_add_drop(s, {0, 1, 0}, {0, 0, 0}, -5), "bad drops");
+    d3p3_sim_destroy(s);
+    CHECK(d3p3_water_spray(nullptr, d.data(), 9) == 0 && d3p3_water_crests(nullptr, c.data(), 9, 1) == 0 && d3p3_water_hulls(nullptr, h.data(), 9) == 0 && d3p3_water_unit(nullptr) == 0, "nothing");
+}
+
 int main() {
+    water();
     {   // a plain use of everything
         d3p3_sim* s = scene(1);
         d3p3_world* w = d3p3_sim_world(s);
