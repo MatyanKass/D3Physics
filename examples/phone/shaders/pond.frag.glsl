@@ -19,7 +19,7 @@ void main(){
     f = texture(uFill, q); m = texture(uWave, q); go = texture(uGo, q); crest = vP.y - uGrid.w; depth = crest - f.g; if (depth < 0.0005 || hollow(vP)) discard;
   } else {   // water in a vessel: its patterns go along with it, what lies in it is no thing in the pond
     int k = uIn.y * 5; vec3 l, n0 = uVes[k + 3].xyz; if (!inside(uIn.y, vP, l)) discard;
-    float foamy = uVes[k + 4].y; f = vec4(0.0, 0.0, 0.02 * foamy, 0.8 * foamy); m = vec4(-n0.xz / max(n0.y, 0.2), vP.y, 0.25 + 1.5 * foamy);
+    float foamy = uVes[k + 4].y; f = vec4(0.0, 0.0, 0.0015 * foamy, 0.3 * foamy); m = vec4(-n0.xz / max(n0.y, 0.2), vP.y, 0.25 + 1.5 * foamy);
     place = l.xz; depth = l.y + uVes[k + 2].y; drowned = 0.0; if (depth < 0.0005) discard;
   }
   float far = length(vP - uEye), edge = smoothstep(0.0, 0.03, depth), speed = m.a; vec3 d = (vP - uEye) / far;
@@ -44,6 +44,7 @@ void main(){
     if (k1 * k2 > 0.0) { vec4 t = textureLod(uBehind, u1, 0.0); bed = mix(bed, vec4(untone(t.rgb), t.a), k1 * k2); }
     way = min(way, mix(mix(r0, r2.x, k2), r1.x, k1 * k2) * slant); sunk = clamp(mix(mix(room(uv).y, r2.y, k2), r1.y, k1 * k2), 0.0, depth);
   } else way *= 1.0 - 0.3 * bed.a;
+  if (uIn.y >= 0) way = 2.5 * way + 0.3;   // caught water is stirred and dirty: half a metre of it on a dark floor must still read as water
   vec3 dye = vec3(0.95, 0.20, 0.17), through = exp(-dye * way * 1.25), lightIn = vec3(0.34,0.42,0.54) + vec3(1.55,1.38,1.12) * SUN.y * sun;
   // The deeper a thing, the more of its own colour is lost in light from the wet sand around, so that it turns green with it and not blue.
   bed.a *= drowned;
