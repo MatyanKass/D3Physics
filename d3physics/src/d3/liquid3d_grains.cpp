@@ -99,7 +99,7 @@ void Liquid::Data::sort() {
     const int32_t m = fresh[size_t(slabs)];
     if (rim.on) {
         if (eighths.size() < histo.size()) eighths.resize(histo.size());
-        if (marks3.size() < size_t(n)) marks3.resize(size_t(n) + size_t(n) / 8);
+        if (waiting.size() < histo.size()) waiting.resize(histo.size());
     }
     if (sorted.size() < size_t(m)) sorted.resize(size_t(m) + size_t(m) / 8);
     jobs->chunks(slabs, 1, [&](int, int s, int, int worker) {
@@ -123,20 +123,20 @@ void Liquid::Data::sort() {
             // held columns: first one of every eighth below the surface, then what else has room
             std::vector<uint8_t>& taken = eighths[size_t(worker)];
             taken.assign(size_t(slabCells), 0);
-            for (int round = 0; round < 2; ++round)
-                for (int a = slabStart[size_t(s)]; a < slabStart[size_t(s) + 1]; ++a) {
-                    const int32_t from = order[size_t(a)], c = keys[size_t(from)];
-                    if (!rimHolds(c)) { if (round == 0) place(from, c); continue; }
-                    const Grain& g = grains[size_t(from)];
-                    const float x = g.x - float(int(g.x)), y = g.y - float(int(g.y)), z = g.z - float(int(g.z));
-                    const float top = clampf(rim.level[size_t(int(g.x) + sx * int(g.z))] - float(int(g.y)), 0.0f, 1.0f);
-                    const uint8_t bit = uint8_t(1u << ((x >= 0.5f ? 1 : 0) + (y >= 0.5f * top ? 2 : 0) + (z >= 0.5f ? 4 : 0)));
-                    uint8_t& have = taken[size_t(c - first)];
-                    const bool good = y <= top && !(have & bit);
-                    if (round == 0 && good) { have |= bit; place(from, c); }
-                    if (round == 1 && !(marks3[size_t(from)])) place(from, c);
-                    if (round == 0) marks3[size_t(from)] = good;
-                }
+            std::vector<int32_t>& later = waiting[size_t(worker)];
+            later.clear();
+            for (int a = slabStart[size_t(s)]; a < slabStart[size_t(s) + 1]; ++a) {
+                const int32_t from = order[size_t(a)], c = keys[size_t(from)];
+                if (!rimHolds(c)) { place(from, c); continue; }
+                const Grain& g = grains[size_t(from)];
+                const float x = g.x - float(int(g.x)), y = g.y - float(int(g.y)), z = g.z - float(int(g.z));
+                const float top = clampf(rim.level[size_t(int(g.x) + sx * int(g.z))] - float(int(g.y)), 0.0f, 1.0f);
+                const uint8_t bit = uint8_t(1u << ((x >= 0.5f ? 1 : 0) + (y >= 0.5f * top ? 2 : 0) + (z >= 0.5f ? 4 : 0)));
+                uint8_t& have = taken[size_t(c - first)];
+                if (y <= top && !(have & bit)) { have |= bit; place(from, c); }
+                else later.push_back(from);
+            }
+            for (int32_t from : later) place(from, keys[size_t(from)]);
         }
         for (int c = first; c < last; ++c)
             if (const int32_t e = c + 1 < last ? cellStart[size_t(c) + 1] : end; put[size_t(c - first)] < e) refill(c, cellStart[size_t(c)], put[size_t(c - first)], e);

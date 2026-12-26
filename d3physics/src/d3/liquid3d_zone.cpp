@@ -33,17 +33,37 @@ void Liquid::Data::openRim(int width) {
             const float s = clampf(float(rim.width - e) / float(rim.width - 1), 0.0f, 1.0f);
             rim.lead[size_t(i + sx * k)] = e < 2 ? 1.0f : rim.hold * s * s;
         }
+    rim.held.assign(cells(), 0);
+    for (int c = 0; c < int(cells()); ++c) {
+        const int i = c % sx, k = c / (sx * sy);
+        rim.held[size_t(c)] = i < kPad + 2 || i >= kPad + nx - 2 || k < kPad + 2 || k >= kPad + nz - 2;
+    }
     bakeGround();
 }
 
 // The flow of the height field at height y (cells). Below a wave with wave number k, u ~ cosh(k y) and the rise ~ sinh(k y);
 // the height field knows the mean of u over the depth and the rise of the surface. K = (k depth)^2, up to 12.
+namespace {
+inline float sinh1(float K) { return 1 + K * (1.0f / 6 + K * (1.0f / 120 + K * (1.0f / 5040 + K * (1.0f / 362880)))); }  // sinh(sqrt K) / sqrt K
+}
+void Liquid::Data::rimUnder() {
+    const size_t n = rim.level.size();
+    rim.under.resize(3 * n);
+    jobs->range(int(n), 2048, [&](int b, int e, int) {
+        for (size_t o = size_t(b); o < size_t(e); ++o) {
+            if (rim.lead[o] <= 0) continue;
+            rim.under[3 * o] = sinh1(rim.bendU[o]);
+            rim.under[3 * o + 1] = sinh1(minf(rim.bendU[o] + rim.bendW[o], 12.0f));
+            rim.under[3 * o + 2] = sinh1(rim.bendW[o]);
+        }
+    });
+}
 Vec3 Liquid::Data::rimFlow(size_t o, float y) const {
     const float depth = maxf(rim.level[o] - rim.bed[o], 0.5f), s = clampf((y - rim.bed[o]) / depth, 0.0f, 1.0f), s2 = s * s;
     const auto cosh1 = [](float K) { return 1 + K * (1.0f / 2 + K * (1.0f / 24 + K * (1.0f / 720 + K * (1.0f / 40320)))); };          // cosh(sqrt K)
-    const auto sinh1 = [](float K) { return 1 + K * (1.0f / 6 + K * (1.0f / 120 + K * (1.0f / 5040 + K * (1.0f / 362880)))); };       // sinh(sqrt K) / sqrt K
     const float U = rim.bendU[o], W = rim.bendW[o], both = minf(U + W, 12.0f);
-    return {rim.u[o] * cosh1(U * s2) / sinh1(U), rim.rise[o] * s * sinh1(both * s2) / sinh1(both), rim.w[o] * cosh1(W * s2) / sinh1(W)};
+    const float* under = &rim.under[3 * o];
+    return {rim.u[o] * cosh1(U * s2) / under[0], rim.rise[o] * s * sinh1(both * s2) / under[1], rim.w[o] * cosh1(W * s2) / under[2]};
 }
 
 int32_t Liquid::Data::rimWant(int c) const {
@@ -146,8 +166,8 @@ struct LiquidZone::Data {
     int64_t total = 0, inflow = 0, owed = 0;
     std::vector<int32_t> column, was;    // particles per column of the box, in cells of the height field
     std::vector<std::vector<int32_t>> counted;  // per worker
-    std::vector<float> surfaceBefore;
-    std::vector<SprayDrop> flown;
+    std::vector<int32_t> place;
+    std::vector<int32_t> leaving;        // per chunk of particles: the first that may leave the box, or -1
     float ms = 0;
     int turn = 0;               // calls since the liquid stepped
 
@@ -238,6 +258,7 @@ void LiquidZone::Data::lead(float dt) {
                 l.rim.bendW[o] = nw >= 3 * row && nw + 3 * row < s.w.size() ? number(s.w, nw, row) : 0.0f;
             }
     });
+    l.rimUnder();
 }
 
 void LiquidZone::Data::countColumns() {
@@ -246,11 +267,13 @@ void LiquidZone::Data::countColumns() {
     counted.resize(size_t(l.jobs->threads()));
     for (auto& v : counted) v.assign(n, 0);
     column.assign(n, 0);
+    place.resize(size_t(std::max(l.sx, l.sz)));  // a division per cell instead of two per particle
+    for (int i = 0; i < int(place.size()); ++i) place[size_t(i)] = (i - kPad) / part;
     l.jobs->range(l.count, 8192, [&](int b, int e, int worker) {
         int32_t* to = counted[size_t(worker)].data();
         for (int a = b; a < e; ++a) {
             const Grain& g = l.grains[size_t(a)];
-            ++to[(int(g.x) - kPad) / part + ni * ((int(g.z) - kPad) / part)];
+            ++to[place[size_t(int(g.x))] + ni * place[size_t(int(g.z))]];
         }
     });
     if (l.band < 250)
@@ -292,14 +315,21 @@ void LiquidZone::Data::exchangeDrops() {
     s.drops.resize(kept);
     // out: through the roof, or over the sides
     const float r = det::cbrt(float(double(per) * s.unitVolume() * 0.2387324146));
-    int32_t left1 = 0;
-    for (int32_t a = 0; a < l.count; ++a) {
+    auto leaves = [&](const Grain& g) {
+        if (g.y > roof && g.v > 0) return true;
+        return (g.x < float(kPad + 2) || g.z < float(kPad + 2) || g.x > float(kPad + l.nx - 2) || g.z > float(kPad + l.nz - 2)) &&
+               g.y > l.rim.level[size_t(int(g.x) + l.sx * int(g.z))] + 1.5f;
+    };
+    // mostly nobody does: the threads look for the first
+    leaving.assign(size_t(l.count / 8192 + 1), -1);
+    l.jobs->chunks(l.count, 8192, [&](int chunk, int b, int e, int) {
+        for (int a = b; a < e; ++a) if (leaves(l.grains[size_t(a)])) { leaving[size_t(chunk)] = a; return; }
+    });
+    int32_t left1 = l.count;
+    for (int32_t a : leaving) if (a >= 0) { left1 = a; break; }
+    for (int32_t a = left1; a < l.count; ++a) {
         const Grain& g = l.grains[size_t(a)];
-        const bool top = g.y > roof && g.v > 0;
-        bool side = false;
-        if (!top && (g.x < float(kPad + 2) || g.z < float(kPad + 2) || g.x > float(kPad + l.nx - 2) || g.z > float(kPad + l.nz - 2)))
-            side = g.y > l.rim.level[size_t(int(g.x) + l.sx * int(g.z))] + 1.5f;
-        if ((!top && !side) || int(s.drops.size()) >= s.desc.maxDrops) { l.grains[size_t(left1++)] = g; continue; }
+        if (!leaves(g) || int(s.drops.size()) >= s.desc.maxDrops) { l.grains[size_t(left1++)] = g; continue; }
         SprayDrop q;
         q.position = l.toWorld(g.x, g.y, g.z);
         q.velocity = {g.u, g.v, g.w};
@@ -601,6 +631,7 @@ void LiquidZone::step(float dt, World* world) {
     if (!(dt > 0)) return;
     dt = minf(dt, 0.1f);
     const auto t0 = std::chrono::steady_clock::now();
+    const Jobs::Step awake(d.w().jobs);
     d.keepOut();
     d.edgeDepths();
     d.water->step(dt, world);

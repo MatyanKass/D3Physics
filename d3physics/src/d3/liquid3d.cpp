@@ -178,6 +178,7 @@ int64_t Liquid::owedUnits() const { return d_->ledger; }
 
 void Liquid::step(float dt, World* world) {
     if (!(dt > 0)) return;
+    const Jobs::Step awake(d_->jobs);
     d_->stepMotion();
     d_->stepForces(params, dt, world);
     d_->stepMotion();

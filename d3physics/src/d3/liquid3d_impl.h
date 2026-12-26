@@ -171,17 +171,19 @@ struct Liquid::Data {
         std::vector<float> level, bed, u, w, rise;  // surface, ground, flow (mean over the depth), dh/dt
         std::vector<float> bendU, bendW;          // (wave number * depth)^2 along x and z: deep down the flow of a short wave is weaker
         std::vector<float> lead;                  // 0 inside .. 1 held
+        std::vector<uint8_t> held;                // per cell: 1 in the outermost two columns
+        std::vector<float> under;                 // three per column: what rimFlow divides by
     } rim;
     void openRim(int width);
     void rimFaces();
+    void rimUnder();                              // after the rim has learnt: its denominators
     void rimPass();
     bool rimHolds(int c) const {                  // one of the two outermost columns
-        const int i = c % sx, k = c / (sx * sy);
-        return i < liq::kPad + 2 || i >= liq::kPad + nx - 2 || k < liq::kPad + 2 || k >= liq::kPad + nz - 2;
+        return rim.held[size_t(c)] != 0;
     }
     int32_t rimWant(int c) const;
     std::vector<std::vector<uint8_t>> eighths;    // per thread
-    std::vector<uint8_t> marks3;                  // per particle
+    std::vector<std::vector<int32_t>> waiting;    // per thread
     Vec3 rimFlow(size_t column, float y) const;
     void shift(int di, int dk);                   // the box moves by whole cells: what was in cell i + di is now in cell i
     int drawn[4] = {0, 0, 1 << 20, 1 << 20};      // columns whose surface is drawn: i0 k0 i1 k1
