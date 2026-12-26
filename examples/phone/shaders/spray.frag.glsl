@@ -24,7 +24,7 @@ void main(){
     g *= 5.0 / (1.0 + 3.0 * length(g)); vec3 n = normalize(uS / length(uS) * -g.x + uU / length(uU) * -g.y - uF), r = reflect(d, n); vec2 bent = clamp(uv - g * 0.02 / max(far, 1.0), 0.002, 0.998);
     float glass = 1.0 - exp(-700.0 * f.g), s = 0.02 + 0.98 * pow(1.0 - clamp(-dot(d, n), 0.0, 1.0), 5.0);
     vec3 clear = untone(texture(uBehind, bent).rgb) * exp(-vec3(1.6, 0.35, 0.32) * min(f.g * 60.0, 1.5)) + vec3(0.02, 0.10, 0.10) * (0.5 + beam * 0.6) * (1.0 - exp(-f.g * 90.0));
-    clear = mix(clear, sky(vec3(r.x, abs(r.y), r.z)), min(0.75, 1.5 * s + 0.08)) + vec3(1.6, 1.4, 1.1) * sun * 1.6 * pow(max(dot(r, SUN), 0.0), 50.0);
+    clear = mix(clear, sky(vec3(r.x, abs(r.y), r.z)), min(0.55, 1.2 * s + 0.05) * min(1.0, f.g * 500.0)) + vec3(1.6, 1.4, 1.1) * sun * 1.6 * pow(max(dot(r, SUN), 0.0), 50.0);
     cover = 1.0 - (1.0 - scatter) * (1.0 - glass); c = mix(clear, white, scatter / max(cover, 1e-4));
   }
   float haze = 1.0 - exp(-max(f.b, 0.0)), dark = 0.45 * (1.0 - exp(min(f.b, 0.0))); vec3 h = vec3(0.36, 0.44, 0.52) + vec3(1.55, 1.38, 1.12) * (0.22 + 0.7 * ahead);

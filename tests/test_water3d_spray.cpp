@@ -221,6 +221,20 @@ static void bow() {
 }
 
 // A row of pieces is one sheet: each reaches to the one before it. Checked while they fly, for an edge that slows down.
+static void charge() {
+    WaterSurface s = pool(96, 0.125f, 1);
+    s.params.quality = 1;
+    const auto was = s.volumeUnits();
+    CHECK(s.blast({0, 9, 0}, 1.5f, 40000) == 0, "a charge high above the water");
+    const float thrown = s.blast({0, 0.1, 0}, 1.5f, 40000);
+    double energy = 0, units = 0;
+    for (const SprayDrop& d : s.drops()) { energy += 0.5 * d.units * s.unitVolume() * 1000 * double(lengthSq(d.velocity)); units += d.units; }
+    std::printf("blast: %.0f l in %zu pieces, %.1f of 40 kJ\n", double(thrown) * 1000, s.drops().size(), energy / 1000);
+    CHECK(thrown > 0.1f && std::fabs(units * s.unitVolume() - double(thrown)) < 1e-4, "blast: %.4f m3 told, %.4f in the air", double(thrown), units * s.unitVolume());
+    CHECK(energy < 40000, "blast: %.0f J", energy);
+    CHECK(s.volumeUnits() == was, "blast: volume");
+    for (int i = 0; i < 400; ++i) { s.step(kDt); if (i % 50 == 0) CHECK(s.volumeUnits() == s.inflowUnits(), "blast: volume after %d", i); }
+}
 static void wheel() {
     WaterSurface s = pool(160, 0.125f, 1);
     s.params.quality = 1; s.params.dropBreakup = 0;
@@ -349,7 +363,7 @@ static void bits() {
 }
 
 int main(int argc, char** argv) {
-    struct { const char* name; void (*run)(); } all[] = {{"air", air}, {"balance", balance}, {"slope", slope}, {"jet", jet}, {"sheet", sheet}, {"bow", bow}, {"wheel", wheel}, {"tearing", tearing}, {"crest", crest}, {"bits", bits}};
+    struct { const char* name; void (*run)(); } all[] = {{"air", air}, {"balance", balance}, {"slope", slope}, {"jet", jet}, {"sheet", sheet}, {"bow", bow}, {"wheel", wheel}, {"blast", charge}, {"tearing", tearing}, {"crest", crest}, {"bits", bits}};
     for (auto& t : all) if (argc < 2 || std::strcmp(argv[1], t.name) == 0) t.run();
     return finish("water3d_spray");
 }

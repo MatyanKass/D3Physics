@@ -223,8 +223,8 @@ void WaterSurface::Data::wheelSheets(const WaterParams& p, const DVec3& hub, Vec
     const int step = sheetStride(p.quality), many = step == 1 ? 4 : step == 2 ? 3 : 2;
     Edge* before = edgeOf(-1, hub, v, dt);
     if (before && many != before->many) { before->many = many; for (Vec3& t : before->threw) t = {}; }
-    if (before) {   // the water jumps up and down in the hole of a wheel, the root of its sheet does not: 2 m/s
-        if (std::fabs(level - before->level) < 0.5f) level = before->level + clampf(level - before->level, -2 * dt, 2 * dt);
+    if (before) {   // the water jumps up and down in the hole of a wheel, the root of its sheet does not: 0.5 m/s
+        if (std::fabs(level - before->level) < 0.5f) level = before->level + clampf(level - before->level, -0.5f * dt, 0.5f * dt);
         before->level = level;
     }
     const float under = clampf((2 * radius - sink) * 3 / radius, 0.15f, 1);   // wholly under water it only stirs
@@ -239,12 +239,12 @@ void WaterSurface::Data::wheelSheets(const WaterParams& p, const DVec3& hub, Vec
         const uint64_t seed = uint64_t(e + 1) * 31 + uint64_t(int64_t(radius * 1000)) + (ahead.x * v.x + ahead.z * v.z < 0 ? 5 : 0);
         for (int q = 0; q < many; ++q) {
             const float high = (float(q) + 0.5f) / float(many), turn = 1.05f / float(many);
-            const float thick = rough(seed, high * 3, t * 8), quick = rough(seed + 1, high * 2, t * 2.5f);
+            const float thick = rough(seed, high * 3, t * 3), quick = rough(seed + 1, high * 2, t * 2);
             float up, out;
             det::sincos(0.22f + 1.05f * high, up, out);
             SprayDrop d;
             // seen from the wheel: 0.55 back, 0.64 aside or up, 0.84 at most of the speed with which the water comes
-            const float go1 = go * (0.50f + 0.14f * quick) * (1 - 0.15f * high);
+            const float go1 = go * (0.53f + 0.09f * quick) * (1 - 0.15f * high);
             d.velocity = Vec3{v.x, 0, v.z} * 0.45f + side * (s1 * go1 * out) + Vec3{0, go1 * up, 0};
             d.source = {v.x, 0, v.z};
             d.span = 0.5f * dt;
@@ -260,8 +260,12 @@ void WaterSurface::Data::wheelSheets(const WaterParams& p, const DVec3& hub, Vec
             d.grain[0] = high * 1.6f; d.grain[1] = before ? before->run : 0; d.grain[2] = before ? 0.5f * before->ran : 0;
             d.torn = alone ? 0.65f : 0.3f * (1 - minf(thick, 1));   // no sheet to be a part of: a splash
             d.air = 0.05f;
-            const float volume = minf(kPlough * some * under * (0.4f + 1.2f * thick) * width * sink * go * dt / float(2 * many),
+            float volume = minf(kPlough * some * under * (0.6f + 0.8f * thick) * width * sink * go * dt / float(2 * many),
                                       0.25f * power * dt / (0.5f * p.density * lengthSq(d.velocity) * float(2 * many)));
+            // it thickens by a fifth a step at most: a piece much thinner than the next is braked more, and the sheet would come apart
+            float& gave = before ? before->gave[(e > 0 ? 4 : 0) + q] : volume;
+            if (before && last && lengthSq(*last) > 0) volume = minf(volume, 1.2f * gave);
+            gave = volume;
             const bool thrown = cellOf(d.position.x, d.position.z, i, j) && throwPiece(i, j, d, double(volume) / unitVolume());
             if (last) *last = thrown ? d.velocity : Vec3{};
         }
@@ -311,13 +315,16 @@ void WaterSurface::Data::crestSheets(const WaterParams& p) {
 void WaterSurface::Data::crownSheet(const WaterParams& p, const SplashEvent& e, int64_t units, uint64_t seed) {
     const float ring = 0.55f * e.size;
     int many = std::clamp(int(6.2831853f * ring / (dx * float(sheetStride(p.quality)))), 6, 48);
+    // From 4 m/s on nothing holds the ring together: threads and drops at once, from all heights of it. Slower it stays a sheet.
+    const bool burst = e.speed > 4;
+    if (burst) many = std::min(many * 3, 96);
     many = std::min(many, desc.maxDrops - int(drops.size()));
     int i, j;
     if (many < 3) { if (cellOf(e.position.x, e.position.z, i, j)) inflow -= units - give(i, j, units); else inflow -= units; return; }
     const float height = clampf(0.25f * e.size, 0.03f, 0.3f), up = 0.55f * e.speed, out = 0.22f * e.speed;
     int64_t rest1 = units;
     for (int q = 0; q < many; ++q) {
-        const float turn = (float(q) + 0.5f) / float(many), thick = 0.35f + 1.3f * noise01(seed, uint64_t(q) * 2), quick = noise01(seed, uint64_t(q) * 2 + 1);
+        const float turn = burst ? float(q) * 0.381966f - std::floor(float(q) * 0.381966f) : (float(q) + 0.5f) / float(many), thick = 0.35f + 1.3f * noise01(seed, uint64_t(q) * 2), quick = noise01(seed, uint64_t(q) * 2 + 1);
         float s, c;
         det::sincos(6.2831853f * turn, s, c);
         SprayDrop d;
@@ -329,6 +336,15 @@ void WaterSurface::Data::crownSheet(const WaterParams& p, const SplashEvent& e, 
         d.radius = det::cbrt(float(double(d.units) * unitVolume() * 0.2387324146));
         const float wide = 0.4f + 1.5f * rough(seed + 3, turn * 9, 0);   // ragged: they do not land on one circle
         d.velocity = Vec3{c * out * wide, up * (0.6f + 0.45f * quick), s * out * wide};
+        if (burst) {
+            const float high = 0.15f + 0.95f * quick * std::sqrt(quick);   // most of it stays low
+            d.velocity = Vec3{c * out * (0.5f + 0.9f * wide), up * high, s * out * (0.5f + 0.9f * wide)};
+            d.position = moved(e.position, Vec3{c * ring, 0.02f + height * high, s * ring});
+            d.fine = clampf(0.016f / e.speed, 0.001f, 0.004f) * (0.7f + 0.6f * thick);
+            d.spread = clampf(1.5f * ring / float(many) * 3, 0.05f, 0.16f); d.loose = 0.07f * e.speed; d.air = 0.4f;
+            drops.push_back(d);
+            continue;
+        }
         d.span = 0.5f * height / maxf(length(d.velocity), 0.1f);
         d.wide = Vec3{-s, 0, c} * (3.6f * ring / float(many));
         d.open = d.wide * (out / maxf(ring, 0.05f));
@@ -339,6 +355,40 @@ void WaterSurface::Data::crownSheet(const WaterParams& p, const SplashEvent& e, 
         d.grain[2] = length(d.along);
         drops.push_back(d);
     }
+}
+
+// Tuned to pictures of small charges: 7 m/s in the ring, up to 14 in the middle; a third of the water makes the column.
+float WaterSurface::blast(const DVec3& at, float radius, float energy) {
+    Data& d = *d_;
+    float y;
+    if (!(radius > 0 && radius < 100 && energy > 0 && energy < 1e9f) || !std::isfinite(at.x) || !std::isfinite(at.y) || !std::isfinite(at.z) || !d.levelAt(at.x, at.z, y)) return 0;
+    if (!params.livingSpray || !params.splashes || std::fabs(at.y - d.desc.origin.y - double(y)) > double(radius) || int(d.drops.size()) >= d.desc.maxDrops) return 0;
+    const float volume = minf(energy / (0.5f * maxf(params.density, 1.0f) * 100), 0.4f * radius * radius * radius);   // 10 m/s in the mean, at most
+    const int64_t got = d.takeAround(at.x, at.z, radius, int64_t(double(volume) / d.unitVolume()));
+    const uint64_t seed = d.steps * 1000003u + uint64_t(int64_t(at.x * 64)) * 7919u + uint64_t(int64_t(at.z * 64)) * 104729u;
+    int64_t column = got / 3;
+    SplashEvent e;
+    e.position = {at.x, d.desc.origin.y + double(y), at.z}; e.size = 1.1f * radius; e.speed = 12;
+    if (got > column) d.crownSheet(params, e, got - column, seed);
+    const int many = std::min(int(10 + 50 * clampf(params.quality, 0, 1)), d.desc.maxDrops - int(d.drops.size()));
+    for (int q = 0; q < many && column > 0; ++q) {
+        const float r1 = noise01(seed + 7, uint64_t(q) * 4), r2 = noise01(seed + 7, uint64_t(q) * 4 + 1), r3 = noise01(seed + 7, uint64_t(q) * 4 + 2), r4 = noise01(seed + 7, uint64_t(q) * 4 + 3);
+        SprayDrop s;
+        s.units = int32_t(std::min<int64_t>(q + 1 < many ? int64_t(double(column) * double(0.4f + 1.2f * r4) / double(many - q)) : column, std::min<int64_t>(column, 2000000000)));
+        if (s.units <= 0) continue;
+        column -= s.units;
+        s.radius = det::cbrt(float(double(s.units) * d.unitVolume() * 0.2387324146));
+        float sn, cs;
+        det::sincos(6.2831853f * r1, sn, cs);
+        const float out = 0.35f * radius * r2, up = 4 + 10 * r3 * (1 - 0.5f * r2);
+        s.position = moved(e.position, Vec3{cs * out, 0.05f + s.radius, sn * out});
+        s.velocity = Vec3{cs * 1.8f * r2, up, sn * 1.8f * r2};
+        s.fine = 0.0015f + 0.003f * r4; s.spread = 0.10f; s.loose = 0.9f; s.air = 0.6f;
+        d.drops.push_back(s);
+    }
+    int i, j;
+    if (column > 0 && d.cellOf(at.x, at.z, i, j)) d.inflow -= column - d.give(i, j, column);
+    return float(double(got) * d.unitVolume());
 }
 
 }  // namespace d3::phys::dim3

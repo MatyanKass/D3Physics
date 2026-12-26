@@ -13,7 +13,7 @@ void main(){ // x: m of water that scatters (counted as droplets of 1.8 mm), y: 
   if (fB.y > 0.5) { // a sheet: glassy, wrinkled along its flight; then holes that eat it up, and what is left between them is torn water
     vec4 n = texture(uTile, vS * vec2(1.9, 0.7)); float solid = n.r;
     if (uQ > 0) { vec4 m = texture(uTile, vS * vec2(4.3, 1.9) + 0.37); solid = 0.42 * n.r + 0.38 * m.r + 0.2 * n.a; }
-    float gone = mix(-0.25, 0.60, fB.z); t *= smoothstep(gone, gone + 0.14, solid) * (0.35 + 1.7 * solid); white = clamp(0.04 + 1.1 * fB.z * fB.z + 0.5 * fA.y + 0.35 * fB.z * solid, 0.0, 1.0);
+    float gone = mix(-0.25, 0.60, fB.z) + 0.9 * (1.0 - smoothstep(0.0, 0.45, s)); /* its rim is eaten first, unless the next piece lies over it */ t *= smoothstep(gone, gone + 0.14, solid) * (0.35 + 1.7 * solid); white = clamp(0.04 + 1.1 * fB.z * fB.z + 0.4 * fA.y + 0.35 * fB.z * solid, 0.0, 1.0);
   } else { // droplets too many to draw: grain, and a ragged edge
     vec4 n = texture(uTile, vS * 1.3); float full = smoothstep(0.004, 0.02, fA.x), grain = n.r; if (uQ > 0) grain = 0.5 * n.r + 0.5 * texture(uTile, vS * 3.1 + 0.41).r;
     t *= mix(smoothstep(0.34, 0.56, grain + 0.35 * s) * 1.7, 1.0, 0.35 * full) * smoothstep(0.10, 0.55, sqrt(s) + 2.2 * (n.a - 0.5) + 0.8 * (grain - 0.5)) * 0.75;

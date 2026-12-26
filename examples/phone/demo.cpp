@@ -632,6 +632,7 @@ EX(demo_blast) void demo_blast() {
     d.f->blast(at, 8, 30000, 900);
     d.sim.soft().explode(at, 8, 300);
     d.sim.water().pressure(at.x, at.z, 4, 20000);
+    d.sim.water().blast(at, 1.6f, 40000);
     const float v[] = {at.x, at.y, at.z, 0, 2, 0, 40};
     sparks.insert(sparks.end(), v, v + 7);
 }

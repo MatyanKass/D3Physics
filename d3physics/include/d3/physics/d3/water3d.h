@@ -250,6 +250,9 @@ public:
     void fillLake(double x, double z, double worldLevel);                   // only what is connected to (x, z)
     float addWater(double x, double z, float cubicMetres);                  // to one cell; returns what was added or (negative) taken
     int64_t addUnits(double x, double z, int64_t units);                    // the same in whole units
+    // A charge that goes off at the surface, or less than `radius` above or below: takes water out of the disc and throws it up as
+    // a crown and a column, with no more than `energy` (J) in it. Waves are left to pressure(). Returns cubic metres thrown.
+    float blast(const DVec3& at, float radius, float energy);
     // Springs, pumps, rain and drains: cubic metres per second over a disc. Drains (negative) take what is there.
     int addSource(const DVec3& centre, float radius, float rate);
     void setSourceRate(int source, float rate);

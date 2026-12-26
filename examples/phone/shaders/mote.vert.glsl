@@ -14,7 +14,7 @@ void main(){
   uint id = uint(aL.y * 65535.0) * 64u + uint(gl_VertexID); vec4 a = rnd(id), b = rnd(id + 4194304u);
   vec3 p = aP.xyz; float r = min(aP.w, 0.0045), share = 1.0; vec3 v = aV.xyz; float speed = max(length(v), 0.1);
   if (cloud) {
-    float big = a.w * a.w; big *= big; float rel = 0.45 + 1.9 * big; r = clamp(aW.y, 0.0012, 0.006) * rel * 1.25;
+    float big = a.w * a.w; big *= big; float rel = 0.45 + 1.9 * big; r = clamp(aW.y, 0.0012, 0.006) * rel * 1.25; r = min(r, 0.0075);
     float z = 2.0 * a.x - 1.0, w = 6.2831853 * a.y, l = sqrt(max(1.0 - z * z, 0.0)); vec3 dir = vec3(l * cos(w), z, l * sin(w));
     p += dir * aW.x * (0.25 + 1.35 * a.z * a.z + 0.25 * b.x) + v / speed * aW.x * (1.6 * (rel - 0.8)) ;
   } else if (film) {
@@ -27,6 +27,7 @@ void main(){
   vec2 way = (e.xy / e.w - c.xy / c.w) * vec2(1.0, -1.0); float path = length(way) * 0.5 * uPx;
   float cover = min(1.0, 1.3 * wide * wide); wide = max(wide, 1.0); path = min(path, 14.0 + 2.0 * wide);
   cover *= mix(1.0, wide / (wide + path), 0.55); if (cover < 0.05) return;
+  cover *= mix(1.0, 0.45, smoothstep(4.0, 12.0, wide)); // so near it is seen to be clear
   float size = min(wide + path, 60.0);
   // water bends the light: a drop shows the whole sky upside down, against the sun it glares, some of them more
   float mu = max(dot(d, SUN), 0.0), sun = uQ > 1 ? shade(p, SUN) : 1.0, luck = b.z;
