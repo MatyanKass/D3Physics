@@ -22,6 +22,7 @@ void main(){
     // clear water
     vec2 g = vec2(texture(uField, uv + vec2(e.x, 0.0)).g - texture(uField, uv - vec2(e.x, 0.0)).g, texture(uField, uv + vec2(0.0, e.y)).g - texture(uField, uv - vec2(0.0, e.y)).g) / (2.0 * m * uGain);
     g *= 5.0 / (1.0 + 3.0 * length(g)); vec3 n = normalize(uS / length(uS) * -g.x + uU / length(uU) * -g.y - uF), r = reflect(d, n); vec2 bent = clamp(uv - g * 0.02 / max(far, 1.0), 0.002, 0.998);
+    if (texture(uBehind, bent).a > f.a * 1.04 + 0.004) bent = uv; // what is nearer than the water cannot be seen through it
     float glass = 1.0 - exp(-700.0 * f.g), s = 0.02 + 0.98 * pow(1.0 - clamp(-dot(d, n), 0.0, 1.0), 5.0);
     vec3 clear = untone(texture(uBehind, bent).rgb) * exp(-vec3(1.6, 0.35, 0.32) * min(f.g * 60.0, 1.5)) + vec3(0.02, 0.10, 0.10) * (0.5 + beam * 0.6) * (1.0 - exp(-f.g * 90.0));
     clear = mix(clear, sky(vec3(r.x, abs(r.y), r.z)), min(0.55, 1.2 * s + 0.05) * min(1.0, f.g * 500.0)) + vec3(1.6, 1.4, 1.1) * sun * 1.6 * pow(max(dot(r, SUN), 0.0), 50.0);
