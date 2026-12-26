@@ -74,16 +74,23 @@ void WaterSurface::Data::giveAirAround(double x, double z, float radius, float v
     const double r = std::max(double(radius), 0.75 * double(dx));
     const auto cell = [&](double from, int n) { return int(std::clamp(std::floor(from / double(dx)), 0.0, double(n - 1))); };
     const int i0 = cell(x - r - left(), nx), i1 = cell(x + r - left(), nx), j0 = cell(z - r - top(), nz), j1 = cell(z + r - top(), nz);
-    float sum = 0;
-    for (int pass = 0; pass < 2; ++pass)
-        for (int j = j0; j <= j1; ++j)
-            for (int i = i0; i <= i1; ++i) {
-                const double a = left() + (double(i) + 0.5) * double(dx) - x, b2 = top() + (double(j) + 0.5) * double(dx) - z;
-                const float s = 1.0f - float((a * a + b2 * b2) / (r * r));
-                if (s <= 0) continue;
-                if (pass == 0) sum += s;
-                else giveAir(i, j, int64_t(std::min(1e9, double(volume) * double(s / sum) / (double(dx) * double(dx)) * double(kAirUnits))));
-            }
+    const auto weight = [&](int i, int j) {
+        const double a = left() + (double(i) + 0.5) * double(dx) - x, b2 = top() + (double(j) + 0.5) * double(dx) - z;
+        return 1.0f - float((a * a + b2 * b2) / (r * r));
+    };
+    float kept[64], sum = 0;   // the weights of a drop fit, those of a large patch are found twice
+    const bool fits = (i1 - i0 + 1) * (j1 - j0 + 1) <= 64;
+    for (int j = j0, q = 0; j <= j1; ++j)
+        for (int i = i0; i <= i1; ++i) {
+            const float s = weight(i, j);
+            if (fits) kept[q++] = s;
+            if (s > 0) sum += s;
+        }
+    for (int j = j0, q = 0; j <= j1; ++j)
+        for (int i = i0; i <= i1; ++i) {
+            const float s = fits ? kept[q++] : weight(i, j);
+            if (s > 0) giveAir(i, j, int64_t(std::min(1e9, double(volume) * double(s / sum) / (double(dx) * double(dx)) * double(kAirUnits))));
+        }
 }
 
 // Tiles with air or foam, their neighbours on the sides where it reaches the rim, and those where some may be born.
