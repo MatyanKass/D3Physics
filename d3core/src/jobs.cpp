@@ -195,7 +195,7 @@ void Jobs::dispatch(int count, void (*fn)(void*, int, int), void* ctx, const cha
     bool share = whole >= (asleep ? kWorthWaking : kWorthIt);
     if (share && cost.sharedRuns >= kFirst) {
         const bool better = cost.shared < kGain * cost.alone, tryAlone = whole < kLongest;
-        cost.share = better || !tryAlone;
+        cost.share = better;
         if (tryAlone && cost.aloneRuns < kFirst) share = false;
         else share = better ? !(again && tryAlone) : again;
     }

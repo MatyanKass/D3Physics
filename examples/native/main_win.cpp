@@ -144,6 +144,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     HDC dc = GetDC(wnd);
     const int es[] = {0x2091, 3, 0x2092, 0, 0x9126, 4, 0}, full[] = {0x2091, 4, 0x2092, 3, 0x9126, 1, 0};   // version, profile
     HGLRC ctx = create(dc, nullptr, es);
+    if (ctx && wglMakeCurrent(dc, ctx) && !glProc("glGetQueryObjectui64vEXT")) {   // cannot tell how long the card works: the other one can
+        if (HGLRC other = create(dc, nullptr, full)) { wglMakeCurrent(nullptr, nullptr); wglDeleteContext(ctx); ctx = other; }
+    }
     if (!ctx) ctx = create(dc, nullptr, full);
     if (!ctx || !wglMakeCurrent(dc, ctx)) return fail("Нет OpenGL ES 3.0 и нет OpenGL 4.3");
     wglDeleteContext(old); DestroyWindow(first); closing = false;
