@@ -20,5 +20,5 @@ void main(){
     r += c * vec3(1.55,1.38,1.12) * sun * (clamp(1.0 / max(0.35, 1.0 + net) - 1.0, -0.5, 1.5) + (line - 0.35) * 0.55 * smoothstep(0.02, 0.35, depth) * exp(-depth * 0.8));
   }
   if (under < 1.0) { vec2 w = foamAt(vP.xz, texture(uGo, q), f.a, far); r = mix(r, foamLight(vP, normalize(vec3(0.0, 1.0, 0.0)), w.y), w.x * (1.0 - under) * 0.9); }
-  o = vec4(tone(r), 1.0);
+  o = vec4(tone(r), 0.0);   // 0: ground of the pond, all else 1. The water asks for it in the copy of the picture
 }
