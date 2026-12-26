@@ -109,10 +109,10 @@ static void holds() {
 }
 
 // Pushed under until the rim is below the water, it fills over the rim and not before; lifted out it takes its water along,
-// and turned over it runs empty.
+// and turned over, clear of the pond, it runs empty. (Still dipped into the pond the pond would stand in it.)
 static void fillsAndEmpties() {
     World w;
-    Liquid l = tank(1.25f);
+    Liquid l = tank(1.25f, 4, 3.5f);
     BodyDef b; b.type = BodyType::Kinematic; b.position = {0.03, 1.45, 0.02};
     const int box = openBox(w, b, 100);
     bail(w, box, l);
@@ -130,14 +130,16 @@ static void fillsAndEmpties() {
     run(60, {0, -0.3f, 0}, {}); early = count(w, box, l);                  // the rim is 20 cm above the water
     run(60, {0, -0.6f, 0}, {}); run(240, {}, {});
     const int full = count(w, box, l);
-    run(120, {0, 0.5f, 0}, {}); run(120, {}, {});
+    run(240, {0, 0.5f, 0}, {}); run(120, {}, {});
     const int lifted = count(w, box, l);
     run(300, {}, {});
     const int later = count(w, box, l);
+    const double lowest = w.position(box).y - std::sqrt(double(kIn.x * kIn.x + kIn.y * kIn.y));
     run(150, {}, {0, 0, 0.9f});
     run(120, {}, {});
     const int empty = count(w, box, l);
     std::printf("fills: %d before the rim goes under, %.2f of the hollow after, lifted out %.2f, 5 s later %.2f, turned over %.3f; %d in walls, %lld of %lld there\n", early, full / most, lifted / most, later / most, empty / most, wall, (long long)l.volumeUnits(), (long long)all);
+    CHECK(lowest > 1.4, "it turns in the pond: down to %g m", lowest);
     CHECK(early == 0, "%d came through", early);
     CHECK(full > 0.9 * most, "only %g full", full / most);
     CHECK(lifted > 0.75 * most && later >= lifted - 0.02 * most, "it leaks: %g, %g", lifted / most, later / most);
