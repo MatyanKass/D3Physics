@@ -414,7 +414,7 @@ void LiquidZone::Data::copyBack() {
             if (((i0 + i) % kTile == 0 || i == rim) && ((k0 + k) % kTile == 0 || k == rim)) s.wakeTile(i0 + i, k0 + k);
         }
     s.inflow += gained;  // its own books stay right
-    inflow = s.inflow;
+    inflow += gained;             // what came from outside meanwhile is booked by settle()
     // the flow through its faces, those between core and rim too
     l.jobs->range(nk - 2 * rim + 1, 2, [&](int b, int e, int) {
         for (int k = rim - 1 + b; k < rim - 1 + e; ++k)
