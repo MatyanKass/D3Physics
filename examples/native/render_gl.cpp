@@ -165,7 +165,7 @@ private:
     std::vector<Batch> bag_, clear_;
     std::vector<Loose> bagHulls_, clearHulls_;
     std::vector<float> inst_, clothV_;
-    std::vector<int> lastOf_;          // shape -> its place in the frame before
+    std::vector<int> lastOf_;          // Item::place() -> its place in the frame before
     std::vector<std::pair<const Item*, const Item*>> order_[2][7];
     uint64_t tick_ = 0;
     GLuint ib_ = 0, landVao_ = 0, landVb_ = 0, landIb_ = 0, empty_ = 0, shadowFb_ = 0, shadowTex_ = 0, dotVao_ = 0, dotVb_ = 0, hudVao_ = 0, hudVb_ = 0, atlas_ = 0;
@@ -562,9 +562,9 @@ void GlRenderer::sort(const Scene& s) {
     const Frame* old = s.before && s.before->era == s.now->era && s.mix < 1 ? s.before : nullptr;
     if (old) {
         int most = 0;
-        for (const Item& i : old->items) if (i.kind < 4) most = std::max(most, i.shape);
+        for (const Item& i : old->items) if (i.kind < 4) most = std::max(most, i.place());
         lastOf_.assign(size_t(most) + 1, -1);
-        for (size_t k = 0; k < old->items.size(); ++k) if (old->items[k].kind < 4) lastOf_[size_t(old->items[k].shape)] = int(k);
+        for (size_t k = 0; k < old->items.size(); ++k) if (old->items[k].kind < 4) lastOf_[size_t(old->items[k].place())] = int(k);
     }
     for (size_t k = 0; k < s.now->items.size(); ++k) {
         const Item& i = s.now->items[k];
@@ -572,8 +572,8 @@ void GlRenderer::sort(const Scene& s) {
         if (i.kind > 3 && s.dressed && size_t(i.shape) < s.dressed->size() && (*s.dressed)[size_t(i.shape)]) continue;
         const Item* was = nullptr;
         if (old && i.kind < 4) {
-            const int at = size_t(i.shape) < lastOf_.size() ? lastOf_[size_t(i.shape)] : -1;
-            if (at >= 0 && old->items[size_t(at)].kind == i.kind && old->items[size_t(at)].birth == i.birth) was = &old->items[size_t(at)];
+            const int at = size_t(i.place()) < lastOf_.size() ? lastOf_[size_t(i.place())] : -1;
+            if (at >= 0 && old->items[size_t(at)].shape == i.shape && old->items[size_t(at)].kind == i.kind && old->items[size_t(at)].birth == i.birth) was = &old->items[size_t(at)];
         } else if (old) {   // the parts of the car come last and in the same order
             const size_t back = s.now->items.size() - k;
             if (back <= old->items.size() && old->items[old->items.size() - back].kind == i.kind) was = &old->items[old->items.size() - back];

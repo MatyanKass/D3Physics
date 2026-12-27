@@ -174,7 +174,7 @@ struct Sim::Impl {
     double time = 0;
     float steer = 0, each = 1;
     double zoneFloor = 1e9; int zones = 0;
-    struct Known { const void* hull = nullptr; uint32_t birth = 0; uint64_t seen = 0; };
+    struct Known { const void* hull = nullptr; uint32_t birth = 0; uint64_t seen = 0; int shape = -1; };   // by Item::place()
     std::vector<Known> known;
     uint32_t births = 0;
     std::vector<HullMesh> fresh;
@@ -422,11 +422,11 @@ void Sim::doStep(double due) {
         }
 #endif
         if (it.kind == 3) {
-            if (size_t(it.shape) >= p.known.size()) p.known.resize(size_t(it.shape) * 2 + 64);
-            Impl::Known& k = p.known[size_t(it.shape)];
+            if (size_t(it.place()) >= p.known.size()) p.known.resize(size_t(it.place()) * 2 + 64);
+            Impl::Known& k = p.known[size_t(it.place())];
             ::demo->w.shape(it.shape, view);
-            if (k.hull != view.hull || k.seen + 1 < p.steps || k.birth == 0) {
-                k.hull = view.hull; k.birth = ++p.births;
+            if (k.shape != it.shape || k.hull != view.hull || k.seen + 1 < p.steps || k.birth == 0) {
+                k.shape = it.shape; k.hull = view.hull; k.birth = ++p.births;
                 demo_hull(it.shape);
                 p.fresh.push_back({it.shape, hullOut});
             }

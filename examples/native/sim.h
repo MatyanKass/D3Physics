@@ -25,6 +25,9 @@ struct Item {          // one shape to draw, see demo_items() in ../phone/demo.c
     uint32_t birth;    // differs when a hull with the same number is another one
     int model = -1;    // drawn as this model of the library where there is one,
     float scale = 1;   // so much larger
+    // Where to find a shape of kinds 0..3 in a list: its number counts the reuse of a place in the bits above the low 20,
+    // so the number itself runs into millions.
+    int place() const { return shape & 0xfffff; }
 };
 struct Spark { float p[3], v[3], kind; };                // demo_sparks()
 struct Skid { float p[3], much; };
