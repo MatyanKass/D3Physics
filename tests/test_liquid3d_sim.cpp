@@ -17,7 +17,7 @@ static const float kDt = 1 / 60.0f;
 
 // A pond with a beach on the side of -x; a box of the size of a car.
 static int beach(Simulation& s, double x, float speed) {
-    WaterDesc d; d.nx = 128; d.nz = 48; d.cell = 0.5f;
+    WaterDesc d; d.nx = 128; d.nz = 96; d.cell = 0.5f;   // wide enough that no drop of the splash flies over its side, which would be an outflow
     WaterSurface& w = s.water(d);
     auto ground = [](double q, double) { return q < -4 ? std::min(1.0, -1.5 + (-4 - q) * 0.2) : -1.5; };
     w.setGround(ground);
@@ -113,7 +113,7 @@ static void sameBits() {
     CHECK(a == drive(3, false), "three threads give other bits");
     CHECK(a == drive(2, true), "a copy goes another way");
     std::printf("simulation with a zone: %016" PRIx64 "\n", a);
-    const uint64_t golden = 0x0ecc1cd59af4b77full;   // changes only when the liquid, the water or their coupling is meant to behave differently
+    const uint64_t golden = 0x466f1903a3e6e0b6ull;   // changes only when the liquid, the water or their coupling is meant to behave differently
     CHECK(a == golden, "other bits than the golden hash");
 }
 

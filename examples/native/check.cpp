@@ -35,7 +35,118 @@ static int pond(int threads, int steps) {
     return 0;
 }
 
+// d3demo_check volume THREADS STEPS SIZE: a drive from the shore into the pond and around with the box of liquid.
+static int volume(int threads, int steps, int size) {
+    app::Sim sim(threads);
+    sim.send({app::Command::Quality, {0}}); sim.send({app::Command::Volume, {float(size)}});
+    sim.send({app::Command::Place, {37, 0.1f, -74, 0, 9}});
+    std::vector<double> half[2], all;
+    int boxes = 0, there = 0; double copy = 0, mesh = 0, grains = 0, high = 0;
+    app::Events events;
+    std::printf("new boxes (step: ms, cells high):");
+    for (int i = 0; i < steps; ++i) {
+        app::Input in; in.gas = 0.55f; in.steer = i % 600 < 200 ? 0.0f : 0.45f; sim.input(in);
+        sim.step(1);
+        const app::Frame& f = *sim.look(events).now;
+        const double ms = threads == 1 ? double(f.cpuMs) : double(f.stepMs + f.copyMs);
+        if (f.zoneNew != boxes) { boxes = f.zoneNew; std::printf(" %d: %.1f, %d;", i, ms, f.zoneCells[1]); }
+        if (std::getenv("D3_SLOW") && ms > std::atof(std::getenv("D3_SLOW"))) std::printf("\n  step %d: %.1f ms, zone %.1f, mesh %.1f, copy %.1f, parts %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f", i, ms, double(f.zoneMs), double(f.surfaceMs), double(f.copyMs), double(f.ms[0]), double(f.ms[1]), double(f.ms[2]), double(f.ms[3]), double(f.ms[4]), double(f.ms[5]), double(f.ms[6]), double(f.ms[7]));
+        if (!(f.zoneMs > 0)) continue;
+        ++there; half[i & 1].push_back(ms); all.push_back(ms); copy += double(f.copyMs); mesh += double(f.surfaceMs); grains += f.zoneGrains; high += f.zoneCells[1];
+    }
+    std::printf("\n");
+    if (!there) { std::printf("no box at all\n"); return 1; }
+    auto at = [](std::vector<double>& v, double q) { std::sort(v.begin(), v.end()); return v.empty() ? 0 : v[size_t(q * double(v.size() - 1))]; };
+    std::printf("size %d, %d threads: box in %d of %d steps, %d boxes, %.1f cells high, %.0f particles; whole step %s median %.2f and %.2f in turn, 95%% %.2f, 99%% %.2f, worst %.2f; snapshot %.2f with the mesh %.2f\n", size, sim.threads(), there, steps, boxes, high / there, grains / there,
+                threads == 1 ? "(processor time)" : "", at(half[0], 0.5), at(half[1], 0.5), at(all, 0.95), at(all, 0.99), at(all, 1), copy / there, mesh / there);
+    return 0;
+}
+
+// d3demo_check pace: how evenly pictures move when steps take long. No threads and no clock: the times are made up.
+static int pace() {
+    struct Case { const char* name; double hz; double (*cost)(int); double least; } cases[] = {
+        {"5 ms", 60, [](int) { return 0.005; }, 0.95},
+        {"5 ms, display 120 Hz", 120, [](int) { return 0.005; }, 0.95},
+        {"8 and 22 ms in turn", 120, [](int i) { return i & 1 ? 0.022 : 0.008; }, 0.9},
+        {"20 ms: too slow for real time", 120, [](int) { return 0.020; }, 0.75},
+        {"5 ms, one of 45 ms every 2 s", 120, [](int i) { return i % 120 == 60 ? 0.045 : 0.005; }, 0},
+        {"6 ms, 24 ms for a second", 120, [](int i) { return i % 240 > 180 ? 0.024 : 0.006; }, 0},
+    };
+    int bad = 0;
+    for (const Case& c : cases) {
+        const double each = 1 / 60.0, frame = 1 / c.hz;
+        std::vector<app::Beat> beats; std::vector<double> ready;
+        app::Beat b; double next = 0, now = 0;
+        for (int i = 0; i < 1200; ++i) {
+            now = std::max(now, next); next = app::beginOf(next, now, each);
+            const double due = next; now += c.cost(i); next += each;
+            b.next(due, now, each, 0); beats.push_back(b); ready.push_back(now);
+        }
+        // the picture before: one step behind and a bit, at the pace of the clock
+        app::Playhead p; int count = 0, still = 0, oldStill = 0; double last = 0, least = 9, most = 0, old = 0, oldLeast = 9, oldMost = 0; size_t k = 0;
+        for (double t = 0.1; t < ready.back() - 0.1; t += frame) {
+            while (k + 1 < ready.size() && ready[k + 1] <= t) ++k;
+            const double at = p.show(beats[k], t, frame), way = (at - last) * each / frame; last = at;
+            const double q = std::clamp(double(beats[k].step) + (t - beats[k].due - each - 1.25 * c.cost(0)) / each, double(beats[k].step) - 1, double(beats[k].step)), step = (q - old) * each / frame; old = q;
+            if (t < 2) continue;
+            ++count; still += way < 0.3; oldStill += step < 0.3;
+            least = std::min(least, way); most = std::max(most, way); oldLeast = std::min(oldLeast, step); oldMost = std::max(oldMost, step);
+        }
+        const bool ok = most <= 1.25 && least >= c.least && still <= count / 50;
+        bad += !ok;
+        std::printf("%-32s way of a picture %.2f to %.2f of its time, %.1f%% stand still (simple rule: %.2f to %.2f, %.1f%%), simulation at %.2f of real time %s\n", c.name, least, most, 100.0 * still / count, oldLeast, oldMost, 100.0 * oldStill / count, double(beats.size()) * each / ready.back(), ok ? "ok" : "WRONG");
+    }
+    // The box of liquid on devices of different speed: 10 minutes, what the size settles at and how often it changes.
+    struct Device { const char* name; double rest, box[3]; int asked, settles, changes; } devices[] = {
+        {"fast", 3, {0, 3, 6}, 2, 2, 0}, {"middle", 5, {0, 5, 11}, 2, 1, 9}, {"weak", 8, {0, 7, 14}, 1, 0, 9}, {"hopeless", 14, {0, 9, 20}, 2, 0, 2},
+    };
+    for (const Device& d : devices) {
+        app::VolumeGuard g;
+        int size = d.asked, changes = 0, steps[3] = {};
+        for (int i = 0; i < 36000; ++i) {
+            const double took = d.rest + d.box[size] + (i & 1 ? 1.5 : -1.5);
+            const int next = g.next(d.asked, took, 1000 / 60.0);
+            changes += next != size; size = next; ++steps[size];
+        }
+        const int most = int(std::max_element(steps, steps + 3) - steps);
+        const bool ok = most == d.settles && changes <= d.changes;
+        bad += !ok;
+        std::printf("volume guard, %s device: asked %d, mostly %d (%.1f%% of the time), %d changes %s\n", d.name, d.asked, most, steps[most] / 360.0, changes, ok ? "ok" : "WRONG");
+    }
+    return bad;
+}
+
+// d3demo_check live THREADS SECONDS SIZE: the thread of the app at its own pace, in the pond with the box of liquid, and a
+// display of 120 Hz without a picture: how evenly it would move, and what the guard does.
+static int live(int threads, double seconds, int size) {
+    app::Sim sim(threads);
+    sim.send({app::Command::Volume, {float(size)}}); sim.send({app::Command::Place, {37, 0.1f, -52, 0, 6}});
+    app::Input in; in.gas = 0.4f; in.steer = 0.45f; sim.input(in);
+    sim.start();
+    app::Playhead head; app::Events events;
+    double last = app::seconds(), sum = 0; const double from = last;
+    int count = 0, still = 0, jump = 0, boxed = 0, was = -1; uint64_t first = 0, step = 0; float worst = 0;
+    while (last - from < seconds) {
+        std::this_thread::sleep_for(std::chrono::microseconds(8333));
+        const double now = app::seconds(), dt = now - last, before = head.at(), at = head.show(sim.beat(), now, dt);
+        last = now;
+        const app::Sim::View v = sim.look(events, at);
+        if (!v.now) continue;
+        if (v.now->volume != was) { was = v.now->volume; std::printf("  %.1f s: size %d, step %.1f ms\n", now - from, was, double(v.now->stepMs + v.now->copyMs)); }
+        if (now - from < 1) { first = v.now->step; continue; }
+        const double way = (at - before) * double(v.now->each) / dt;
+        ++count; still += way < 0.3; jump += way > 1.5; boxed += v.now->zoneMs > 0;
+        if (v.now->step != step) { step = v.now->step; worst = std::max(worst, v.now->stepMs + v.now->copyMs); sum += double(v.now->stepMs + v.now->copyMs); }
+    }
+    std::printf("size %d, %d threads: %d pictures, %.1f%% stand still, %.1f%% jump, box in %.0f%%; simulation at %.2f of real time, mean step %.1f ms, worst %.1f\n", size, sim.threads(), count, 100.0 * still / count, 100.0 * jump / count, 100.0 * boxed / count,
+                double(step - first) / 60 / (seconds - 1), sum / double(step - first), double(worst));
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc > 1 && !std::strcmp(argv[1], "live")) return live(argc > 2 ? std::atoi(argv[2]) : 0, argc > 3 ? std::atof(argv[3]) : 20, argc > 4 ? std::atoi(argv[4]) : 1);
+    if (argc > 1 && !std::strcmp(argv[1], "pace")) return pace();
+    if (argc > 1 && !std::strcmp(argv[1], "volume")) return volume(argc > 2 ? std::atoi(argv[2]) : 0, argc > 3 ? std::atoi(argv[3]) : 900, argc > 4 ? std::atoi(argv[4]) : 1);
     if (argc > 1 && !std::strcmp(argv[1], "pond")) return pond(argc > 2 ? std::atoi(argv[2]) : 0, argc > 3 ? std::atoi(argv[3]) : 600);
     const int threads = argc > 1 ? std::atoi(argv[1]) : 0;
     const int steps = argc > 2 ? std::atoi(argv[2]) : 240;

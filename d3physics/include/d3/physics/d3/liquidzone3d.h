@@ -40,6 +40,12 @@ struct LiquidZoneDesc {
 class LiquidZone {
 public:
     LiquidZone(WaterSurface& water, const LiquidZoneDesc& desc);  // `water`, at least 8 x 8 cells, must stay where it is and outlive the zone
+    // The same in three calls of build(), so that no step pays for all of it. The first two only prepare; the third takes the water as
+    // it is then. Until that, live() is false, the height field knows nothing of the box, and only build() may be called.
+    struct InParts {};
+    LiquidZone(WaterSurface& water, const LiquidZoneDesc& desc, InParts);
+    bool build();                                 // returns live()
+    bool live() const;
     LiquidZone(const LiquidZone& other, WaterSurface& water);     // goes on from there on `water`, a copy of the other's
     ~LiquidZone();                                // gives the water back: the surface stays, what flies becomes drops, to the unit
     LiquidZone(LiquidZone&&) noexcept;
@@ -47,7 +53,7 @@ public:
 
     void step(float dt, World* world = nullptr);
     // Moves the box by whole cells of the height field when its middle is more than an eighth of it away from the point.
-    // Returns whether it moved. Water that comes in is that of the height field.
+    // Returns whether it moved. It waits while half of a step is still to come (`every`), at most every - 1 calls. Water that comes in is that of the height field.
     bool moveTo(double x, double z);
 
     Liquid& liquid();

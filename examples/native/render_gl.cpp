@@ -757,6 +757,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
                 const Program& l = P[LiquidP];
                 common(l, pv, sun, s); pondUse(l, s);
                 glUniform2f(l["uLens"], (kFar + kNear) / (kNear - kFar), 2 * kFar * kNear / (kNear - kFar)); glUniform1f(l["uBack"], (s.mix - 1) / 60);
+                glUniform3f(l["uRise"], f.y, side.y * t * aspect, up.y * t); glUniform4f(l["uHole"], hole[0], hole[1], hole[2], hole[3]);
                 glDisable(GL_CULL_FACE);   // the back of an overturning wave
                 glBindVertexArray(skinVao_); glDrawElements(GL_TRIANGLES, skinN_, GL_UNSIGNED_INT, nullptr);
                 glEnable(GL_CULL_FACE);

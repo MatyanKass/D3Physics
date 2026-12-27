@@ -224,7 +224,7 @@ struct Liquid::Data {
                 desc.origin.z + (double(z) - liq::kPad) * double(h)};
     }
 
-    void init(const LiquidDesc& d);
+    void init(const LiquidDesc& d, bool bake = true);  // false: the caller bakes the ground
     void pack(std::vector<uint8_t>& out) const;
     bool unpack(const uint8_t* p, size_t size);
     int add(const DVec3& lo, const DVec3& hi, const std::function<bool(const DVec3&)>& inside, const std::function<Vec3(const DVec3&)>& velocity);

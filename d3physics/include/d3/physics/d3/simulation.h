@@ -50,6 +50,8 @@ struct WaterZoneDef {
     float sizeX = 5, height = 2.5f, sizeZ = 5;   ///< m
     float cell = 0.125f;       ///< m
     int every = 2;             ///< the liquid steps in every second step of the simulation, twice as far
+    float travel = 6;          ///< cells a particle may fly before the liquid's step is split, see LiquidParams
+    int maxSubsteps = 2;       ///< at most so many parts: more are finer in fast splashes, but each costs as much as a step
     float quality = 0.6f;      ///< share of full quality of the water below which the zone goes
     float fade = 0.4f;         ///< s in which its shape comes and goes
 };
@@ -88,7 +90,8 @@ public:
 
     /// The water gets a zone of real liquid; replaces the one there is. Needs water(). Off by default.
     void waterZone(const WaterZoneDef& def);
-    void removeWaterZone();                         ///< at once; the water stays where it is
+    /// The water stays where it is. `fade`: its shape goes first, in WaterZoneDef::fade s; until then it is still wanted.
+    void removeWaterZone(bool fade = false);
     const WaterZoneDef* waterZoneWanted() const;    ///< null: none was asked for
     LiquidZone* liquid();                           ///< null while there is none, which may change in every step
     const LiquidZone* liquid() const;
