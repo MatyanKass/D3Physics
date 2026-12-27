@@ -105,12 +105,12 @@ void Wardrobe::dress(Scene& s) {
     const Frame* was = s.before && s.before->era == s.now->era && s.mix < 1 ? s.before : nullptr;
     if (was) {
         std::fill(lastOf_.begin(), lastOf_.end(), -1);
-        for (size_t k = 0; k < was->items.size(); ++k) if (const Item& i = was->items[k]; i.model >= 0) { if (size_t(i.shape) >= lastOf_.size()) lastOf_.resize(size_t(i.shape) * 2 + 64, -1); lastOf_[size_t(i.shape)] = int(k); }
+        for (size_t k = 0; k < was->items.size(); ++k) if (const Item& i = was->items[k]; i.model >= 0) { if (size_t(i.place()) >= lastOf_.size()) lastOf_.resize(size_t(i.place()) * 2 + 64, -1); lastOf_[size_t(i.place())] = int(k); }
     }
     for (const Item& i : s.now->items) {
         if (i.model < 0) continue;
-        const int k = was && size_t(i.shape) < lastOf_.size() ? lastOf_[size_t(i.shape)] : -1;
-        const Item* o = k >= 0 && was->items[size_t(k)].model == i.model ? &was->items[size_t(k)] : nullptr;
+        const int k = was && size_t(i.place()) < lastOf_.size() ? lastOf_[size_t(i.place())] : -1;
+        const Item* o = k >= 0 && was->items[size_t(k)].shape == i.shape && was->items[size_t(k)].model == i.model ? &was->items[size_t(k)] : nullptr;
         const Pose p = between(o ? o->v : nullptr, i.v, s.mix);
         put(s, i.model, i.scale, p.p, p.q);
     }

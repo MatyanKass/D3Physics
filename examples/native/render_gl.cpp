@@ -165,7 +165,7 @@ private:
     std::vector<Batch> bag_, clear_;
     std::vector<Loose> bagHulls_, clearHulls_;
     std::vector<float> inst_, clothV_;
-    std::vector<int> lastOf_;          // shape -> its place in the frame before
+    std::vector<int> lastOf_;          // Item::place() -> its place in the frame before
     std::vector<std::pair<const Item*, const Item*>> order_[2][7];
     uint64_t tick_ = 0;
     GLuint ib_ = 0, landVao_ = 0, landVb_ = 0, landIb_ = 0, empty_ = 0, shadowFb_ = 0, shadowTex_ = 0, dotVao_ = 0, dotVb_ = 0, hudVao_ = 0, hudVb_ = 0, atlas_ = 0;
@@ -219,6 +219,15 @@ bool GlRenderer::program(int which, const char* vs, const char* fs) {
             const size_t m = text.find(start);
             if (m == std::string::npos) { error_ = "pond.frag: no place for the hole"; return false; }
             text.replace(m, start.size(), "uniform vec4 uHole;\nvoid main(){\n  if (all(greaterThan(vP.xz, uHole.xy)) && all(lessThan(vP.xz, uHole.zw))) discard;\n  vec2 q");
+        }
+        // The net of light on the bed comes from the curvature of the height field. At the edge of the box of liquid the field has
+        // a kink (a wave is steeper inside than where the field carries it on), which would be drawn as a straight bright line.
+        if (k && which == Bed) {
+            const std::string net = "net = (a.x + a.y) / (2.0 * e * uGrid.z) * depth * 0.25;", start = "void main(){";
+            const size_t n = text.find(net);
+            if (n == std::string::npos) { error_ = "bed.frag: no net of light"; return false; }
+            text.insert(n + net.size(), " if (uHole.z > uHole.x) { vec2 p_ = uGrid.xy + s * uGrid.z, in_ = min(p_ - uHole.xy, uHole.zw - p_); float w_ = e * uGrid.z; net *= smoothstep(0.7 * w_, 1.7 * w_, abs(min(in_.x, in_.y))); }");
+            text.insert(text.find(start), "uniform vec4 uHole;\n");
         }
         const GLuint s = glCreateShader(k ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
         const char* c = text.c_str();
@@ -553,9 +562,9 @@ void GlRenderer::sort(const Scene& s) {
     const Frame* old = s.before && s.before->era == s.now->era && s.mix < 1 ? s.before : nullptr;
     if (old) {
         int most = 0;
-        for (const Item& i : old->items) if (i.kind < 4) most = std::max(most, i.shape);
+        for (const Item& i : old->items) if (i.kind < 4) most = std::max(most, i.place());
         lastOf_.assign(size_t(most) + 1, -1);
-        for (size_t k = 0; k < old->items.size(); ++k) if (old->items[k].kind < 4) lastOf_[size_t(old->items[k].shape)] = int(k);
+        for (size_t k = 0; k < old->items.size(); ++k) if (old->items[k].kind < 4) lastOf_[size_t(old->items[k].place())] = int(k);
     }
     for (size_t k = 0; k < s.now->items.size(); ++k) {
         const Item& i = s.now->items[k];
@@ -563,8 +572,8 @@ void GlRenderer::sort(const Scene& s) {
         if (i.kind > 3 && s.dressed && size_t(i.shape) < s.dressed->size() && (*s.dressed)[size_t(i.shape)]) continue;
         const Item* was = nullptr;
         if (old && i.kind < 4) {
-            const int at = size_t(i.shape) < lastOf_.size() ? lastOf_[size_t(i.shape)] : -1;
-            if (at >= 0 && old->items[size_t(at)].kind == i.kind && old->items[size_t(at)].birth == i.birth) was = &old->items[size_t(at)];
+            const int at = size_t(i.place()) < lastOf_.size() ? lastOf_[size_t(i.place())] : -1;
+            if (at >= 0 && old->items[size_t(at)].shape == i.shape && old->items[size_t(at)].kind == i.kind && old->items[size_t(at)].birth == i.birth) was = &old->items[size_t(at)];
         } else if (old) {   // the parts of the car come last and in the same order
             const size_t back = s.now->items.size() - k;
             if (back <= old->items.size() && old->items[old->items.size() - back].kind == i.kind) was = &old->items[old->items.size() - back];
@@ -738,6 +747,8 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         common(P[Land], pv, sun, s); glBindVertexArray(landVao_); glDrawElements(GL_TRIANGLES, landN_, GL_UNSIGNED_INT, nullptr);
         if (pond_.W) {
             common(P[Bed], pv, sun, s); pondUse(P[Bed], s);
+            const float* edge = skinN_ ? s.now->skins[0].hole : nullptr;
+            glUniform4f(P[Bed]["uHole"], edge ? edge[0] : 1, edge ? edge[1] : 1, edge ? edge[2] : 0, edge ? edge[3] : 0);
             glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(-1, -2);
             glBindVertexArray(pond_.bedVao); glDrawElements(GL_TRIANGLES, pond_.bedN, GL_UNSIGNED_INT, nullptr);
             glDisable(GL_POLYGON_OFFSET_FILL);
