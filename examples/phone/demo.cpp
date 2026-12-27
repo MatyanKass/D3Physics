@@ -538,7 +538,7 @@ EX(demo_sheet) void demo_sheet(float x, float y, float z, float wide, float ahea
     }
 }
 // Drops in the air: 20 floats each: place, radius of a ball of its water; velocity, crowd (0 alone, 1 in a blob; of a piece half its length in its sheet); white by air,
-// a number of its own 0..1, age in s, kind (0 drop, 1 mist, 2 .. 3 piece of a sheet, whole .. torn); of a piece the half edges and
+// a number of its own 0..1, age in s, kind (0 drop, 1 mist, 2 .. 3 piece of a sheet, whole .. torn, 4 a ring on the water); of a piece the half edges and
 // where it is in its sheet: wide, s; long, t (m). Of a cloud of droplets: its radius, theirs (else 0). info[27] = how many.
 EX(demo_drops) const float* demo_drops() {
     static std::vector<float> out;
@@ -548,6 +548,10 @@ EX(demo_drops) const float* demo_drops() {
         const float r = det::cbrt(float(double(q.units) * w.unitVolume() * 0.2387324146));
         const float v[] = {float(q.position.x), float(q.position.y), float(q.position.z), r, q.velocity.x, q.velocity.y, q.velocity.z, q.span > 0 ? q.grain[2] : q.crowd, q.air, float(uint32_t(q.units) * 2654435761u >> 16) / 65535.0f, q.age, q.mist ? 1.0f : q.span > 0 ? 2.0f + std::min(1.0f, q.torn) : 0.0f,
             q.span > 0 ? q.wide.x : q.fine > 0 && !q.mist ? q.spread : 0.0f, q.span > 0 ? q.wide.y : q.fine, q.wide.z, q.grain[0], q.along.x, q.along.y, q.along.z, q.grain[1]};
+        out.insert(out.end(), v, v + 20);
+    }
+    for (const DropRing& q : w.rings()) {
+        const float v[20] = {float(q.position.x), float(q.position.y), float(q.position.z), q.size, 0, 0, 0, 0, 0, 0, q.age, 4};
         out.insert(out.end(), v, v + 20);
     }
     info[27] = float(out.size() / 20);
@@ -628,6 +632,7 @@ EX(demo_blast) void demo_blast() {
     d.f->blast(at, 8, 30000, 900);
     d.sim.soft().explode(at, 8, 300);
     d.sim.water().pressure(at.x, at.z, 4, 20000);
+    d.sim.water().blast(at, 1.6f, 40000);
     const float v[] = {at.x, at.y, at.z, 0, 2, 0, 40};
     sparks.insert(sparks.end(), v, v + 7);
 }

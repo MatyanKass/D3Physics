@@ -221,6 +221,49 @@ static void bow() {
 }
 
 // A row of pieces is one sheet: each reaches to the one before it. Checked while they fly, for an edge that slows down.
+static void charge() {
+    WaterSurface s = pool(96, 0.125f, 1);
+    s.params.quality = 1;
+    const auto was = s.volumeUnits();
+    CHECK(s.blast({0, 9, 0}, 1.5f, 40000) == 0, "a charge high above the water");
+    const float thrown = s.blast({0, 0.1, 0}, 1.5f, 40000);
+    double energy = 0, units = 0;
+    for (const SprayDrop& d : s.drops()) { energy += 0.5 * d.units * s.unitVolume() * 1000 * double(lengthSq(d.velocity)); units += d.units; }
+    std::printf("blast: %.0f l in %zu pieces, %.1f of 40 kJ\n", double(thrown) * 1000, s.drops().size(), energy / 1000);
+    CHECK(thrown > 0.1f && std::fabs(units * s.unitVolume() - double(thrown)) < 1e-4, "blast: %.4f m3 told, %.4f in the air", double(thrown), units * s.unitVolume());
+    CHECK(energy < 40000, "blast: %.0f J", energy);
+    CHECK(s.volumeUnits() == was, "blast: volume");
+    for (int i = 0; i < 400; ++i) { s.step(kDt); if (i % 50 == 0) CHECK(s.volumeUnits() == s.inflowUnits(), "blast: volume after %d", i); }
+}
+// A shot into the water: a crown and a column out of a twentieth of its energy (the drops it then runs into get more from it,
+// by the same push that brakes it). A body as heavy as a car part throws none so.
+static void shot() {
+    for (const bool heavy : {false, true}) {
+        double thrown = 0, litres = 0, had = 0, v0 = 0;
+        WaterSurface s = pool(96, 0.125f, 1);
+        s.params.quality = 1;
+        World w;
+        BodyDef b; b.position = {-3, 0.35, 0}; b.linearVelocity = {44, -9, 0}; b.density = heavy ? 9000.0f : 1500.0f;
+        const int ball = w.addSphere(b, 0.22f);
+        const double m = double(w.mass(ball));
+        for (int i = 0; i < 30; ++i) {
+            const double v2 = double(lengthSq(w.linearVelocity(ball)));
+            if (i == 0) v0 = v2;
+            s.step(kDt, &w);
+            if (thrown == 0 && !s.drops().empty()) {
+                for (const SprayDrop& d : s.drops()) { thrown += 0.5 * d.units * s.unitVolume() * 1000 * double(lengthSq(d.velocity)); litres += d.units * s.unitVolume() * 1000; }
+                had = 0.5 * m * v2;
+            }
+            w.step(kDt);
+            CHECK(s.volumeUnits() == s.inflowUnits(), "shot: volume");
+        }
+        const double lost = 0.5 * m * (v0 - double(lengthSq(w.linearVelocity(ball))));
+        std::printf("shot of %.0f kg: %.0f l, %.2f kJ thrown of %.1f it had, %.1f it lost\n", m, litres, thrown / 1000, had / 1000, lost / 1000);
+        if (heavy) CHECK(litres < 10, "a heavy body: %.0f l thrown", litres);
+        else CHECK(litres > 20 && thrown < 0.15 * had && thrown < lost, "shot: %.0f l, %.0f J of %.0f, %.0f lost", litres, thrown, had, lost);
+    }
+}
+
 static void wheel() {
     WaterSurface s = pool(160, 0.125f, 1);
     s.params.quality = 1; s.params.dropBreakup = 0;
@@ -349,7 +392,7 @@ static void bits() {
 }
 
 int main(int argc, char** argv) {
-    struct { const char* name; void (*run)(); } all[] = {{"air", air}, {"balance", balance}, {"slope", slope}, {"jet", jet}, {"sheet", sheet}, {"bow", bow}, {"wheel", wheel}, {"tearing", tearing}, {"crest", crest}, {"bits", bits}};
+    struct { const char* name; void (*run)(); } all[] = {{"air", air}, {"balance", balance}, {"slope", slope}, {"jet", jet}, {"sheet", sheet}, {"bow", bow}, {"wheel", wheel}, {"shot", shot}, {"blast", charge}, {"tearing", tearing}, {"crest", crest}, {"bits", bits}};
     for (auto& t : all) if (argc < 2 || std::strcmp(argv[1], t.name) == 0) t.run();
     return finish("water3d_spray");
 }

@@ -188,6 +188,17 @@ void WaterSurface::Data::dropNeighbours(const WaterParams& p, float dt) {
 
 // ---------------------------------------------------------------- one drop
 
+// A bluff body drags air along: at its side an eighth of its speed, less and less until 3 m away (tuned; no flow around it).
+Vec3 WaterSurface::Data::draught(const DVec3& at) const {
+    Vec3 sum;
+    for (const Edge& e : edges) {
+        if (e.body < 0) continue;
+        const float far = lengthSq(between(e.at, at)), near = maxf(0.0f, 1 - far * (1 / 9.0f));
+        sum += e.v * (0.12f * near * near);
+    }
+    return sum;
+}
+
 void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterParams& p, const Ocean& ocean, const World* world, const NearShape* shapes, int count, float dt) const {
     const World::Data* wd = world ? &world->data() : nullptr;
     d.velocity.y -= p.gravity * dt;
@@ -214,8 +225,9 @@ void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterPar
         if (cloud) d.crowd = shadeOf(d);
         const float v = length(d.velocity), a = std::sqrt(v) + 9.06f * std::sqrt(kAirViscosity / (2 * size));
         const float cdv = maxf(p.dropDrag * v, 0.2924f * a * a * minf(1, p.dropDrag * 1e6f));   // 0: no air at all
+        const Vec3 wind = (cloud || d.mist) && !edges.empty() ? draught(d.position) : Vec3{};
         const float pull = 0.375f * kAirDensity / (maxf(1.0f, p.density) * size) * cdv * (1 - 0.8f * d.crowd);
-        d.velocity = d.velocity * (1 / (1 + dt * pull));
+        d.velocity = wind + (d.velocity - wind) * (1 / (1 + dt * pull));
         const float weber = kAirDensity * v * v * 2 * size * (1 - d.crowd) / kTension;
         if (weber > 12 && !d.mist && !(d.span > 0)) d.strain += dt * p.dropBreakup * v / (10 * size * std::sqrt(maxf(1.0f, p.density) / kAirDensity)); else d.strain = 0;
         if (cloud) {
@@ -368,6 +380,7 @@ int64_t WaterSurface::Data::landDrop(const SprayDrop& d, const WaterParams& p, f
     int i, j;
     if (!cellOf(d.position.x, d.position.z, i, j) || b[at(i, j)] == kWall) return d.units;
     const size_t c = at(i, j);
+    if (!d.mist && d.radius > 0.009f && d.velocity.y < -1.5f && rings.size() < 192 && float(h[c]) * kMetre > kFilm) rings.push_back({{d.position.x, desc.origin.y + double(surfaceUnits(c)), d.position.z}, minf(d.radius, 0.03f), 0});
     const int64_t fitted = give(i, j, d.units);
     if (d.mist || !finite(d.velocity)) return d.units - fitted;
     // Air under what it hits: as wide as it is, and never on one cell alone. Droplets do not go deep and take little.
@@ -399,7 +412,9 @@ int64_t WaterSurface::Data::landDrop(const SprayDrop& d, const WaterParams& p, f
 void WaterSurface::Data::liveDrops(const WaterParams& p, const Ocean& ocean, World* world, float dt) {
     const float quality = clampf(p.quality, 0, 1);
     const size_t most = size_t(desc.maxDrops), cap = size_t(dropRoom(quality));
+    { size_t k = 0; for (DropRing& r : rings) { r.age += dt; if (r.age < 0.5f) rings[k++] = r; } rings.resize(k); }
     if (drops.empty()) return;
+    if (rings.capacity() < 192) rings.reserve(192);
     if (drops.capacity() < most) drops.reserve(most);
     if (work.out.capacity() < most) {   // once
         for (auto* v : {&work.key, &work.key2}) v->reserve(most);
