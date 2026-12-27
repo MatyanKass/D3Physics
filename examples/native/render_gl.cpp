@@ -220,6 +220,15 @@ bool GlRenderer::program(int which, const char* vs, const char* fs) {
             if (m == std::string::npos) { error_ = "pond.frag: no place for the hole"; return false; }
             text.replace(m, start.size(), "uniform vec4 uHole;\nvoid main(){\n  if (all(greaterThan(vP.xz, uHole.xy)) && all(lessThan(vP.xz, uHole.zw))) discard;\n  vec2 q");
         }
+        // The net of light on the bed comes from the curvature of the height field. At the edge of the box of liquid the field has
+        // a kink (a wave is steeper inside than where the field carries it on), which would be drawn as a straight bright line.
+        if (k && which == Bed) {
+            const std::string net = "net = (a.x + a.y) / (2.0 * e * uGrid.z) * depth * 0.25;", start = "void main(){";
+            const size_t n = text.find(net);
+            if (n == std::string::npos) { error_ = "bed.frag: no net of light"; return false; }
+            text.insert(n + net.size(), " if (uHole.z > uHole.x) { vec2 p_ = uGrid.xy + s * uGrid.z, in_ = min(p_ - uHole.xy, uHole.zw - p_); float w_ = e * uGrid.z; net *= smoothstep(0.7 * w_, 1.7 * w_, abs(min(in_.x, in_.y))); }");
+            text.insert(text.find(start), "uniform vec4 uHole;\n");
+        }
         const GLuint s = glCreateShader(k ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
         const char* c = text.c_str();
         glShaderSource(s, 1, &c, nullptr);
@@ -738,6 +747,8 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         common(P[Land], pv, sun, s); glBindVertexArray(landVao_); glDrawElements(GL_TRIANGLES, landN_, GL_UNSIGNED_INT, nullptr);
         if (pond_.W) {
             common(P[Bed], pv, sun, s); pondUse(P[Bed], s);
+            const float* edge = skinN_ ? s.now->skins[0].hole : nullptr;
+            glUniform4f(P[Bed]["uHole"], edge ? edge[0] : 1, edge ? edge[1] : 1, edge ? edge[2] : 0, edge ? edge[3] : 0);
             glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(-1, -2);
             glBindVertexArray(pond_.bedVao); glDrawElements(GL_TRIANGLES, pond_.bedN, GL_UNSIGNED_INT, nullptr);
             glDisable(GL_POLYGON_OFFSET_FILL);
