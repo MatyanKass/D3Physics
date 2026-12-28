@@ -1131,7 +1131,7 @@ AeroDef yawAero(VehiclePreset p) {
     // Side: DrivAer (2.2 m^2). Point: tuned, between DrivAer 0.40 and the NASA cars 0.15..0.21 wheelbases.
     a.side = 2.2f; a.sidePoint = 0.25f; a.sideHeight = 0.5f;
     a.towDrag = 1.0f; a.dirtyFront = 1.4f;  // fitted: 1:10 vans in file, F1 2019 as reported
-    if (p == VehiclePreset::Truck) { a.side = 8; a.sidePoint = 0.1f; }  // tuned
+    if (p == VehiclePreset::Truck) { a.side = 8; a.sidePoint = 0.1f; a.sideHeight = 1.4f; }  // tuned; a high flat side
     return a;
 }
 

@@ -40,6 +40,9 @@ struct Hull {
     Vec3 centroid;
     Sym3 unitInertia;                 // about the centroid, density 1
     float innerRadius = 0;            // of the largest ball around the centroid that fits inside
+    // For the air: the silhouette along each axis, m^2; the share of it that is flat faces square to the axis (1: a
+    // box, 0: the side of a barrel); the middle of the surface, where the air pushes.
+    Vec3 shadow, flat, skin;
     int faceCount() const { return int(normals.size()); }
 };
 
@@ -47,6 +50,7 @@ struct Hull {
 // real faces). At most maxVerts vertices are kept, the most important ones first.
 // Returns null if the points are flat, too few, or not finite.
 std::shared_ptr<const Hull> buildHull(const Vec3* points, int count, int maxVerts = 32);
+void measureSkin(Hull& h);   // fills shadow, flat and skin from the faces; buildHull and the others below do it
 std::shared_ptr<const Hull> makeBoxHull(Vec3 half);
 std::shared_ptr<const Hull> makeCylinderHull(float radius, float halfHeight, int sides = 20);  // axis Y
 std::shared_ptr<const Hull> makeConeHull(float radius, float height, int sides = 20);           // axis Y, base at -height/4
