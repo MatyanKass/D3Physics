@@ -638,7 +638,7 @@ void WaterSurface::settleDrops(World& world, float dt) {
     d.settling.clear();
     d.stats.drops = int(kept);
     const float ms = msSince(t0);
-    d.stats.msSpray += ms; d.stats.msTotal += ms;
+    d.stats.msSpray += ms; d.stats.msPart[12] += ms; d.stats.msTotal += ms;
 }
 
 // ---------------------------------------------------------------- back to the grid

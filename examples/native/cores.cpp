@@ -20,6 +20,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <psapi.h>
 #undef near
 #undef far
 #endif
@@ -112,15 +113,32 @@ float fastestNow() {
 #endif
     return float(best) * 1e-6f;   // kHz
 }
-double threadCpu() {
+double threadCpu(double* kernel) {
 #if defined(_WIN32)
     FILETIME a, b, k, u;
     if (!GetThreadTimes(GetCurrentThread(), &a, &b, &k, &u)) return 0;
     auto s = [](FILETIME t) { return double((uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime) * 1e-7; };
+    if (kernel) *kernel = s(k);
     return s(k) + s(u);
 #else
+#if defined(__linux__)
+    if (kernel) { rusage u; getrusage(RUSAGE_THREAD, &u); *kernel = double(u.ru_stime.tv_sec) + double(u.ru_stime.tv_usec) * 1e-6; }
+#else
+    if (kernel) *kernel = 0;
+#endif
     timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
     return double(t.tv_sec) + double(t.tv_nsec) * 1e-9;
+#endif
+}
+uint64_t pageFaults() {
+#if defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS m{};
+    return K32GetProcessMemoryInfo(GetCurrentProcess(), &m, sizeof m) ? m.PageFaultCount : 0;
+#elif defined(__linux__)
+    rusage u; getrusage(RUSAGE_SELF, &u);
+    return uint64_t(u.ru_minflt) + uint64_t(u.ru_majflt);
+#else
+    return 0;
 #endif
 }
 

@@ -157,7 +157,7 @@ private:
     // speed test
     int test_ = 0;           // 1 scenes, 2 the pond is being made, 3 the pond, 4 the table
     double testFrom_ = 0;
-    struct { Frame worst_; double loops = 0, alone = 0, wakes = 0, own = 0; float ghz = 0; int frames = 0, steps = 0, gpuFrames = 0; double time = 0, worst = 0, cpu = 0; double part[8] = {}, step = 0, stepWorst = 0, copy = 0; GpuTimes gpu, gpuWorst; struct { double fire = 0, flow = 0, all = 0, worst = 0, frame = 0; int n = 0, frames = 0; } live[3]; uint64_t seen = 0; int thermalBefore = -1; bool crates = false; } pond_;
+    struct { Frame worst_; double loops = 0, alone = 0, wakes = 0, own = 0; float ghz = 0; int frames = 0, steps = 0, gpuFrames = 0; double time = 0, worst = 0, cpu = 0; uint64_t from = 0, crateStep = 0; double worstEnd = 0; double part[8] = {}, step = 0, stepWorst = 0, copy = 0; GpuTimes gpu, gpuWorst; struct { double fire = 0, flow = 0, all = 0, worst = 0, frame = 0; int n = 0, frames = 0; } live[3]; uint64_t seen = 0; int thermalBefore = -1; bool crates = false; } pond_;
     std::vector<double> frameTimes_;
 };
 

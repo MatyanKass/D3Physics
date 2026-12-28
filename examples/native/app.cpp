@@ -390,11 +390,11 @@ void App::test(const Sim::View& v, float) {
         pond_.seen = v.now ? uint64_t(v.now->era) : 0;
         logLine("test: scenes done, now the pond");
     } else if (test_ == 2 && v.now && uint64_t(v.now->era) != pond_.seen) {
-        test_ = 3; testFrom_ = last_; pond_.seen = 0;
+        test_ = 3; testFrom_ = last_; pond_.seen = 0; pond_.from = v.now->step;
         eye_ = {18, 4, -58}; at_ = {34, -0.5f, -40};
     } else if (test_ == 3 && v.now) {
         const double t = last_ - testFrom_;
-        if (t > 1.5 && !pond_.crates) { pond_.crates = true; sim_.send({Command::Crates, {50}}); }
+        if (t > 1.5 && !pond_.crates) { pond_.crates = true; pond_.crateStep = v.now->step; sim_.send({Command::Crates, {50}}); }
         static double before = 0;
         if (t > 9 && testLive_ != 0) {   // then live fire near by, each size of its cells in turn, the last with films
             if (testLive_ > 2) { testLook_ = fireLook; testLive_ = 2; testSince_ = last_; testShots_ = 0; before = 0; }
@@ -411,7 +411,7 @@ void App::test(const Sim::View& v, float) {
             }
         }
         if (t > 1 && !fires) {   // the first second does not count
-            if (before > 0) { const double d = last_ - before; ++pond_.frames; pond_.time += d; pond_.worst = std::max(pond_.worst, d); pond_.cpu += double(cpuMs_); pond_.own += double(cpuOwn_); frameTimes_.push_back(d); }
+            if (before > 0) { const double d = last_ - before; ++pond_.frames; pond_.time += d; if (d > pond_.worst) { pond_.worst = d; pond_.worstEnd = seconds(); } pond_.cpu += double(cpuMs_); pond_.own += double(cpuOwn_); frameTimes_.push_back(d); }
             before = last_;
             if (v.now->step != pond_.seen) {
                 pond_.seen = v.now->step; ++pond_.steps;
@@ -421,6 +421,7 @@ void App::test(const Sim::View& v, float) {
                 if (double(v.now->stepMs) > pond_.stepWorst) {   // where its time went, without the big fields
                     pond_.stepWorst = double(v.now->stepMs);
                     Frame& w = pond_.worst_; w.step = v.now->step; w.ms = v.now->ms; w.stepMs = v.now->stepMs; w.copyMs = v.now->copyMs; w.gridMs = v.now->gridMs; w.cpuMs = v.now->cpuMs; w.waitMs = v.now->waitMs;
+                    w.waterPart = v.now->waterPart; w.kernelMs = v.now->kernelMs; w.faults = v.now->faults; w.end = v.now->end; w.waterMs = v.now->waterMs; w.zoneGrains = int(v.now->drops.size() / 24);
                 } pond_.copy += double(v.now->copyMs);
             }
             const GpuTimes g = gl_->times();
@@ -596,6 +597,15 @@ void App::testTable() {
             const Frame& w = pond_.worst_;
             notes.push_back("худший шаг " + num(w.stepMs, 1) + " мс: вода " + num(w.ms[3], 1) + ", тела " + num(w.ms[0], 1) + ", мягкое " + num(w.ms[7], 1) + ", воздух " + num(w.ms[6], 1) + ", разрушение " + num(w.ms[1], 1) + ", сетка пруда " + num(w.gridMs, 1)
                             + "; работал " + num(w.cpuMs, 1) + " из " + num(w.stepMs + w.copyMs, 1) + ", ждал другие потоки " + num(w.waitMs, 1));
+            {   // what that step is made of and whether the pictures stood still at the same moment: then it was not the water
+                std::string fine;
+                std::array<int, kWaterParts> order{};
+                for (size_t k = 0; k < order.size(); ++k) order[k] = int(k);
+                std::sort(order.begin(), order.end(), [&](int x, int y) { return w.waterPart[size_t(x)] > w.waterPart[size_t(y)]; });
+                for (size_t k = 0; k < 4; ++k) fine += (k ? ", " : "") + std::string(waterPart(order[k])) + " " + num(w.waterPart[size_t(order[k])], 1);
+                notes.push_back("  вода по частям: " + fine + "; система " + num(w.kernelMs, 1) + ", новых страниц " + num(double(w.faults), 0) + "; шаг " + std::to_string(w.step - pond_.from) + ", ящики на " + std::to_string(pond_.crateStep - pond_.from)
+                                + ", капель " + std::to_string(w.zoneGrains) + "; худший кадр " + num(pond_.worst * 1000, 1) + " кончился на " + num((pond_.worstEnd - w.end) * 1000, 0) + " мс позже");
+            }
             std::string kinds;   // ms alone / shared, * what is in use
             int shown = 0;
             for (const d3::Jobs::Loop& k : sim_.loops()) {

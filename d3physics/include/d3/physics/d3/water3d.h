@@ -34,6 +34,7 @@
 // Units: SI. Y is up. Same input, same bits, on every CPU and with any number of threads.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -294,7 +295,11 @@ struct WaterStats {
     int bodies = 0, drops = 0;
     float maxSpeed = 0;           // m/s
     float msBodies = 0, msFlow = 0, msSpray = 0, msTotal = 0;
+    // The same time in finer parts, see waterPartName: which of them made a step a long one.
+    static constexpr int kParts = 13;
+    std::array<float, kParts> msPart{};
 };
+const char* waterPartName(int part);   // "" outside 0..WaterStats::kParts - 1
 
 class WaterSurface {
 public:

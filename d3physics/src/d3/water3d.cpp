@@ -1088,10 +1088,18 @@ void WaterSurface::setJobs(Jobs* jobs) {
 }
 const WaterDesc& WaterSurface::desc() const { return d_->desc; }
 
+const char* waterPartName(int part) {
+    static const char* const names[WaterStats::kParts] = {"sources", "sheets to drops", "filling hollows", "bodies", "loads of hollows", "runs", "air", "flow", "sleep", "splashes", "hull sheets", "drops", "settling"};
+    return part >= 0 && part < WaterStats::kParts ? names[part] : "";
+}
+
 void WaterSurface::step(float dt, World* world) {
     Data& d = *d_;
     if (!(dt > 0) || !std::isfinite(dt)) return;
     const auto t0 = Clock::now();
+    auto mark = t0;
+    d.stats.msPart.fill(0);
+    const auto lap = [&](int part) { const auto t = Clock::now(); d.stats.msPart[size_t(part)] += std::chrono::duration<float, std::milli>(t - mark).count(); mark = t; };
     dt = std::min(dt, 0.1f);
     {   // a wrong number in a parameter would be in every column and body one step later
         const WaterParams usual;
@@ -1111,10 +1119,14 @@ void WaterSurface::step(float dt, World* world) {
     d.airOn(params.air);
     if (const bool wanted = params.air || params.breaking; wanted == d.stands.empty()) std::vector<float>(wanted ? d.h.size() : 0, 0.0f).swap(d.stands);
     d.sourcesStep(dt);
+    lap(0);
     if (params.livingSpray) d.crestSheets(params); else d.crestsToDrops();
+    lap(1);
     if (!world) { d.clearLoads(); d.clearHulls(); }
     if (world && !d.vessels.empty()) d.fillVessels(params, *world, dt);
+    lap(2);
     if (world) d.coupleBodies(params, ocean, *world, dt);
+    lap(3);
     if (world && !d.vessels.empty()) d.loadVessels(params, *world, dt);
     for (const auto& q : d.pressed) {
         const int i = q.first % d.nx, j = q.first / d.nx;
@@ -1125,6 +1137,7 @@ void WaterSurface::step(float dt, World* world) {
         d.wakeTile(i, j);
     }
     d.pressed.clear();
+    lap(4);
     d.stats.msBodies = msSince(t0);
     const auto t1 = Clock::now();
     d.owed += dt;
@@ -1138,21 +1151,29 @@ void WaterSurface::step(float dt, World* world) {
         const float need = d.owed * std::max(fastest * 1.2f / (0.5f * d.dx), std::sqrt(std::max(0.0f, params.gravity) / d.dx) * 0.7f);
         n = std::max(1, std::min(std::max(1, params.maxSubsteps), int(std::ceil(need))));
         d.stats.substeps = d.runs.empty() ? 0 : n;
+        lap(5);
         if (!d.runs.empty()) {
             if (params.air) d.airSteps(params);
+            lap(6);
             for (int k = 0; k < n; ++k) d.flowStep(params, ocean, d.owed / float(n));
+            lap(7);
             d.sleepTiles(params, d.owed);
         } else if (params.air) {
             d.airSteps(params);
+            lap(6);
         }
         d.owed = 0;
+        lap(8);
     }
     d.stats.msFlow = msSince(t1);
     const auto t2 = Clock::now();
     if (params.splashes) d.splashStep(params, world, dt);
+    lap(9);
     if (params.livingSpray && params.splashes && world) d.hullSheets(params, *world, dt);
+    lap(10);
     if (params.livingSpray) d.liveDrops(params, ocean, world, dt); else d.moveDrops(params, ocean, dt);
     if (params.breaking) d.breakCrests(params);
+    lap(11);
     d.stats.drops = int(d.drops.size());
     d.stats.msSpray = msSince(t2);
     d.stats.msTotal = msSince(t0);

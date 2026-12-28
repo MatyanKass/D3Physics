@@ -392,9 +392,14 @@ static void snapSound(d3sound::Scene& s, float pace) {
     for (int i = 0; i < d3sound::kCars - 1; ++i) if (kept[i] >= 0) { const Rival& r = more.rivals[size_t(kept[i])]; soundCar(*::demo, r.car, r.preset, i + 1, s.car[i + 1]); }
 }
 
+static_assert(kWaterParts == WaterStats::kParts);
+const char* waterPart(int part) { return waterPartName(part); }
+
 void Sim::doStep(double due) {
     Impl& p = *p_;
-    const double t0 = seconds(), cpu0 = threadCpu();
+    double kernel0 = 0, kernel1 = 0;
+    const double t0 = seconds(), cpu0 = threadCpu(&kernel0);
+    const uint64_t faults0 = pageFaults();
     const Jobs::Step awake(p.jobs.get());
     const Jobs::Stats j0 = p.jobs->stats();
     Input in; bool water, forget, fields;
@@ -515,14 +520,15 @@ void Sim::doStep(double due) {
     const SimulationStats& st = ::demo->sim.stats();
     f.ms = st.ms; f.stepMs = float((t1 - t0) * 1000); f.gridMs = float((t1 - tg) * 1000);
 
-    { const auto& w = ::demo->sim.water().stats(); f.waterMs = {w.msBodies, w.msFlow, w.msSpray}; }
+    { const auto& w = ::demo->sim.water().stats(); f.waterMs = {w.msBodies, w.msFlow, w.msSpray}; f.waterPart = w.msPart; }
 
     const Jobs::Stats j1 = p.jobs->stats();
     f.waitMs = float((j1.waited - j0.waited) * 1000);
     if (p.steps % 60 == 0) { auto kinds = p.jobs->loops(); std::lock_guard<std::mutex> l(p.m); p.kinds.swap(kinds); }
     f.loops = int(j1.shared - j0.shared); f.alone = int(j1.alone - j0.alone); f.wakes = int(j1.wakes - j0.wakes);
     const double t2 = seconds();
-    f.copyMs = float((t2 - t1) * 1000); f.cpuMs = float((threadCpu() - cpu0) * 1000);
+    f.copyMs = float((t2 - t1) * 1000); f.cpuMs = float((threadCpu(&kernel1) - cpu0) * 1000);
+    f.kernelMs = float((kernel1 - kernel0) * 1000); f.faults = int(pageFaults() - faults0); f.end = t2;
     p.hint.report(t2 - t0);
     p.guard.next(p.volume, (t2 - t0) * 1000, double(kDt) * 1000);
     f.volume = p.volumeIs;

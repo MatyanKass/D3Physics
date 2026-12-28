@@ -58,6 +58,8 @@ struct Skin {
 };
 
 // Everything the picture needs of one step.
+constexpr int kWaterParts = 13;     // WaterStats::kParts
+const char* waterPart(int part);    // its name
 struct Frame {
     uint64_t step = 0;
     int era = 0;              // changes when the scene is made anew
@@ -92,6 +94,10 @@ struct Frame {
     float zoneMs = 0, surfaceMs = 0; // the volume of liquid, 0: there is none now; its mesh
     float waitMs = 0;                // of the step: waiting for the last pieces of other threads
     std::array<float, 3> waterMs{};  // of the water: bodies, flow, spray
+    std::array<float, kWaterParts> waterPart{};   // the same finer, see waterPart
+    float kernelMs = 0;             // of cpuMs: inside the system (fresh memory, calls)
+    int faults = 0;                 // pages of memory the whole program touched for the first time meanwhile
+    double end = 0;                 // seconds() at the end of the step
     float stepMs = 0, copyMs = 0;   // the picture's data are the second
     float gridMs = 0;               // of stepMs: the pond got another grid
     float cpuMs = 0;                // that this thread really ran in both; less: it waited or was put aside
@@ -197,7 +203,8 @@ void raisePriority(int nice);   // of the calling thread, where allowed
 int threadId();
 void keepOn(const std::vector<int>& threads, uint64_t mask);   // 0: anywhere
 float fastestNow();             // GHz of the fastest core at this moment, 0: not readable
-double threadCpu();             // s of processor time of the calling thread
+double threadCpu(double* kernel = nullptr);   // s of processor time of the calling thread; the part of it inside the system
+uint64_t pageFaults();          // of the whole program so far
 
 // Android 13 and newer: tells the system how long the work of these threads takes and how long it should take; it
 // chooses clocks and cores by that instead of guessing from the load. Elsewhere nothing. One session for each group of
