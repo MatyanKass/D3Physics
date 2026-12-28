@@ -40,7 +40,6 @@ constexpr float kBallShare = 0.45f;     // of the budget: parcels of a fireball
 constexpr float kStemShare = 0.12f;     // ... of its stem
 constexpr float kDustShare = 0.18f;     // ... of the dust ring
 constexpr float kStemFuel = 0.06f;      // of the fuel feeds the stem, burnt on the way
-constexpr float kDraw = 1.35f;          // parcels of a fireball are drawn this much larger, so that they close up
 constexpr float kWrinkle = 1.6f;        // the turbulent surface of a fireball over that of the smooth ball
 }  // namespace tuned
 
@@ -68,6 +67,7 @@ struct Blast {
     Vec3 v;                  // its velocity
     float ground = 0, lift = 0, R = 1;    // m; 0 on the ground .. 1 free; radius the places are scaled with
     float q = 0, age = 0;
+    float massWas = 0, volumeWas = 0;     // at the last momentum step
     float fuelKg = 0, chargeKg = 0, W3 = 0;
     float front = 0, over = 0;            // radius of the shock, m; its overpressure, Pa (0: gone)
     uint32_t number = 0;
@@ -178,7 +178,7 @@ struct HotGas::Data {
     }
     void add(Parcel k) {
         while (!parcels.empty() && int(parcels.size()) >= budget) makeRoom();
-        if (budget <= 0) return;
+        if (budget <= 0) { drop(k); return; }
         derive(k);
         parcels.push_back(k);
     }
@@ -266,7 +266,7 @@ void HotGas::Data::stepBlasts(float dt, const Environment* air) {
         const float before = s.front;
         s.age += dt;
         if (s.over > 0) {
-            s.front = advanceBlastFront(s.front, s.W3, dt, params.pressure, sound);
+            s.front = advanceBlastFront(s.front, s.W3, dt, params.pressure, sound, 0.02f);
             s.over = blastPressure(s.W3, maxf(s.front, 0.3f * s.W3 + 1e-3f));
             if (s.over < 2000) s.over = 0;
         }
@@ -340,7 +340,11 @@ void HotGas::Data::stepBlasts(float dt, const Environment* air) {
         const float T = temperatureOf(mass, heat, params.ambient);
         const Vec3 u = wind(air, s.c) * s.lift;  // while it sits on the ground it does not drift
         const float Rs = radiusOf(volume);       // of a ball of the same volume
-        const Vec3 w = momentumStep(s.v - u, float(mass), volume, float(mass), volume, rhoAir, kG, 0.3f * kPiF * Rs * Rs, dt);
+        // what was taken in since the last step brought the momentum of the wind with it
+        const float massWas = s.massWas > 0 ? minf(s.massWas, float(mass)) : float(mass), volumeWas = s.massWas > 0 ? s.volumeWas : volume;
+        s.massWas = float(mass);
+        s.volumeWas = volume;
+        const Vec3 w = momentumStep(s.v - u, massWas, volumeWas, float(mass), volume, rhoAir, kG, 0.3f * kPiF * Rs * Rs, dt);
         s.v = u + w;
         s.c = moved(s.c, s.v * dt);
         const float floor = groundAt(s.c.x, s.c.z);
@@ -711,7 +715,7 @@ int HotGas::puffs(HotPuff* out, int max) const {
     for (int i = 0; i < n; ++i) {
         const Parcel& k = d.parcels[size_t(i)];
         const bool ball = k.type == kBall;
-        const float grow = ball ? tuned::kDraw : 1.0f;
+        const float grow = ball ? kDraw : 1.0f;
         HotPuff& o = out[i];
         o.x = float(k.p.x); o.y = float(k.p.y); o.z = float(k.p.z);
         o.radius = k.b * grow;
@@ -805,7 +809,7 @@ uint64_t HotGas::stateHash() const {
         d3v(k.p); v3(k.v); v3(k.xi); f64(k.mass); f64(k.heat); f64(k.fuel);
         h.f32(k.air); h.f32(k.soot); h.f32(k.q); h.f32(k.age); h.f32(k.flame); h.f32(k.sunLight); h.i32(k.owner); h.i32(k.type);
     }
-    for (const Blast& s : d.blasts) { h.u8(s.used); if (s.used) { d3v(s.c); v3(s.v); h.f32(s.front); h.f32(s.over); h.f32(s.q); h.f32(s.lift); } }
+    for (const Blast& s : d.blasts) { h.u8(s.used); if (s.used) { d3v(s.c); v3(s.v); h.f32(s.front); h.f32(s.over); h.f32(s.q); h.f32(s.lift); h.f32(s.massWas); h.f32(s.volumeWas); } }
     for (const Burner& b : d.burners) { h.u8(b.used); if (b.used) { h.u32(b.key); d3v(b.p); h.f32(b.d); h.f32(b.power); h.f32(b.phase); } }
     f64(d.fuelEnergy); f64(d.radiated); f64(d.droppedEnergy); f64(d.massIn); f64(d.droppedMass);
     return h.value();

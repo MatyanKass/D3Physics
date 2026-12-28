@@ -20,7 +20,8 @@ constexpr float kGas = 8.314462618f;     // J/(mol K)
 constexpr float kSigma = 5.670374e-8f;   // W/(m^2 K^4)
 constexpr float kG = 9.81f;
 constexpr float kEntrain = 0.30f;        // Morton, Taylor, Turner: 0.25 .. 0.34
-constexpr float kDecay = 0.35f;          // Cq of dq/dt = -q^2 / (Cq b): a closure of ours, not measured
+constexpr float kDraw = 1.35f;           // puffs() shows parcels of a fireball this much larger, so that they close up
+constexpr float kDecay = 0.6f;           // Cq of dq/dt = -q^2 / (Cq b): a closure of ours, not measured
 
 inline float airDensity(float pressure, float T) { return pressure * kMolar / (kGas * T); }
 inline float temperatureOf(double mass, double heat, float ambient) { return mass > 0 ? ambient + float(heat / (mass * kCp)) : ambient; }
@@ -65,10 +66,10 @@ inline Vec3 hillVelocity(Vec3 p, float rate) {
     const float k = 1.5f * rate, across = p.x * p.x + p.z * p.z;
     return {k * p.x * p.y, k * (1.0f - 2.0f * across - p.y * p.y), k * p.z * p.y};
 }
-// One step of the midpoint rule, kept inside the ball.
+// One step of the classical Runge-Kutta rule, kept inside the ball.
 inline Vec3 hillStep(Vec3 p, float rate, float dt) {
-    const Vec3 mid = p + hillVelocity(p, rate) * (0.5f * dt);
-    Vec3 next = p + hillVelocity(mid, rate) * dt;
+    const Vec3 a = hillVelocity(p, rate), b = hillVelocity(p + a * (0.5f * dt), rate), c = hillVelocity(p + b * (0.5f * dt), rate), d = hillVelocity(p + c * dt, rate);
+    Vec3 next = p + (a + b * 2 + c * 2 + d) * (dt / 6);
     const float r = length(next);
     if (r > 1.0f) next = next * (1.0f / r);
     return next;
