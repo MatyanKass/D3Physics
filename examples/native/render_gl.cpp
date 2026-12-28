@@ -1541,7 +1541,7 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
             }
         }
         // the films in a field of their own, that is finer: they cost a few reads a dot
-        const int kc = direct ? 1 : live.empty() ? L.card : std::max(L.card, 2),   // marched flames are soft: half as fine will do
+        const int kc = direct ? 1 : live.empty() ? L.card : std::max(L.card, level > 2 ? 1 : 2),   // marched flames are soft: half as fine will do, but for the best look
                    cw = (w + kc - 1) / kc, ch = (h + kc - 1) / kc;
         bool ahead = true;   // the flames lie before the clouds
         if (films || !live.empty()) {
@@ -1608,7 +1608,8 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
             glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, tgt_.color);
             glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, hot_.t);
             glActiveTexture(GL_TEXTURE0);
-            glUniform1i(u["uPic"], 4); glUniform1i(u["uHot"], 5); glUniform1f(u["uGlare"], glare > 0 ? 1.0f : 0.0f); glUniform1i(u["uDepth"], 1); glUniform1i(u["uNoise"], 3);
+            glUniform1i(u["uPic"], 4); glUniform1i(u["uHot"], 5); glUniform1f(u["uGlare"], glare > 0 ? live.empty() ? 1.0f : 0.12f + 0.88f * x.weather[6] : 0.0f);   // by day a camera is set darker: the light in its lens is not seen
+            glUniform1i(u["uDepth"], 1); glUniform1i(u["uNoise"], 3);
             glUniform4f(u["uLens"], kNear, kFar, 1.0f / float(w), 1.0f / float(h));
             glUniform3f(u["uEye"], s.eye.x, s.eye.y, s.eye.z); glUniform3f(u["uF"], f.x, f.y, f.z);
             glUniform3f(u["uS"], side.x * t * aspect, side.y * t * aspect, side.z * t * aspect); glUniform3f(u["uU"], up.x * t, up.y * t, up.z * t);

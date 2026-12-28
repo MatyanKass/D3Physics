@@ -14,11 +14,20 @@ void main(){
     else if (a.w < 1.5) d = length(l) - max(h.x, 0.6 * dx);
     else { l.y -= clamp(l.y, -h.y, h.y); d = length(l) - max(h.x, 0.6 * dx); }
     if (d < 0.0) { o = vec4(v.xyz + cross(w.xyz, r), 1.0); return; }
-    if (h.w > 0.0 && d < 1.25 * dx) {   // vapour comes out of its skin, in patches that wander
+    if (h.w > 0.0 && d < 1.25 * dx) {   // vapour comes out of its skin
       float n = textureLod(uNoise, l * 0.8 + vec3(w.w * 7.0, t * 0.045, w.w * 3.0), 0.0).r * 0.62 + textureLod(uNoise, l * 1.1 + vec3(t * 0.08, w.w * 5.0, 0.0), 0.0).b * 0.38;
-      float up = turn(q, step(max(abs(l.x) - h.x, abs(l.z) - h.z), abs(l.y) - h.y) * vec3(0.0, sign(l.y), 0.0)).y;   // more from on top, where it lies in its own flame
-      float gives = smoothstep(0.34, 0.62, n + 0.06 * h.w + 0.22 * max(up, 0.0));
-      if (gives > 0.02) o.xyz = vec3(v.w, 0.7 * max(up, 0.0), gives * mix(smoothstep(-1.3, 0.3, dot(r, vec3(0.0, 1.0, 0.0)) / max(h.y, 0.05) + 1.2 * (n - 0.5)), 1.0, max(up, 0.0)) * mix(3.0, 7.5, max(up, 0.0)) * uP[8].z * (0.3 + 0.7 * h.w) * (1.0 + 0.18 * min(length(v.xyz - uP[3].xyz * 0.7), 14.0)));   // moving air fans the embers
+      float top = max(turn(q, step(max(abs(l.x) - h.x, abs(l.z) - h.z), abs(l.y) - h.y) * vec3(0.0, sign(l.y), 0.0)).y, 0.0);   // more from on top, where it lies in its own flame
+      float lid = smoothstep(0.30, 0.55, n + 0.06 * h.w + 0.18);
+      // A wall burns from a foot upwards, without gaps: what burns below heats what is above it. The foot runs in waves around the body, so
+      // the noise knows no height; patches of it with ends below would let the flame hang down like drops.
+      float reach = max(h.x * abs(turn(q, vec3(1.0, 0.0, 0.0)).y) + h.y * abs(turn(q, vec3(0.0, 1.0, 0.0)).y) + h.z * abs(turn(q, vec3(0.0, 0.0, 1.0)).y), 0.05), high = 0.5 + 0.5 * r.y / reach;
+      float foot = 0.20 * smoothstep(0.3, 0.7, textureLod(uNoise, vec3(r.x * 0.55 + w.w * 7.0, t * 0.05, r.z * 0.55 + w.w * 3.0), 0.0).r) + 0.25 * (1.0 - h.w);
+      float side = smoothstep(foot - 0.03, foot + 0.10, high);
+      float fan = (0.3 + 0.7 * h.w) * (1.0 + 0.18 * min(length(v.xyz - uP[3].xyz * 0.7), 14.0));   // moving air fans the embers
+      // The sheet on a wall is thinner than a cell at its foot and grows upwards: y below 0 says how much soot the cell can hold there, 1 + y.
+      float full = smoothstep(foot, foot + 0.75, high + 0.35 * (n - 0.5)); full = 0.05 + 0.95 * full * full;
+      o.xyz = vec3(v.w * mix(mix(0.60, 0.75, high) * (0.9 + 0.2 * smoothstep(0.35, 0.65, n)), 1.0, top), mix(full - 1.0, 0.7, top), mix(side * 14.0, lid * 7.5, top) * uP[8].z * fan);
+      if (o.z < 0.02) o.xyz = vec3(0.0);
     }
   }
   for (int i = 0; i < nq; i++) {

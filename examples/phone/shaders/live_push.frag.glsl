@@ -21,7 +21,7 @@ void main(){
     v += dt * uP[8].y * stir * e;
   }
   if (S.x > 0.0 && S.y > 1.5) { vec3 r = m * dx - uP[6].xyz; r.y = 0.75 * max(r.y, 0.0); v = r / max(length(r), 0.5 * dx) * S.y; }
-  else if (S.x > 0.0) v.y = max(v.y, S.y);
+  else if (S.x > 0.0) v.y = max(v.y, max(S.y, 0.0));
   if (uP[6].w > 0.0) { vec3 r = m * dx - uP[6].xyz; float d = length(r), k = smoothstep(uP[7].x, 0.0, uP[6].w - d) * step(d, uP[6].w); v += r / max(d, 0.1) * k * uP[7].y * min(dt * 60.0, 1.0); }
   float rim = min(min(m.x, n.x - m.x), min(m.z, n.z - m.z));   // near the sides the air is that of the world
   v = mix(v, vec3(wind.x, max(v.y, 0.0), wind.z), clamp((5.0 - rim) / 5.0, 0.0, 1.0) * min(12.0 * dt, 1.0) * (dot(v.xz - wind.xz, m.xz - 0.5 * n.xz) > 0.0 ? 1.0 : 0.25));

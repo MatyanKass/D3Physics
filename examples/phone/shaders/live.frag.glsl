@@ -27,17 +27,20 @@ void main(){
     // Shapes finer than a cell: the place is bent by noise that goes with the gas, is drawn out along its way and is born again and again.
     float T0 = uAirK.z * 1.7, w = abs(fract(T0) * 2.0 - 1.0); vec3 pa = p - uGo.xyz * (fract(T0) / 1.7), pb = p - uGo.xyz * (fract(T0 + 0.5) / 1.7);
     vec3 n0 = (pa - 0.66 * axis * dot(pa, axis)) / dx * 0.055, n1 = (pb - 0.66 * axis * dot(pb, axis)) / dx * 0.055 + 0.37;
-    vec3 bend = mix(textureLod(uNoise, n0, 0.0).rab, textureLod(uNoise, n1, 0.0).rab, w) - 0.5; bend -= 0.35 * axis * dot(bend, axis);
+    vec3 bend = mix(textureLod(uNoise, n0, 0.0).rab, textureLod(uNoise, n1, 0.0).rab, w) - 0.5; { float al = dot(bend, axis); bend -= axis * (al + 0.65 * abs(al)); }   // only ever drawn out the way the gas goes: points at the tips, none at the foot
     vec3 at = q + bend * 4.2;
+    float fine = smoothstep(3.0, 9.0, dx / (uPix * t));   // so near that a cell is many dots wide: folds of the sheet that are smaller still
+    if (fine > 0.0) at += fine * 2.4 * (mix(textureLod(uNoise, n0 * vec3(2.7) + 0.13, 0.0).brg, textureLod(uNoise, n1 * vec3(2.7) + 0.61, 0.0).brg, w) - 0.5);
     vec4 m = 0.5 * (field(uField, at - axis * blur, uBoxN.xyz) + field(uField, at + axis * blur, uBoxN.xyz));   // as long as a camera's shutter is open
     thin += (1.0 - uAirK.x / max(a.w, uAirK.x)) * ds * trans;
     float side = min(min(min(q.x, uBoxN.x - q.x), min(q.z, uBoxN.z - q.z)), uBoxN.y - q.y), edge = smoothstep(0.0, 7.0, side) * uGo.w;
+    // Where soot has only begun, at the foot, or has nearly burnt away, at the tips, the flame is faint.
     // Soot glows in the sheet where fuel meets air (Burke and Schumann 1928); richer gas within it is dark and clear.
-    float f = m.x / ZST, T = uAirK.x + max(0.0, rise(clamp(m.x, 0.0, 1.0)) - 0.7 * m.y), b = (f - uLook.w) / (f > uLook.w ? 1.1 : 0.40), sheet = m.z * exp(-b * b) * smoothstep(1330.0, 1700.0, T) * edge;   // scraps that cool go out
-    float kf = sheet * uLook.x * mix(6.0, 1.0, smoothstep(1350.0, 1750.0, T)),   // a cooling tip still hides the sky while it hardly glows: orange, not pink
+    float f = m.x / ZST, T = uAirK.x + max(0.0, rise(clamp(m.x, 0.0, 1.0)) - 0.7 * m.y), b = (f - uLook.w) / (f > uLook.w ? 0.80 : 0.40), sheet = m.z * smoothstep(0.02, 0.42, m.z) * exp(-b * b) * smoothstep(1400.0, 1700.0, T) * edge;   // scraps that cool go out
+    float kf = sheet * uLook.x * mix(7.0, 1.0, smoothstep(1400.0, 1760.0, T)),   // a cooling tip still hides the sky while it hardly glows: orange, not pink
       ks = m.z * uLook.y * smoothstep(1250.0, 900.0, T) * edge, k = kf + ks;
     if (sheet + ks > 0.001) {
-      float cut = 1.0 - exp(-k * ds), mean = trans * (1.0 - 0.5 * cut); vec3 c = blackbody(T), hue = blackbody(0.55 * T + 760.0); c = hue * (c.r / max(hue.r, 1e-4)); c = vec3(c.r, c.g * 0.56, c.b * 0.6);
+      float cut = 1.0 - exp(-k * ds), mean = trans * (1.0 - 0.5 * cut); vec3 c = blackbody(T), hue = blackbody(0.55 * T + 760.0); c = hue * (c.r / max(hue.r, 1e-4));  c = vec3(c.r, c.g * mix(0.56, 0.62, day), c.b * 0.6);
       light += mean * sheet * ds * uLook.z * c;                 // light and opacity are set apart: how a camera sees a thin bright flame by day
       if (ks > 0.0) {
         vec4 l = field(uShade, q * 0.5, uBoxN.xyz * 0.5);       // what gets here of the sun, of the sky; light of the fire around

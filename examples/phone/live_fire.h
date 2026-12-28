@@ -103,7 +103,7 @@ private:
     static Mix mix(int kind) {
         if (kind == 2) return {24, 14, 2600, 1900, 3.0f, 9, 0.9f, 1.3f};
         if (kind == 1) return {14, 400, 2600, 1900, 3.0f, 2, 1.0f, 1.2f};
-        return {24, 260, 3000, 1900, kSootHides, 12, 1.7f, 1.25f};
+        return {24, 260, 3000, 1900, kSootHides, 12, 1.3f, 1.25f};
     }
     struct Box {
         bool on = false, leave = false, fresh = true; float show = 0, age = 0; int kind = 0, seen = 0, fires = 0; float beat = 0, key = -1, dx = 0.035f, out = 0, lead[2] = {0, 0}, fireAt[4][3] = {};

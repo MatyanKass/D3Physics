@@ -515,7 +515,7 @@ function hotPass(pv, f, s, u, t, asp) {
       }
     }
     // the films in a field of their own, that is finer: they cost a few reads a dot
-    const kc = direct ? 1 : burning.length ? Math.max(card, 2) : card, /* marched flames are soft: half as fine will do */ cw = Math.ceil(w / kc), ch = Math.ceil(h / kc); let ahead = true;   // the flames lie before the clouds
+    const kc = direct ? 1 : burning.length ? Math.max(card, level > 2 ? 1 : 2) : card, /* marched flames are soft: half as fine will do, but for the best look */ cw = Math.ceil(w / kc), ch = Math.ceil(h / kc); let ahead = true;   // the flames lie before the clouds
     if (flames) {
       if (order.length) ahead = (burning.length ? burning[burning.length - 1][26] : cards[cards.length - 1][29]) < order[order.length - 1][0] + 1;
       if (!direct) {
@@ -549,7 +549,7 @@ function hotPass(pv, f, s, u, t, asp) {
     if (!direct) {
       const U = P.hotup; gl.useProgram(U.p);
       gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, tgt.color); gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, hot.t); gl.activeTexture(gl.TEXTURE0);
-      gl.uniform1i(U.u.uPic, 4); gl.uniform1i(U.u.uHot, 5); gl.uniform1f(U.u.uGlare, glare > 0 ? 1 : 0); gl.uniform1i(U.u.uDepth, 1); gl.uniform1i(U.u.uNoise, 3); gl.uniform4f(U.u.uLens, NEAR, FAR, 1 / w, 1 / h);
+      gl.uniform1i(U.u.uPic, 4); gl.uniform1i(U.u.uHot, 5); gl.uniform1f(U.u.uGlare, glare > 0 ? burning.length ? .12 + .88 * x.weather[6] : 1 : 0); gl.uniform1i(U.u.uDepth, 1); gl.uniform1i(U.u.uNoise, 3); gl.uniform4f(U.u.uLens, NEAR, FAR, 1 / w, 1 / h);
       gl.uniform3fv(U.u.uEye, eye); gl.uniform3fv(U.u.uF, f); gl.uniform3fv(U.u.uS, V.mul(s, t * asp)); gl.uniform3fv(U.u.uU, V.mul(u, t));
       const at4 = new Float32Array(16), wave = new Float32Array(16), fog = new Float32Array(16);
       for (let i = 0; i < shocks; i++) { const o = i * 12, p = x.shocks; at4.set(p.subarray(o, o + 4), i * 4); wave.set([Math.max(p[o + 6], .05), p[o + 7], .11, p[o + 11]], i * 4); fog.set(p.subarray(o + 8, o + 11), i * 4); }  // how strongly it is shown: by taste
