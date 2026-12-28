@@ -76,10 +76,19 @@ int makeChassis(World& w, const ChassisDef& c, const BodyDef& where) {
     return body;
 }
 
+namespace {
+// The chassis drags by itself: the Environment only tells it the air (world_impl.h).
+void claimDrag(World& w, int body, const AeroDef& a) {
+    World::Data& d = w.data();
+    if (d.valid(body)) d.bodies[size_t(slotOf(body))].ownDrag = maxf(a.drag, 0.0f);
+}
+}  // namespace
+
 Vehicle::Vehicle(World& w, const VehicleDef& d, const DVec3& where, Quat rotation, Vec3 velocity) : def(d) {
     BodyDef bd;
     bd.position = where; bd.rotation = rotation; bd.linearVelocity = velocity;
     body_ = makeChassis(w, d.chassis, bd);
+    claimDrag(w, body_, def.aero);
     refresh(w);
     reset();
     if (body_ < 0 || !finite(velocity)) return;
@@ -95,7 +104,7 @@ Vehicle::Vehicle(World& w, const VehicleDef& d, const DVec3& where, Quat rotatio
     state_.gear = gear_;
     state_.rpm = engine_ / kRpm;
 }
-Vehicle::Vehicle(World& w, const VehicleDef& d, int chassisBody) : def(d), body_(chassisBody) { refresh(w); reset(); }
+Vehicle::Vehicle(World& w, const VehicleDef& d, int chassisBody) : def(d), body_(chassisBody) { claimDrag(w, body_, def.aero); refresh(w); reset(); }
 
 void Vehicle::reset() {
     for (int i = 0; i < kMaxWheels; ++i) { bendX_[i] = bendY_[i] = spin_[i] = angle_[i] = 0; push_[i] = {}; footing_[i] = {}; wheels_[i] = {}; contact_[i] = {}; }
@@ -321,6 +330,7 @@ void Vehicle::prepare(const World& w, float dt) {
     c_.v = b->v; c_.w = b->w;
     c_.g = w.params.gravity * b->gravityScale;
     c_.mass = b->mass; c_.invMass = b->invMass;
+    c_.air = b->air; c_.share = b->airShare;
     c_.invI = turnedDiagonal(b->R, b->invI);
     c_.toFrame = -rotate(q, b->center);
     c_.ahead = 0.5f * dt / float(std::max(1, w.params.substeps));
@@ -441,8 +451,10 @@ void Vehicle::drive(float dt) {
         yawI = inertiaAbout(up);
         rollI = inertiaAbout(fwd);
         const float half = 0.5f * maxf(def.aero.airDensity, 0.0f);
-        F -= rel * (half * maxf(def.aero.drag, 0.0f) * v);
-        float zMax = 0, zMin = 0, along = dot(rel, fwd);
+        // the air as the car meets it: wind and slipstream count here, and nowhere in the assists
+        const Vec3 u = c_.air - c_.v;
+        F += u * (half * maxf(def.aero.drag, 0.0f) * length(u));
+        float zMax = 0, zMin = 0, along = dot(u, fwd);
         for (int i = 0; i < n; ++i) { const float z = def.wheels[size_t(i)].position.z; zMax = i ? maxf(zMax, z) : z; zMin = i ? minf(zMin, z) : z; }
         const Vec3 ff = up * (-half * def.aero.liftFront * along * along), fr = up * (-half * def.aero.liftRear * along * along);
         F += ff + fr;
@@ -860,6 +872,8 @@ void Vehicle::apply(World& w) {
     if (!d.valid(body_)) return;
     if (wake_) w.wake(body_);
     Body& b = d.bodies[size_t(slotOf(body_))];
+    b.air = {}; b.airShare = 0;  // used up: no old wind if the air goes away
+    b.ownDrag = maxf(def.aero.drag, 0.0f);
     const bool calm = !live_ || (idle_ && b.sleepTime > 0);
     if (live_) {
         if (!idle_) d.wakeBody(slotOf(body_));  // starts the clock of sleeping anew

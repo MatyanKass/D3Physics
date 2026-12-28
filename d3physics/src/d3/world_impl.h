@@ -133,6 +133,10 @@ struct Body {
     float lost = 0;                 // steps it did not get because of the others, lately
     uint32_t gen = 0;
     uint64_t userData = 0;
+    // what the Environment tells a body that does its own drag (a Vehicle reads it on its next step)
+    Vec3 air;                       // m/s, the air at its centre
+    float airShare = 0;             // of it that is the wake of others, 0..1
+    float ownDrag = -1;             // Cd * A, m^2, of such a body; < 0: the Environment drags it
 };
 
 struct ManifoldPoint {

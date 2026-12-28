@@ -188,7 +188,8 @@ void Environment::setDoor(int id, float open) {
 
 // ---------------------------------------------------------------- the wind of the open world
 
-Vec3 Environment::Data::freeWind(const DVec3& p) const {
+Vec3 Environment::Data::freeWind(const DVec3& p, int skipOwner, float* shareOut) const {
+    if (shareOut) *shareOut = 0;
     if (!goodPoint(p)) return {};
     Vec3 out;
     const Vec3 wind = finite(use.wind) ? use.wind : Vec3{};
@@ -221,6 +222,7 @@ Vec3 Environment::Data::freeWind(const DVec3& p) const {
     }
     const Vec3 base = out;
     for (const Wake& w : wakes) {
+        if (skipOwner >= 0 && w.owner == skipOwner) continue;
         const Vec3 d = between(w.p, p), U = w.v - base;
         const float u2 = lengthSq(U);
         if (!(u2 > 1)) continue;
@@ -230,6 +232,7 @@ Vec3 Environment::Data::freeWind(const DVec3& p) const {
         if (r2 > 16 * s * s) continue;
         const float share = w.area / (4 * kPi * s * s) * det::exp(-0.5f * r2 / (s * s));
         out += U * minf(share, 0.9f);
+        if (shareOut) *shareOut = minf(*shareOut + minf(share, 0.9f), 1.0f);
     }
     return out;
 }
@@ -248,7 +251,7 @@ float Environment::Data::shelter(const DVec3& p, const World& world, int ignore)
 Vec3 Environment::windAt(const DVec3& p) const { d_->readParams(); return d_->freeWind(p); }
 Vec3 Environment::windAt(const DVec3& p, const World& world, int ignoreBody) const {
     d_->readParams();
-    return goodPoint(p) ? d_->freeWind(p) * d_->shelter(p, world, ignoreBody) : Vec3{};
+    return goodPoint(p) ? d_->freeWind(p, ignoreBody) * d_->shelter(p, world, ignoreBody) : Vec3{};
 }
 void Environment::addWake(const DVec3& p, Vec3 v, float dragArea) {
     if (goodPoint(p) && finite(v) && dragArea > 0 && std::isfinite(dragArea)) d_->wakesNext.push_back({p, v, dragArea});
@@ -265,10 +268,14 @@ void Environment::Data::airToBodies(World& world, float dt) {
     for (int slot : w.awakeBodies) {
         const Body& b = w.bodies[size_t(slot)];
         if (lengthSq(b.v) < 9 || cd <= 0) continue;
-        float area = 0;
-        const Vec3 dir = normalize(b.v);
-        for (int i = b.shape; i >= 0; i = w.shapes[size_t(i)].next) area += facing(w.shapes[size_t(i)], b, dir);
-        if (area * cd > 0.05f) wakes.push_back({b.x, b.v, area * cd});
+        float dragArea = b.ownDrag;
+        if (dragArea < 0) {
+            float area = 0;
+            const Vec3 dir = normalize(b.v);
+            for (int i = b.shape; i >= 0; i = w.shapes[size_t(i)].next) area += facing(w.shapes[size_t(i)], b, dir);
+            dragArea = area * cd;
+        }
+        if (dragArea > 0.05f) wakes.push_back({b.x, b.v, dragArea, w.bodyId(slot)});
     }
     if (wakes.size() > kMost) {
         std::stable_sort(wakes.begin(), wakes.end(), [](const Wake& a, const Wake& b) { return a.area * lengthSq(a.v) > b.area * lengthSq(b.v); });
@@ -278,13 +285,17 @@ void Environment::Data::airToBodies(World& world, float dt) {
     if (bodyWind.size() < w.bodies.size()) bodyWind.resize(w.bodies.size());
     const bool windy = lengthSq(ambientWind) > 0;
     auto force = [&](int slot, float& mass) {
-        const Body& b = w.bodies[size_t(slot)];
+        Body& b = w.bodies[size_t(slot)];
         mass = b.mass;
         if (b.type != BodyType::Dynamic || !(b.invMass > 0) || b.shape < 0) return Vec3{};
+        const bool own = b.ownDrag >= 0;
+        float share = 0;
         // the air next to the body, not the air it carries along
         Vec3 air, push;
         int seen = 0;
-        if (!active.empty()) {
+        // Not for a body with its own drag: the cells around it are the air it stirs itself, and their pressure
+        // would be a second drag (0.30 -> 0.45 m/s lost per second at 25 m/s). It takes the wind of the open world.
+        if (!active.empty() && !own) {
             const Vec3 ax[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
             Aabb box;
             for (int i = b.shape; i >= 0; i = w.shapes[size_t(i)].next) box = unite(box, shapeBox(w.shapes[size_t(i)], b));
@@ -310,7 +321,7 @@ void Environment::Data::airToBodies(World& world, float dt) {
         }
         if (seen > 0) air = air * (1.0f / float(seen));
         else {
-            air = freeWind(b.x);
+            air = freeWind(b.x, own ? w.bodyId(slot) : -1, &share);
             // its own slipstream starts behind it and does not count; shelter is looked up now and then
             if (windy) {
                 BodyWind& c = bodyWind[size_t(slot)];
@@ -319,12 +330,15 @@ void Environment::Data::airToBodies(World& world, float dt) {
                 air = air * c.shelter;
             }
         }
+        // A body with its own drag gets the air instead of a second drag. Asleep it does not look, so the
+        // drag stays here to tell whether the wind wakes it.
+        if (own && b.awake >= 0) { b.air = finite(air) ? air : Vec3{}; b.airShare = share; }
         const Vec3 rel = air - b.v;
         const float speed = length(rel);
-        if (speed > 0) {
-            float area = 0;
-            for (int i = b.shape; i >= 0; i = w.shapes[size_t(i)].next) area += facing(w.shapes[size_t(i)], b, rel * (1 / speed));
-            const float k = 0.5f * ambientRho * cd * area * speed;
+        if (speed > 0 && !(own && b.awake >= 0)) {
+            float area = own ? b.ownDrag : 0;
+            if (!own) for (int i = b.shape; i >= 0; i = w.shapes[size_t(i)].next) area += facing(w.shapes[size_t(i)], b, rel * (1 / speed));
+            const float k = 0.5f * ambientRho * (own ? 1.0f : cd) * area * speed;
             push += rel * minf(k, 1 / (dt * b.invMass));  // never past the speed of the air
         }
         if (seen > 0) push = push * pace;  // in slow motion it lasts longer

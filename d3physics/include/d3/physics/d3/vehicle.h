@@ -312,7 +312,7 @@ private:
     bool idle_ = false, wake_ = false, live_ = false;
     VehicleInput used_;
     // the chassis at the start of the step
-    struct Chassis { DVec3 x; Mat3 R; Vec3 v, w, g; Sym3 invI; float mass = 0, invMass = 0; Vec3 toFrame; float ahead = 0; } c_;
+    struct Chassis { DVec3 x; Mat3 R; Vec3 v, w, g; Sym3 invI; float mass = 0, invMass = 0; Vec3 toFrame; float ahead = 0; Vec3 air; float share = 0; } c_;
 };
 
 // Many vehicles: prepare() in parallel, apply() in order. The result does not depend on the threads.

@@ -222,7 +222,7 @@ struct SolidReaction {
 };
 
 struct Door { DVec3 lo, hi; float open = 1; };
-struct Wake { DVec3 p; Vec3 v; float area = 0; };
+struct Wake { DVec3 p; Vec3 v; float area = 0; int owner = -1; };  // owner: the body that left it
 struct Blast { DVec3 p; double joules = 0; float radius = 0, time = 0; float mass = 0; };
 struct BodyHeat {
     int body = -1;
@@ -460,7 +460,8 @@ struct Environment::Data {
     void bodiesToAir(World& world, float dt);
     void moveBlasts(World* world, float dt);
     void addHeat(const DVec3& p, float radius, double joules, double most);  // most: J/m^3 in air
-    Vec3 freeWind(const DVec3& p) const;
+    // Without the wake of the body skipOwner; `share` gets the part of the result that is wakes.
+    Vec3 freeWind(const DVec3& p, int skipOwner = -1, float* share = nullptr) const;
     float shelter(const DVec3& p, const World& world, int ignore) const;
     AirSample sample(const DVec3& p) const;
 };
