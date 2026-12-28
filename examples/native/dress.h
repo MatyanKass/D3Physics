@@ -16,11 +16,12 @@ public:
 private:
     const models::Library* l_ = nullptr;
     const std::vector<Decor>* decor_ = nullptr;
-    int car_[8];                         // model for each preset, -1: none
+    static constexpr int kCarLooks = 10;
+    int car_[kCarLooks];                         // model for each preset, -1: none
     std::vector<float> size_, tall_;     // m, of each model
     std::vector<char> card_;             // has a far picture
     std::vector<int> lastOf_;            // by Item::place(): place among the items of the step before
-    void put(const Scene& s, int model, float scale, V3 p, Q4 q);
+    void put(const Scene& s, int model, float scale, V3 p, Q4 q, const float* look = nullptr);   // look: Item::v + 10 of a crate, tells how far it has burnt
     std::vector<MeshItem> items_;
     std::vector<uint8_t> dressed_;
 };

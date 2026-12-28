@@ -28,12 +28,13 @@ enum class MaterialId : uint8_t {
     Mesh, Plate, Interior, InteriorDark, Leather, Underbody,
     Wood, WoodEnd, Steel, PaintBlue, PaintWhite, PaintRed, ConeOrange, Brick, Concrete, Stone, BallPanels,
     Bark, Leaves, Needles, Grass, CardTree, Checker, RopeFibre, Cloth, LampLight, BallRed, BallBlue,
+    WoodDark, WoodGrey, Cardboard, Tape, Ink, PaintOlive, PaintYellow, RustMetal, PlasticBlue, Ember, Dial, Screen, Carpet, Belt,
     Count
 };
 
 enum class TextureId : uint8_t {
     None, Flakes, RubberSide, Tread, Brushed, Concrete, Wood, WoodEnd, Bark, Leaves, Needles, Grass, Stone, Brick,
-    Grille, Rust, Leather, TreeCards, Checker, Rope,
+    Grille, Rust, Leather, TreeCards, Checker, Rope, Panel, Worn,
     Count
 };
 
@@ -70,6 +71,8 @@ struct Part {
         Caliper,    // steers but does not turn; same place, mirrored in the same way
         SteeringWheel,  // turns about its local Z at `pivot`
         Plant, Card,
+        GaugeSpeed, GaugeRpm,   // needles: turn about their local Z by -kGaugeSweep * share of the full scale
+        Cabin,      // what is inside a closed car: only worth drawing near it
     } kind = Body;
     std::string name;
     float pivot[3] = {0, 0, 0};               // where its origin belongs in the frame of the object
@@ -79,6 +82,8 @@ struct Part {
     float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};   // bounds, same frame
     std::vector<Lod> lods;                    // finest first; a missing coarse one: do not draw the part
 };
+
+constexpr float kGaugeSweep = 4.712389f, kGaugeKmh = 220, kGaugeRpm = 8000;   // rad and full scale of the dials
 
 struct Hull { std::vector<float> points; };   // x, y, z ...: corners of a convex body for buildHull()
 

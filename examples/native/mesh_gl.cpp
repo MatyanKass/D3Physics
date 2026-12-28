@@ -106,7 +106,10 @@ void MeshPass::sort(const std::vector<MeshItem>& items, const Lens& lens, int co
         if (!seen && !lens.lit(&c.x, r)) continue;
         const float high = i.size * lens.pixels / std::max(0.1f, len(c - lens.eye));   // px of the whole thing
         if (p.kind == Part::Card && high < 4) continue;
-        const int lod = p.kind == Part::Card ? 0 : std::min(2, (high > 250 ? 0 : high > 60 ? 1 : 2) + coarser);
+        int lod = p.kind == Part::Card ? 0 : std::min(2, (high > 250 ? 0 : high > 60 ? 1 : 2) + coarser);
+        const bool inside = p.kind == Part::Cabin || p.kind == Part::SteeringWheel || p.kind == Part::GaugeSpeed || p.kind == Part::GaugeRpm;
+        if (inside && len(c - lens.eye) < 2.5f) lod = std::min(lod, int(p.lods.size()) - 1);   // the driver sees them on a weak phone too
+        else if (p.kind == Part::Cabin && lod > 0) continue;   // behind dark panes
         if (lod >= int(p.lods.size())) continue;   // too small to be seen, like the brakes of a distant car
         keys_.push_back({i.model, i.part, lod, i.mirror, seen, &i});
     }

@@ -626,6 +626,16 @@ void block(Out& o, MaterialId m, V centre, V half, double bevel, const M3& turn,
     }
 }
 
+void sticker(Out& o, MaterialId m, V c, double w, double h, const M3& a, double u0, double v0, double u1, double v1) {
+    auto at = [&](double x, double y, double u, double v) { Out::Corner k; k.p = c + a.x * (x * w) + a.y * (y * h); k.n = a.z; k.u = u; k.v = v; return k; };
+    o.quad(m, at(-1, -1, u0, v1), at(1, -1, u1, v1), at(1, 1, u1, v0), at(-1, 1, u0, v0));
+}
+void ribbon(Out& o, MaterialId m, const std::vector<V>& l, V across, double thick) {
+    for (size_t i = 0; i + 1 < l.size(); ++i) {
+        const V d = unit(l[i + 1] - l[i]), n = unit(cross(across, d)); const M3 r{unit(cross(d, n)), n, d};
+        block(o, m, (l[i] + l[i + 1]) * 0.5, {len(across), thick, len(l[i + 1] - l[i]) / 2 + thick}, 0, r, 2, 4);
+    }
+}
 Hull hullOf(const std::vector<V>& points) {
     Hull h; for (const V& p : points) { h.points.push_back(float(p.x)); h.points.push_back(float(p.y)); h.points.push_back(float(p.z)); }
     return h;

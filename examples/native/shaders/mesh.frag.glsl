@@ -1,9 +1,11 @@
 #include "common.glsl"
 #include "light.glsl"
 #include "wet.glsl"
+#include "char.glsl"
 uniform float uWetCar;   // this model is a car
 uniform sampler2D uBehind; uniform mat4 uView;   // the picture so far, for drops on glass
-in vec3 vP, vN; in vec2 vUv; in float vAo; flat in vec4 fTint, fLamps; out vec4 o;
+in vec3 vP, vN; in vec2 vUv; in float vAo; flat in vec4 fTint, fLamps, fRot, fAt; out vec4 o;
+uniform float uTime;
 uniform sampler2D uTex; uniform vec4 uBase, uSurf, uGlow; uniform vec2 uKind;
 // uBase: colour, alpha. uSurf: roughness, metal, lacquer, bump. uGlow: light, which lamp (0 always). uKind: takes the tint, has holes (1 leaves, 2 the far picture of a tree)
 vec3 around(vec3 r, float rough){   // what a surface sees in the direction r: sharp sky for smooth ones, its mean for rough ones
@@ -27,6 +29,13 @@ void main(){
   if (uKind.y > 0.5) {   // light comes through leaves; the crown's own shadow is looked up a little nearer to the sun, a far picture has it painted in
     nl = max(0.0, dot(n, SUN) * 0.6 + 0.4) * (0.35 + 0.65 * vAo); s = uKind.y > 1.5 ? 1.0 : shade(vP + SUN * 0.35, n0);
   } else s = dot(n0, SUN) > 0.0 ? shade(vP, n0) : 0.0;
+  vec3 ember = vec3(0.0);
+  if (fLamps.w < 0.0) {   // a crate that burns or has burnt (Wardrobe::put): lamps are its number, embers, 0, -char
+    vec3 l = unturn(fRot, vP - fAt.xyz), ln = abs(unturn(fRot, n0)); float soft = 1.0 - rough, shine = 0.0;
+    vec2 uv = ln.x > ln.y && ln.x > ln.z ? l.zy : ln.y > ln.z ? l.xz : l.xy;
+    burn(l, vec3(0.4 * abs(fAt.w)), fRot, vP.y - fAt.y, uv, ln, fLamps.x, -fLamps.w, fLamps.y, uTime, base, n, soft, shine, ember);
+    rough = clamp(1.0 - soft, 0.3, 1.0); metal *= 1.0 + fLamps.w; nl = max(dot(n, SUN), 0.0); nv = max(dot(n, -d), 0.02);
+  }
   Wet w = Wet(0.0, 0.0, 1.0, n, vec3(0.0), 0.0, vec3(0.0));
   float lacquer = uSurf.z;
   if (uWetCar > 0.5) {
@@ -47,9 +56,9 @@ void main(){
     float f = lacquer * (0.04 + 0.96 * pow(1.0 - max(dot(nc, -d), 0.0), 5.0)); vec3 r = reflect(d, nc);
     c = c * (1.0 - f) + f * around(r, 0.0) * open + lacquer * sun * 0.04 * glint(max(dot(nc, h), 0.0), 0.08);
   }
-  c += w.add;
-  float lamp = uGlow.w < 0.5 ? 1.0 : uGlow.w < 1.5 ? fLamps.x : uGlow.w < 2.5 ? fLamps.y : uGlow.w < 3.5 ? fLamps.z : fLamps.w;
-  c += uGlow.rgb * lamp;
+  c += w.add + ember;
+  float lamp = uGlow.w < 0.5 ? 1.0 : uGlow.w < 1.5 ? fLamps.x : uGlow.w < 2.5 ? fLamps.y : uGlow.w < 3.5 ? fLamps.z : max(fLamps.w, 0.0);
+  c += uGlow.rgb * lamp * t.rgb * 2.0;
   if (alpha < 1.0) {
     alpha = clamp((gl_FrontFacing ? alpha : 0.3 * alpha) + (gl_FrontFacing ? 0.96 : 0.2) * pow(1.0 - nv, 5.0) + dot(mirror, vec3(0.33)) * 0.25, 0.0, 1.0);
     if (w.cover + w.film > 0.0) {   // water on a pane is clear and bends what is behind it: a drop shows it upside down

@@ -1,16 +1,12 @@
 // Loose and fixed things of the test ground. Sizes follow the bodies of the demo, see README.md.
 #include <map>
 
-#include "parts.h"
+#include "thing.h"
 
 namespace models {
 using namespace kit;
 
 namespace {
-
-struct Thing { std::vector<Out> lods; std::vector<double> errors; std::vector<Hull> hulls; double floor = -1e9; };
-
-Hull boxHull(V c, V h) { std::vector<V> p; for (int i = 0; i < 8; ++i) p.push_back(c + V{i & 1 ? h.x : -h.x, i & 2 ? h.y : -h.y, i & 4 ? h.z : -h.z}); return hullOf(p); }
 
 // A board that is seen from one side: top at `centre`, normal n, long along u; hu, hv: half sizes; deep: how far its edges go down
 void board(Out& o, MaterialId m, V centre, V u, V n, double hu, double hv, double deep, double bevel, double shift) {
@@ -28,29 +24,109 @@ void board(Out& o, MaterialId m, V centre, V u, V n, double hu, double hv, doubl
 // board() draws its sides from top to bottom: from outside that order is clockwise, so turn what looks the wrong way
 void sound(Out& o) { for (Out::Group& g : o.groups) for (size_t i = 0; i + 2 < g.c.size(); i += 3) { const V n = cross(g.c[i + 1].p - g.c[i].p, g.c[i + 2].p - g.c[i].p); if (dot(n, g.c[i].n + g.c[i + 1].n + g.c[i + 2].n) < 0) std::swap(g.c[i + 1], g.c[i + 2]); } }
 
-Thing crate(uint32_t seed) {   // half size 0.4
-    Thing t;
-    const V side[6][2] = {{{1, 0, 0}, {0, 0, 1}}, {{-1, 0, 0}, {0, 0, 1}}, {{0, 0, 1}, {1, 0, 0}}, {{0, 0, -1}, {1, 0, 0}}, {{0, 1, 0}, {1, 0, 0}}, {{0, -1, 0}, {1, 0, 0}}};
+// A flat mark on a face: paint of a stencil, a label. n: out of the face, u, v: its axes; a little above it
+void decal(Out& o, MaterialId m, V at, V u, V n, double hu, double hv) {
+    const V v = cross(n, u);
+    auto c = [&](double a, double b) { Out::Corner q; q.p = at + u * a + v * b; q.n = n; q.u = a * 2; q.v = b * 2; return q; };
+    o.quad(m, c(-hu, -hv), c(hu, -hv), c(hu, hv), c(-hu, hv));
+}
+// "this way up": two arrows on a bar; v of the face must be up
+void arrows(Out& o, MaterialId m, V at, V u, V n, double s) {
+    const V v = cross(n, u);
+    auto c = [&](V p) { Out::Corner q; q.p = p; q.n = n; return q; };
+    for (double x : {-0.55, 0.55}) {
+        const V p = at + u * (x * s);
+        decal(o, m, p - v * (0.1 * s), u, n, 0.13 * s, 0.55 * s);
+        o.tri(m, c(p + u * (-0.42 * s) + v * (0.4 * s)), c(p + u * (0.42 * s) + v * (0.4 * s)), c(p + v * (1.0 * s)));
+    }
+    decal(o, m, at - v * (0.85 * s), u, n, 0.95 * s, 0.09 * s);
+}
+struct Face { V n, u; };
+const Face kFaces[6] = {{{1, 0, 0}, {0, 0, -1}}, {{-1, 0, 0}, {0, 0, 1}}, {{0, 0, 1}, {1, 0, 0}}, {{0, 0, -1}, {-1, 0, 0}}, {{0, 1, 0}, {1, 0, 0}}, {{0, -1, 0}, {1, 0, 0}}};   // four sides (v up), lid, floor
+
+void nail(Out& o, V at, V u, V n, double r = 0.0058) {
+    const V v = cross(n, u); Out::Corner c[6];
+    for (int k = 0; k < 6; ++k) { c[k].p = at + u * (r * det::cos(k * kPi / 3)) + v * (r * det::sin(k * kPi / 3)); c[k].n = n; }
+    for (int k = 1; k < 5; ++k) o.tri(MaterialId::Steel, c[0], c[size_t(k)], c[size_t(k) + 1]);
+}
+// 0: planks in a frame with a brace; 1: open slats on corner posts, weathered; 2: a painted chest with iron corners and
+// rope handles; 3: cardboard with tape. All fill the same box, half size 0.4.
+Thing crate(int kind) {
+    Thing t; const double h = 0.4;
+    const MaterialId far = kind == 0 ? MaterialId::Wood : kind == 1 ? MaterialId::WoodGrey : kind == 2 ? MaterialId::PaintOlive : MaterialId::Cardboard;
     for (int l = 0; l < 3; ++l) {
-        Out o; Dice dice(seed); const double h = 0.4, f = 0.048, in = 0.383;
-        if (l == 2) { block(o, MaterialId::Wood, {}, {h - 0.003, h - 0.003, h - 0.003}, 0, {}, 2, 1.25); t.lods.push_back(o); t.errors.push_back(0.02); continue; }
-        if (l == 0) block(o, MaterialId::GapDark, {}, {in - 0.011, in - 0.011, in - 0.011}, 0);
-        for (int s = 0; s < 6; ++s) {
-            const V n = side[s][0], u = side[s][1], v = cross(n, u);
-            if (l == 0) for (int i = 0; i < 6; ++i) { const double w = (2 * in) / 6, down = 0.003 * dice(), gap = 0.002 * dice(), at = dice() * 4; board(o, MaterialId::Wood, n * (in - down) + v * (-in + w * (i + 0.5)), u, n, in, w / 2 - 0.0025 - gap, 0.012, 0, at); }
-            else board(o, MaterialId::Wood, n * in, u, n, in, in, 0, 0, dice() * 4);
-            const double b = l == 0 ? 0.004 : 0;
-            const double cut = s < 2 ? h : s < 4 ? h - 0.017 : h;      // whose ends show
-            for (int q = -1; q <= 1; q += 2) {
-                board(o, MaterialId::Wood, n * h + v * (q * (h - f)), u, n, cut, f, 0.017, b, dice() * 4);
-                board(o, MaterialId::Wood, n * (h - 0.0005) + u * (q * (h - f)), v, n, h - 2 * f, f, 0.017, b, dice() * 4);
+        Out o; Dice dice(uint32_t(17 + kind * 31)); const double b = l == 0 ? 0.004 : 0;
+        if (l == 2) { block(o, far, {}, {h - 0.003, h - 0.003, h - 0.003}, 0, {}, 2, 1.25); t.lods.push_back(o); t.errors.push_back(0.02); continue; }
+        if (kind == 0) {
+            const double f = 0.048, in = 0.383;
+            if (l == 0) block(o, MaterialId::GapDark, {}, {in - 0.011, in - 0.011, in - 0.011}, 0);
+            for (int s = 0; s < 6; ++s) {
+                const V n = kFaces[s].n, u = kFaces[s].u, v = cross(n, u);
+                if (l == 0) for (int i = 0; i < 5; ++i) {   // planks of unlike age, open joints
+                    const double w = (2 * in) / 5, down = 0.005 * dice(), gap = 0.003 * dice(), at = dice() * 4, age = dice();
+                    board(o, age < 0.3 ? MaterialId::WoodDark : age < 0.42 ? MaterialId::WoodGrey : MaterialId::Wood, n * (in - down) + v * (-in + w * (i + 0.5)), u, n, in, w / 2 - 0.004 - gap, 0.02, 0.003, at);
+                } else board(o, MaterialId::Wood, n * in, u, n, in, in, 0, 0, dice() * 4);
+                const double cut = s < 2 ? h : s < 4 ? h - 0.017 : h;
+                for (int q = -1; q <= 1; q += 2) {
+                    board(o, MaterialId::Wood, n * h + v * (q * (h - f)), u, n, cut, f, 0.017, b, dice() * 4);
+                    { const bool dark = dice() < 0.4; const double grain = dice() * 4; board(o, dark ? MaterialId::WoodDark : MaterialId::Wood, n * (h - 0.0005) + u * (q * (h - f)), v, n, h - 2 * f, f, 0.017, b, grain); }
+                }
+                const double a = (s & 1 ? -1 : 1) * kPi / 4; const V d = u * det::cos(a) + v * det::sin(a);
+                if (s < 4) board(o, MaterialId::Wood, n * (h - 0.003), d, n, (h - 2 * f) * std::sqrt(2.0), f * 0.92, 0.014, b, dice() * 4);
+                if (l == 0) for (int q = 0; q < 8; ++q) nail(o, n * (h + 0.0012) + u * ((q & 1 ? 1 : -1) * (h - f - 0.020 + 0.006 * dice())) + v * ((q & 2 ? 1 : -1) * (q & 4 ? h - f + 0.020 : h - f - 0.018)), u, n);
             }
-            const double a = (s & 1 ? -1 : 1) * kPi / 4; const V d = u * det::cos(a) + v * det::sin(a);
-            if (s < 4) board(o, MaterialId::Wood, n * (h - 0.003), d, n, (h - 2 * f) * std::sqrt(2.0) - f * 0.0, f * 0.92, 0.014, b, dice() * 4);
-            if (l == 0) for (int q = 0; q < 8; ++q) {   // nails
-                const double a1 = (q & 1 ? 1 : -1) * (h - f - 0.020 + 0.006 * dice()), b1 = (q & 2 ? 1 : -1) * (q & 4 ? h - f + 0.020 : h - f - 0.018), r = 0.0055;
-                Out::Corner c[6]; for (int k = 0; k < 6; ++k) { c[k].p = n * (h + 0.0012) + u * (a1 + r * det::cos(k * kPi / 3)) + v * (b1 + r * det::sin(k * kPi / 3)); c[k].n = n; }
-                for (int k = 1; k < 5; ++k) o.tri(MaterialId::Steel, c[0], c[size_t(k)], c[size_t(k) + 1]);
+            if (l == 0) { arrows(o, MaterialId::Ink, V{-0.17, 0.13, h - 0.0015}, {1, 0, 0}, {0, 0, 1}, 0.085); arrows(o, MaterialId::Ink, V{h - 0.0015, 0.13, 0.17}, {0, 0, -1}, {1, 0, 0}, 0.085); }
+        } else if (kind == 1) {
+            const double post = 0.055;
+            block(o, MaterialId::GapDark, {}, {0.335, 0.335, 0.335}, 0);       // what lies inside, in shadow
+            for (double x : {-1.0, 1.0}) for (double z : {-1.0, 1.0}) block(o, MaterialId::WoodDark, {x * (h - post), 0, z * (h - post)}, {post, h - 0.03, post}, b * 2, {}, 1, 1.0, x + 2 * z);
+            for (int s = 0; s < 4; ++s) {
+                const V n = kFaces[s].n, u = kFaces[s].u, v = cross(n, u);
+                for (int i = 0; i < 4; ++i) {
+                    const double y = -0.3 + 0.2 * i, lean = 0.012 * (dice() - 0.5), w = 0.062 + 0.01 * dice(), grain = dice() * 5;
+                    const V d = unit(u + v * lean);
+                    { const bool fresh = dice() < 0.25; const double down = 0.004 * dice(), cut = 0.012 * dice(); board(o, fresh ? MaterialId::Wood : MaterialId::WoodGrey, n * (h - 0.002 - down) + v * y, d, n, h - 0.004 - cut, w, 0.02, b, grain); }
+                    if (l == 0) for (double x : {-1.0, 1.0}) for (double e : {-0.45, 0.45}) nail(o, n * (h - 0.0005) + u * (x * (h - post)) + v * (y + e * w + lean * x * (h - post)), u, n);
+                }
+            }
+            for (int s = 4; s < 6; ++s) for (int i = 0; i < 4; ++i) { const double grain = dice() * 5, down = 0.004 * dice(); board(o, MaterialId::WoodGrey, kFaces[s].n * (h - down) + V{0, 0, -0.3 + 0.2 * i}, {1, 0, 0}, kFaces[s].n, h - 0.004, 0.094, 0.05, b, grain); }
+        } else if (kind == 2) {
+            const double in = 0.386;
+            block(o, MaterialId::PaintOlive, {}, {in, in, in}, l == 0 ? 0.012 : 0, {}, 2, 1.2);
+            for (double y : {-0.34, 0.16, 0.245}) { const double w = y > 0.2 ? 0.036 : 0.042; for (int s = 0; s < 4; ++s) board(o, MaterialId::PaintOlive, kFaces[s].n * (h - 0.003) + V{0, y, 0}, kFaces[s].u, kFaces[s].n, in, w, 0.015, b, s * 0.7 + y); }
+            for (int s = 0; s < 4; ++s) { const V n = kFaces[s].n, u = kFaces[s].u; decal(o, MaterialId::GapDark, n * (in + 0.0008) + V{0, 0.202, 0}, u, n, in - 0.02, 0.006); }   // the gap under the lid
+            for (double x : {-1.0, 1.0}) for (double y : {-1.0, 1.0}) for (double z : {-1.0, 1.0}) {   // corners
+                const V c{x * (h - 0.05), y * (h - 0.05), z * (h - 0.05)};
+                block(o, MaterialId::RustMetal, c + V{x * 0.045, 0, 0}, {0.0045, 0.05, 0.05}, 0); block(o, MaterialId::RustMetal, c + V{0, y * 0.045, 0}, {0.05, 0.0045, 0.05}, 0); block(o, MaterialId::RustMetal, c + V{0, 0, z * 0.045}, {0.05, 0.05, 0.0045}, 0);
+                if (l == 0) { nail(o, c + V{x * 0.0502, 0, 0}, {0, 0, -x}, {x, 0, 0}, 0.009); nail(o, c + V{0, 0, z * 0.0502}, {z, 0, 0}, {0, 0, z}, 0.009); }
+            }
+            if (l == 0) {
+                for (double x : {-1.0, 1.0}) {   // rope handles on the ends
+                    std::vector<V> loop; for (int i = 0; i <= 8; ++i) { const double a = kPi * i / 8; loop.push_back({x * (in + 0.004), 0.06 - 0.11 * det::sin(a), -0.14 * det::cos(a)}); }
+                    tube(o, MaterialId::RopeFibre, loop, 0.012, 6, false, 8);
+                    for (double z : {-0.14, 0.14}) block(o, MaterialId::RustMetal, {x * (in + 0.006), 0.062, z}, {0.010, 0.028, 0.030}, 0.004);
+                }
+                for (double x : {-0.2, 0.2}) { block(o, MaterialId::Steel, {x, 0.2, in + 0.006}, {0.028, 0.052, 0.007}, 0.003); block(o, MaterialId::RustMetal, {x, 0.165, in + 0.014}, {0.014, 0.014, 0.004}, 0); }   // hasps
+                // stencil: rows of blocks for writing, a yellow bar
+                const V n{0, 0, 1}, u{1, 0, 0}; Dice ink(3);
+                for (int row = 0; row < 2; ++row) { double x = -0.22; while (x < 0.2) { const double w = 0.012 + 0.012 * ink(); decal(o, MaterialId::PaintWhite, n * (in + 0.001) + V{x + w, -0.07 - 0.1 * row, 0}, u, n, w, row ? 0.022 : 0.032); x += 2 * w + (ink() < 0.2 ? 0.045 : 0.014); } }
+                decal(o, MaterialId::PaintYellow, V{0, -0.265, in + 0.001}, u, n, 0.3, 0.016);
+                arrows(o, MaterialId::PaintWhite, V{in + 0.001, -0.14, 0.2}, {0, 0, -1}, {1, 0, 0}, 0.07);
+            }
+        } else {
+            block(o, MaterialId::Cardboard, {}, {h - 0.006, h - 0.006, h - 0.006}, l == 0 ? 0.014 : 0.008, {}, 2, 1.5);
+            const double e = h - 0.0048;
+            decal(o, MaterialId::GapDark, V{0, e - 0.0002, 0}, {0, 0, 1}, {0, 1, 0}, h - 0.02, 0.0035);        // where the flaps meet
+            decal(o, MaterialId::Tape, V{0, e + 0.0004, 0}, {1, 0, 0}, {0, 1, 0}, h - 0.02, 0.045);
+            for (double x : {-1.0, 1.0}) decal(o, MaterialId::Tape, V{x * (e + 0.0004), 0.27, 0}, {0, 0, -x}, {x, 0, 0}, 0.045, 0.11);
+            decal(o, MaterialId::Tape, V{0.02, -0.25, e + 0.0004}, {1, 0, 0}, {0, 0, 1}, 0.045, 0.028);
+            if (l == 0) {
+                const V n{0, 0, 1}, u{1, 0, 0}; Dice ink(9);
+                decal(o, MaterialId::PaintWhite, V{0.14, 0.04, e + 0.0003}, u, n, 0.15, 0.10);   // the label, its writing and bars
+                for (int row = 0; row < 3; ++row) decal(o, MaterialId::Ink, V{0.11 - 0.012 * row, 0.11 - 0.035 * row, e + 0.0007}, u, n, 0.10 - 0.015 * row, 0.008);
+                for (double x = 0.02; x < 0.26;) { const double w = 0.002 + 0.004 * ink(); decal(o, MaterialId::Ink, V{x + w, -0.015, e + 0.0007}, u, n, w, 0.028); x += 2 * w + 0.004 + 0.004 * ink(); }
+                arrows(o, MaterialId::Ink, V{-0.2, 0.0, e + 0.0004}, u, n, 0.09);
+                arrows(o, MaterialId::Ink, V{e + 0.0004, -0.05, -0.18}, {0, 0, -1}, {1, 0, 0}, 0.08);
             }
         }
         sound(o); t.lods.push_back(o); t.errors.push_back(l ? 0.01 : 0);
@@ -388,13 +464,14 @@ Thing startGate() {   // over the road: towers at x = +-5, 5.4 m high; cars pass
     return t;
 }
 
-using Maker = std::function<Thing()>;
-const std::vector<std::pair<std::string, Maker>>& table() {
-    static const std::vector<std::pair<std::string, Maker>> t{
-        {"crate", [] { return crate(1); }}, {"crate 2", [] { return crate(5); }}, {"plank", plank}, {"barrel", [] { return barrel(false); }}, {"barrel red", [] { return barrel(true); }}, {"cone", cone},
+const Makers& table() {
+    static const Makers t = [] { Makers all{
+        {"crate", [] { return crate(0); }}, {"crate 2", [] { return crate(1); }}, {"chest", [] { return crate(2); }}, {"carton", [] { return crate(3); }}, {"plank", plank}, {"barrel", [] { return barrel(false); }}, {"barrel red", [] { return barrel(true); }}, {"cone", cone},
         {"brick 1", [] { return brick(1); }}, {"brick 2", [] { return brick(2); }}, {"brick 3", [] { return brick(3); }}, {"brick 4", [] { return brick(4); }},
         {"tyre", tyre}, {"tyre stack", [] { return tyreStack(4); }}, {"tyre wall", tyreWall}, {"barrier", barrier}, {"ramp", ramp}, {"flag pole", flagPole}, {"raft", raft}, {"beach ball", beachBall}, {"fence", fence}, {"lamp post", lampPost}, {"start gate", startGate},
         {"stone 1", [] { return stone(1); }}, {"stone 2", [] { return stone(2); }}, {"stone 3", [] { return stone(3); }}, {"stone 4", [] { return stone(4); }}, {"stone 5", [] { return stone(5); }}};
+    for (auto& y : yardThings()) all.push_back(y);
+    return all; }();
     return t;
 }
 

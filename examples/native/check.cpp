@@ -169,7 +169,7 @@ int main(int argc, char** argv) {
         if (h[0] != h[1]) { ++bad; std::printf("DIFFERENT\n"); }
     }
 #if D3_DEMO_MODELS
-    for (int car : {0, 7}) if (steps > 0) {   // with shapes that fit the models: hashes of their own
+    for (int car : {0, 7, 8, 9}) if (steps > 0) {   // with shapes that fit the models: hashes of their own
         uint64_t h[2];
         for (int k = 0; k < 2; ++k) {
             app::Sim sim(k ? (threads ? threads : c.threads) : 1);
@@ -182,7 +182,7 @@ int main(int argc, char** argv) {
             h[k] = sim.hash();
         }
         bad += h[0] != h[1];
-        std::printf("scene with models, %s: %016llx %016llx %s\n", car ? "pickup" : "coupe", (unsigned long long)h[0], (unsigned long long)h[1], h[0] == h[1] ? "same" : "DIFFERENT");
+        std::printf("scene with models, %s: %016llx %016llx %s\n", car == 9 ? "buggy" : car == 8 ? "lorry" : car ? "pickup" : "coupe", (unsigned long long)h[0], (unsigned long long)h[1], h[0] == h[1] ? "same" : "DIFFERENT");
     }
 #endif
     for (int world = 1; world < app::kWorlds && steps > 0; ++world) {   // the heavier ones

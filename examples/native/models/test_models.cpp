@@ -61,7 +61,7 @@ int main() {
     // solid all around in every LOD; the rest is open where nobody looks (boards on a core, the cone on its plate, wells, seats, leaves)
     const std::set<std::string> solid{"plank", "brick 1", "brick 2", "brick 3", "brick 4", "stone 1", "stone 2", "stone 3", "stone 4", "stone 5", "beach ball"};
     const std::map<std::string, std::vector<uint32_t>> budget = {   // whole vehicles with four wheels; else the parts together
-        {"coupe", {36000, 6000, 1600}}, {"pickup", {38000, 7000, 2200}}};
+        {"coupe", {53000, 11600, 1600}}, {"pickup", {64000, 13000, 2200}}, {"lorry", {45000, 9500, 1200}}, {"buggy", {30000, 5000, 1500}}};   // some 24000 and 6000 of them are the cabin, drawn only from near
     for (const std::string& name : modelNames()) {
         const Model m = buildModel(name), again = buildModel(name);
         CHECK(m.vertices.size() == again.vertices.size() && m.indices == again.indices && std::memcmp(m.vertices.data(), again.vertices.data(), m.vertices.size() * sizeof(Vertex)) == 0, "%s differs between two runs", name.c_str());
@@ -102,13 +102,17 @@ int main() {
         if (b != budget.end()) for (size_t l = 0; l < b->second.size(); ++l) CHECK(l < sum.size() && sum[l] <= b->second[l], "%s lod %zu over budget", name.c_str(), l);
         if (!m.hulls.empty()) {
             std::vector<std::vector<Plane>> h; for (const Hull& q : m.hulls) h.push_back(planes(q));
-            V at; const bool car = name == "coupe" || name == "pickup";
+            V at; const bool car = name == "coupe" || name == "pickup", rig = name == "lorry" || name == "buggy";
             const double o = sticksOut(m, h, &at, [&](V q) { if (name == "pickup" && ((q.y > 1.15 && q.z < -0.88) || (std::fabs(q.x) > 0.80 && q.y > 1.12) || q.y < 0.56 || q.z < -2.59)) return true;   // bar, mirrors, step, axles, hitch
-                if (name == "barrier" && q.y > 0.83) return true;   // its two loops of wire
+                if (name == "barrier" && q.y > 0.83) return true;
+                if (name == "rowboat" && q.y > 0.45 && std::fabs(q.x) > 0.6) return true;   // the pins of the oars
+                if (name == "lorry") return q.y < 0.99 || (std::fabs(q.x) > 1.09 && q.y > 1.55) || (q.y > 1.525 && q.z < 0.93);   // mirrors, what is under the bed, the rack behind the cab
+                if (name == "buggy") return q.y < 0.56 || q.z > 1.75 || std::fabs(q.x) > 0.6 || (std::fabs(q.x) > 0.56 && q.z > 0.6) || (q.z < -0.85 && q.y > 0.86) || q.y > 0.99 || q.z < -1.45
+                    || (std::fabs(q.x) < 0.545 && q.z > -1.40 && q.z < 0.45);   // seats and levers inside the tub   // arms, pipes and tubes: only nose, dash and tub count   // its two loops of wire
                 return car && ((std::fabs(q.x) > 0.74 && q.y > 0.82 && q.z > 0.5 && q.z < 0.8) /* mirrors */ || (q.y < 0.34 && q.z < -1.8) /* exhaust */ || q.y < 0.17); });
             std::printf("  out of them %.3f m at %.2f %.2f %.2f", o, at.x, at.y, at.z);
             const bool rough = name == "fence" || name == "lamp post" || name == "start gate";   // fixed things, with simple shapes
-            CHECK(m.parts[0].kind == Part::Plant || o < (car ? 0.07 : rough ? 0.35 : 0.03), "%s sticks out of its collision shape", name.c_str());
+            CHECK(m.parts[0].kind == Part::Plant || o < (car || rig ? 0.035 : rough ? 0.35 : 0.03), "%s sticks out of its collision shape", name.c_str());
         }
         if (name == "coupe") {   // the boxes of vehiclePreset(Arcade)
             V at; const double o = sticksOut(m, {box({0, 0.55, 0}, {0.9, 0.3, 2.1}), box({0, 1.1, -0.2}, {0.7, 0.25, 0.9})}, &at);
@@ -131,8 +135,8 @@ int main() {
         CHECK(t.bytes.size() == want && t.bytes == t2.bytes && t.width <= 512, "texture %d", i); bytes += t.bytes.size(); sum = mixIn(sum, t.bytes.data(), t.bytes.size());
     }
     // the same on every compiler and processor (seen: gcc and clang on x64, clang on arm64). New pictures: a new number
-    CHECK(shapes == 0x9b2df2a484e53c1cull, "models: %016llx", (unsigned long long)shapes);
-    CHECK(sum == 0x6c7b1af615c134c6ull, "textures: %016llx", (unsigned long long)sum);
+    CHECK(shapes == 0x8fd1d72ad2b53306ull, "models: %016llx", (unsigned long long)shapes);
+    CHECK(sum == 0xccad93600a0678d9ull, "textures: %016llx", (unsigned long long)sum);
     std::printf("textures %.1f MB\n%s\n", double(bytes) / 1048576, bad ? "FAILED" : "ok");
     return bad != 0;
 }

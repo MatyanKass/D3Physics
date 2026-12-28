@@ -1,6 +1,6 @@
 // The sports coupe. An own design around the arcade car of the physics: wheels at x 0.82, z 1.35, radius 0.34,
 // 4.2 m long, 1.35 m high.
-#include "skin.h"
+#include "cabin.h"
 
 namespace models {
 using namespace kit;
@@ -140,6 +140,7 @@ void single(Out& o, const Field& F, int l) {
     const V c = reach(F, {0, 0.545, -2.5}, {0, 0, 1}); const V n = unit(gradient(F, c));
     const M3 r{{1, 0, 0}, unit(cross(n, {1, 0, 0})), n};
     block(o, MaterialId::Plate, c - n * 0.012, {0.258, 0.055, 0.005}, l ? 0 : 0.002, r);
+    plateSign(o, c - n * 0.0065, {-r.x, r.y, r.z});
     if (l) return;
     // badge: a ring with a bar
     const V b = reach(F, {0, 0.545, 2.5}, {0, 0, -1}); const V nb = unit(gradient(F, b));
@@ -155,52 +156,6 @@ void single(Out& o, const Field& F, int l) {
         std::vector<V> blade; for (int k = 0; k <= 5; ++k) { const double t = lerp(0.12, 1.06, k / 5.0), x = lerp(x0, x1, t); blade.push_back(on(x, lerp(0.915, 0.875, t) - 0.24 * x * x, 0.006)); }
         tube(o, MaterialId::GapDark, blade, 0.005, 4);
     }
-}
-
-// What one sees through the glass
-void cabin(Out& o, const Shape& shape, const Field& F, const Outline& windows, const Outline& screenF, const Outline& screenR) {
-    (void)shape;
-    Out h;
-    // walls, floor and roof: the body from inside
-    const Field inner = [&](V p) {
-        const double floor = 0.235 + 0.56 * step(0.80, 1.02, -p.z);
-        double f = smax(F(p) + 0.030, floor - p.y, 0.04);
-        f = smax(f, p.z - 0.93, 0.04);
-        return smax(f, -1.80 - p.z, 0.04);
-    };
-    Mesh m = net(inner, {0, 0.18, -1.9}, {0.95, 1.36, 1.02}, 0.045, true);
-    auto side = [&](V p) { return p.x > 0.40 && p.y > 0.86 && std::fabs(p.z) < 1.4; };
-    const Field dlo = [&](V p) { return windows(p.z, p.y) + 0.012; }, wf = [&](V p) { return screenF(p.x, p.y) + 0.012; }, wr = [&](V p) { return screenR(p.x, p.z) + 0.012; };
-    auto front = [&](V p) { return p.z > -0.1 && p.y > 0.82; };
-    auto rear = [&](V p) { return p.z < -0.8 && p.y > 0.86 && p.x < 0.55; };
-    cut(m, inner, dlo, side); cut(m, inner, wf, front); cut(m, inner, wr, rear);
-    relabel(m, [&](V p, int) { const V n = unit(gradient(inner, p)); return (side(p) && n.x > 0.5 && dlo(p) < 0) || (front(p) && n.z > 0.2 && wf(p) < 0) || (rear(p) && n.y > 0.3 && wr(p) < 0) ? 9 : p.y > 0.90 ? 1 : p.y < 0.62 || n.y < -0.5 ? 2 : 3; });
-    drop(m, [](int k) { return k == 9; });
-    thin(m, 0.010, &inner, 0.8);
-    flip(m);
-    put(h, take(m, [](int k) { return k == 1; }), MaterialId::Interior, inner, boxUv(3));
-    put(h, take(m, [](int k) { return k != 1; }), MaterialId::InteriorDark, inner, boxUv(3));
-    // dash board with a hood in front of the driver, console and tunnel
-    const Field dash = [&](V p) {
-        const double top = p.y - (0.845 - 0.06 * step(0.0, 0.30, 0.95 - p.z) * 0.5);
-        double f = smax(smax(top, 0.50 - p.z + 0.35 * std::max(0.0, 0.75 - p.y), 0.05), 0.52 - p.y, 0.04);
-        f = smax(f, F(p) + 0.028, 0.01);
-        const double tunnel = boxField(p - V{0, 0.33, 0.05}, {0.105, 0.17, 0.62}, 0.03), stack = boxField(turnX(-0.5) * (p - V{0, 0.60, 0.52}), {0.115, 0.05, 0.22}, 0.025);
-        return smin(f, std::min(tunnel, stack), 0.03);
-    };
-    Mesh d = net(dash, {0, 0.2, -0.65}, {0.92, 0.95, 1.0}, 0.032, true);
-    relabel(d, [&](V p, int) { return p.z > 0.93 || p.y < 0.24 || F(p) > -0.034 ? 9 : 0; });
-    drop(d, [](int k) { return k == 9; });
-    thin(d, 0.008, &dash, 0.6);
-    put(h, d, MaterialId::InteriorDark, dash, boxUv(3));
-    put(h, seat(0.355, 0, 0, 0.009), {}, {});
-    mirror(h);
-    // the hood over the dials, middle mirror
-    const Field hood = [](V p) { return boxField(turnX(0.25) * (p - V{0.355, 0.852, 0.60}), {0.155, 0.030, 0.085}, 0.028); };
-    Mesh q = net(hood, {0.15, 0.78, 0.46}, {0.56, 0.93, 0.74}, 0.022); thin(q, 0.003, &hood); put(h, q, MaterialId::InteriorDark, hood, boxUv(3));
-    block(h, MaterialId::InteriorDark, {0, 1.165, 0.24}, {0.105, 0.028, 0.012}, 0.006, turnX(0.15));
-    block(h, MaterialId::GlassTint, {0, 0.742, 0.463}, {0.10, 0.055, 0.004}, 0, turnX(0.12));    // screen
-    put(o, h, {}, {});
 }
 
 }  // namespace
@@ -283,7 +238,7 @@ Model makeCoupe() {
         if (l < 2) cut(m, F, [&](V p) { double e = 0; shape.lower(p, &e); return e; }, [](V p) { return p.z < -1.95 && p.y > 0.86; });
         // gaps between the panels
         if (fine) {
-            auto gap = [&](const Field& g, const std::function<bool(V)>& where) { s.gap(g, where, kPaint, kGapA, kGapB); };
+            auto gap = [&](const Field& g, const std::function<bool(V)>& where) { s.gap(g, where, kPaint, kGapA, kGapB, 0.0038); };
             gap([&](V p) { return door(p.z, p.y); }, [&](V p) { return isSide(p) && p.y > 0.24 && p.y < 1.0 && dlo(p) > -0.004; });
             gap([&](V p) { return bonnet(p.x, p.z); }, [&](V p) { return p.z > 0.9 && p.y > 0.55 && p.x < 0.66 && gradient(F, p).y > 0.35; });
             gap([&](V p) { return boot(p.x, p.y); }, [&](V p) { return p.z < -1.55 && gradient(F, p).x < 0.62; });
@@ -321,20 +276,50 @@ Model makeCoupe() {
 
         if (l < 2) details(half, F, l);
         mirror(half);
-        if (fine) cabin(half, shape, F, windows, screenF, screenR);
         if (l < 2) single(half, F, l);
         body.lods.push_back(half); body.errors.push_back(err[l]);
     }
 
+    // ---- what one sees inside: two seats, a shelf behind them
+    Room room; room.shell = F; room.wall = 0.030; room.floor = 0.225; room.front = 0.96; room.back = -1.78; room.belt = 0.865; room.lo = {0, 0.17, -1.85}; room.hi = {0.96, 1.36, 1.02};
+    room.also = [](V p) { return 0.225 + 0.56 * step(0.78, 1.02, -p.z) - p.y; };
+    const auto looks = [&](V p) { return unit(gradient(F, p)); };
+    room.panes = {{[&](V p) { const V n = looks(p); return std::max(windows(p.z, p.y) + 0.020, 0.1 * (n.z - n.x - 0.30)); }, [](V p) { return p.x > 0.40 && p.y > 0.86; }},
+                  {[&](V p) { const V n = looks(p); return std::max(screenF(p.x, p.y) + 0.018, 0.1 * (n.x - n.z - 0.30)); }, [&](V p) { return p.y > 0.82 && p.z > -0.1 && looks(p).z > 0.1; }},
+                  {[&](V p) { return screenR(p.x, p.z) + 0.022; }, [&](V p) { return p.y > 0.84 && p.z < -0.8 && p.x < 0.58 && looks(p).y > 0.3; }}};
+    Dash dash; dash.x = 0.355; dash.top = 0.850; dash.face = 0.575; dash.front = 0.96; dash.low = 0.46; dash.hood = 0.045; dash.vent = 0.665; dash.crown = 0.09; dash.column = {0.355, 0.815, 0.415}; dash.lean = 0.38;
+    PartIn cab; cab.name = "cabin"; cab.kind = Part::Cabin;
+    for (int l = 0; l < 2; ++l) {
+        Out half;
+        lining(half, room, l);
+        doorCard(half, room, -0.56, 0.66, 0.300, 0.845, 0.26, l);
+        SeatLook chair; chair.sport = true; chair.lean = 0.40; put(half, seat(0.355, 0.0, 0.0, chair, l), {}, {});
+        belt(half, {0.600, 1.02, -0.62}, {0.74, 0.30, -0.42}, {0.115, 0.46, -0.30}, l);
+        if (l == 0) {
+            block(half, MaterialId::Interior, {0.32, 1.215, 0.115}, {0.14, 0.008, 0.055}, 0.006, turnX(0.50), 0, 4);
+            block(half, MaterialId::PlasticBlack, {0.355, 0.236, 0.32}, {0.20, 0.008, 0.26}, 0.006);
+        }
+        mirror(half);
+        dashBoard(half, room, dash, l);
+        console(half, {0, 0.225, 0.60}, 1.02, 0.235, l);
+        mirrorInside(half, {0, 1.150, 0.235}, 0.12, l);
+        cab.lods.push_back(half); cab.errors.push_back(l ? 0.012 : 0.002);
+    }
+    std::vector<PartIn> more{std::move(cab)}; needles(more, dash);
+
     const std::vector<V> hubs{{0.82, 0.34, kWheelZ}, {-0.82, 0.34, kWheelZ}, {0.82, 0.34, -kWheelZ}, {-0.82, 0.34, -kWheelZ}};
-    Model r = assemble("coupe", std::move(body), WheelLook{}, hubs, err, {0.355, 0.815, 0.415}, 0.38);
+    Model r = assemble("coupe", std::move(body), WheelLook{}, hubs, err, dash.column, dash.lean, std::move(more));
     // two convex shapes for the physics: everything below the windows, and the cabin
     {
         std::vector<V> low, high;
         Mesh a = net([&](V p) { return shape.lower(p); }, {-1.02, 0.1, -2.2}, {1.02, 1.1, 2.2}, 0.05), b = net(F, {-1.02, 0.80, -2.0}, {1.02, 1.4, 1.2}, 0.04);
         for (V p : a.p) { p.y = std::max(p.y, 0.19); low.push_back(p); }
         for (const V& p : b.p) if (shape.upper(p) < 0.004) high.push_back(p);
-        r.hulls = {fit(low, 48), fit(high, 40)};
+        r.hulls = {fit(low, 64), fit(high, 56)};
+        // the tail lies between the two: its own shape, or the lip of the boot sticks out
+        std::vector<V> tail; const Mesh t = net(F, {-1.02, 0.45, -2.2}, {1.02, 1.2, -0.8}, 0.04);
+        for (const V& p : t.p) if (p.z < -0.85) tail.push_back(p);
+        r.hulls.push_back(fit(tail, 56));
     }
     return r;
 }
