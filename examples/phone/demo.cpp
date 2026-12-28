@@ -16,6 +16,7 @@
 #include "d3/physics/d3/vehicle.h"
 #include "d3/physics/d3/world.h"
 #include "fire_cards.h"
+#include "fire_haze.h"
 #include "fire_spread.h"
 
 #define EX(name) extern "C" __attribute__((export_name(#name)))
@@ -81,6 +82,8 @@ struct Blaze {
     HotVolumes volumes{d3fire::kBoxes, 56};
     std::vector<float> seen;   // the parcels that are drawn as clouds: the balls of petrol and young smoke are in the films
     d3fire::FilmClock clock;
+    double now = 0;            // s
+    std::vector<float> lit;
     static HotParams params(World& w) {
         HotParams p; p.maxPuffs = d3fire::kPuffs; p.humidity = weather.humidity; p.ambient = weather.kelvin;
         p.ground = [](void*, double x, double z) { return bedAt(x, z); };
@@ -92,7 +95,7 @@ struct Blaze {
     explicit Blaze(World& w) : gas(params(w)) { budget(); }
     void budget() { after.budget(firePuffs); gas.setBudget(firePuffs - d3fire::After::share(firePuffs)); }
     void step(const Environment& air) {
-        gas.step(kDt, &air);
+        gas.step(kDt, &air); now += double(kDt);
         after.step(kDt, air.params.wind.x, air.params.wind.z);
     }
 };
@@ -100,6 +103,7 @@ struct Blaze {
 struct Demo;
 void takeWeather(Demo& d);
 void feedFires(Demo& d);
+constexpr float kFilmBurns = 0.006f;   // kg/(m^2 s), of a film of petrol
 
 struct Wood { int body; float lit = 0, charred = 0, dose = 0, power = 0; DVec3 at{}; };   // s since it caught fire, 0: it does not burn; 0..1; (W/m^2)^2 s; W; m
 struct Spill { uint32_t key; DVec3 at; float wide, left, wait = 0.8f; };   // m; kg; s until the fireball has gone up
@@ -453,11 +457,11 @@ void feedFires(Demo& d) {
     for (Spill& s : d.spills) {
         if (s.left <= 0 || (s.wait -= kDt) > 0) continue;
         // a deep pool of petrol burns 0.055 kg/(m^2 s) (V. Babrauskas, Fire Technology 19, 1983); a film that soaks into
-        // the ground much less, here 0.015 (tuned to flames of 1..2 m, as in films). 44 MJ/kg, 70 % of it burnt.
-        const float area = 0.785f * s.wide * s.wide, rate = 0.015f * area;
-        gas.burner({s.key, s.at, s.wide, rate * 44e6f * 0.7f * std::min(1.0f, s.left / (rate * 1.5f)), 2});
-        s.left -= rate * kDt;
-        if (s.left <= 0) gas.burner({s.key, s.at, 1, 0, 2});
+        // the ground much less, here kFilmBurns (tuned to flames of about 1 m, as in real pictures). 44 MJ/kg, 70 % of it burnt.
+        const float area = 0.785f * s.wide * s.wide, rate = kFilmBurns * area, wide = s.wide * std::sqrt(std::min(1.0f, s.left / (rate * 2.0f)));   // it burns out from its edge
+        gas.burner({s.key, s.at, wide, kFilmBurns * 0.785f * wide * wide * 44e6f * 0.7f, 2});
+        s.left -= kFilmBurns * 0.785f * wide * wide * kDt;
+        if (s.left <= 0.03f * rate) { s.left = 0; gas.burner({s.key, s.at, 1, 0, 2}); }
     }
 }
 }  // namespace
@@ -785,6 +789,25 @@ EX(demo_puffs) const float* demo_puffs() {
     take(f.flames, d3fire::kFlames, 12, [&](float* p, int n) { return g.flames(reinterpret_cast<HotFlame*>(p), n); });
     take(f.glows, d3fire::kGlows, 8, [&](float* p, int n) { return g.lights(reinterpret_cast<HotLight*>(p), n); });
     take(f.shocks, d3fire::kShocks, d3fire::kShockFloats, [&](float* p, int n) { return g.shocks(reinterpret_cast<HotShock*>(p), n); });
+    // the light sways with the flames; and up to six crates near by that throw a shadow go along as lights of power -1
+    std::vector<float>& lit = b.lit; lit = f.glows;
+    for (size_t i = 0; i < f.glows.size(); i += 8) {
+        float* q = &f.glows[i]; const float t = float(std::fmod(b.now, 1000.0)) + 3.7f * float(i / 8), r = std::min(q[3], 0.6f);
+        q[0] += r * (0.30f * det::sin(t * 6.1f) + 0.15f * det::sin(t * 13.7f)); q[2] += r * (0.30f * det::sin(t * 7.3f + 1) + 0.15f * det::sin(t * 11.9f));
+        q[4] *= 1 + 0.12f * det::sin(t * 9.7f) + 0.08f * det::sin(t * 17.3f);
+    }
+    if (const size_t lights = f.glows.size()) {
+        float best[6] = {16, 16, 16, 16, 16, 16}; Vec3 at[6]; int count = 0;
+        auto look = [&](int body) {
+            if (!demo->w.alive(body)) return;
+            const Vec3 p = demo->w.position(body); float least = 1e9f;
+            for (size_t i = 0; i < lights; i += 8) { const float x = lit[i] - p.x, y = lit[i + 1] - p.y, z = lit[i + 2] - p.z, r = x * x + y * y + z * z; if (r > 0.5f) least = std::min(least, r); }
+            for (int k = 0; k < 6; ++k) if (least < best[k]) { for (int m = 5; m > k; --m) { best[m] = best[m - 1]; at[m] = at[m - 1]; } best[k] = least; at[k] = p; count = std::min(count + 1, 6); break; }
+        };
+        for (const Wood& c : demo->wood) look(c.body);
+        for (int c : demo->boxes) look(c);
+        for (int k = 0; k < count; ++k) { const float v[8] = {at[k].x, at[k].y, at[k].z, 0.42f, -1}; f.glows.insert(f.glows.end(), v, v + 8); }
+    }
     f.embers.clear(); f.scorch.clear(); f.booms.clear();
     b.after.write(f);
     b.clock.step(f, kDt, f.clock);
@@ -792,7 +815,16 @@ EX(demo_puffs) const float* demo_puffs() {
     for (size_t i = 0; i < f.puffs.size(); i += size_t(d3fire::kPuffFloats)) {
         HotPuff q; std::memcpy(&q, &f.puffs[i], sizeof q);
         if (q.petrol > 0) { const float there = d3fire::ballGone(q.age); if (there <= 0) continue; q.extinction *= there; }
-        else if (q.kind == 1) { const float t = std::min(1.0f, q.age / 0.55f); q.extinction *= t * t * (3 - 2 * t); }   // smoke grows out of the tips of the film
+        else if (q.kind == 1) {
+            // Smoke of a fire. It grows out of the tips of the film; it left them in gusts, a little to this side and to that,
+            // so the column swells and winds; and what has lost its heat and hangs still comes apart.
+            const float t = std::min(1.0f, q.age / 0.7f), born = float(std::fmod(b.now - double(q.age), 1000.0)), up = std::min(q.age, 7.0f);
+            const float gust = 0.6f * det::sin(born * 7.3f) + 0.4f * det::sin(born * 3.1f + 1), speed = std::sqrt(q.vx * q.vx + q.vy * q.vy + q.vz * q.vz);
+            const float still = std::clamp((speed - 0.15f) / 0.8f, 0.0f, 1.0f), thin = q.age < 1.5f ? 1.0f : still;
+            q.extinction *= t * t * (3 - 2 * t) * (1 + 0.75f * gust) * thin;
+            q.radius *= 1 + 0.25f * gust;
+            q.x += up * (0.16f * det::sin(born * 2.3f) + 0.09f * det::sin(born * 5.1f + 2)); q.z += up * (0.16f * det::sin(born * 1.9f + 4) + 0.09f * det::sin(born * 4.3f));
+        }
         const float* v = &q.x; b.seen.insert(b.seen.end(), v, v + d3fire::kPuffFloats);
     }
     const int n = b.volumes.build(reinterpret_cast<const HotPuff*>(b.seen.data()), int(b.seen.size()) / d3fire::kPuffFloats, HotParams{}.sun, firePuffs <= 160 ? 24 : firePuffs <= 600 ? 40 : 56, kDt);
@@ -803,6 +835,17 @@ EX(demo_puffs) const float* demo_puffs() {
     std::copy(w, w + 8, f.weather);
     return f.puffs.data();
 }
+// Hot air that bends light (fire_haze.h), from the last demo_puffs(): 8 floats each.
+int hazeCount = 0;
+EX(demo_haze) const float* demo_haze(float ex, float ey, float ez) {
+    static d3fire::Haze out[d3fire::kHazes];
+    hazeCount = d3fire::hazes(blazeOut, std::fmod(demo->blaze.now, 1000.0), ex, ey, ez, out, d3fire::kHazes);
+    return &out[0].x;
+}
+EX(demo_haze_count) int demo_haze_count() { return hazeCount; }
+EX(demo_haze_looks) float demo_haze_looks() { return d3fire::kHazeLooks; }
+EX(demo_mirage) float demo_mirage() { return d3fire::mirage(blazeOut.weather); }
+
 // The films of fire (film.h). The page puts the packed file into demo_film_space(bytes), then asks for each film:
 // demo_film(i, small) unpacks one: width, height, frames, planes of the fine sheet, where the three sheets are; null: no such film.
 // demo_cards(): where they stand as seen from an eye, 32 floats each (fire_cards.h); how many: demo_card_count().
@@ -949,8 +992,8 @@ EX(demo_blast) void demo_blast() {
                 for (const Spill& old : d.spills) d.blaze.gas.burner({old.key, old.at, 1, 0, 2});
                 d.spills.clear();
                 for (int k = 0; k < 3; ++k) {
-                    const float turn = 2.1f * float(k) + 0.7f * float(d.spilt), wide = 1.5f - 0.3f * float(k), sx = float(at.x) + 1.1f * det::cos(turn), sz = float(at.z) + 1.1f * det::sin(turn);
-                    d.spills.push_back({200 + d.spilt++ % 24, {sx, double(bed) + 0.02, sz}, wide, 0.015f * 0.785f * wide * wide * (3.0f + 1.2f * float(k))});
+                    const float turn = 2.1f * float(k) + 0.7f * float(d.spilt), wide = 2.6f - 0.45f * float(k), sx = float(at.x) + 1.1f * det::cos(turn), sz = float(at.z) + 1.1f * det::sin(turn);
+                    d.spills.push_back({200 + d.spilt++ % 24, {sx, double(bed) + 0.02, sz}, wide, kFilmBurns * 0.785f * wide * wide * (3.0f + 1.2f * float(k))});
                 }
             }
         }

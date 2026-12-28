@@ -55,6 +55,7 @@ public:
     int waterLook = 2;
     int fireLook = -1;                     // 0 weak .. 2 full, 3 for stills; -1: by the kind of device
     float forceScale = 0;                  // of the picture against the window; 0: chosen by speed
+    bool haze = true;                      // hot air bends light
     bool showHud = true;
     const bool plain;
     bool atOnce = false;                   // makeGl() waits for all textures: for pictures

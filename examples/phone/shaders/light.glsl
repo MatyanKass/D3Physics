@@ -2,9 +2,15 @@
 uniform sampler2DShadow uShadow; uniform mat4 uSunMat; uniform vec3 uEye; uniform float uHaze;   // uHaze: 1/m, 3.912 / visibility (Koschmieder)
 // The fires: place and strength; colour and the square of the radius of what burns. Their light has no shadows.
 uniform vec4 uHotAt[4], uHotCol[4]; uniform int uHots;
+uniform vec4 uBlock[6]; uniform int uBlocks;   // crates between a fire and what it lights, as balls; the crate that burns and the one that is lit do not count
+float passed(vec3 p, vec3 n, vec3 t, float r){
+  float v = 1.0;
+  for (int j = 0; j < uBlocks; j++) { vec3 b = uBlock[j].xyz - p, q = b - t; float k = dot(b, t) / r; if (k <= 0.0 || k >= 1.0 || dot(q, q) < 0.45 || (dot(b, n) < -0.25 && dot(b, b) < 0.55)) continue; float R = uBlock[j].w, wide = 0.10 + 0.45 * k; v *= mix(0.12, 1.0, smoothstep(R * (1.0 - wide), R * (1.25 + wide), length(b - t * k))); }
+  return v;
+}
 vec3 hotLight(vec3 p, vec3 n){
   vec3 c = vec3(0.0);
-  for (int i = 0; i < uHots; i++) { vec3 t = uHotAt[i].xyz - p; float r = dot(t, t); c += uHotCol[i].rgb * uHotAt[i].w * max(dot(n, t) / sqrt(r + 0.01) * 0.9 + 0.1, 0.0) / (0.4 + r + uHotCol[i].a); }
+  for (int i = 0; i < uHots; i++) { vec3 t = uHotAt[i].xyz - p; float r = dot(t, t); c += passed(p, n, t, r) * uHotCol[i].rgb * uHotAt[i].w * max(dot(n, t) / sqrt(r + 0.01) * 0.9 + 0.1, 0.0) / (0.4 + r * (1.0 + 0.06 * r / (1.0 + uHotCol[i].a)) + uHotCol[i].a); }
   return c / (1.0 + 0.45 * max(c.r, max(c.g, c.b)));   // right beside the fire an eye does not see all of it
 }
 float hash(vec2 p){ p = fract(p * vec2(123.34, 345.45)); p += dot(p, p + 34.345); return fract(p.x * p.y); }

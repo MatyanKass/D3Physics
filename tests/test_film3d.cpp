@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "../examples/phone/fire_cards.h"
+#include "../examples/phone/fire_haze.h"
 #include "../examples/phone/fire_spread.h"
 #include "check.h"
 
@@ -113,7 +114,28 @@ static void fire_reaches_downwind_crates_only() {
     NEAR(d3fire::heatOn(1.2f, 0, 0, 87000, 2.9f, 0) - still, 0, 1);       // the flame still stands
 }
 
+// ---- hot air that bends light (examples/phone/fire_haze.h)
+static void hot_air_bends_light_as_its_density_says() {
+    // Gladstone and Dale: n - 1 of air at 293 K and 1 atm is 2.7e-4 and goes with 1 / T; sqrt(6) eddies' worth of the difference
+    for (double T : {320.0, 600.0, 1200.0}) NEAR(d3fire::hazeBend(float(T), 293) / (std::sqrt(6.0) * (2.7e-4 - 2.7e-4 * 293 / T)), 1, 0.01);
+    YES(d3fire::hazeBend(293, 293) == 0); YES(d3fire::hazeBend(280, 293) == 0);
+    d3fire::FrameData f; f.weather[4] = 293;
+    auto puff = [&](float x, float T) { float p[d3fire::kPuffFloats] = {x, 1, 0, 0.5f, 0, 1, 0, T}; f.puffs.insert(f.puffs.end(), p, p + d3fire::kPuffFloats); };
+    d3fire::Haze h[d3fire::kHazes];
+    puff(5, 293); YES(d3fire::hazes(f, 0, 0, 1, 0, h, d3fire::kHazes) == 0);   // air as warm as all else: no change of the picture
+    for (int i = 0; i < 100; ++i) puff(5 + 0.3f * float(i), 400);
+    puff(40, 1500); const int n = d3fire::hazes(f, 0, 0, 1, 0, h, d3fire::kHazes);
+    YES(n == d3fire::kHazes); YES(h[0].x == 5); YES(std::is_sorted(h, h + n, [](const d3fire::Haze& a, const d3fire::Haze& b) { return a.x < b.x; }));   // the near ones win
+}
+static void roads_shimmer_only_in_hot_dry_calm_sun() {
+    const float hot[8] = {0.5f, 0, 0, 0.2f, 313, 0, 0, 0}; YES(d3fire::mirage(hot) > 0.95f);
+    const int at[] = {0, 3, 4, 5, 6}; const float off[] = {4.5f, 0.75f, 302, 0.5f, 1};
+    for (int i = 0; i < 5; ++i) { float w[8]; std::copy(hot, hot + 8, w); w[at[i]] = off[i]; YES(d3fire::mirage(w) == 0); }
+}
+
 int main() {
+    hot_air_bends_light_as_its_density_says();
+    roads_shimmer_only_in_hot_dry_calm_sun();
     fire_goes_over_after_the_time_of_a_thick_solid();
     fire_reaches_downwind_crates_only();
     film_packs_and_unpacks_within_its_rounding();

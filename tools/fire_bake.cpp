@@ -61,7 +61,7 @@ Set make(const std::string& n) {
     }
     if (n == "gas") { s.name = "gas"; s.nx = 128; s.nz = 128; s.wide = s.deep = 0.45f; s.flux = 0.028f; s.patches = 0.9f; s.law.sootMake = 22; s.law.sootBurn = 300; s.ny = 256; s.h = 256; }
     if (n == "ball") {
-        s.name = "ball"; s.nx = 288; s.ny = 352; s.nz = 288; s.dx = 0.049f; s.ball = 2.8f; s.curl = 0.9f; s.wide = s.deep = 4.6f; s.patches = 1; s.flux = 0.035f;
+        s.name = "ball"; s.nx = 288; s.ny = 352; s.nz = 288; s.dx = 0.049f; s.ball = 2.8f; s.curl = 0.9f; s.wide = s.deep = 4.6f; s.patches = 1; s.flux = 0.022f;
         s.look.thick = 26; s.look.lean = 0.5f; s.look.smoke = 15; s.look.gain = 0.24f; s.w = 256; s.h = 320; s.rate = 7; s.wideAt0 = 10.5f; s.wideAtEnd = 25; s.law.sootBurn = 9; s.law.cool = 2300;
     }
     return s;
@@ -123,7 +123,7 @@ struct Run {
         const float t = float(g.time);
         g.step(dt, cycles, [&](int i, int j, int k, V8& v, float d) {
             if (s.ball > 0) {   // the flame runs out from the charge through the mist
-                if (j < 3 && t > 0.3f) v[MIX] += (1 - v[MIX]) * std::min(1.0f, bed[size_t(i + s.nx * k)] * s.flux * std::clamp((4 - t) / 2.5f, 0.0f, 1.0f) * d / (3 * s.dx));
+                if (j < 3 && t > 0.3f) v[MIX] += (1 - v[MIX]) * std::min(1.0f, bed[size_t(i + s.nx * k)] * s.flux * std::clamp((2.8f - t) / 1.6f, 0.0f, 1.0f) * d / (3 * s.dx));
                 if (t > 0.25f || v[TAG] > 0.5f || v[MIX] < 0.004f) return;
                 const float x = (float(i) + 0.5f - float(s.nx) * s.at) * s.dx, y = float(j) * s.dx, z = (float(k) + 0.5f - float(s.nz) * 0.5f) * s.dx;
                 if (std::sqrt(x * x + y * y + z * z) < 0.5f + 34 * t + 1.6f * (noise(x * 2 + 50, y * 2 + 50, z * 2 + 50, 31) - 0.5f)) { v[TAG] = 1; v[LOSS] = 0; }

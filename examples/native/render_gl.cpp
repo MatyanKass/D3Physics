@@ -11,6 +11,7 @@
 #include "mesh_gl.h"
 #endif
 #include "../phone/fire_cards.h"
+#include "../phone/fire_haze.h"
 #include "render.h"
 #include "films.gen.h"
 #include "shaders.gen.h"
@@ -186,7 +187,7 @@ std::vector<uint8_t> noiseTable() {
 
 // The levels of the look of fire.
 struct FireLevel { int divide, card, octaves, glows, sparks; bool shock, shimmer; int march; };   // divide: of the clouds, card: of the flames; march: steps through a cloud
-constexpr FireLevel kFire[4] = {{4, 2, 1, 1, 100, false, false, 14}, {4, 2, 2, 2, 400, true, false, 24}, {2, 1, 2, 4, 1500, true, true, 40}, {1, 1, 3, 4, 5000, true, true, 72}};
+constexpr FireLevel kFire[4] = {{4, 2, 1, 1, 100, false, false, 14}, {4, 2, 2, 2, 400, true, true, 24}, {2, 1, 2, 4, 1500, true, true, 40}, {1, 1, 3, 4, 5000, true, true, 72}};
 
 class GlRenderer final : public Renderer {
 public:
@@ -215,7 +216,7 @@ public:
     float waited() const override { return waited_; }
 
 private:
-    enum { Thing, Land, Glass, Shadow, DotP, Sky, Last, Pond, Bed, Fill, Wave, Tile, HudP, SplatP, StreakP, MoteP, SprayP, NearP, LiquidP, MeshP, MeshS, MeshH, CloudP, FlameP, SparkP, HotUpP, kPrograms };
+    enum { Thing, Land, Glass, Shadow, DotP, Sky, Last, Pond, Bed, Fill, Wave, Tile, HudP, SplatP, StreakP, MoteP, SprayP, NearP, LiquidP, MeshP, MeshS, MeshH, CloudP, FlameP, SparkP, HotUpP, HazeP, kPrograms };
     struct Batch { int kind, first, count; };                      // of instances in ib_
     struct Loose { const HullPiece* piece; float v[12]; };
 
@@ -256,7 +257,7 @@ private:
     std::vector<float> bb_;
     GLuint cloudTex_[d3fire::kBoxes * 2] = {}; int cloudN_[d3fire::kBoxes][3] = {};   // matter and light of each cloud
     struct HotItem { float far; int cloud; };
-    struct { int w = 0, h = 0; GLuint t = 0, fb = 0; } cardField_;   // the field of the films
+    struct { int w = 0, h = 0; GLuint t = 0, fb = 0; } cardField_, haze_;   // the field of the films; where hot air bends light
     d3film::Film filmHead_[d3fire::kFilms];
     const d3film::Film* filmOf_[d3fire::kFilms] = {};
     GLuint filmTex_[d3fire::kFilms * 3] = {};
@@ -265,7 +266,7 @@ private:
     std::vector<HotItem> hotOrder_;
     std::vector<std::pair<float, int>> veils_;
     float glowAt_[16] = {}, glowCol_[16] = {};
-    int glows_ = 0;
+    int glows_ = 0, blocks_ = 0; float blockAt_[24] = {};
 
     const models::Library* library_ = nullptr;
     bool atOnce_ = false;
@@ -436,7 +437,7 @@ bool GlRenderer::make(Sim& sim, int shadowSize) {
         || !program(Fill, "full.vert", "fill.frag") || !program(Wave, "full.vert", "wave.frag") || !program(Tile, "full.vert", "tile.frag")
         || !program(SplatP, "spray.vert", "splat.frag") || !program(StreakP, "spray.vert", "streak.frag") || !program(MoteP, "mote.vert", "mote.frag") || !program(SprayP, "full.vert", "spray.frag") || !program(NearP, "full.vert", "near.frag")
         || !program(LiquidP, "liquid.vert", "liquid.frag")
-        || !program(CloudP, "cloud.vert", "cloud.frag") || !program(FlameP, "film.vert", "film.frag") || !program(SparkP, "spark.vert", "spark.frag") || !program(HotUpP, "full.vert", "hotup.frag") || !program(HudP, "hud.vert", "hud.frag")) return false;
+        || !program(CloudP, "cloud.vert", "cloud.frag") || !program(FlameP, "film.vert", "film.frag") || !program(SparkP, "spark.vert", "spark.frag") || !program(HotUpP, "full.vert", "hotup.frag") || !program(HazeP, "haze.vert", "haze.frag") || !program(HudP, "hud.vert", "hud.frag")) return false;
 #if D3_DEMO_MODELS
     if (library_ && (!program(MeshP, "mesh.vert", "mesh.frag") || !program(MeshS, "mesh.vert", "none.frag") || !program(MeshH, "mesh.vert", "holes.frag"))) return false;
 #endif
@@ -571,7 +572,7 @@ void GlRenderer::drop(bool gone) {
         const GLuint va[] = {cloth_.vao, empty_, landVao_, dotVao_, hudVao_, pond_.bedVao, dropVao_, skinVao_}, b[] = {cloth_.vb, ib_, landVb_, landIb_, dotVb_, hudVb_, pond_.bedIb, dropVb_, skinVb_, skinIb_}, t[] = {shadowTex_, atlas_, pond_.tile, pond_.ripple};
         glDeleteVertexArrays(8, va); glDeleteBuffers(10, b); glDeleteTextures(4, t); glDeleteFramebuffers(1, &shadowFb_);
     }
-    hulls_.clear(); tgt_ = {}; air_ = {}; hot_ = {}; cardField_ = {}; solid_ = {}; skinStep_ = ~uint64_t(0); skinN_ = 0; pond_ = {}; atlasVersion_ = -1; getQuery_ = nullptr; fence_[0] = fence_[1] = nullptr; gpu_ = {}; open_ = -1; ring_ = 0;
+    hulls_.clear(); tgt_ = {}; air_ = {}; hot_ = {}; cardField_ = {}; haze_ = {}; solid_ = {}; skinStep_ = ~uint64_t(0); skinN_ = 0; pond_ = {}; atlasVersion_ = -1; getQuery_ = nullptr; fence_[0] = fence_[1] = nullptr; gpu_ = {}; open_ = -1; ring_ = 0;
     for (bool& a : asked_) a = false;
 }
 
@@ -581,6 +582,7 @@ void GlRenderer::target(int w, int h) {
     airFree();
     if (hot_.w) { glDeleteTextures(1, &hot_.t); glDeleteFramebuffers(1, &hot_.fb); hot_ = {}; }
     if (cardField_.w) { glDeleteTextures(1, &cardField_.t); glDeleteFramebuffers(1, &cardField_.fb); cardField_ = {}; }
+    if (haze_.w) { glDeleteTextures(1, &haze_.t); glDeleteFramebuffers(1, &haze_.fb); haze_ = {}; }
     if (solid_.t) { glDeleteTextures(1, &solid_.t); glDeleteFramebuffers(1, &solid_.fb); solid_ = {}; }
     tgt_ = {};
     if (!w) return;
@@ -1156,9 +1158,12 @@ void GlRenderer::hotFree() {
 void GlRenderer::lights(const Scene& s) {
     glows_ = 0;
     if (!s.fx) return;
-    const int n = std::min(int(s.fx->glows.size() / 8), kFire[std::clamp(s.fireLook, 0, 3)].glows);
+    const int n = int(s.fx->glows.size() / 8), most = kFire[std::clamp(s.fireLook, 0, 3)].glows;
+    blocks_ = 0;
     for (int i = 0; i < n; ++i) {
         const float* g = &s.fx->glows[size_t(i) * 8];
+        if (g[4] < 0) { if (blocks_ < 6 && s.fireLook > 0) std::copy(g, g + 4, &blockAt_[4 * blocks_++]); continue; }
+        if (glows_ >= most) continue;
         const float power = std::max(g[4], 0.0f);
         float w = power <= 10500 ? power / 1500 : std::min(400.0f, 7 * std::sqrt(power / 10500));
         const float big = std::clamp((w - 10) / 90, 0.0f, 1.0f);
@@ -1176,7 +1181,8 @@ void GlRenderer::lights(const Scene& s) {
     }
 }
 void GlRenderer::lightsUse(const Program& p) {
-    glUniform1i(p["uHots"], glows_);
+    glUniform1i(p["uHots"], glows_); glUniform1i(p["uBlocks"], blocks_);
+    if (blocks_) glUniform4fv(p["uBlock[0]"], blocks_, blockAt_);
     if (glows_) { glUniform4fv(p["uHotAt[0]"], glows_, glowAt_); glUniform4fv(p["uHotCol[0]"], glows_, glowCol_); }
 }
 
@@ -1201,7 +1207,11 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
     const float back = (s.mix - 1) / 60, time = float(std::fmod(s.time, 1000.0));
     d3fire::Card card[d3fire::kCards];
     int cards = d3fire::cards(x, filmOf_, s.eye.x, s.eye.y, s.eye.z, back, card, d3fire::kCards);
-    if (!clouds && !cards && !shocks && !embers) return;
+    d3fire::Haze haze[d3fire::kHazes];
+    const bool bends = L.shimmer && fractions_ && s.haze;
+    int hazes = bends ? d3fire::hazes(x, double(time), s.eye.x, s.eye.y, s.eye.z, haze, d3fire::kHazes) : 0;
+    const float mirage = bends ? d3fire::mirage(x.weather) : 0;
+    if (!clouds && !cards && !shocks && !embers && !hazes && !(mirage > 0)) return;
     const int w = tgt_.w, h = tgt_.h;
 
     // what they cover of the picture
@@ -1233,6 +1243,12 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
     }
     const bool field = !hotOrder_.empty() || cards > 0;
     for (int i = 0; i < shocks; ++i) { const float* p = &x.shocks[size_t(i) * size_t(d3fire::kShockFloats)]; cover({p[0], p[1], p[2]}, std::max(p[3], p[9])); }
+    {
+        int kept = 0;
+        for (int i = 0; i < hazes; ++i) if (cover({haze[i].x, haze[i].y, haze[i].z}, haze[i].radius)) haze[kept++] = haze[i];
+        hazes = kept;
+        if (mirage > 0) { x0 = y0 = -1; x1 = y1 = 1; }
+    }
     x0 = std::max(-1.0f, x0); y0 = std::max(-1.0f, y0); x1 = std::min(1.0f, x1); y1 = std::min(1.0f, y1);
     const bool seen = x1 > x0 && y1 > y0;
     if (seen && field) fireShare_ = (x1 - x0) * (y1 - y0) / 4;
@@ -1249,7 +1265,7 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
         return std::array<int, 4>{a, b, c, d};
     };
 
-    if (seen && (field || shocks)) {
+    if (seen && (field || shocks || hazes || mirage > 0)) {
         const bool direct = !fractions_;
         const int k = direct ? 1 : L.divide, fw = (w + k - 1) / k, fh = (h + k - 1) / k;
         if (!direct) {
@@ -1344,6 +1360,19 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
             for (int i = 6; i < 9; ++i) { glActiveTexture(GLenum(GL_TEXTURE0 + i)); glBindTexture(GL_TEXTURE_2D_ARRAY, 0); }
             glActiveTexture(GL_TEXTURE0);
         }
+        if (hazes) {   // where hot air bends the light, a quarter as fine as the picture
+            const int hw = (w + 3) / 4, hh = (h + 3) / 4;
+            if (haze_.w != hw || haze_.h != hh) {
+                if (haze_.w) { glDeleteTextures(1, &haze_.t); glDeleteFramebuffers(1, &haze_.fb); }
+                haze_.w = hw; haze_.h = hh; haze_.t = texture(hw, hh, GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, GL_LINEAR); haze_.fb = aim({haze_.t});
+            }
+            glBindFramebuffer(GL_FRAMEBUFFER, haze_.fb); glViewport(0, 0, hw, hh); glDisable(GL_SCISSOR_TEST); glClear(GL_COLOR_BUFFER_BIT); glEnable(GL_SCISSOR_TEST);
+            const auto part = cut(hw, hh, 0); glScissor(part[0], part[1], part[2] - part[0], part[3] - part[1]);
+            const Program& q = P[HazeP]; glUseProgram(q.id); glBlendFunc(GL_ONE, GL_ONE);
+            glUniformMatrix4fv(q["uMat"], 1, GL_FALSE, pv.m); glUniform3f(q["uEye"], s.eye.x, s.eye.y, s.eye.z); glUniform3f(q["uS"], side.x, side.y, side.z); glUniform3f(q["uU"], up.x, up.y, up.z);
+            glUniform1i(q["uNoise"], 3); glUniform1f(q["uTime"], time); glUniform4fv(q["uBall[0]"], hazes * 2, &haze[0].x);
+            glBindVertexArray(empty_); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, hazes);
+        }
         glDisable(GL_BLEND);
 
         if (!direct) {
@@ -1360,7 +1389,7 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
             if (x.weather[6] > 0.3f) { x0 = y0 = -1; x1 = y1 = 1; }   // in the dark it is seen all over the picture
             x0 = std::max(-1.0f, x0 - 0.3f); x1 = std::min(1.0f, x1 + 0.3f); y0 = std::max(-1.0f, y0 - 0.4f); y1 = std::min(1.0f, y1 + 0.4f);
         }
-        const auto all = cut(w, h, L.shimmer ? 0.25f : 0.0f);
+        const auto all = cut(w, h, 0);
         glScissor(all[0], all[1], all[2] - all[0], all[3] - all[1]);
         if (!direct) {
             const Program& u = P[HotUpP];
@@ -1381,11 +1410,12 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
             }
             glUniform1i(u["uShocks"], shocks);
             if (shocks) { glUniform4fv(u["uShock[0]"], shocks, at4); glUniform4fv(u["uWave[0]"], shocks, wave); glUniform4fv(u["uFog[0]"], shocks, fog); }
-            glUniform2f(u["uShim"], L.shimmer ? 0.006f : 0.0f, time);
+            glUniform1f(u["uHazy"], hazes ? d3fire::kHazeLooks : 0.0f); glUniform1i(u["uHaze"], 7); glUniform2f(u["uMirage"], mirage, time);
+            glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, hazes ? haze_.t : hot_.t);
             glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, cards ? cardField_.t : hot_.t); glActiveTexture(GL_TEXTURE0);
             glUniform1i(u["uCards"], 6); glUniform2i(u["uCardsAt"], cards ? ahead ? 1 : 2 : 0, L.divide / kc);
             glBindVertexArray(empty_); glDrawArrays(GL_TRIANGLES, 0, 3);
-            glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE0);
+            glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE0);
         }
         glDisable(GL_SCISSOR_TEST);
         glBindFramebuffer(GL_READ_FRAMEBUFFER, tgt_.fb2); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, tgt_.fb);

@@ -1,7 +1,7 @@
 // Fire, smoke and the air around them, shared by the passes of the hot field. Radiance is linear, in the units of
 // light.glsl (the sun is about 1.5), and tone() of common.glsl turns it into the picture.
 // What is physics here and what is drawn by taste: the colour and brightness of hot soot follow Planck's law (the table
-// uBB); how much light a flame gives per metre, its temperatures, the noise that shapes it and the shimmer are chosen
+// uBB); how much light a flame gives per metre, its temperatures, and the noise that shapes it are chosen
 // by eye.
 #include "common.glsl"
 #include "sky.glsl"

@@ -25,6 +25,7 @@ using namespace app;
 namespace {
 
 struct Options {
+    bool haze = true;
     bool stat = false, plain = false, menu = false;
     std::string shot;
     int w = 1280, h = 720, steps = 60, threads = 0, look = 2, shadow = 2048;
@@ -71,7 +72,7 @@ int pictures(const Options& o) {
         app.atOnce = !live;
         if (!app.makeGl()) return 1;
         View2D win; win.w = o.w; win.h = o.h; win.density = o.density; win.touch = o.touch; win.device = "Linux, no window";
-        app.waterLook = o.look; if (o.fire >= 0) app.fireLook = o.fire; app.forceScale = o.scale; app.showHud = o.hud;
+        app.waterLook = o.look; if (o.fire >= 0) app.fireLook = o.fire; app.haze = o.haze; app.forceScale = o.scale; app.showHud = o.hud;
         if (o.fixed) app.fix(o.eye, o.at);
         for (const Command& k : o.commands) app.sim().send(k);
         if (o.stat) app.showAll();
@@ -192,6 +193,7 @@ int main(int argc, char** argv) {
         else if (a == "--menu") o.menu = true;
         else if (a == "--blasts" || a == "--shots") { std::vector<int>& v = a == "--shots" ? o.shots : o.blasts; for (const char* c = next(); *c;) { char* e; v.push_back(int(std::strtol(c, &e, 10))); if (e == c) break; c = *e ? e + 1 : e; } }   // steps, 6,18,42
         else if (a == "--kind") o.commands.push_back({Command::Kind_, {float(std::atof(next()))}});
+        else if (a == "--no-haze") o.haze = false;
         else if (a == "--fire") o.fire = std::atoi(next());
         else if (a == "--weather") { Command c{Command::Weather, {}}; std::sscanf(next(), "%f,%f,%f,%f,%f,%f", &c.a[0], &c.a[1], &c.a[2], &c.a[3], &c.a[4], &c.a[5]); o.commands.push_back(c); }   // m/s, to (rad), humidity, degrees C, wetness, night
         else if (a == "--blast") o.commands.push_back({Command::Blast, {}});

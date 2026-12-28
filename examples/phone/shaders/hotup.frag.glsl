@@ -11,7 +11,8 @@ uniform vec4 uShock[4], uWave[4];      // middle, radius m; thickness m, rise of
 uniform vec4 uFog[4];                  // droplets behind the front in damp air: inner and outer radius m, 1/m of them
 uniform float uGlare;                  // of what outshines the picture, scattered in the lens
 uniform int uShocks;
-uniform vec2 uShim;                    // strength of the shimmer (0 none), time s
+uniform sampler2D uHaze; uniform float uHazy;   // bend of hot air, mrad, weight, distance (haze.frag); how many times stronger it is drawn, 0: none
+uniform vec2 uMirage;                  // 0..1 (fire_haze.h), time s
 uniform sampler2D uCards;               // the films of fire, in a field of their own
 uniform ivec2 uCardsAt;                 // 0 none, 1 before the clouds, 2 behind them; how much finer that field is
 in vec2 uv; out vec4 o;
@@ -79,17 +80,20 @@ void main(){
     vec2 g0 = w0 + w1, g1 = w2_ + w3, t0 = (base - 0.5 + w1 / g0) / size, t1 = (base + 1.5 + w3 / g1) / size;
     hot = g0.y * (g0.x * texture(uHot, t0) + g1.x * texture(uHot, vec2(t1.x, t0.y))) + g1.y * (g0.x * texture(uHot, vec2(t0.x, t1.y)) + g1.x * texture(uHot, t1));
   }
-  if (uShim.x > 0.0) {
-    // air above what glows trembles: look a little below for heat
-    float heat = dot(texture(uHot, at - vec2(0.0, 0.05)).rgb, vec3(0.3, 0.6, 0.1)) + dot(texture(uHot, at - vec2(0.0, 0.11)).rgb, vec3(0.15, 0.3, 0.05));
-    if (heat > 0.01) {
-      vec2 n = texture(uNoise, vec3(at * vec2(9.0, 4.0) - vec2(0.0, uShim.y * 1.6), uShim.y * 0.7)).rb - 0.5;
-      off += n * uShim.x * min(heat, 1.0) * (1.0 - min(dot(hot.rgb, vec3(0.5)), 1.0));
+  if (uHazy > 0.0) {   // hot air: what stands right behind it hardly moves, the horizon does
+    vec4 k = texture(uHaze, at);
+    if (k.b > 1e-5) {
+      vec2 in_ = clamp(min(at, 1.0 - at) * 16.0, 0.0, 1.0);
+      off += k.rg * 0.001 * uHazy * clamp((far - k.a / k.b) / far, 0.0, 1.0) * mix(0.3, 1.0, hot.a) * in_.x * in_.y / (2.0 * vec2(length(uS), length(uU)));
     }
+  }
+  if (uMirage.x > 0.0 && far > 25.0) {   // air over a road in the sun, looked along at a flat angle
+    float flat_ = smoothstep(0.035, 0.006, abs(rd.y)) * smoothstep(25.0, 110.0, far);
+    if (flat_ > 0.0) off.y += uMirage.x * flat_ * 0.0011 / (2.0 * length(uU)) * (textureLod(uNoise, vec3(at.x * 9.0 * uLens.w / uLens.z, rd.y * 34.0 - uMirage.y * 0.23, uMirage.y * 0.35), 0.0).r - 0.5) * 4.0;
   }
   vec4 bg = texture(uPic, at);
   if (dot(off, off) > 1e-9) {
-    vec2 to = at + off;
+    vec2 to = clamp(at + off, uLens.zw, 1.0 - uLens.zw);
     // nothing that stands in front may be dragged into what is behind it
     if (texture(uDepth, to).r >= 1.0 || viewZ(texture(uDepth, to).r) > min(z, 1e4) * 0.97) bg.rgb = texture(uPic, to).rgb;
   }

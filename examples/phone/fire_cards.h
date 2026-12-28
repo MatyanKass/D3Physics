@@ -59,7 +59,7 @@ inline int cards(const FrameData& f, const d3film::Film* const* films, float ex,
         const float wind = std::sqrt(p[8] * p[8] + p[9] * p[9]), wx = wind > 0.01f ? p[8] / wind : 1, wz = wind > 0.01f ? p[9] / wind : 0;
         // the same shape is found at the same speed over sqrt(size); the films are of 0.5 m
         const float like = wind * std::sqrt(0.5f / D), aside = std::fabs(wx * tz - wz * tx);
-        const bool low = gas > 1.5f && p[5] < 1.3f * D;                 // a film of petrol: lower than wide
+        const bool low = gas > 1.5f;                                    // a film of petrol: lower than wide
         const int calm = gas > 1.5f ? (low ? Carpet : Pool) : gas > 0.5f ? GasFilm : Wood;
         int windy = gas > 0.5f && gas < 1.5f ? -1 : like > 5.5f ? Pool8 : like > 1.6f ? (gas > 1.5f ? Pool4 : Wood4) : -1;
         if (windy >= 0 && !films[windy]) windy = films[Pool4] ? int(Pool4) : -1;
