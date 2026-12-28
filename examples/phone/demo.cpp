@@ -1086,7 +1086,7 @@ EX(demo_puffs) const float* demo_puffs() {
     for (size_t i = 0; i + d3fire::kShockFloats <= f.shocks.size(); i += d3fire::kShockFloats) {
         float* q = &f.shocks[i]; float kg = 0;
         for (size_t k = 0; k + 8 <= f.booms.size(); k += 8) if (const float* m = &f.booms[k]; std::fabs(m[0] - q[0]) + std::fabs(m[2] - q[2]) < 0.5f && std::fabs(m[3] - q[5]) < 0.1f) kg = m[4];
-        const float damp = clampf((f.weather[3] - 0.70f) / 0.20f, 0.0f, 1.0f), big = clampf((det::cbrt(kg) - 0.7f) / 1.3f, 0.0f, 1.0f), age = q[5] / 0.09f;
+        const float damp = clampf((f.weather[3] - 0.70f) / 0.20f, 0.0f, 1.0f), big = clampf((det::cbrt(kg) - 0.9f) / 1.3f, 0.0f, 1.0f), age = q[5] / 0.09f;
         q[10] = -det::log(1 - 0.98f * clampf(q[10], 0.0f, 1.0f)) / std::max(q[9] - q[8], 0.2f) * damp * big * det::exp(-age * age);
         q[7] *= det::exp(-age * age * 0.5f);
         if (q[7] < 0.003f) q[7] = 0;

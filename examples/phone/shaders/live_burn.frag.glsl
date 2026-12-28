@@ -25,6 +25,7 @@ void main(){                 // uT0: before; uT1: velocity; uT2: after the first
   // the first soot comes slowly and then grows on what there is: a flame on a wall is thin and faint at its foot
   float soot = max(0.0, (r.z + dt * make * min(f, 2.0) + dt * burn * min(r.z, SMOKE * f)) / (1.0 + dt * (burn + make)));
   if (S.z > 0.0 && S.y < 0.0) soot = min(soot, 1.0 + S.y);
+  if (S.x > 0.0 && S.z == 0.0 && S.y < 1.5) soot = min(soot, 0.26);   // over a pool lies clear vapour; soot comes higher up
   float t4 = T / 1800.0; t4 *= t4; lost = min(lost + dt * uP[4].z * min(soot + 0.12, 1.0) * t4 * t4, up); T = uP[5].y + up - lost;
   if (uP[7].z > 0.0) {   // a ball of petrol: all of the swelling counts. What is too much for one step comes with the next, for the cell keeps the heat to which it has swollen
     float g = clamp(log(T / max(before, 200.0)) / dt, -uP[7].z, uP[7].z); T = max(before, 200.0) * exp(g * dt); oGrow = vec4(g);

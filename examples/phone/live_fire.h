@@ -89,10 +89,10 @@ public:
             for (int k = 0; k < 3; ++k) { v.at[k] = float(b.at[k]) * w; v.n[k] = float(level_.n[k]); v.mid[k] = v.at[k] + 0.5f * v.n[k] * w; }
             v.at[3] = w; v.n[3] = float(level_.cols);
             const Mix m = mix(b.kind);
-            v.look[0] = m.thick; v.look[1] = m.smoke; v.look[2] = b.ballBox ? 0.55f * m.gain : m.gain; v.look[3] = m.lean;
+            v.look[0] = m.thick; v.look[1] = m.smoke; v.look[2] = b.ballBox ? (0.30f + 0.20f * smooth((b.ball - 0.3f) / 1.0f)) * m.gain : m.gain; v.look[3] = m.lean;
             v.air[0] = f.weather[4]; v.air[1] = m.hot; v.air[2] = float(std::fmod(now, 1000.0)); v.air[3] = 0.42f;
             v.go[0] = f.weather[0] * 0.5f; v.go[1] = 4.0f * std::sqrt(w / 0.035f); v.go[2] = f.weather[2] * 0.5f; v.go[3] = b.show;
-            const float soot[4] = {0.10f, 0.096f, 0.093f, b.ballBox ? 0.12f + 0.88f * smooth((b.ball - 0.4f) / 1.3f) : 0.0f}; std::copy(soot, soot + 4, v.tone);
+            const float soot[4] = {0.10f, 0.096f, 0.093f, b.ballBox ? 0.25f + 0.75f * smooth((b.ball - 0.1f) / 1.9f) : 0.0f}; std::copy(soot, soot + 4, v.tone);
             v.field = float(b.s); v.shade = float(b.l);
             v.radius = 0.5f * w * std::sqrt(v.n[0] * v.n[0] + v.n[1] * v.n[1] + v.n[2] * v.n[2]);
             v.far = std::sqrt((v.mid[0] - ex) * (v.mid[0] - ex) + (v.mid[1] - ey) * (v.mid[1] - ey) + (v.mid[2] - ez) * (v.mid[2] - ez)); v.box = float(i);
@@ -198,8 +198,8 @@ private:
             float* to = l + solids * kSolidFloats + sources * 8; if (to + 8 > l + kListFloats) break;
             if (p[4] > 2.5f) {   // the first moments of a blast
                 if (p[12] > 0.10f) continue;
-                const float r = 0.355f * p[3]; b.ball = p[12];
-                const float v[8] = {p[0] - at[0], p[1] - at[1], p[2] - at[2], std::max(r * (0.6f + 6 * p[12]), 2 * dx), 2.0f, 0.12f, 17.0f * (1 - 6 * p[12]), p[13]};
+                const float r = 0.335f * p[3]; b.ball = p[12];
+                const float v[8] = {p[0] - at[0], p[1] + 0.3f * r - at[1], p[2] - at[2], std::max(r * (0.6f + 6 * p[12]), 2 * dx), 2.0f, 0.12f, 17.0f * (1 - 6 * p[12]), p[13]};
                 std::copy(v, v + 8, to); ++sources; continue;
             }
             const bool gas = p[4] < 1.5f; const float comes = gas ? 1.0f : std::clamp((b.ball - 0.4f) / 1.6f, 0.0f, 1.0f);   // the ball tears its fire off the ground; what is left there burns up later
@@ -209,7 +209,7 @@ private:
         }
         const Mix m = mix(b.kind);
         float P[36] = {float(n[0]), float(n[1]), float(n[2]), float(level_.cols), at[0], at[1], at[2], dx, 0, 0, 0, dt, f.weather[0], f.weather[1], f.weather[2], float(std::fmod(now, 1000.0)),
-                       m.made, b.ballBox ? 45.0f : m.burnt, b.ballBox ? 1500 + 2500 * smooth((b.ball - 0.3f) / 0.9f) : m.cool, m.hot, b.ground, f.weather[4], float(solids), float(sources)};
+                       m.made, b.ballBox ? 45.0f : m.burnt, b.ballBox ? 1500 + 1700 * smooth((b.ball - 0.4f) / 1.0f) : m.cool, m.hot, b.ground, f.weather[4], float(solids), float(sources)};
         for (size_t i = 0; i + kFireFloats <= f.fires.size(); i += kFireFloats) if (f.fires[i + 4] > 2.5f && f.fires[i + 12] < 0.1f) { for (int k = 0; k < 3; ++k) P[24 + k] = f.fires[i + size_t(k)] - at[k]; P[24 + 1] -= 0.3f; }
         P[35] = first && !b.fresh && b.old > 0 ? dx / b.old : 1.0f; P[30] = b.ballBox ? 45.0f : 0.0f;
         if (first) for (int k = 0; k < 3; ++k) P[8 + k] = b.fresh ? 1e4f : P[35] == 1 ? float(b.at[k] - b.was[k]) : float(double(b.at[k]) * P[35] - double(b.was[k]));   // a new box begins with air: nothing of what the textures hold lies in it
