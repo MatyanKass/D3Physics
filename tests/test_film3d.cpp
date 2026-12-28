@@ -81,6 +81,45 @@ static void film_card_stands_at_the_fire_across_the_view_and_leans_with_the_wind
     YES(c[0].up[0] > 0.3f * c[0].up[1]);
     f.flames[8] = -3; stand(f, film, 3, 1.5f, 6, c); YES(c[0].up[0] < -0.3f * c[0].up[1]);
 }
+static void wide_petrol_burns_all_over_in_different_moments() {
+    const Film film = small(1, 4);
+    d3fire::FrameData f;
+    f.flames = {3, 0, -4, 6, 5e6f, 1.5f, 0.6f, 0.2f, 0, 0, 0.3f, 2};
+    d3fire::Card c[d3fire::kCards];
+    const int n = stand(f, film, 3, 1.5f, 6, c);
+    YES(n == 7);                                              // five tongues and the low sheet at their feet, twice
+    float left = 9, right = -9;
+    for (int i = 0; i < n; ++i) {
+        const float x = c[i].foot[0] - 3, z = c[i].foot[2] + 4;
+        YES(x * x + z * z < 9);                                    // inside the film of petrol
+        left = std::min(left, x); right = std::max(right, x);
+        YES(i == 0 || c[i].far <= c[i - 1].far);
+    }
+    YES(right - left > 3);
+}
+static void cloud_of_a_blast_grows_without_a_jump_and_melts() {
+    Film film = small(1, 4);
+    film.rate = 5.5f; film.wide0 = 0.375f;                   // s; as the film of petrol is
+    for (int petrol = 0; petrol < 2; ++petrol) {
+        const Film* films[d3fire::kFilms] = {};
+        films[petrol ? d3fire::BallFilm : d3fire::ChargeFilm] = &film;
+        d3fire::Card c[d3fire::kCards];
+        float high = 0, strength = 0; int drawn = 0;
+        for (int i = 1; i < 840; ++i) {
+            d3fire::FrameData f;
+            f.booms = {0, 0, 0, float(i) / 60, 1, petrol ? 2.8f : 0.0f, 0.3f, 0};
+            if (!d3fire::cards(f, films, 0, 2, 20, 0, c, d3fire::kCards)) break;
+            ++drawn;
+            if (i > 1) { YES(c[0].up[1] >= high && c[0].up[1] < high * 1.03f); YES(std::fabs(c[0].glow[2] - strength) < 0.02f); }
+            high = c[0].up[1]; strength = c[0].glow[2];
+        }
+        YES(drawn > 480 && drawn < 839 && strength < 0.01f);     // seen for more than 8 s, gone before the record ends
+    }
+    d3fire::FrameData f; f.booms = {0, 0, 0, 1, 1, 0, 0.3f, 1};    // in water: no film
+    const Film* films[d3fire::kFilms] = {}; films[d3fire::ChargeFilm] = &film;
+    d3fire::Card c[d3fire::kCards];
+    YES(d3fire::cards(f, films, 0, 2, 20, 0, c, d3fire::kCards) == 0);
+}
 static void film_clock_runs_with_the_puffs_and_apart_for_each_fire() {
     d3fire::FrameData f;
     f.flames = {0, 0, 0, 0.5f, 90000, 1, 2.1f, 0, 0, 0, 0.25f, 0,  5, 0, 0, 0.5f, 90000, 1, 2.1f, 0, 0, 0, 0.75f, 0};
@@ -141,6 +180,8 @@ int main() {
     film_packs_and_unpacks_within_its_rounding();
     film_file_rejects_what_is_damaged();
     film_card_stands_at_the_fire_across_the_view_and_leans_with_the_wind();
+    wide_petrol_burns_all_over_in_different_moments();
+    cloud_of_a_blast_grows_without_a_jump_and_melts();
     film_clock_runs_with_the_puffs_and_apart_for_each_fire();
     return finish("film3d");
 }

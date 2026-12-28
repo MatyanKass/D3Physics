@@ -80,6 +80,7 @@ void main(){
     vec2 g0 = w0 + w1, g1 = w2_ + w3, t0 = (base - 0.5 + w1 / g0) / size, t1 = (base + 1.5 + w3 / g1) / size;
     hot = g0.y * (g0.x * texture(uHot, t0) + g1.x * texture(uHot, vec2(t1.x, t0.y))) + g1.y * (g0.x * texture(uHot, vec2(t0.x, t1.y)) + g1.x * texture(uHot, t1));
   }
+  vec2 front = off;    // hot air does not bend the flame that makes it: that light starts inside it
   if (uHazy > 0.0) {   // hot air: what stands right behind it hardly moves, the horizon does
     vec4 k = texture(uHaze, at);
     if (k.b > 1e-5) {
@@ -101,7 +102,7 @@ void main(){
   if (ring > 0.0005) c = mix(c, c * 1.12 + 0.02, min(ring * 25.0, 0.5));   // the front catches the light: a faint rim
   if (fog > 0.0) c = mix(c, vec3(0.86, 0.88, 0.90), 1.0 - exp(-fog));
   if (uCardsAt.x > 0) {
-    vec4 k = texture(uCards, at + off);
+    vec4 k = texture(uCards, at + front);
     hot = uCardsAt.x == 1 ? vec4(k.rgb + k.a * hot.rgb, k.a * hot.a) : vec4(hot.rgb + hot.a * k.rgb, k.a * hot.a);
     if (uGlare > 0.0) { int n = uCardsAt.y > 1 ? 1 : 0; hot.rgb += uGlare * (soft(uCards, at, 2 + n) * 0.05 + soft(uCards, at, 4 + n) * 0.05 + soft(uCards, at, 6 + n) * 0.06); }
   }

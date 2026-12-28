@@ -12,7 +12,7 @@ struct Card {               // the uniforms of film.vert/frag, 32 floats
     float foot[4], axis[4], up[4], frame[4], move[4], glow[4], tint[4];
     float film, far, radius, spare;   // number of the film; distance from the eye; m around its middle that it covers
 };
-constexpr int kCardFloats = 32, kCards = 24;
+constexpr int kCardFloats = 32, kCards = 32;
 static_assert(sizeof(Card) == kCardFloats * 4);
 
 enum FilmKind { Pool, Pool4, Pool8, Wood, Wood4, Carpet, GasFilm, BallFilm, ChargeFilm, kFilms };
@@ -55,7 +55,8 @@ inline int cards(const FrameData& f, const d3film::Film* const* films, float ex,
         const float tx = dx / flat, tz = dz / flat;   // towards the eye
         const float wind = std::sqrt(p[8] * p[8] + p[9] * p[9]), wx = wind > 0.01f ? p[8] / wind : 1, wz = wind > 0.01f ? p[9] / wind : 0;
         // the same shape is found at the same speed over sqrt(size); the films are of 0.5 m
-        const float like = wind * std::sqrt(0.5f / D), aside = std::fabs(wx * tz - wz * tx);
+        const float tongue = gas > 1.5f && D > 1.6f ? 0.25f : 1.0f;   // a wide film burns in tongues, each leans by itself
+        const float like = wind * std::sqrt(0.5f / (D * tongue)), aside = std::fabs(wx * tz - wz * tx);
         const bool low = gas > 1.5f;                                    // a film of petrol: lower than wide
         const int calm = gas > 1.5f ? (low ? Carpet : Pool) : gas > 0.5f ? GasFilm : Wood;
         int windy = gas > 0.5f && gas < 1.5f ? -1 : like > 5.5f ? Pool8 : like > 1.6f ? (gas > 1.5f ? Pool4 : Wood4) : -1;
@@ -68,9 +69,9 @@ inline int cards(const FrameData& f, const d3film::Film* const* films, float ex,
             if (!q) q = films[Pool];
             if (!q) continue;
             // leaning: the wind over the speed of the gas in the flame, 1.9 Q^0.2 m/s (McCaffrey); a film taken in wind leans by itself
-            const float lean = std::min(wind / (1.9f * d3::det::pow(kw, 0.2f)), 1.5f), own = q->lean;
+            const float lean = std::min(wind / (1.9f * d3::det::pow(kw * tongue * tongue, 0.2f)), 1.5f), own = q->lean;
             const float size = D / q->size, tall = std::max(p[5], 0.3f * D);
-            const float stand = pass ? size : std::clamp(tall / q->tall, 0.6f * size, 1.5f * size), shear = (lean - own) * (pass ? 0.5f : 0.8f);
+            const float stand = pass ? size : std::clamp(tall / q->tall, 0.6f * size, 1.5f * size), shear = (lean - own) * (pass ? 0.5f : tongue < 1 ? 1.2f : 0.8f);
             Card c{};
             float ax = tz, az = -tx;   // across the view
             if (pass) { ax = wx; az = wz; }
@@ -90,6 +91,32 @@ inline int cards(const FrameData& f, const d3film::Film* const* films, float ex,
             const float glow[4] = {q->light, (gas > 0.5f && gas < 1.5f ? 0.5f : 1.0f) * (gas > 0.5f && gas < 1.5f ? 1.0f : 1.5f - 0.3f * night), gas > 1.5f ? 1.8f : gas > 0.5f ? 0.8f : 1.6f, 0}; std::copy(glow, glow + 4, c.glow);
             const float tint[4] = {gas > 0.5f && gas < 1.5f ? 1.0f : 0.12f, 0.16f, high, 0}; std::copy(tint, tint + 4, c.tint);
             c.film = float(q - films[kind] ? Pool : kind); c.far = std::sqrt(flat * flat + dy * dy); c.radius = 0.6f * std::max(high * (1 + std::fabs(shear)), q->wide * size);
+            if (low && D > 1.6f) {
+                // A wide film of petrol burns as a ragged line of many short tongues: five smaller pictures in different moments
+                // stand all over it, side by side as seen from here, near and far.
+                const Card whole = c;
+                for (int m = 0; m < 5; ++m) {
+                    const auto hash = [&](float a) { return std::fmod(seed * 91 + a * float(m + 1), 1.0f); };
+                    const float over = (float(m) - 2 + 0.7f * (hash(0.618f) - 0.5f)) * 0.17f * D, near = (hash(0.755f) - 0.5f) * 0.5f * D, big = 0.56f + 0.16f * hash(0.382f), up_ = 0.48f + 0.36f * hash(0.569f);
+                    c = whole; c.foot[0] += tz * over + tx * near; c.foot[2] += -tx * over + tz * near;
+                    const float way = !pass && (m & 1) ? -big : big; c.axis[0] *= way < 0 ? -1.0f : 1.0f; c.axis[2] *= way < 0 ? -1.0f : 1.0f; c.axis[3] *= big;
+                    for (int j = 0; j < 3; ++j) c.up[j] *= up_;
+                    const int k2 = (k + m * q->n / 5 + m) % q->n; c.frame[0] = float(k2); c.frame[1] = float((k2 + 1) % q->n); c.frame[3] = std::min(0.45f, whole.frame[3] * big / up_);
+                    c.tint[2] *= up_; c.far = std::max(0.0f, whole.far - near); c.radius *= std::max(big, up_);
+                    put(c);
+                }
+                // their feet are one low sheet of flame: the whole width twice, pressed flat
+                for (int m = 0; m < 2; ++m) {
+                    const float near = (m ? -0.12f : 0.16f) * D, flat_ = 0.27f - 0.05f * float(m), wide = 0.92f;
+                    c = whole; c.foot[0] += tx * near; c.foot[2] += tz * near;
+                    const float way = !pass && m ? -wide : wide; c.axis[0] *= way < 0 ? -1.0f : 1.0f; c.axis[2] *= way < 0 ? -1.0f : 1.0f; c.axis[3] *= wide;
+                    for (int j = 0; j < 3; ++j) c.up[j] *= flat_;
+                    const int k2 = (k + (2 * m + 1) * q->n / 4) % q->n; c.frame[0] = float(k2); c.frame[1] = float((k2 + 1) % q->n); c.frame[3] = std::min(0.45f, whole.frame[3] / flat_);
+                    c.tint[2] *= flat_; c.far = std::max(0.0f, whole.far - near); c.radius *= wide;
+                    put(c);
+                }
+                continue;
+            }
             put(c);
             if (gas < 0.5f && pass == 0) {   // and they creep up the side that is seen
                 const float side = (std::fmod(seed * 53, 1.0f) - 0.5f) * 0.45f * D;
