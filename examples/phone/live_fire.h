@@ -100,8 +100,8 @@ public:
 private:
     struct Mix { float made, burnt, cool, hot, thick, smoke, gain, lean; };   // soot 1/s, K/s, K; look
     static Mix mix(int kind) {
-        if (kind == 2) return {60, 9, 2600, 1900, 26, 15, 0.24f, 0.5f};
-        if (kind == 1) return {22, 300, 2600, 1900, 9, 3, 0.7f, 0.75f};
+        if (kind == 2) return {24, 14, 2600, 1900, 3.0f, 9, 0.9f, 1.3f};
+        if (kind == 1) return {14, 400, 2600, 1900, 3.0f, 2, 1.0f, 1.2f};
         return {24, 260, 3000, 1900, kSootHides, 12, 1.7f, 1.25f};
     }
     struct Box {
