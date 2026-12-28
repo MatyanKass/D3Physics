@@ -18,6 +18,9 @@ uniform float uPix;                       // one dot of the field across, at 1 m
 // than the field can hold is averaged away before it is sampled, else it breaks up into squares as the field is enlarged.
 float noiseLod(float scale, float far){ return log2(max(uPix * far * scale * 32.0 * 1.4, 1.0)); }
 vec3 blackbody(float t){ return texture(uBB, vec2((t - 700.0) / 1900.0 * (255.0 / 256.0) + 0.5 / 256.0, 0.5)).rgb; }
+// Bright fire as a camera takes it: its colours are not quite apart, so what is far too bright for it ends white, not yellow.
+// By eye, after films of real fires.
+vec3 camera(vec3 c){ return vec3(c.r, c.g * 0.84, c.b + 0.15 * pow(max(c.g, 0.0), 1.9)); }
 // how far along a ray the scene is, at this pixel of the target
 float sceneFar(vec3 rd){
   float d = texture(uDepth, gl_FragCoord.xy * uLens.zw).r, z = 2.0 * uLens.x * uLens.y / (uLens.y + uLens.x - (2.0 * d - 1.0) * (uLens.y - uLens.x));

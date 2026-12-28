@@ -19,7 +19,10 @@ raw = zlib.compressobj(9, zlib.DEFLATED, 31)
 packed = raw.compress(wasm) + raw.flush()
 assert html.count('@WASM@') == 1 and html.count('/*@SHADERS@*/{}') == 1
 used = {k: v for k, v in shaders.load().items() if '.' in k or k == 'common'}
+films = open('examples/phone/fire.films', 'rb').read()
+assert html.count('@FILMS@') == 1
+html = html.replace('@FILMS@', base64.b64encode(films).decode())
 html = html.replace('/*@SHADERS@*/{}', json.dumps(used, ensure_ascii=False).replace('</', '<\\/'))
 open('build/d3physics-demo.html', 'w', encoding='utf-8').write(html.replace('@WASM@', base64.b64encode(packed).decode()))
-print('build/d3physics-demo.html: wasm %d kB, packed %d kB' % (len(wasm) // 1024, len(packed) // 1024))
+print('build/d3physics-demo.html: wasm %d kB, packed %d kB, films %d kB' % (len(wasm) // 1024, len(packed) // 1024, len(films) // 1024))
 PY

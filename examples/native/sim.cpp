@@ -356,7 +356,7 @@ void Sim::obey() {
 static void snapFire(d3fire::FrameData& f) {
     demo_puffs();
     const d3fire::FrameData& b = blazeOut;
-    f.puffs = b.puffs; f.flames = b.flames; f.glows = b.glows; f.shocks = b.shocks; f.embers = b.embers; f.scorch = b.scorch; f.booms = b.booms; f.boxes = b.boxes;
+    f.puffs = b.puffs; f.flames = b.flames; f.glows = b.glows; f.shocks = b.shocks; f.embers = b.embers; f.scorch = b.scorch; f.booms = b.booms; f.boxes = b.boxes; f.clock = b.clock;
     std::copy(b.weather, b.weather + 8, f.weather);
     for (size_t i = 0; i < b.boxes.size() / size_t(d3fire::kBoxFloats); ++i) {
         const float* q = &b.boxes[i * size_t(d3fire::kBoxFloats)];

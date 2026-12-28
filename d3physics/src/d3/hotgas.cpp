@@ -71,6 +71,7 @@ struct Parcel {
     Vec3 v;
     Vec3 xi;                 // place in the unit ball of its fireball
     double mass = 0, heat = 0, fuel = 0;  // kg, J above ambient, kg
+    bool petrol = false;                  // came out of a blast with fuel
     float fuel0 = 0, air = 0;             // fuel at the start; kg of air taken in and not used up
     float soot = 0;          // kg; of dust: cross section, m^2
     float q = 0, age = 0, life = 0;       // m/s, s, s (0: until it can no longer be seen)
@@ -203,6 +204,7 @@ struct HotGas::Data {
         a.heat += b.heat;
         a.fuel += b.fuel;
         a.fuel0 += b.fuel0;
+        a.petrol = a.petrol && b.petrol;
         a.air += b.air;
         a.soot += b.soot;
         if (a.soil + b.soil > 0) a.shade = (a.shade * a.soil + b.shade * b.soil) / (a.soil + b.soil);
@@ -449,6 +451,7 @@ void HotGas::Data::startBlast(const HotBlast& in) {
         if (params.open) reach = minf(reach, maxf(0.05f, openAt(in.position, k.xi * (4.5f * s.R / maxf(r, 1e-3f))) * 1.6f));
         k.xi = k.xi * reach;
         k.p = moved(s.c, k.xi * s.R);
+        k.petrol = true;
         k.fuel0 = float(each);
         k.fuel = each - burnt;
         k.mass = each * (1 + tuned::kPremix);
@@ -539,6 +542,7 @@ void HotGas::Data::stepBlasts(float dt, const Environment* air) {
             k.type = kSmoke;
             k.p = DVec3{s.p.x + double(cs * out), 0, s.p.z + double(sn * out)};
             k.p.y = double(groundAt(k.p.x, k.p.z) + 0.3f * M3);
+            k.petrol = s.fuelKg > 0;
             k.heat = joules;
             k.mass = joules / (kCp * (550 + 400 * double(rnd(2))));
             k.soot = float(share) * tuned::kSootYield;
@@ -996,7 +1000,7 @@ int HotGas::puffs(HotPuff* out, int max) const {
         o.soil = all > 0 ? k.soil / all : 0;
         o.mist = all > 0 ? fog / all : 0;
         o.shade = k.shade;
-        o.spare = 0;
+        o.petrol = k.petrol ? 1.0f : 0.0f;
     }
     return n;
 }

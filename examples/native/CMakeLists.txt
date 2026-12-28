@@ -51,7 +51,11 @@ add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/shaders.gen.h
   COMMAND ${Python3_EXECUTABLE} ${DEMO_TOOLS}/embed_shaders.py ${CMAKE_CURRENT_BINARY_DIR}/shaders.gen.h
   COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_CURRENT_BINARY_DIR}/shaders.gen.h
   DEPENDS ${DEMO_SHADERS} ${DEMO_TOOLS}/embed_shaders.py ${DEMO_TOOLS}/shaders.py)
-add_library(demoapp STATIC app.cpp font.cpp render_gl.cpp sound.cpp ${CMAKE_CURRENT_BINARY_DIR}/shaders.gen.h)
+set(DEMO_FILMS ${CMAKE_CURRENT_SOURCE_DIR}/../phone/fire.films)
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/films.gen.h
+  COMMAND ${Python3_EXECUTABLE} ${DEMO_TOOLS}/embed_films.py ${DEMO_FILMS} ${CMAKE_CURRENT_BINARY_DIR}/films.gen.h
+  DEPENDS ${DEMO_FILMS} ${DEMO_TOOLS}/embed_films.py)
+add_library(demoapp STATIC app.cpp font.cpp render_gl.cpp sound.cpp ${CMAKE_CURRENT_BINARY_DIR}/shaders.gen.h ${CMAKE_CURRENT_BINARY_DIR}/films.gen.h)
 if(DEMO_MODELS)
   target_sources(demoapp PRIVATE dress.cpp mesh_gl.cpp)
 endif()

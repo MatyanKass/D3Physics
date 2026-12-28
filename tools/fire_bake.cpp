@@ -1,0 +1,293 @@
+// Computes the pictures of fire that the demo plays.
+//   g++ -std=c++20 -O3 -march=native -fopenmp tools/fire_bake.cpp -o build/fire_bake
+//   build/fire_bake try NAME DIR SECONDS [size]     runs a scene and leaves a picture 10 times a second, and its last state
+//   build/fire_bake film NAME DIR                  computes a film: DIR/NAME.raw, floats, kept so that the packing can be tried again
+//   build/fire_bake pack OUT.bin DIR NAME...        packs films into one file (examples/phone/film.h)
+//   build/fire_bake show FILE.bin DIR              unpacks and leaves a few pictures of each
+//   build/fire_bake look NAME DIR/last.state DIR/picture.ppm [thick]     draws a state again
+#include <chrono>
+#include <cstdlib>
+#include <string>
+
+#include "../examples/phone/film.h"
+#include "fire_look.h"
+
+using namespace firebake;
+
+namespace {
+
+float noise1(int x, int y, int z, uint32_t seed) {
+    uint32_t h = uint32_t(x) * 374761393u + uint32_t(y) * 668265263u + uint32_t(z) * 2147483629u + seed * 1274126177u;
+    h = (h ^ (h >> 13)) * 1103515245u; h ^= h >> 16; h *= 2654435761u; h ^= h >> 15;
+    return float(h & 0xffffff) / 16777216.0f;
+}
+float noise(float x, float y, float z, uint32_t seed) {
+    const int i = int(std::floor(x)), j = int(std::floor(y)), k = int(std::floor(z));
+    float f[3] = {x - float(i), y - float(j), z - float(k)}, s = 0;
+    for (float& v : f) v = v * v * (3 - 2 * v);
+    for (int c = 0; c < 8; ++c) { const int a = c & 1, b = (c >> 1) & 1, d = c >> 2; s += (a ? f[0] : 1 - f[0]) * (b ? f[1] : 1 - f[1]) * (d ? f[2] : 1 - f[2]) * noise1(i + a, j + b, k + d, seed); }
+    return s;
+}
+
+struct Set {
+    const char* name;
+    int nx, ny, nz; float dx;     // the grid
+    float wide, deep;             // m, the burning bed
+    float flux;                   // kg of fuel a second and m^2, over the density of air (m/s)
+    float patches;                // 0 an even pool .. 1 broken into spots
+    float wind; float at;         // m/s at 10 m; where the bed lies, share of the grid
+    Law law; Look look; float curl;
+    int w = 128, h = 256, n = 64; float rate = 24, before = 1.6f;   // the film: dots, frames, frames a second, s until it starts
+    float ball = 0;               // kg of petrol thrown about at once; 0: a standing fire. The film then lasts `rate` s.
+};
+// When a frame of a film that does not go round is taken, s: close together at first.
+float when(const Set& s, int i) { return s.rate * std::pow(float(i) / float(s.n - 1), 1.7f) + 0.03f; }
+Set make(const std::string& n) {
+    Set s{"pool", 160, 320, 160, 0.0075f, 0.50f, 0.50f, 0.030f, 0.5f, 0, 0.5f, {}, {}, 0.15f};
+    s.look.thick = 8; s.look.smoke = 3; s.look.gain = 0.12f;
+    s.law.sootMake = 60;
+    if (n == "crate") { s.name = "crate"; s.wide = s.deep = 0.55f; s.flux = 0.020f; s.patches = 1;  }
+    if (n == "pool4" || n == "pool8" || n == "crate4") {   // the grid lies along the wind
+        s.nx = 256; s.ny = 224; s.nz = 128; s.dx = 0.0085f; s.at = 0.24f; s.w = 192; s.h = 160; s.before = 1.3f; s.wind = 4;
+        if (n == "pool4") s.name = "pool4";
+        if (n == "crate4") { s.name = "crate4"; s.wide = s.deep = 0.55f; s.flux = 0.020f; s.patches = 1; }
+        if (n == "pool8") { s.name = "pool8"; s.wind = 8; s.rate = 30; }
+    }
+    if (n == "carpet") {   // a thin film of petrol on the ground
+        s.name = "carpet"; s.nx = 256; s.ny = 160; s.nz = 160; s.dx = 0.008f; s.wide = s.deep = 1.5f; s.flux = 0.011f; s.patches = 1; s.w = 192; s.h = 112; s.before = 1.2f;
+    }
+    if (n == "gas") { s.name = "gas"; s.nx = 128; s.nz = 128; s.wide = s.deep = 0.45f; s.flux = 0.028f; s.patches = 0.9f; s.law.sootMake = 22; s.law.sootBurn = 300; s.ny = 256; s.h = 256; }
+    if (n == "ball") {
+        s.name = "ball"; s.nx = 256; s.ny = 320; s.nz = 256; s.dx = 0.054f; s.ball = 2.8f; s.curl = 0.9f; s.wide = s.deep = 4.6f; s.patches = 1; s.flux = 0.035f;
+        s.look.thick = 6; s.look.smoke = 11; s.look.gain = 0.22f; s.w = 256; s.h = 320; s.rate = 5; s.law.sootBurn = 9; s.law.cool = 1300;
+    }
+    return s;
+}
+
+struct Run {
+    Set s; Grid g; std::vector<float> bed; std::vector<V8> none;
+    explicit Run(const Set& q) : s(q), g(q.nx, q.ny, q.nz, q.dx) {
+        g.law = s.law; g.windTop = s.wind; g.curl = s.curl; g.start();
+        if (s.ball > 0) throwFuel();
+        bed.resize(size_t(s.nx) * size_t(s.nz));
+        for (int k = 0; k < s.nz; ++k) for (int i = 0; i < s.nx; ++i) {
+            const float x = (float(i) + 0.5f - float(s.nx) * s.at) * s.dx, z = (float(k) + 0.5f - float(s.nz) * 0.5f) * s.dx;
+            const float r = std::sqrt(4 * x * x / (s.wide * s.wide) + 4 * z * z / (s.deep * s.deep)) + 0.25f * (noise(x * 4.5f / s.wide, z * 4.5f / s.wide, 0, 3) - 0.5f);
+            const float p = 0.6f * noise(x * 6 / s.wide + 40, z * 6 / s.wide + 40, 0, 7) + 0.4f * noise(x * 14 / s.wide + 40, z * 14 / s.wide + 40, 0, 8);
+            bed[size_t(i + s.nx * k)] = std::clamp((1 - r) * 8, 0.0f, 1.0f) * (1 - s.patches + s.patches * std::clamp((p - 0.42f) * 9, 0.0f, 1.0f) * 2);
+        }
+    }
+    // Petrol as a charge under it has just thrown it: a torn half ball of mist in air, still cold, that flies outwards. The
+    // charge has spent its first metres already; how thick the mist is differs from place to place on all scales.
+    static constexpr float kMist = 0.17f;   // mean share of fuel
+    void throwFuel() {
+        const float r0 = std::cbrt(s.ball / 1.2f / kMist * 1.5f / 3.1416f);
+        for (int k = 0; k < s.nz; ++k) for (int j = 0; j < s.ny; ++j) for (int i = 0; i < s.nx; ++i) {
+            const float x = (float(i) + 0.5f - float(s.nx) * s.at) * s.dx, y = (float(j) + 0.5f) * s.dx, z = (float(k) + 0.5f - float(s.nz) * 0.5f) * s.dx, r = std::sqrt(x * x + y * y + z * z);
+            if (r > 2 * r0) continue;
+            const float u = x / r, v = y / r, w = z / r;
+            const float ray = 0.55f * noise(u * 2.3f + 9, v * 2.3f + 9, w * 2.3f + 9, 21) + 0.30f * noise(u * 5 + 9, v * 5 + 9, w * 5 + 9, 22) + 0.15f * noise(u * 11 + 19, v * 11 + 19, w * 11 + 19, 23);
+            const float edge = r0 * (0.45f + 1.1f * ray), in = std::clamp((edge - r) / (6 * s.dx) + 0.5f, 0.0f, 1.0f);
+            if (in <= 0) continue;
+            V8& c = g.a[g.at(i, j, k)];
+            const float mid = noise(x * 1.9f + 60, y * 1.9f + 60, z * 1.9f + 60, 25), fine = noise(x * 4.5f + 90, y * 4.5f + 90, z * 4.5f + 90, 24), least = noise(x * 10 + 90, y * 10 + 90, z * 10 + 90, 26);
+            const float lump = std::max(0.0f, 0.45f * mid + 0.33f * fine + 0.22f * least - 0.18f) / 0.32f, fast = in * 32 * (r / edge) * (0.4f + 1.2f * ray) * (0.35f + 0.5f * fine + 0.8f * least);
+            c[MIX] = std::min(1.0f, in * kMist * std::pow(lump, 1.7f)); c[OLD] = g.law.air; c[LOSS] = g.law.rise(c[MIX]);
+            c[VX] = u * fast; c[VY] = (0.2f + 1.15f * v) * fast; c[VZ] = w * fast;
+        }
+        g.faces();
+        for (float& d : g.div) d = 0;
+        g.project(6, 0.01f);
+    }
+    void step(float dt, int cycles) {
+        const float t = float(g.time);
+        g.step(dt, cycles, [&](int i, int j, int k, V8& v, float d) {
+            if (s.ball > 0) {   // the flame runs out from the charge through the mist
+                if (j < 3 && t > 0.3f) v[MIX] += (1 - v[MIX]) * std::min(1.0f, bed[size_t(i + s.nx * k)] * s.flux * std::clamp((4 - t) / 2.5f, 0.0f, 1.0f) * d / (3 * s.dx));
+                if (t > 0.25f || v[TAG] > 0.5f || v[MIX] < 0.004f) return;
+                const float x = (float(i) + 0.5f - float(s.nx) * s.at) * s.dx, y = float(j) * s.dx, z = (float(k) + 0.5f - float(s.nz) * 0.5f) * s.dx;
+                if (std::sqrt(x * x + y * y + z * z) < 0.5f + 34 * t + 1.6f * (noise(x * 2 + 50, y * 2 + 50, z * 2 + 50, 31) - 0.5f)) { v[TAG] = 1; v[LOSS] = 0; }
+                else v[LOSS] = 1e9f;
+                return;
+            }
+            if (j >= 4) return;
+            const float b = bed[size_t(i + s.nx * k)];
+            if (b <= 0) return;
+            v[MIX] += (1 - v[MIX]) * std::min(1.0f, b * s.flux * d / (4 * s.dx));
+            // the gas comes off unevenly
+            const float x = float(i) * s.dx, z = float(k) * s.dx;
+            v[VX] += (noise(x * 14, z * 14, t * 5, 11) - 0.5f) * 25 * d; v[VZ] += (noise(x * 14, z * 14, t * 5, 12) - 0.5f) * 25 * d; v[VY] += (noise(x * 14, z * 14, t * 5, 13) - 0.4f) * 4 * d;
+        });
+    }
+    // How much light from the left, the right, above and the eye gets to each cell.
+    std::vector<std::array<float, 4>> sun() const {
+        std::vector<std::array<float, 4>> l(g.a.size());
+        const float k = s.look.smoke * s.dx;
+        #pragma omp parallel for
+        for (int z = 0; z < s.nz; ++z) for (int y = 0; y < s.ny; ++y) {
+            float t = 1; for (int x = 0; x < s.nx; ++x) { const size_t o = g.at(x, y, z); t *= std::exp(-k * g.a[o][SOOT]); l[o][0] = t; }
+            t = 1; for (int x = s.nx - 1; x >= 0; --x) { const size_t o = g.at(x, y, z); t *= std::exp(-k * g.a[o][SOOT]); l[o][1] = t; }
+        }
+        #pragma omp parallel for
+        for (int z = 0; z < s.nz; ++z) for (int x = 0; x < s.nx; ++x) { float t = 1; for (int y = s.ny - 1; y >= 0; --y) { const size_t o = g.at(x, y, z); t *= std::exp(-k * g.a[o][SOOT]); l[o][2] = t; } }
+        #pragma omp parallel for
+        for (int y = 0; y < s.ny; ++y) for (int x = 0; x < s.nx; ++x) { float t = 1; for (int z = 0; z < s.nz; ++z) { const size_t o = g.at(x, y, z); t *= std::exp(-k * g.a[o][SOOT]); l[o][3] = t; } }
+        return l;
+    }
+    float dt(float most) const { return std::min(most, 2.5f * s.dx / std::max(g.fastest(), 0.5f)); }
+};
+
+
+// ---- films
+
+std::vector<Dot> frameOf(const Run& r, int fine) {
+    const Set& s = r.s; const float dot = float(s.nx) * s.dx / float(s.w);
+    if (s.ball <= 0) return picture(r.g, s.look, 0, 0, 0, dot, s.w, s.h, fine);
+    const auto l = r.sun();
+    return picture(r.g, s.look, 0, 0, 0, dot, s.w, s.h, fine, &l);
+}
+int film(const Set& s, const std::string& dir) {
+    Run r(s); std::vector<std::vector<Dot>> f;
+    const int spare = s.ball > 0 ? 0 : 24, all = s.n + spare; const auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < all; ++i) {
+        const double at = s.ball > 0 ? double(when(s, i)) : double(s.before) + double(i) / double(s.rate);
+        while (r.g.time < at - 1e-6) r.step(std::min(r.dt(s.ball > 0 ? 1 / 60.0f : 1 / 120.0f), float(at - r.g.time) + 1e-6f), 2);
+        f.push_back(frameOf(r, 2));
+        if (i % 8 == 0) { std::printf("%s: frame %d of %d, %.0f s of work\n", s.name, i, all, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()); std::fflush(stdout); }
+    }
+    FILE* o = std::fopen((dir + "/" + s.name + ".raw").c_str(), "wb"); if (!o) return 1;
+    for (const auto& p : f) std::fwrite(p.data(), sizeof(Dot), p.size(), o);
+    return std::fclose(o);
+}
+// Fills what is empty from its surroundings, so that nothing false is mixed in at the edges.
+void spread(std::vector<float>& v, std::vector<float> weight, int w, int h, float none) {
+    if (w > 1 && h > 1 && w % 2 == 0 && h % 2 == 0) {
+        std::vector<float> c(size_t(w / 2 * (h / 2))), cw(c.size());
+        for (int y = 0; y < h / 2; ++y) for (int x = 0; x < w / 2; ++x) { float s = 0, k = 0; for (int q = 0; q < 4; ++q) { const size_t o = size_t(2 * x + (q & 1) + w * (2 * y + (q >> 1))); s += v[o] * weight[o]; k += weight[o]; } c[size_t(x + w / 2 * y)] = k > 0 ? s / k : none; cw[size_t(x + w / 2 * y)] = std::min(k, 1.0f); }
+        spread(c, cw, w / 2, h / 2, none);
+        for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) { const size_t o = size_t(x + w * y); const float k = std::min(weight[o], 1.0f); v[o] = v[o] * k + c[size_t(x / 2 + w / 2 * (y / 2))] * (1 - k); }
+    } else { float s = 0, k = 0; for (size_t i = 0; i < v.size(); ++i) { s += v[i] * weight[i]; k += weight[i]; } for (size_t i = 0; i < v.size(); ++i) if (weight[i] <= 0) v[i] = k > 0 ? s / k : none; }
+}
+bool packOne(const Set& s, const std::string& dir, std::vector<uint8_t>& out) {
+    const bool ball = s.ball > 0; const int spare = ball ? 0 : 24, w = s.w, h = s.h; const size_t px = size_t(w) * size_t(h);
+    std::vector<std::vector<Dot>> f(size_t(s.n + spare), std::vector<Dot>(px));
+    FILE* in = std::fopen((dir + "/" + s.name + ".raw").c_str(), "rb"); if (!in) return false;
+    for (auto& p : f) if (std::fread(p.data(), sizeof(Dot), px, in) != px) { std::fclose(in); return false; }
+    std::fclose(in);
+    auto lum = [](const Dot& d) { return 0.2126f * d.r + 0.7152f * d.g + 0.0722f * d.b; };
+    std::vector<std::vector<Dot>> g;
+    if (ball) g = f;
+    else {   // where does it go on most like the frames before its start? There the end runs over into them.
+        const int over = 10; int best = over; float least = 1e30f;
+        for (int a = over; a + s.n <= s.n + spare; ++a) {
+            float e = 0; for (int k = 1; k <= 4; ++k) for (size_t i = 0; i < px; ++i) e += std::fabs(std::sqrt(lum(f[size_t(a - k)][i])) - std::sqrt(lum(f[size_t(a + s.n - k)][i])));
+            if (e < least) { least = e; best = a; }
+        }
+        for (int i = 0; i < s.n; ++i) {
+            g.push_back(f[size_t(best + i)]);
+            const float m = float(i - (s.n - over) + 1) / float(over + 1);
+            if (m > 0) for (size_t p = 0; p < px; ++p) { float* x = &g.back()[p].r; const float* y = &f[size_t(best + i - s.n)][p].r; const float e = m * m * (3 - 2 * m); for (size_t c = 0; c < sizeof(Dot) / 4; ++c) x[c] += (y[c] - x[c]) * e; }
+        }
+    }
+    float top = 0; for (const auto& p : g) for (const Dot& d : p) top = std::max(top, lum(d));
+    float mx = 0, my = 0;
+    const float dot = float(s.nx) * s.dx / float(w);
+    auto gap = [&](int i) { return ball ? (i + 1 < s.n ? when(s, i + 1) - when(s, i) : when(s, i) - when(s, i - 1)) : 1 / s.rate; };
+    for (int i = 0; i < s.n; ++i) for (const Dot& d : g[size_t(i)]) if (d.w > 0.02f) { mx = std::max(mx, std::fabs(d.u / d.w) * gap(i) / (dot * float(w))); my = std::max(my, std::fabs(d.v / d.w) * gap(i) / (dot * float(h))); }
+    d3film::Film head{}; std::strncpy(head.name, s.name, 7);
+    head.w = w; head.h = h; head.n = s.n; head.fine = ball ? 2 : 1; head.coarse = ball ? 7 : 4;
+    head.wide = float(w) * dot; head.high = float(h) * dot; head.foot = float(s.nx) * s.dx * s.at; head.rate = s.rate; head.moveX = mx; head.moveY = my; head.light = top; head.size = s.wide; head.loop = ball ? 0.0f : 1.0f;
+    {   // the height that 95 % of the light stays under, and the slope of its middle
+        std::vector<double> row(size_t(h), 0); double all = 0, sy = 0, sx = 0, syy = 0, sxy = 0;
+        for (const auto& p : g) for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) { const double l = std::min(1.0, double(lum(p[size_t(x + w * y)]) / top) * 20), Y = (y + 0.5) * double(dot), X = (x + 0.5) * double(dot) - double(head.foot); row[size_t(y)] += l; all += l; sy += l * Y; sx += l * X; syy += l * Y * Y; sxy += l * X * Y; }
+        double sum = 0; int y = 0; while (y < h && sum < 0.95 * all) sum += row[size_t(y++)];
+        head.tall = float(y) * dot; head.lean = float((sxy / all - sx * sy / all / all) / (syy / all - sy * sy / all / all));
+        std::printf("%s: %.2f m high, leans %.2f\n", s.name, double(head.tall), double(head.lean));
+    }
+    std::vector<std::vector<uint8_t>> planes(size_t(head.fine + head.coarse)); std::vector<float> quality;
+    static std::vector<float> warm; if (warm.empty()) for (int c = 0; c < 256; ++c) { const auto b = planck(double(d3film::kCool + float(c) / 255 * d3film::kSpan)); warm.push_back(b[1] / b[0]); }
+    auto byte = [](float v) { return uint8_t(std::clamp(v + 0.5f, 0.0f, 255.0f)); };
+    for (int i = 0; i < s.n; ++i) {
+        const auto& p = g[size_t(i)];
+        for (const Dot& d : p) planes[0].push_back(byte(255 * std::log2(1 + d3film::kSpread * lum(d) / top) / std::log2(1 + d3film::kSpread)));
+        if (ball) for (const Dot& d : p) planes[1].push_back(byte(255 * (1 - d.through)));
+        const int W = w / 2, H = h / 2; const size_t n = size_t(W * H);
+        std::vector<float> c[8], k[2]; for (auto& v : c) v.resize(n); for (auto& v : k) v.resize(n);
+        for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
+            Dot d{}; for (int q = 0; q < 4; ++q) { const float* e = &p[size_t(2 * x + (q & 1) + w * (2 * y + (q >> 1)))].r; for (size_t m = 0; m < sizeof(Dot) / 4; ++m) (&d.r)[m] += e[m] / 4; }
+            const size_t o = size_t(x + W * y); const float rel = d.r > 1e-6f ? d.g / d.r : 0;
+            c[0][o] = float(std::lower_bound(warm.begin(), warm.end(), rel) - warm.begin()); k[0][o] = std::min(1.0f, lum(d) / top * 300);
+            k[1][o] = std::min(1.0f, d.w * 50);
+            if (d.w > 1e-6f) { c[1][o] = 128 + 127 * d.u / d.w * gap(i) / (dot * float(w)) / mx; c[2][o] = 128 + 127 * d.v / d.w * gap(i) / (dot * float(h)) / my; }
+            const float op = 1 - d.through; c[3][o] = 255 * op;
+            for (int m = 0; m < 4; ++m) c[4 + m][o] = op > 1e-4f ? 255 * std::min(1.0f, d.sun[m] / op) : 255;
+        }
+        std::vector<float> kc = k[1]; for (size_t o = 0; o < n; ++o) kc[o] = std::min(1.0f, c[3][o] / 10);
+        spread(c[0], k[0], W, H, 128); spread(c[1], k[1], W, H, 128); spread(c[2], k[1], W, H, 128); for (int m = 4; m < 8; ++m) spread(c[m], kc, W, H, 255);
+        const int from[] = {0, 1, 2, 4, 5, 6, 7}, fire[] = {0, 1, 2, 3};
+        for (int m = 0; m < head.coarse; ++m) for (float v : c[ball ? from[m] : fire[m]]) planes[size_t(head.fine + m)].push_back(byte(v));
+    }
+    for (int i = 0; i < head.fine; ++i) quality.push_back(i ? 9.0f : 7.0f);
+    for (int i = 0; i < head.coarse; ++i) quality.push_back(i == 0 ? 10.0f : i < 3 ? 7.0f : 9.0f);
+    const std::vector<uint8_t> data = d3film::pack(head, planes, quality);
+    head.bytes = int32_t(data.size());
+    out.insert(out.end(), reinterpret_cast<const uint8_t*>(&head), reinterpret_cast<const uint8_t*>(&head + 1)); out.insert(out.end(), data.begin(), data.end());
+    size_t at = 0; std::printf("%s: %zu kB, light up to %.2f, moves %.3f %.3f; planes kB:", s.name, data.size() / 1024, double(top), double(mx), double(my));
+    while (at < data.size()) { uint32_t b; std::memcpy(&b, &data[at], 4); std::printf(" %u", b / 1024); at += 8 + b; } std::printf("\n");
+    return true;
+}
+int show(const char* path, const std::string& dir) {
+    std::vector<uint8_t> d; FILE* f = std::fopen(path, "rb"); if (!f) return 1;
+    for (int c; (c = std::fgetc(f)) != EOF;) d.push_back(uint8_t(c));
+    std::fclose(f);
+    for (const auto& [h, p] : d3film::open(d.data(), d.size())) {
+        std::vector<std::vector<uint8_t>> v(size_t(h.fine + h.coarse));
+        for (size_t i = 0; i < v.size(); ++i) if (!d3film::unpack(h, p, int(i), v[i])) return 1;
+        for (int i = 0; i < 16; ++i) {
+            const int k = i * h.n / 16; const size_t o = size_t(h.w) * size_t(h.h) * size_t(k); char n[300]; std::snprintf(n, sizeof n, "%s/%s-%02d.pgm", dir.c_str(), h.name, i);
+            FILE* q = std::fopen(n, "wb"); std::fprintf(q, "P5\n%d %d\n255\n", h.w, h.h); for (int y = h.h - 1; y >= 0; --y) std::fwrite(&v[0][o + size_t(h.w * y)], 1, size_t(h.w), q); std::fclose(q);
+        }
+    }
+    return 0;
+}
+
+}  // namespace
+
+int main(int n, char** a) {
+    if (n > 4 && std::string(a[1]) == "pack") {
+        std::vector<uint8_t> out = {'D', '3', 'F', '1', uint8_t(n - 4), 0, 0, 0};
+        for (int i = 4; i < n; ++i) if (!packOne(make(a[i]), a[3], out)) return 1;
+        FILE* f = std::fopen(a[2], "wb"); if (!f) return 1;
+        std::fwrite(out.data(), 1, out.size(), f); std::printf("%zu kB\n", out.size() / 1024); return std::fclose(f);
+    }
+    if (n > 3 && std::string(a[1]) == "show") return show(a[2], a[3]);
+    if (n > 3 && std::string(a[1]) == "film") return film(make(a[2]), a[3]);
+    if (n < 5) return std::fprintf(stderr, "see the head of tools/fire_bake.cpp\n"), 1;
+    const std::string what = a[1]; Set s = make(a[2]);
+    const float dark[3] = {0.012f, 0.012f, 0.012f}, day[3] = {0.30f, 0.40f, 0.55f}; const float* back = s.ball > 0 ? day : dark;
+    if (what == "try") {
+        const std::string dir = a[3]; const float end = float(std::atof(a[4]));
+        Run r(s);
+        if (n > 5) r.g.load(a[5]);
+        const auto t0 = std::chrono::steady_clock::now(); int shot = 0, steps = 0; float next = 0.1f;
+        while (r.g.time < double(end)) {
+            r.step(r.dt(1 / 150.0f), 2); ++steps;
+            if (float(r.g.time) >= next) {
+                next += 0.1f;
+                const int w = s.w * 3 / 2, h = s.h * 3 / 2; const auto l = s.ball > 0 ? r.sun() : std::vector<std::array<float, 4>>(s.nx * s.ny * s.nz);
+                char f[300]; std::snprintf(f, sizeof f, "%s/%s%03d.ppm", dir.c_str(), s.name, ++shot);
+                ppm(f, picture(r.g, s.look, 0, 0, 0, float(s.nx) * s.dx / float(w), w, h, 1, &l), w, h, back, s.ball > 0);
+                std::printf("%.2f s, %d steps, fastest %.1f m/s, divergence left %.2f 1/s, %.0f s of work\n", r.g.time, steps, double(r.g.fastest()), double(r.g.left), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()); std::fflush(stdout);
+            }
+        }
+        return r.g.save((dir + "/last.state").c_str()) ? 0 : 1;
+    }
+    if (what == "look") {
+        Run r(s); if (!r.g.load(a[3])) return 1;
+        if (n > 5) s.look.thick = float(std::atof(a[5]));
+        if (n > 7) s.look.gain = float(std::atof(a[7]));
+        const int w = s.nx * 3, h = s.ny * 3;
+        return ppm(a[4], picture(r.g, s.look, n > 6 ? std::atoi(a[6]) : 0, 0, 0, s.dx / 3, w, h, 1), w, h, back) ? 0 : 1;
+    }
+    return 1;
+}

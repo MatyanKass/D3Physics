@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -14,7 +15,8 @@
 #include "d3/physics/d3/ragdoll.h"
 #include "d3/physics/d3/vehicle.h"
 #include "d3/physics/d3/world.h"
-#include "fire_event.h"
+#include "fire_cards.h"
+#include "fire_spread.h"
 
 #define EX(name) extern "C" __attribute__((export_name(#name)))
 
@@ -77,7 +79,8 @@ struct Blaze {
     d3fire::After after;
     d3fire::FeelState feel;
     HotVolumes volumes{d3fire::kBoxes, 56};
-    std::vector<float> seen;   // the parcels of this step, those of the gas first
+    std::vector<float> seen;   // the parcels that are drawn as clouds: the balls of petrol and young smoke are in the films
+    d3fire::FilmClock clock;
     static HotParams params(World& w) {
         HotParams p; p.maxPuffs = d3fire::kPuffs; p.humidity = weather.humidity; p.ambient = weather.kelvin;
         p.ground = [](void*, double x, double z) { return bedAt(x, z); };
@@ -419,23 +422,17 @@ namespace {
 void feedFires(Demo& d) {
     HotGas& gas = d.blaze.gas;
     gas.burner({1, {kFireX, 0.05, kFireZ}, 0.7f, std::min(d.sim.air().stats().heatRelease, 90000.0f), 0});
-    // Fire goes over by heat: radiation, 0.3 of the power over a sphere, and the flame itself (25 kW/m^2) where the wind lays
-    // it on the next crate. Wood lights when the integral of q^2 has reached pi/4 k rho c (Tig - T0)^2 and q is above
-    // 12 kW/m^2 (J. Quintiere, Fundamentals of Fire Phenomena, ch. 7); k rho c 0.2e6 dry, more with its water.
-    const float damp = std::max(weather.wet, 0.0f), need = 0.785f * 0.2e6f * (1 + 4 * damp) * 330 * 330;
+    const float need = d3fire::doseToLight(std::max(weather.wet, 0.0f));   // fire_spread.h
     const Vec3 blow = Vec3{det::cos(weather.from), 0, det::sin(weather.from)} * weather.speed;
     for (Wood& c : d.wood) {
         if (c.lit > 0 || !d.w.alive(c.body)) continue;
         const Vec3 p = d.w.position(c.body);
         const auto from = [&](const DVec3& at, float power) {
-            const float x = p.x - float(at.x), y = p.y - float(at.y), z = p.z - float(at.z), r2 = std::max(0.25f, x * x + y * y + z * z);
-            const float along = x * blow.x + z * blow.z, v2 = blow.x * blow.x + blow.z * blow.z;
-            const bool laid = v2 > 9 && along > 0 && r2 < 2.2f && along * along > 0.6f * r2 * v2;
-            return 0.3f * power / (12.566f * r2) + (laid ? 25000.0f : 0.0f);
+            return d3fire::heatOn(p.x - float(at.x), p.y - float(at.y), p.z - float(at.z), power, blow.x, blow.z);
         };
         float q = from({kFireX, 0.4, kFireZ}, std::min(d.sim.air().stats().heatRelease, 90000.0f));
         for (const Wood& o : d.wood) if (o.lit > 0 && o.power > 1000) q += from(o.at, o.power);
-        c.dose = q > 12000 ? c.dose + q * q * kDt : std::max(0.0f, c.dose - 2e6f * kDt);
+        c.dose = d3fire::doseAfter(c.dose, q, kDt);
         if (c.dose > need) c.lit = kDt;
     }
     for (size_t i = 0; i < d.wood.size(); ++i) {
@@ -790,7 +787,15 @@ EX(demo_puffs) const float* demo_puffs() {
     take(f.shocks, d3fire::kShocks, d3fire::kShockFloats, [&](float* p, int n) { return g.shocks(reinterpret_cast<HotShock*>(p), n); });
     f.embers.clear(); f.scorch.clear(); f.booms.clear();
     b.after.write(f);
-    const int n = b.volumes.build(reinterpret_cast<const HotPuff*>(f.puffs.data()), int(f.puffs.size()) / d3fire::kPuffFloats, HotParams{}.sun, firePuffs <= 160 ? 24 : firePuffs <= 600 ? 40 : 56, kDt);
+    b.clock.step(f, kDt, f.clock);
+    b.seen.reserve(size_t(d3fire::kPuffs * d3fire::kPuffFloats)); b.seen.clear();
+    for (size_t i = 0; i < f.puffs.size(); i += size_t(d3fire::kPuffFloats)) {
+        HotPuff q; std::memcpy(&q, &f.puffs[i], sizeof q);
+        if (q.petrol > 0) continue;
+        if (q.kind == 1) { const float t = std::min(1.0f, q.age / 0.9f); q.extinction *= t * t * (3 - 2 * t); }   // smoke grows out of the tips of the film
+        const float* v = &q.x; b.seen.insert(b.seen.end(), v, v + d3fire::kPuffFloats);
+    }
+    const int n = b.volumes.build(reinterpret_cast<const HotPuff*>(b.seen.data()), int(b.seen.size()) / d3fire::kPuffFloats, HotParams{}.sun, firePuffs <= 160 ? 24 : firePuffs <= 600 ? 40 : 56, kDt);
     f.boxes.clear();
     for (int i = 0; i < n; ++i) { const float* q = &b.volumes.box(i).x; f.boxes.insert(f.boxes.end(), q, q + d3fire::kBoxFloats); }
     const Vec3 wind = demo->sim.air().params.wind;
@@ -798,6 +803,32 @@ EX(demo_puffs) const float* demo_puffs() {
     std::copy(w, w + 8, f.weather);
     return f.puffs.data();
 }
+// The films of fire (film.h). The page puts the packed file into demo_film_space(bytes), then asks for each film:
+// demo_film(i, small) unpacks one: width, height, frames, planes of the fine sheet, where the three sheets are; null: no such film.
+// demo_cards(): where they stand as seen from an eye, 32 floats each (fire_cards.h); how many: demo_card_count().
+static std::vector<uint8_t> filmFile;
+static d3film::Film filmHeads[d3fire::kFilms];
+static const d3film::Film* filmOf[d3fire::kFilms];
+static int cardCount = 0;
+EX(demo_film_space) uint8_t* demo_film_space(int bytes) { filmFile.resize(size_t(std::max(bytes, 0))); return filmFile.data(); }
+EX(demo_film) const uint32_t* demo_film(int kind, int small) {
+    static uint32_t out[8]; static d3film::Sheets sheets;
+    if (kind < 0) { filmFile = {}; sheets = {}; return nullptr; }   // done
+    for (const auto& [head, data] : d3film::open(filmFile.data(), filmFile.size())) {
+        if (d3fire::filmKind(head.name) != kind || !d3film::sheets(head, data, small != 0, sheets)) continue;
+        filmHeads[kind] = head; filmOf[kind] = &filmHeads[kind];
+        const uint32_t v[8] = {uint32_t(sheets.w), uint32_t(sheets.h), uint32_t(head.n), uint32_t(head.fine), uint32_t(uintptr_t(sheets.fine.data())), uint32_t(uintptr_t(sheets.mid.data())), uint32_t(uintptr_t(sheets.side.data())), uint32_t(sheets.side.size())};
+        std::copy(v, v + 8, out);
+        return out;
+    }
+    return nullptr;
+}
+EX(demo_cards) const float* demo_cards(float ex, float ey, float ez) {
+    static d3fire::Card out[d3fire::kCards];
+    cardCount = d3fire::cards(blazeOut, filmOf, ex, ey, ez, 0, out, d3fire::kCards);
+    return out[0].foot;
+}
+EX(demo_card_count) int demo_card_count() { return cardCount; }
 EX(demo_flames) const float* demo_flames() { return blazeOut.flames.data(); }
 EX(demo_glows) const float* demo_glows() { return blazeOut.glows.data(); }
 EX(demo_shocks) const float* demo_shocks() { return blazeOut.shocks.data(); }

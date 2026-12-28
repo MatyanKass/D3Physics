@@ -12,6 +12,8 @@ uniform vec4 uFog[4];                  // droplets behind the front in damp air:
 uniform float uGlare;                  // of what outshines the picture, scattered in the lens
 uniform int uShocks;
 uniform vec2 uShim;                    // strength of the shimmer (0 none), time s
+uniform sampler2D uCards;               // the films of fire, in a field of their own
+uniform ivec2 uCardsAt;                 // 0 none, 1 before the clouds, 2 behind them; how much finer that field is
 in vec2 uv; out vec4 o;
 // the colour x for which tone(x) is d
 vec3 untoneExact(vec3 d){
@@ -20,7 +22,7 @@ vec3 untoneExact(vec3 d){
 }
 float viewZ(float d){ return 2.0 * uLens.x * uLens.y / (uLens.y + uLens.x - (2.0 * d - 1.0) * (uLens.y - uLens.x)); }
 // a coarse level of the field through a cubic B-spline, so that its squares are not seen
-vec3 soft(vec2 at, int level){
+vec3 soft(sampler2D uHot, vec2 at, int level){
   vec2 size = vec2(textureSize(uHot, level)), px = at * size - 0.5, base = floor(px), f = px - base, f2 = f * f, f3 = f2 * f;
   vec2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0, w1 = (3.0 * f3 - 6.0 * f2 + 4.0) / 6.0, w3 = f3 / 6.0, g0 = w0 + w1, g1 = 1.0 - g0;
   vec2 t0 = (base - 0.5 + w1 / g0) / size, t1 = (base + 1.5 + w3 / g1) / size; float l = float(level);
@@ -94,8 +96,13 @@ void main(){
   vec3 c = bg.rgb;
   if (ring > 0.0005) c = mix(c, c * 1.12 + 0.02, min(ring * 25.0, 0.5));   // the front catches the light: a faint rim
   if (fog > 0.0) c = mix(c, vec3(0.86, 0.88, 0.90), 1.0 - exp(-fog));
+  if (uCardsAt.x > 0) {
+    vec4 k = texture(uCards, at + off);
+    hot = uCardsAt.x == 1 ? vec4(k.rgb + k.a * hot.rgb, k.a * hot.a) : vec4(hot.rgb + hot.a * k.rgb, k.a * hot.a);
+    if (uGlare > 0.0) { int n = uCardsAt.y > 1 ? 1 : 0; hot.rgb += uGlare * (soft(uCards, at, 2 + n) * 0.05 + soft(uCards, at, 4 + n) * 0.05 + soft(uCards, at, 6 + n) * 0.06); }
+  }
   if (uGlare > 0.0) {   // three widths of the scattered light
-    hot.rgb += uGlare * (soft(at, 2) * 0.05 + soft(at, 4) * 0.05 + soft(at, 6) * 0.06);
+    hot.rgb += uGlare * (soft(uHot, at, 2) * 0.05 + soft(uHot, at, 4) * 0.05 + soft(uHot, at, 6) * 0.06);
     hot.rgb += vec3(1.0, 0.93, 0.82) * flash * 5.0;
   }
   if (hot.a < 0.999 || dot(hot.rgb, vec3(1.0)) > 0.0005) c = tone(hot.rgb + hot.a * untoneExact(c));

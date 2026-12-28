@@ -42,7 +42,7 @@ struct HotPuff {   // 20 floats
     float vx, vy, vz, temperature;      // m/s, K
     float extinction, flame, sunLight, age;  // 1/m inside; 0..1; 0..1; s
     float seed, kind, fade, stretch;    // 0..1; 0 fireball, 1 smoke, 2 dust; 0..1; length over width, along the velocity
-    float soil, mist, shade, spare;     // shares of the extinction that are soil and water droplets, the rest is soot; HotSoil::shade
+    float soil, mist, shade, petrol;    // shares of the extinction that are soil and water droplets, the rest is soot; HotSoil::shade; 1: of a blast with fuel
 };
 struct HotFlame {  // 12 floats
     float x, y, z, diameter;            // base, m
