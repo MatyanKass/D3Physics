@@ -109,6 +109,10 @@ void main(){
   if (fog > 0.0) c = mix(c, vec3(0.86, 0.88, 0.90), 1.0 - exp(-fog));
   if (uCardsAt.x > 0) {
     vec4 k = texture(uCards, at + front);
+    if (uThinFar > 0.0) {   // the marched flame starts at a different depth in each pixel; its neighbours even that out
+      vec2 e = 0.8 / vec2(textureSize(uCards, 0));
+      k = 0.2 * (k + texture(uCards, at + front + e) + texture(uCards, at + front - e) + texture(uCards, at + front + vec2(e.x, -e.y)) + texture(uCards, at + front + vec2(-e.x, e.y)));
+    }
     hot = uCardsAt.x == 1 ? vec4(k.rgb + k.a * hot.rgb, k.a * hot.a) : vec4(hot.rgb + hot.a * k.rgb, k.a * hot.a);
     if (uGlare > 0.0) { int n = uCardsAt.y > 1 ? 1 : 0; hot.rgb += uGlare * (soft(uCards, at, 2 + n) * 0.05 + soft(uCards, at, 4 + n) * 0.05 + soft(uCards, at, 6 + n) * 0.06); }
   }

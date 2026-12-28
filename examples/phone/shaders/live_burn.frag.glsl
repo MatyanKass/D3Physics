@@ -1,7 +1,7 @@
 // The second half of the step, and what burns: fuel burns as fast as it mixes (Burke and Schumann 1928), so temperature
 // follows from the mixture and from the heat that soot has radiated away. As tools/fire_solver.h, that is checked against films.
 #include "live.glsl"
-const float SMOKE = 0.12;   // what is not burnt of the soot, for as much fuel as there is air for: it leaves the tips as smoke
+const float SMOKE = 0.30;   // what is not burnt of the soot, for as much fuel as there is air for: it leaves the tips as smoke
 layout(location=0) out vec4 o; layout(location=1) out vec4 oGrow;   // 1/s, how fast the gas swells
 void main(){                 // uT0: before; uT1: velocity; uT2: after the first half; uT3: solids and sources
   ivec3 N = CELLS, c = cellAt(N); vec3 n = uP[0].xyz, x = vec3(c) + 0.5 + uP[2].xyz; float dt = uP[2].w, s = dt / uP[1].w;

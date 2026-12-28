@@ -32,10 +32,11 @@ void main(){
     thin += (1.0 - uAirK.x / max(a.w, uAirK.x)) * ds * trans;
     float side = min(min(min(q.x, uBoxN.x - q.x), min(q.z, uBoxN.z - q.z)), uBoxN.y - q.y), edge = smoothstep(0.0, 7.0, side) * uGo.w;
     // Soot glows in the sheet where fuel meets air (Burke and Schumann 1928); richer gas within it is dark and clear.
-    float f = m.x / ZST, T = uAirK.x + max(0.0, rise(clamp(m.x, 0.0, 1.0)) - 0.7 * m.y), b = (f - uLook.w) / (f > uLook.w ? 1.1 : 0.55), sheet = m.z * exp(-b * b) * smoothstep(1000.0, 1450.0, T) * edge;   // scraps that cool go out
-    float kf = sheet * uLook.x, ks = m.z * uLook.y * smoothstep(1250.0, 900.0, T) * edge, k = kf + ks;
+    float f = m.x / ZST, T = uAirK.x + max(0.0, rise(clamp(m.x, 0.0, 1.0)) - 0.7 * m.y), b = (f - uLook.w) / (f > uLook.w ? 1.1 : 0.40), sheet = m.z * exp(-b * b) * smoothstep(1180.0, 1620.0, T) * edge;   // scraps that cool go out
+    float kf = sheet * uLook.x * mix(4.0, 1.0, smoothstep(1350.0, 1750.0, T)),   // a cooling tip still hides the sky while it hardly glows: orange, not pink
+      ks = m.z * uLook.y * smoothstep(1250.0, 900.0, T) * edge, k = kf + ks;
     if (sheet + ks > 0.001) {
-      float cut = 1.0 - exp(-k * ds), mean = trans * (1.0 - 0.5 * cut); vec3 c = blackbody(T); c = vec3(c.r, c.g * 0.56, c.b * 0.6);
+      float cut = 1.0 - exp(-k * ds), mean = trans * (1.0 - 0.5 * cut); vec3 c = blackbody(T), hue = blackbody(0.55 * T + 760.0); c = hue * (c.r / max(hue.r, 1e-4)); c = vec3(c.r, c.g * 0.56, c.b * 0.6);
       light += mean * sheet * ds * uLook.z * c;                 // light and opacity are set apart: how a camera sees a thin bright flame by day
       if (ks > 0.0) {
         vec4 l = field(uShade, q * 0.5, uBoxN.xyz * 0.5);       // what gets here of the sun, of the sky; light of the fire around
