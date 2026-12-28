@@ -38,7 +38,7 @@ void main(){
     vec4 a = uList[ns * 5 + i * 2], b = uList[ns * 5 + i * 2 + 1]; vec3 r = p - a.xyz;
     if (b.x > 1.5) {          // a blast: spray that turns to vapour, more of it in some directions; y: how fast that adds volume, 1/s
       float d = length(r), n = textureLod(uNoise, r / max(d, dx) * 0.33 + b.w, 0.0).r * 0.6 + textureLod(uNoise, r / max(d, dx) * 0.9 + b.w, 0.0).g * 0.4;
-      if (d < a.w * (uP[7].w > 0.0 ? 0.35 + 1.5 * smoothstep(0.36, 0.66, n) : 0.7 + 0.6 * n)) {   // spray and vapour in rich clots with air between: it burns all through, not only around
+      if (d < a.w * (uP[7].w > 0.0 ? 0.35 + 1.5 * smoothstep(0.36, 0.66, n) : 0.45 + 1.15 * smoothstep(0.30, 0.70, n) + 0.7 * smoothstep(0.0, -0.45, r.y / a.w) * smoothstep(0.42, 0.62, n))) {   // spray and vapour in rich clots with air between: it burns all through, not only around
         float clot = textureLod(uNoise, r / a.w * 0.45 + b.w * 1.7, 0.0).r * 0.6 + textureLod(uNoise, r / a.w * 0.9 + b.w, 0.0).b * 0.4;
         o = vec4(b.y * mix(0.10, 1.0, smoothstep(0.40, 0.66, clot)) * mix(0.75, 1.0, smoothstep(-0.4, 0.4, r.y / a.w)), max(b.z * mix(0.3, 1.8, smoothstep(0.35, 0.68, n)), 1.6), 0.0, 0.0);
       }
