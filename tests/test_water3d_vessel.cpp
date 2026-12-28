@@ -131,6 +131,33 @@ static void tilted() {
     }
 }
 
+// A trickle over the rim is a few small drops and no large cloud; a pour is pieces of a sheet, longer than their way in one step.
+static void trickle() {
+    for (float angle : {0.008f, 0.3f}) {
+        World w;
+        WaterSurface s = lake(1.2f);   // half a metre and more under the rim
+        s.params.livingSpray = true;
+        const Vec3 half{0.6f, 0.4f, 0.5f};
+        BodyDef b; b.type = BodyType::Kinematic; b.position = {0, 2, 0};
+        const Crate c = crate(w, s, b, half, 0);
+        const int64_t all = s.volumeUnits() - s.inflowUnits();
+        s.giveVessel(c.vessel, int64_t(1e12));
+        int sheets = 0, beads = 0, clouds = 0, big = 0; double shortest = 9;
+        for (int i = 0; i < 240; ++i) {
+            w.setTransform(c.body, {0, 2, 0}, axisAngle({0, 0, 1}, -angle * std::min(1.0f, float(i) / 60)));
+            s.step(kDt, &w); w.step(kDt);
+            for (const SprayDrop& d : s.drops()) {
+                clouds += d.fine > 0 && d.spread > 0.08f;
+                if (d.span > 0) { ++sheets; if (d.age < 0.002f) shortest = std::min(shortest, double(d.span) / double(kDt)); }
+                else { ++beads; big += d.radius > 0.012f; }
+            }
+        }
+        if (angle < 0.1f) CHECK(beads > 0 && sheets == 0 && clouds == 0 && big == 0, "trickle: %d beads, %d pieces, %d clouds over 8 cm, %d drops over 12 mm", beads, sheets, clouds, big);
+        else CHECK(sheets > 0 && shortest > 0.6, "pour: %d pieces, shortest %.2f steps to half its length", sheets, shortest);
+        CHECK(s.volumeUnits() - s.inflowUnits() == all, "account off by %lld", (long long)(s.volumeUnits() - s.inflowUnits() - all));
+    }
+}
+
 // Torricelli: sqrt(h) falls evenly with time.
 static void leaks() {
     World w;
@@ -341,7 +368,7 @@ static void wrongInput() {
 }
 
 int main() {
-    archimedes(); overTheRim(); tilted(); leaks(); swash(); momentum(); sinks(); shallow(); weightInside(); memory(); wrongInput();
+    archimedes(); overTheRim(); tilted(); leaks(); swash(); momentum(); sinks(); shallow(); weightInside(); trickle(); memory(); wrongInput();
     uint64_t h = 0;
     for (bool living : {false, true}) {
         const uint64_t one = sweep(1, living);

@@ -21,6 +21,8 @@ namespace d3::phys::dim3 {
 namespace {
 
 constexpr float kSpill = 8e-6f;   // m^3: less than 8 ml waits at the rim for more
+constexpr float kFilmSheet = 0.012f; // m: a thinner film over a rim throws no sheet
+constexpr float kBead = 2.4e-7f;  // m^3: a drop of it, under 4 mm: it neither splits at birth nor falls apart
 
 // The plane dot(n, x) = d below which the hollow holds this volume.
 float levelOf(const Hull& hull, const Transform& at, Vec3 n, double volume, Submerged& sub) {
@@ -117,17 +119,36 @@ int64_t WaterSurface::takeVessel(int vessel, int64_t units) {
 // ---------------------------------------------------------------- over the rim
 
 // Water that leaves at a place of the rim (or a leak: along = 0). A piece of a sheet where it falls, else straight into the cell.
-void WaterSurface::Data::spill(const WaterParams& p, const DVec3& at1, Vec3 along, Vec3 out, Vec3 v, float speed, float fall, int64_t units, float dt) {
+// A film thinner than kFilmSheet would be torn into clouds by the wall it runs down: a few drops of it show, the rest is below.
+void WaterSurface::Data::spill(const WaterParams& p, const DVec3& at1, Vec3 along, Vec3 out, Vec3 v, float speed, float fall, int64_t units, float dt, uint64_t place) {
     if (units <= 0) return;
     const Vec3 way = v + out * speed;
-    if (p.livingSpray && fall > 0.12f && int(drops.size()) < dropRoom(p.quality) && units < 2000000000) {
+    const float flight = dt * float(sheetStride(p.quality));   // s between two pieces of one place
+    const bool sheet = lengthSq(along) > 0;
+    const float thick = sheet ? float(double(units) * unitVolume()) / (2 * length(along) * maxf(speed, 0.3f) * flight) : 0;
+    if (p.livingSpray && fall > 0.12f && sheet && thick < kFilmSheet) {
+        const int64_t one = std::max<int64_t>(1, int64_t(double(kBead) / unitVolume()));
+        for (int k = 0; k < 2 && units >= one && int(drops.size()) < dropRoom(p.quality); ++k) {
+            SprayDrop d;
+            d.units = int32_t(one); d.radius = det::cbrt(float(double(one) * unitVolume() * 0.2387324146));
+            d.position = moved(at1, out * 0.07f + along * (2 * noise01(steps * 131 + 13, place * 3 + uint64_t(k)) - 1));
+            d.velocity = way;
+            drops.push_back(d);
+            units -= one;
+        }
+    } else if (p.livingSpray && fall > 0.12f && int(drops.size()) < dropRoom(p.quality) && units < 2000000000) {
         SprayDrop d;
         d.units = int32_t(units);
         d.radius = det::cbrt(float(double(units) * unitVolume() * 0.2387324146));
         d.position = moved(at1, out * 0.01f + Vec3{0, minf(d.radius, 0.02f), 0});
         d.velocity = way;
-        if (lengthSq(along) > 0) {
-            d.span = 0.5f * dt * float(sheetStride(p.quality));
+        if (sheet) {
+            // Longer than its way in one step, so that the pieces of one place lie over each other; and each place is ahead of
+            // its neighbours by a part of a step of its own, or the pieces of a row would stand like stairs.
+            d.span = 0.5f * flight * 1.35f;
+            const float lead = flight * 0.5f * noise01(97, place);
+            d.position = moved(d.position, out * (speed * lead) + Vec3{0, -0.5f * p.gravity * lead * lead, 0});
+            d.velocity.y -= p.gravity * lead;
             d.wide = along; d.source = v;
             d.along = (d.velocity - d.source) * d.span;
             d.grain[0] = float(at1.x * double(along.x) + at1.z * double(along.z)) / maxf(length(along), 1e-3f); d.grain[1] = -speed * float(steps & 0xFFFFF) * dt; d.grain[2] = length(d.along);
@@ -306,7 +327,7 @@ void WaterSurface::Data::fillVessels(const WaterParams& p, World& world, float d
                     if (owed > 0 && (stops || (steps % uint64_t(sheetStride(p.quality)) == 0 && double(owed) * unit > double(kSpill)))) {
                         int i, j;
                         const float fall = lake ? at1.y + yc - y : cellOf(px, pz, i, j) ? at1.y + yc - surfaceUnits(at(i, j)) : 1.0f;
-                        spill(p, moved(b.x, at1), edge * (0.5f * ds), out, rim, std::sqrt(0.6667f * g * in), fall, owed, dt);
+                        spill(p, moved(b.x, at1), edge * (0.5f * ds), out, rim, std::sqrt(0.6667f * g * in), fall, owed, dt, uint64_t(k) * 64 + uint64_t(s * kSpouts + q));
                         owed = 0;
                     }
                 }
@@ -332,7 +353,7 @@ void WaterSurface::Data::fillVessels(const WaterParams& p, World& world, float d
                 float y;
                 if (levelAt(px, pz, y)) to = maxf(0, y - yc - at1.y);
             }
-            if (in <= 0 && owed > 0) { spill(p, moved(b.x, at1), {}, out, here + cross(b.w, away), 0, to > 0 ? 0.0f : 1.0f, owed, dt); owed = 0; }
+            if (in <= 0 && owed > 0) { spill(p, moved(b.x, at1), {}, out, here + cross(b.w, away), 0, to > 0 ? 0.0f : 1.0f, owed, dt, uint64_t(k) * 64 + uint64_t(4 * kSpouts + n)); owed = 0; }
             if (in <= 0 && to <= 0) continue;
             const float head = std::fabs(in - to), speed = std::sqrt(2 * g * head);
             const double cubic = std::min(double(0.6f * q.area * speed * dt), double(0.5f * room * head));
@@ -347,7 +368,7 @@ void WaterSurface::Data::fillVessels(const WaterParams& p, World& world, float d
                 v.units -= gone;
                 if (gone > 0) { flows = true; carry(at1, hole + out * speed, gone, false); {
                     owed += gone;
-                    if (to > 0 || (steps % uint64_t(sheetStride(p.quality)) == 0 && double(owed) * unit > double(kSpill))) { spill(p, moved(b.x, at1), Vec3{-out.z, 0, out.x} * (0.5f * q.width), out, hole, speed, to > 0 ? 0.0f : 1.0f, owed, dt); owed = 0; }
+                    if (to > 0 || (steps % uint64_t(sheetStride(p.quality)) == 0 && double(owed) * unit > double(kSpill))) { spill(p, moved(b.x, at1), Vec3{-out.z, 0, out.x} * (0.5f * q.width), out, hole, speed, to > 0 ? 0.0f : 1.0f, owed, dt, uint64_t(k) * 64 + uint64_t(4 * kSpouts + n)); owed = 0; }
                 } }
             }
         }
