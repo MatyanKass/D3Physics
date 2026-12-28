@@ -875,6 +875,7 @@ static d3film::Film filmHeads[d3fire::kFilms];
 static const d3film::Film* filmOf[d3fire::kFilms];
 static int cardCount = 0;
 EX(demo_film_space) uint8_t* demo_film_space(int bytes) { filmFile.resize(size_t(std::max(bytes, 0))); return filmFile.data(); }
+EX(demo_film_kinds) int demo_film_kinds() { return d3fire::kFilms; }
 EX(demo_film) const uint32_t* demo_film(int kind, int small) {
     static uint32_t out[8]; static d3film::Sheets sheets;
     if (kind < 0) { filmFile = {}; sheets = {}; return nullptr; }   // done

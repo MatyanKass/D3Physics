@@ -314,7 +314,7 @@ function hotSetup() {
 function filmMake() {
   if (hot.filmNext < 0) return;
   if (hot.filmNext === 0) { const raw = atob(FILMS), at = ex.demo_film_space(raw.length), to = new Uint8Array(ex.memory.buffer, at, raw.length); for (let i = 0; i < raw.length; i++) to[i] = raw.charCodeAt(i); }
-  if (hot.filmNext >= 8) { ex.demo_film(-1, 0); hot.filmNext = -1; return; }
+  if (hot.filmNext >= ex.demo_film_kinds()) { ex.demo_film(-1, 0); hot.filmNext = -1; return; }
   const kind = hot.filmNext++, p = ex.demo_film(kind, fireLook < 2 ? 1 : 0); if (!p) return;
   const [w, h, n, fine, a, b, c, more] = new Uint32Array(ex.memory.buffer, p, 8), all = [];
   const sheet = (at, W, H, channels, inside, layout) => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t); gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, inside, W, H, n, 0, layout, gl.UNSIGNED_BYTE, new Uint8Array(ex.memory.buffer, at, W * H * n * channels));
