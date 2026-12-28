@@ -1175,6 +1175,8 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
             glUseProgram(P[DotP].id); glUniformMatrix4fv(P[DotP]["uMat"], 1, GL_FALSE, pv.m); glUniform1f(P[DotP]["uH"], float(ht) / t);
             const bool soft = s.waterLook > 0 && pond_.W && std::hypot(s.eye.x - kPondX, s.eye.z - kPondZ) < 160;   // then the depths were copied for the pond
             bind(P[DotP], {{"uDepth", tgt_.below}}); glUniform2f(P[DotP]["uLens"], (kFar + kNear) / (kNear - kFar), soft ? 2 * kFar * kNear / (kNear - kFar) : 0);
+            if (!vesN) { int wet[kHollows], wetN = 0; vesN = vessels(s, ves, wet, wetN); }
+            glUniform4fv(P[DotP]["uVes[0]"], kHollows * 5, ves); glUniform2i(P[DotP]["uIn"], vesN, -1);
             glBindVertexArray(dotVao_); glBindBuffer(GL_ARRAY_BUFFER, dotVb_); glBufferData(GL_ARRAY_BUFFER, dots * 32, s.dots->data(), GL_STREAM_DRAW);
             glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(GL_FALSE);
             glDrawArrays(GL_POINTS, 0, dots);

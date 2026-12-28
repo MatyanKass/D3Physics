@@ -687,7 +687,7 @@ function draw() {
   const inside = below && rooms && indoors(rooms);   // then its panes come after the water
   if (inside) dive(common, rooms, f, wide, high);
   drops(pv, common, f, s, u, t, asp);
-  const n = smokeOut(); if (n) { gl.useProgram(P.dot.p); gl.uniformMatrix4fv(P.dot.u.uMat, false, pv); gl.uniform1f(P.dot.u.uH, h / t); bind(P.dot, [['uDepth', tgt.below]]); gl.uniform2f(P.dot.u.uLens, (FAR + NEAR) / (NEAR - FAR), seePond && waterQ > 0 ? 2 * FAR * NEAR / (NEAR - FAR) : 0); gl.bindVertexArray(dots.vao); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.drawArrays(gl.POINTS, 0, n); gl.depthMask(true); gl.disable(gl.BLEND); }
+  const n = smokeOut(); if (n) { gl.useProgram(P.dot.p); gl.uniformMatrix4fv(P.dot.u.uMat, false, pv); gl.uniform1f(P.dot.u.uH, h / t); const v = vessels(); gl.uniform4fv(P.dot.u['uVes[0]'], v.data); gl.uniform2i(P.dot.u.uIn, v.n, -1); bind(P.dot, [['uDepth', tgt.below]]); gl.uniform2f(P.dot.u.uLens, (FAR + NEAR) / (NEAR - FAR), seePond && waterQ > 0 ? 2 * FAR * NEAR / (NEAR - FAR) : 0); gl.bindVertexArray(dots.vao); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.drawArrays(gl.POINTS, 0, n); gl.depthMask(true); gl.disable(gl.BLEND); }
   const burns = fx && (fx.puffs.length || fx.flames.length || fx.shocks.length || fx.embers.length);
   if (clear.some(l => l.length)) {
     if (burns) keepSolid();
