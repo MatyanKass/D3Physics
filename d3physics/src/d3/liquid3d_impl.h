@@ -272,6 +272,15 @@ struct Liquid::Data {
     std::vector<int32_t> touchOf;                 // per cell, scratch, -1
 
     std::function<double(double, double)> groundFn;
+    std::vector<LiquidBox> boxes;
+    // What pulls in the sub-step, m/s: on a lower face of axis a, a linear function of the place (LiquidFrame), else gravity.
+    struct Fall { bool on = false; float base[3] = {}, by[3][3] = {}; } fallOf;
+    void setFall(const LiquidParams& p, float dt);
+    float fallAt(int a, int i, int j, int k) const {              // cells with the border
+        const float at1[3] = {float(i) + (a == 0 ? 0.0f : 0.5f), float(j) + (a == 1 ? 0.0f : 0.5f), float(k) + (a == 2 ? 0.0f : 0.5f)};
+        return fallOf.base[a] + fallOf.by[a][0] * at1[0] + fallOf.by[a][1] * at1[1] + fallOf.by[a][2] * at1[2];
+    }
+    void bakeBoxes();
     // Open sides (LiquidZone): in a rim of `width` cells the water is led to follow a height field. The outermost two
     // columns hold exactly what they should. One value per column i + sx k; lengths in cells, m/s.
     struct Rim {
@@ -343,11 +352,11 @@ struct Liquid::Data {
     Vec3 pushedOut(Vec3 x, Vec3* v = nullptr) const;          // of the ground and the bodies; v: loses what goes into them
     int clearBodies(World* world);    // takes away the particles that are inside of bodies; how many
     void sort();
-    void toGridPass(float fall);
+    void toGridPass(bool falls);
     float fastest();
     void classify();
     void solve(const LiquidParams& p, float dt);
-    void pushAbove(float fall);
+    void pushAbove();
     void toPairs();
     void findRows();
     template <class F> void eachRow(F&& fn, const char* what) {     // fn(first cell, k) for the rows with work in them

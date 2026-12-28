@@ -87,6 +87,40 @@ float thinShare(const Hull1& u, const Thin& t, Vec3 at, float h) {
 
 }  // namespace
 
+// Boxes at rest: the share they fill of a cell and of the cube about a face, by 4 x 4 x 4 points, and the distance to the nearest.
+void Liquid::Data::bakeBoxes() {
+    struct B { Vec3 lo, hi; };
+    std::vector<B> all;
+    for (const LiquidBox& b : boxes) all.push_back({toGrid(b.lo), toGrid(b.hi)});
+    const auto free = [&](float x, float y, float z) {   // of the unit cube with this low corner
+        int out = 0;
+        for (int q = 0; q < 64; ++q) {
+            const float a = x + (float(q & 3) + 0.5f) * 0.25f, b = y + (float(q >> 2 & 3) + 0.5f) * 0.25f, c = z + (float(q >> 4) + 0.5f) * 0.25f;
+            bool in = false;
+            for (const B& s : all) in |= a > s.lo.x && a < s.hi.x && b > s.lo.y && b < s.hi.y && c > s.lo.z && c < s.hi.z;
+            out += !in;
+        }
+        return float(out) / 64;
+    };
+    for (int k = 0; k < sz; ++k) for (int j = 0; j < sy; ++j) for (int i = 0; i < sx; ++i) {
+        const size_t c = size_t(at(i, j, k));
+        const float x = float(i), y = float(j), z = float(k);
+        float d = 1e6f;
+        for (const B& s : all) {
+            const Vec3 p{x + 0.5f, y + 0.5f, z + 0.5f}, q = vmax(s.lo - p, p - s.hi), o = vmax(q, Vec3{});
+            d = minf(d, length(o) + minf(maxf(q.x, maxf(q.y, q.z)), 0.0f));
+        }
+        if (d < wall[c]) wall[c] = d;
+        if (d > 2.0f) continue;
+        roomStatic[c] = minf(roomStatic[c], free(x, y, z));
+        openStatic[0][c] = minf(openStatic[0][c], free(x - 0.5f, y, z));
+        openStatic[1][c] = minf(openStatic[1][c], free(x, y - 0.5f, z));
+        openStatic[2][c] = minf(openStatic[2][c], free(x, y, z - 0.5f));
+        units[c] = uint8_t(int(roomStatic[c] * 8.0f + 0.5f));
+        if (wall[c] < 1.8f) nearby[c] = 1;
+    }
+}
+
 void Liquid::Data::bakeGround() {
     const float edge = float(kPad);
     std::vector<float> hy(size_t(2 * sx + 1) * size_t(2 * sz + 1), -1e6f);  // heights every half cell, in cells of the grid
@@ -132,6 +166,7 @@ void Liquid::Data::bakeGround() {
                 }
         }
     }, "ground of the liquid");
+    if (!boxes.empty()) bakeBoxes();
     room = roomStatic;
     for (int a = 0; a < 3; ++a) open[a] = openStatic[a];
     const int all[6] = {1, 1, 1, sx - 2, sy - 2, sz - 2};

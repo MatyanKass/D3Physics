@@ -153,7 +153,7 @@ void Liquid::Data::setBand(int b) {
         if (band >= 250) {  // the grid takes over the motion of what will be deep
             sort();
             findRows();
-            toGridPass(0);
+            toGridPass(false);
             for (int a = 0; a < 3; ++a) drift[a] = vel[a];
         }
         band = b;
@@ -190,6 +190,36 @@ void Liquid::step(float dt, World* world) {
     d_->stepForces(params, dt, world);
     d_->stepMotion();
 }
+// a = pull - turning x r - spin x (spin x r) on the faces. The Coriolis force turns the velocities of the particles, by the
+// implicit midpoint: it neither adds nor takes energy.
+void Liquid::Data::setFall(const LiquidParams& p, float dt) {
+    fallOf = {};
+    const LiquidFrame& f = p.frame;
+    if (!f.on) { fallOf.base[1] = -p.gravity * dt; return; }
+    fallOf.on = true;
+    const Vec3 at0 = toGrid(f.pivot);
+    const auto part = [&](Vec3 r) { return cross(f.turning, r) * -1.0f - cross(f.spin, cross(f.spin, r)); };
+    const Vec3 by[3] = {part({1, 0, 0}) * (h * dt), part({0, 1, 0}) * (h * dt), part({0, 0, 1}) * (h * dt)};
+    const Vec3 base = f.pull * dt - by[0] * at0.x - by[1] * at0.y - by[2] * at0.z;
+    fallOf.base[0] = base.x; fallOf.base[1] = base.y; fallOf.base[2] = base.z;
+    for (int q = 0; q < 3; ++q) { fallOf.by[0][q] = by[q].x; fallOf.by[1][q] = by[q].y; fallOf.by[2][q] = by[q].z; }
+    const Vec3 t = f.spin * dt;   // v' = v + (v + v') x t, solved
+    if (!(lengthSq(t) > 1e-14f)) return;
+    const float scale = 2 / (1 + lengthSq(t));
+    jobs->chunks(count, 4096, [&](int, int b, int e, int) {
+        for (int a = b; a < e; ++a) {
+            Grain& g = grains[size_t(a)];
+            const Vec3 v{g.u, g.v, g.w}, w = v + cross(cross(v, t) + v, t) * scale;
+            g.u = w.x; g.v = w.y; g.w = w.z;
+        }
+    }, "liquid.coriolis");
+}
+void Liquid::setBoxes(const std::vector<LiquidBox>& boxes) {
+    d_->boxes = boxes;
+    d_->bakeGround();
+    d_->before.clear();
+}
+
 void Liquid::Data::stepForces(const LiquidParams& params, float dt, World* world) {
     Data& d = *this;
     dt = minf(dt, 0.1f);
@@ -205,7 +235,7 @@ void Liquid::Data::stepForces(const LiquidParams& params, float dt, World* world
     const float ds = dt / float(n);
     st.substeps = n;
     d.flip = clampf(params.flip, 0.0f, 1.0f);
-    d.setBand(params.band);
+    d.setBand(params.frame.on ? 255 : params.band);
     d.gather(world);
     d.pose(world);
     d.carry(world);
@@ -218,7 +248,8 @@ void Liquid::Data::stepForces(const LiquidParams& params, float dt, World* world
         d.findRows();
         st.msSort += part.lap();
         d.fallNow = -params.gravity * ds;
-        d.toGridPass(-params.gravity * ds);
+        d.setFall(params, ds);
+        d.toGridPass(true);
         d.rimFaces();
         st.msToGrid += part.lap();
         d.classify();
@@ -227,7 +258,7 @@ void Liquid::Data::stepForces(const LiquidParams& params, float dt, World* world
         d.capture();
         d.buildLevels();
         d.solve(params, ds);
-        d.pushAbove(-params.gravity * ds);
+        d.pushAbove();
         d.toPairs();
         st.msPressure += part.lap();
         d.advance(world, ds);

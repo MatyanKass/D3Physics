@@ -34,8 +34,19 @@ struct LiquidDesc {
     int maxParticles = 1 << 20;
 };
 
+// A box of liquid that goes with something that moves: the bed of a truck, a tank. All lengths and velocities of the Liquid
+// are then in the axes of that frame, and gravity in LiquidParams is only the scale of the solver's tolerance.
+struct LiquidFrame {
+    bool on = false;
+    DVec3 pivot;                    // the point of the frame `pull` is given at
+    Vec3 pull;                      // m/s^2: gravity less the acceleration of the pivot
+    Vec3 spin, turning;             // rad/s and rad/s^2 of the frame: centrifugal, Coriolis and Euler forces come from these
+};
+struct LiquidBox { DVec3 lo, hi; }; // a solid along the axes, at rest
+
 struct LiquidParams {
     float gravity = 9.81f;          // m/s^2
+    LiquidFrame frame;              // on: no band, particles everywhere
     float density = 1000.0f;        // kg/m^3
     float flip = 0.95f;             // share of the motion finer than the grid that particles keep per step; 0: calm, 1: lively
     int iterations = 12;            // of the pressure, at most
@@ -81,6 +92,7 @@ public:
     void step(float dt, World* world = nullptr);
 
     void setGround(std::function<double(double x, double z)> height);  // world heights, m
+    void setBoxes(const std::vector<LiquidBox>& boxes);                // walls and blocks besides the ground
 
     // Water in every place `inside` says yes to, 8 particles per cell. Returns how many were added.
     int fill(const DVec3& lo, const DVec3& hi, const std::function<bool(const DVec3&)>& inside = {},

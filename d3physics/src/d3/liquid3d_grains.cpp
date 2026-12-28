@@ -308,7 +308,7 @@ float Liquid::Data::mixed(const float* f, float x, float y, float z) const {  //
     return y0 + o.fz * (y1 - y0);
 }
 
-void Liquid::Data::toGridPass(float fall) {
+void Liquid::Data::toGridPass(bool falls) {
     if (!plates.empty()) cache.start(size_t(count));
     const int slabs = (sz + kSlab - 1) / kSlab, sxy = sx * sy;
     eachRow([&](int c0, int) {
@@ -349,14 +349,15 @@ void Liquid::Data::toGridPass(float fall) {
             }
         }, "liquid grains.toGridPass 2");
     // momentum -> velocity; next to deep water the grid itself is the missing neighbours
-    eachRow([&](int c0, int) {
+    eachRow([&](int c0, int k) {
         const F4 eight = splat(8.0f);
+        const int row = c0 / sx - sy * k;
         for (int axis = 0; axis < 3; ++axis) {
             float* p = pair[axis].data() + 2 * c0;
             const float* dr = drift[axis].data() + c0;
             float* v = vel[axis].data() + c0;
             const uint8_t *d = &dist[size_t(c0)], *e = d - stride[axis];
-            const F4 g = splat(axis == 1 ? fall : 0.0f);
+            const float first = falls ? fallAt(axis, 0, row, k) : 0.0f, more = falls ? fallOf.by[axis][0] : 0.0f;
             for (int i = 0; i < sx; i += 4) {
                 const F4 l = loadu(p + 2 * i), r = loadu(p + 2 * i + 4);
                 F4 m = evens(l, r), w = odds(l, r);
@@ -371,7 +372,7 @@ void Liquid::Data::toGridPass(float fall) {
                 const F4 old = maskz(w > zero(), m / max(w, splat(1e-12f)));
                 storeu(p + 2 * i, ziplo(old, w));
                 storeu(p + 2 * i + 4, ziphi(old, w));
-                storeu(v + i, maskz(w > zero(), old + g));
+                storeu(v + i, maskz(w > zero(), old + splat(first) + splat(more) * set(float(i), float(i + 1), float(i + 2), float(i + 3))));
             }
         }
     }, "liquid grains.toGridPass 3");

@@ -472,7 +472,7 @@ void Liquid::Data::solve(const LiquidParams& p, float dt) {
 
 // Half of what a particle at the surface reads lies in the air above, where no pressure acts. These faces take the push of
 // their neighbours below; without it the skin of a wave lags behind the wave. What flies alone has no such neighbours.
-void Liquid::Data::pushAbove(float fall) {
+void Liquid::Data::pushAbove() {
     const int sxy = sx * sy;
     const int around[6] = {-1, 1, -sx, sx, -sxy, sxy};
     eachRow([&](int c0, int k) {
@@ -481,7 +481,7 @@ void Liquid::Data::pushAbove(float fall) {
             const float *p = pair[a].data(), *w = open[a].data();
             float* v = vel[a].data();
             const int s = stride[a];
-            const float g = a == 1 ? fall : 0.0f;
+            const int row = c0 / sx - sy * k;
             for (int i = 0; i < sx; i += 4) {
                 const int c = c0 + i;
                 const M4 bare = (odds(loadu(p + 2 * c), loadu(p + 2 * c + 4)) > zero()) & (loadu(&wet[size_t(c)]) + loadu(&wet[size_t(c - s)]) == zero()) & (loadu(w + c) > zero());
@@ -493,7 +493,7 @@ void Liquid::Data::pushAbove(float fall) {
                     for (int o : around) {
                         const int f = c + q + o;
                         if (w[f] <= 0 || p[2 * f + 1] <= 0 || wet[size_t(f)] + wet[size_t(f - s)] == 0) continue;
-                        sum += v[f] - p[2 * f] - g;
+                        sum += v[f] - p[2 * f] - (fallOf.on ? fallAt(a, i + q + (o == 1) - (o == -1), row + (o == sx) - (o == -sx), k + (o == sxy) - (o == -sxy)) : fallOf.base[a]);
                         n += 1;
                     }
                     if (n > 0) v[c + q] += sum / n;
