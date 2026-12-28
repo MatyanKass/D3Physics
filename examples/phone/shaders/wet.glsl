@@ -64,8 +64,8 @@ Wet wetSurface(vec3 p, vec3 n0, float sunlit, float porous) {
     // where water has run: narrow ways, down the flanks and back over the top
     vec2 run = f == 2 || f == 3 ? vec2(s.y, s.x) : vec2(s.x, s.y);
     float way = run.x + 0.014 * (noise(vec2(run.y * 11.0, run.x * 3.0)) - 0.5) * 2.0;
-    float trail = smoothstep(0.74, 0.86, noise(vec2(way * 34.0, run.y * 1.7 + float(f) * 9.0))) * smoothstep(0.05, 0.3, m.r + m.g) * step(f == 2 ? 0.25 : 0.0, abs(f == 2 ? length(down) : 1.0));
-    float film = clamp(smoothstep(0.2, 0.75, m.r) + 0.55 * trail, 0.0, 1.0);
+    float trail = smoothstep(0.74, 0.86, noise(vec2(way * 24.0, run.y * 3.5 + float(f) * 9.0))) * smoothstep(0.05, 0.3, m.r + m.g) * step(f == 2 ? 0.25 : 0.0, abs(f == 2 ? length(down) : 1.0));
+    float film = clamp(smoothstep(0.2, 0.75, m.r) + 0.3 * trail, 0.0, 1.0);
     float have = smoothstep(0.02, 0.55, m.g + 0.4 * m.r) * (1.0 - 0.75 * trail) * (1.0 - smoothstep(0.8, 1.0, m.r)) * (porous > 0.5 ? 0.0 : 1.0);
     have *= 0.35 + 1.3 * noise(s * 4.5 + float(f) * 7.0);   // drops keep to patches, never an even spread
     w.film = film;

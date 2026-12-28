@@ -199,7 +199,7 @@ void Wetness::step(float dt, const World& world, WaterSurface* water) {
                         for (int k = 0; k < kFaceCells; ++k) {
                             const int c = f * kFaceCells + k;
                             const float ahead = at(unit(f, k % kWetU, k / kWetU), 0) * going.x + at(unit(f, k % kWetU, k / kWetU), 2) * going.z;
-                            const float chance = thrown * (f == 2 ? 1.0f : 0.6f) * std::max(0.1f, 0.5f + 0.5f * std::max(facing, ahead));
+                            const float chance = thrown * (f == 2 ? 2.0f : 0.6f) * std::max(0.1f, 0.5f + 0.5f * std::max(facing, ahead));
                             if (noise01(steps_, uint64_t(c) + 7000) >= chance) continue;
                             const int32_t more = int32_t(blob * (0.5f + 2 * noise01(steps_, uint64_t(c) + 8000)));
                             if (b.drops[c] < int32_t(3 * blob)) { want[c] += more; need += more; heap[c] = more; }
