@@ -55,6 +55,16 @@ const Material& material(MaterialId id) {
         {"lamp light",    {0.90f, 0.88f, 0.80f},   1,    0.40f, 0.0f,  0,   {4.0f, 3.6f, 2.8f}, T::None,       0.0f, M::Head,   false, false, false},
         {"ball red",      {0.62f, 0.030f, 0.022f}, 1,    0.28f, 0.0f,  0.4f,{0, 0, 0},          T::None,       0.0f, M::Always, false, false, false},
         {"ball blue",     {0.020f, 0.130f, 0.42f}, 1,    0.28f, 0.0f,  0.4f,{0, 0, 0},          T::None,       0.0f, M::Always, false, false, false},
+        {"wood dark",     {0.22f, 0.125f, 0.058f}, 1,    0.78f, 0.0f,  0,   {0, 0, 0},          T::Wood,       0.9f, M::Always, false, false, false},
+        {"wood grey",     {0.23f, 0.190f, 0.140f}, 1,    0.85f, 0.0f,  0,   {0, 0, 0},          T::Wood,       1.0f, M::Always, false, false, false},
+        {"cardboard",     {0.36f, 0.215f, 0.105f}, 1,    0.93f, 0.0f,  0,   {0, 0, 0},          T::Concrete,   0.15f, M::Always, false, false, false},
+        {"tape",          {0.20f, 0.120f, 0.048f}, 1,    0.25f, 0.0f,  0.4f,{0, 0, 0},          T::None,       0.0f, M::Always, false, false, false},
+        {"ink",           {0.012f, 0.011f, 0.010f},1,    0.80f, 0.0f,  0,   {0, 0, 0},          T::None,       0.0f, M::Always, false, false, false},
+        {"olive paint",   {0.072f, 0.095f, 0.032f},1,    0.60f, 0.0f,  0.2f,{0, 0, 0},          T::Rust,       0.3f, M::Always, false, false, false},
+        {"yellow paint",  {0.72f, 0.40f, 0.012f},  1,    0.45f, 0.0f,  0.3f,{0, 0, 0},          T::Rust,       0.3f, M::Always, false, false, false},
+        {"rusty metal",   {0.19f, 0.085f, 0.040f}, 1,    0.82f, 0.35f, 0,   {0, 0, 0},          T::Rust,       0.8f, M::Always, false, false, false},
+        {"blue plastic",  {0.012f, 0.075f, 0.29f}, 1,    0.35f, 0.0f,  0.3f,{0, 0, 0},          T::None,       0.0f, M::Always, false, false, false},
+        {"ember",         {0.05f, 0.012f, 0.004f}, 1,    0.90f, 0.0f,  0,   {3.0f, 0.75f, 0.08f},T::Stone,     0.0f, M::Always, false, false, false},
     };
     return table[size_t(id < MaterialId::Count ? id : MaterialId::PlasticBlack)];
 }

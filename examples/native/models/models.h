@@ -28,6 +28,7 @@ enum class MaterialId : uint8_t {
     Mesh, Plate, Interior, InteriorDark, Leather, Underbody,
     Wood, WoodEnd, Steel, PaintBlue, PaintWhite, PaintRed, ConeOrange, Brick, Concrete, Stone, BallPanels,
     Bark, Leaves, Needles, Grass, CardTree, Checker, RopeFibre, Cloth, LampLight, BallRed, BallBlue,
+    WoodDark, WoodGrey, Cardboard, Tape, Ink, PaintOlive, PaintYellow, RustMetal, PlasticBlue, Ember,
     Count
 };
 

@@ -15,7 +15,7 @@ struct Shapes {
     std::map<const Hull*, Fitted> of;
     std::map<std::string, std::shared_ptr<const Hull>> made;
     int stones = 0;
-    int crate[2] = {-1, -1}, plank = -1, raft = -1, pole = -1, brick[4] = {-1, -1, -1, -1};
+    int crate[4] = {-1, -1, -1, -1}, plank = -1, raft = -1, pole = -1, brick[4] = {-1, -1, -1, -1};
 
     int find(const std::string& n) const { for (size_t i = 0; l && i < l->models.size(); ++i) if (l->models[i].name == n && !l->models[i].parts.empty()) return int(i); return -1; }
     // Hull k of a model, larger or smaller.
@@ -38,7 +38,7 @@ struct Shapes {
         auto is = [&](float a, float b, float c) { return std::fabs(x - a) < 0.002f && std::fabs(y - b) < 0.002f && std::fabs(z - c) < 0.002f; };
         const int look = int(v[10]);
         if (look == kBox) {
-            if (x == y && y == z && x > 0.2f && x < 0.7f) return {crate[seed > 0.6f], x / 0.4f};
+            if (x == y && y == z && x > 0.2f && x < 0.7f) return {crate[seed < 0.36f ? 0 : seed < 0.64f ? 1 : seed < 0.80f ? 2 : 3], x / 0.4f};
             if (is(0.1f, 0.8f, 0.4f)) return {plank, 1};
             if (is(1.5f, 0.15f, 1)) return {raft, 1};
         } else if (look == kBrick) { if (is(0.125f, 0.055f, 0.06f)) return {brick[int(seed * 3.99f)], 1}; }
@@ -130,7 +130,7 @@ void fitShapes(const models::Library* l) {
     if (shapes.l != l) { shapes = {}; shapes.l = l; }
     shapes.stones = 0;
     if (!l) { fit = {}; return; }
-    shapes.crate[0] = shapes.find("crate"); shapes.crate[1] = shapes.find("crate 2"); shapes.plank = shapes.find("plank"); shapes.raft = shapes.find("raft"); shapes.pole = shapes.find("flag pole");
+    shapes.crate[0] = shapes.find("crate"); shapes.crate[1] = shapes.find("crate 2"); shapes.crate[2] = shapes.find("chest"); shapes.crate[3] = shapes.find("carton"); shapes.plank = shapes.find("plank"); shapes.raft = shapes.find("raft"); shapes.pole = shapes.find("flag pole");
     for (int i = 0; i < 4; ++i) shapes.brick[i] = shapes.find("brick " + std::to_string(i + 1));
     fit.car = fitCar; fit.hull = fitHull;
 }
