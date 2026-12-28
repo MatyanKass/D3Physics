@@ -102,6 +102,9 @@ if(D3PHYSICS_BUILD_TESTS)
       add_test(NAME ${T} COMMAND d3p_test_${T})
     endif()
   endforeach()
+  if(TEST jobs3d)   # it times loops: other tests beside it take the cores it measures
+    set_tests_properties(jobs3d PROPERTIES RUN_SERIAL TRUE)
+  endif()
 endif()
 
 # ---- Examples ---------------------------------------------------------------------
