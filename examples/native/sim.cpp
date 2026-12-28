@@ -345,6 +345,7 @@ void Sim::obey() {
         case Command::Pond: demo_pond(c.a[0]); attach(); break;
         case Command::Place: demo_place(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4]); break;
         case Command::Volume: p_->volume = std::clamp(int(c.a[0]), 0, 2); if (!p_->live) volume(true); break;
+        case Command::Fill: demo_fill(c.a[0]); break;
         case Command::Quality: p_->quality = int(c.a[0]); quality(); break;
     }
 }
@@ -444,7 +445,9 @@ void Sim::doStep(double due) {
     f.cars.push_back(poseOf(::demo->car, ::demo->preset, ::demo->preset));
     for (size_t i = 0; i < more.rivals.size(); ++i) f.cars.push_back(poseOf(more.rivals[i].car, more.rivals[i].preset, int(i) % 7));
     { const float* a = demo_drops(); f.drops.assign(a, a + size_t(info[27]) * 24); }
-    { const float* a = demo_vessels(); f.vessels.assign(a, a + size_t(demo_vessel_count()) * 18); }
+    if (const uint8_t* a = demo_wet()) { f.wet.assign(a, a + kWetN * kWetN); std::copy(demo_wet_at(), demo_wet_at() + 3, f.wetAt.begin()); } else f.wet.clear();
+    { const float* a = demo_vessels(); f.vessels.assign(a, a + size_t(demo_vessel_count()) * 20);
+      const float* c = demo_vessel_cells(); f.cells.assign(c, c + cellsOut.size()); }
     if (water) {
         if (fields) {
             constexpr double kLife = 2.4;   // s a pattern is carried before it starts anew

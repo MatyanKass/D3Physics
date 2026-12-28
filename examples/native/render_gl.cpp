@@ -126,7 +126,7 @@ public:
     float waited() const override { return waited_; }
 
 private:
-    enum { Thing, Land, Glass, Shadow, DotP, Sky, Last, Pond, Bed, Fill, Wave, Tile, HudP, SplatP, StreakP, MoteP, SprayP, NearP, LiquidP, MeshP, MeshS, MeshH, kPrograms };
+    enum { Thing, Land, Glass, Shadow, DotP, Sky, Last, Pond, Bed, Fill, Wave, Tile, Basin, HudP, SplatP, StreakP, MoteP, SprayP, NearP, LiquidP, MeshP, MeshS, MeshH, kPrograms };
     struct Batch { int kind, first, count; };                      // of instances in ib_
     struct Loose { const HullPiece* piece; float v[12]; };
 
@@ -142,6 +142,9 @@ private:
     static constexpr int kHollows = 20;   // as in hollows.glsl
     void pondUse(const Program& p, const Scene& s);
     int vessels(const Scene& s, float* out, int* wet, int& wetN) const;
+    static constexpr int kBasins = 8;     // as in basin.glsl
+    int basins(const Scene& s, float* out);   // with their columns in basin_
+    GLuint basin_ = 0, wet_ = 0; float wetIs_ = -1;
     void bind(const Program& p, std::initializer_list<std::pair<const char*, GLuint>> list);
     void sort(const Scene& s);
     void cloth(const Scene& s);
@@ -318,7 +321,7 @@ bool GlRenderer::make(Sim& sim, int shadowSize) {
     auto has = [&](const char* e) { return ext.find(std::string(" ") + e + " ") != std::string::npos; };
     if (!program(Thing, "thing.vert", "thing.frag") || !program(Land, "land.vert", "land.frag") || !program(Glass, "thing.vert", "glass.frag")
         || !program(Shadow, "thing.vert", "none.frag") || !program(DotP, "dot.vert", "dot.frag") || !program(Sky, "full.vert", "sky.frag")
-        || !program(Last, "full.vert", "last.frag") || !program(Pond, "pond.vert", "pond.frag") || !program(Bed, "bed.vert", "bed.frag")
+        || !program(Last, "full.vert", "last.frag") || !program(Pond, "pond.vert", "pond.frag") || !program(Basin, "basin.vert", "basin.frag") || !program(Bed, "bed.vert", "bed.frag")
         || !program(Fill, "full.vert", "fill.frag") || !program(Wave, "full.vert", "wave.frag") || !program(Tile, "full.vert", "tile.frag")
         || !program(SplatP, "spray.vert", "splat.frag") || !program(StreakP, "spray.vert", "streak.frag") || !program(MoteP, "mote.vert", "mote.frag") || !program(SprayP, "full.vert", "spray.frag") || !program(NearP, "full.vert", "near.frag")
         || !program(LiquidP, "liquid.vert", "liquid.frag") || !program(HudP, "hud.vert", "hud.frag")) return false;
@@ -451,10 +454,10 @@ void GlRenderer::drop(bool gone) {
         for (Program& p : P) glDeleteProgram(p.id);
         for (Mesh& m : geo_) { glDeleteVertexArrays(1, &m.vao); glDeleteBuffers(1, &m.vb); }
         for (auto& h : hulls_) { glDeleteVertexArrays(1, &h.second.vao); glDeleteBuffers(1, &h.second.vb); }
-        const GLuint va[] = {cloth_.vao, empty_, landVao_, dotVao_, hudVao_, pond_.bedVao, dropVao_, skinVao_}, b[] = {cloth_.vb, ib_, landVb_, landIb_, dotVb_, hudVb_, pond_.bedIb, dropVb_, skinVb_, skinIb_}, t[] = {shadowTex_, atlas_, pond_.tile, pond_.ripple};
-        glDeleteVertexArrays(8, va); glDeleteBuffers(10, b); glDeleteTextures(4, t); glDeleteFramebuffers(1, &shadowFb_);
+        const GLuint va[] = {cloth_.vao, empty_, landVao_, dotVao_, hudVao_, pond_.bedVao, dropVao_, skinVao_}, b[] = {cloth_.vb, ib_, landVb_, landIb_, dotVb_, hudVb_, pond_.bedIb, dropVb_, skinVb_, skinIb_}, t[] = {shadowTex_, atlas_, pond_.tile, pond_.ripple, basin_, wet_};
+        glDeleteVertexArrays(8, va); glDeleteBuffers(10, b); glDeleteTextures(6, t); glDeleteFramebuffers(1, &shadowFb_);
     }
-    hulls_.clear(); tgt_ = {}; air_ = {}; skinStep_ = ~uint64_t(0); skinN_ = 0; pond_ = {}; atlasVersion_ = -1; getQuery_ = nullptr; fence_[0] = fence_[1] = nullptr; gpu_ = {}; open_ = -1; ring_ = 0;
+    hulls_.clear(); tgt_ = {}; air_ = {}; skinStep_ = ~uint64_t(0); skinN_ = 0; pond_ = {}; basin_ = wet_ = 0; wetIs_ = -1; atlasVersion_ = -1; getQuery_ = nullptr; fence_[0] = fence_[1] = nullptr; gpu_ = {}; open_ = -1; ring_ = 0;
     for (bool& a : asked_) a = false;
 }
 
@@ -552,22 +555,58 @@ int GlRenderer::vessels(const Scene& s, float* out, int* wet, int& wetN) const {
     const std::vector<float>* old = s.before && s.before->era == s.now->era && s.before->vessels.size() == now.size() ? &s.before->vessels : nullptr;
     std::fill(out, out + kHollows * 20, 0.0f);
     std::vector<int> order;
-    for (int i = 0; i < int(now.size() / 18); ++i) {   // an empty one higher than the pond ever stands cuts nothing
-        const float* v = &now[size_t(i) * 18];
+    for (int i = 0; i < int(now.size() / 20); ++i) {   // an empty one higher than the pond ever stands cuts nothing
+        const float* v = &now[size_t(i) * 20];
         if (v[16] > 0 || v[1] - len({v[7], v[8], v[9]}) * std::max({1.0f, v[10], v[11]}) < 1.5f) order.push_back(i);
     }
-    const auto away = [&](int i) { return std::hypot(now[size_t(i) * 18] - s.eye.x, now[size_t(i) * 18 + 2] - s.eye.z); };
+    const auto away = [&](int i) { return std::hypot(now[size_t(i) * 20] - s.eye.x, now[size_t(i) * 20 + 2] - s.eye.z); };
     std::sort(order.begin(), order.end(), [&](int a, int b) { return away(a) < away(b); });
     const int n = std::min(int(order.size()), kHollows);
     for (int k = 0; k < n; ++k) {
         float v[18];
-        const float *b = &now[size_t(order[size_t(k)]) * 18], *a = old ? &(*old)[size_t(order[size_t(k)]) * 18] : b;
+        const float *b = &now[size_t(order[size_t(k)]) * 20], *a = old ? &(*old)[size_t(order[size_t(k)]) * 20] : b;
         const float far = std::fabs(a[0] - b[0]) + std::fabs(a[1] - b[1]) + std::fabs(a[2] - b[2]), sign = a[3] * b[3] + a[4] * b[4] + a[5] * b[5] + a[6] * b[6] < 0 ? -1.0f : 1.0f;
         for (int q = 0; q < 18; ++q) v[q] = far > 3 ? b[q] : lerp(a[q] * (q > 2 && q < 7 ? sign : 1.0f), b[q], s.mix);
         const float turn = 1 / std::sqrt(v[3] * v[3] + v[4] * v[4] + v[5] * v[5] + v[6] * v[6]), up = 1 / std::sqrt(v[12] * v[12] + v[13] * v[13] + v[14] * v[14]);
         const float o[20] = {v[0], v[1], v[2], v[10], v[3] * turn, v[4] * turn, v[5] * turn, v[6] * turn, v[7], v[8], v[9], v[11], v[12] * up, v[13] * up, v[14] * up, v[15], v[16], v[17], 0, 0};
         std::copy(o, o + 20, out + 20 * k);
         if (v[16] > 0.002f * 4 * v[7] * v[9]) wet[wetN++] = k;
+    }
+    return n;
+}
+
+// The nearest open vessels with wet floors: 20 floats each as in basin.glsl, and their columns between the two steps.
+int GlRenderer::basins(const Scene& s, float* out) {
+    const std::vector<float>& now = s.now->vessels;
+    std::vector<int> order;
+    for (int i = 0; i < int(now.size() / 20); ++i) if (now[size_t(i) * 20 + 18] >= 0) order.push_back(i);
+    if (order.empty()) return 0;
+    const Frame* old = s.before && s.before->era == s.now->era && s.before->vessels.size() == now.size() ? s.before : nullptr;
+    const auto away = [&](int i) { return std::hypot(now[size_t(i) * 20] - s.eye.x, now[size_t(i) * 20 + 2] - s.eye.z); };
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return away(a) < away(b); });
+    int n = 0;
+    std::vector<float> field;
+    for (int i : order) {
+        const float *b = &now[size_t(i) * 20], *a = old ? &old->vessels[size_t(i) * 20] : b;
+        if (n == kBasins || away(i) > 120) break;
+        const float jump = std::fabs(a[0] - b[0]) + std::fabs(a[1] - b[1]) + std::fabs(a[2] - b[2]), sign = a[3] * b[3] + a[4] * b[4] + a[5] * b[5] + a[6] * b[6] < 0 ? -1.0f : 1.0f, mix = jump > 3 ? 1 : s.mix;
+        float v[7], turn = 0;
+        for (int q = 0; q < 7; ++q) v[q] = lerp(a[q] * (q > 2 ? sign : 1.0f), b[q], mix);
+        for (int q = 3; q < 7; ++q) turn += v[q] * v[q];
+        turn = 1 / std::sqrt(turn);
+        const int code = int(b[18]), slot = code & 7;
+        const float o[20] = {v[0], v[1], v[2], b[10], v[3] * turn, v[4] * turn, v[5] * turn, v[6] * turn, b[7], b[8], b[9], b[11], 0, 0, 0, 0, float(code >> 3), b[17], float(n), b[19]};
+        std::copy(o, o + 20, out + 20 * n);
+        const float* c = &s.now->cells[size_t(slot) * 1024];
+        const float* c0 = old && a[18] >= 0 ? &old->cells[size_t(int(a[18]) & 7) * 1024] : c;
+        field.resize(20 * 20 * 4);
+        for (int j = 0; j < 20; ++j) for (int k = 0; k < 20; ++k) {
+            const size_t at = size_t(std::clamp(j - 2, 0, 15) * 16 + std::clamp(k - 2, 0, 15)) * 4;
+            for (size_t q = 0; q < 4; ++q) field[size_t(j * 20 + k) * 4 + q] = lerp(c0[at + q], c[at + q], mix);
+        }
+        if (!basin_) basin_ = texture(20, 20 * kBasins, GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, GL_LINEAR);
+        glBindTexture(GL_TEXTURE_2D, basin_); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 20 * n, 20, 20, GL_RGBA, GL_FLOAT, field.data());
+        ++n;
     }
     return n;
 }
@@ -772,7 +811,14 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, shadowTex_);
         common(P[Thing], pv, sun, s); things(bag_, bagHulls_, P[Thing], see); drawCloth(P[Thing]);
         if (models) { common(P[MeshP], pv, sun, s); meshes(0, MeshP); }
-        common(P[Land], pv, sun, s); glBindVertexArray(landVao_); glDrawElements(GL_TRIANGLES, landN_, GL_UNSIGNED_INT, nullptr);
+        common(P[Land], pv, sun, s);
+        if (!s.now->wet.empty()) {
+            if (!wet_) { wet_ = texture(256, 256, GL_R8, GL_RED, GL_UNSIGNED_BYTE, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT); }
+            if (wetIs_ != s.now->wetAt[2]) { wetIs_ = s.now->wetAt[2]; glBindTexture(GL_TEXTURE_2D, wet_); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 256, GL_RED, GL_UNSIGNED_BYTE, s.now->wet.data()); }
+            bind(P[Land], {{"uWet", wet_}});
+        } else bind(P[Land], {{"uWet", pond_.tile}});   // a sampler wants a texture
+        glUniform3f(P[Land]["uWetAt"], s.now->wetAt[0], s.now->wetAt[1], s.now->wet.empty() ? 0.0f : 1.0f);
+        glBindVertexArray(landVao_); glDrawElements(GL_TRIANGLES, landN_, GL_UNSIGNED_INT, nullptr);
         if (pond_.W) {
             common(P[Bed], pv, sun, s); pondUse(P[Bed], s);
             const float* edge = skinN_ ? s.now->skins[0].hole : nullptr;
@@ -806,6 +852,19 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
                 glDisable(GL_CULL_FACE);   // the back of an overturning wave
                 glBindVertexArray(skinVao_); glDrawElements(GL_TRIANGLES, skinN_, GL_UNSIGNED_INT, nullptr);
                 glEnable(GL_CULL_FACE);
+            }
+        }
+        if (float open[kBasins * 20]; const int openN = basins(s, open)) {   // water in open vessels, after the pond so that it lies over what is seen in it
+            const Program& b = P[Basin];
+            copy(s.waterLook > 0); common(b, pv, sun, s);
+            bind(b, {{"uBehind", tgt_.copy}, {"uDepth", tgt_.below}, {"uTile", pond_.tile}, {"uRipple", pond_.ripple}, {"uColumns", basin_}});
+            glUniform4f(b["uPhase"], 0, 0, 1, 0); glUniform1f(b["uTime"], float(std::fmod(s.now->time - double((1 - s.mix) / 60), 1000.0))); glUniform1i(b["uQ"], s.waterLook);
+            glUniform2f(b["uLens"], (kFar + kNear) / (kNear - kFar), 2 * kFar * kNear / (kNear - kFar));
+            glBindVertexArray(empty_);
+            for (int k = 0; k < openN; ++k) {
+                const int shut = int(open[20 * k + 16]);
+                glUniform4fv(b["uB[0]"], 5, open + 20 * k); glUniform4f(b["uShut"], float(shut & 1), float(shut >> 1 & 1), float(shut >> 2 & 1), float(shut >> 3 & 1));
+                glDrawArrays(GL_TRIANGLES, 0, 40 * 40 * 6);
             }
         }
         if (models) {
