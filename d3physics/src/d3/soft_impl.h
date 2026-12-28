@@ -290,6 +290,11 @@ struct Object {
     bool selfCollision = false;
     float selfDistance = 0;
 
+    // The air around a sheet that flutters, see soft_air.cpp
+    float flutter = 0, wide = 0, perArea = 0;     // ClothDef::flutter; m, its shorter side; kg/m^2, with the water in it
+    std::vector<int32_t> toL, toR, toU, toD;      // by particle: the ones differences are taken from
+    AVec<float> bx, by, bz, steep;                // m/s in a sub-step; gx .. gz is the wind here
+
     // for the user
     std::vector<Vec3> restAt;     // as made, frame of the object (bindSkin, tests)
 
@@ -389,6 +394,8 @@ struct Step {                     // what the solvers of one group need
     const World::Data* world = nullptr;
     const SoftParams* params = nullptr;
     Vec3 gravity;
+    DVec3 drift;                  // m: how far the wind has come since the SoftWorld was made
+    double blown = 0;             // the same along its way
 };
 
 // ---------------------------------------------------------------- soft_build.cpp
@@ -408,6 +415,11 @@ void trianglesAround(Object& o);
 float surfaceVolume(const Object& o);
 void breakEdges(Object& o, float dt, int most);         // where the tension was too high; fills o.tears
 void dropTorn(Object& o);                               // rebuilds what is shown
+
+// soft_air.cpp
+void buildAir(Object& o);
+void feelGusts(Object& o, const Step& s);
+void airOn(Object& o, const Step& s, float h);
 
 // soft_mesh.cpp: a lattice of cells cut into tetrahedra. inside(p), nearest(p) describe the solid.
 struct TetMesh { std::vector<Vec3> verts; std::vector<int32_t> tets; };
@@ -620,6 +632,7 @@ struct SoftWorld::Data {
     float owed = 0;               // s, of steps too short to be done alone
     std::vector<int32_t> orphans;  // World ids of bodies that slept on something destroyed since
     Vec3 wind;                             // a change wakes things
+    DVec3 drift; double blown = 0;         // m, see Step
     GravityWatch pull;
 
     // scratch

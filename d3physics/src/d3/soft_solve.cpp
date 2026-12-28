@@ -680,7 +680,7 @@ void moveFree(Object& o, const Step& s, float h, const Runner& run) {
     const SoftParams& p = *s.params;
     const V3x4 g = splat3(s.gravity.x * o.def.gravityScale * h, s.gravity.y * o.def.gravityScale * h, s.gravity.z * o.def.gravityScale * h);
     const F4 H = splat(h), calm = splat(1.0f / (1.0f + h * o.def.damping)), none = zero(), one = splat(1);
-    const bool air = p.airDensity > 0 && o.def.drag > 0 && !o.area.empty();
+    const bool flutters = o.flutter > 0 && p.airDensity > 0, air = !flutters && p.airDensity > 0 && o.def.drag > 0 && !o.area.empty();
     const F4 along = splat(0.5f * p.airDensity * o.def.drag * (1.0f - clampf(o.def.lift, 0, 1)) * h);
     const F4 across = splat(0.5f * p.airDensity * o.def.drag * clampf(o.def.lift, 0, 1) * h);
     const V3x4 wind = splat3(p.wind.x, p.wind.y, p.wind.z);
@@ -711,6 +711,7 @@ void moveFree(Object& o, const Step& s, float h, const Runner& run) {
                     v = v + (u * c1 + m * (c2 * un)) * div;
                 }
             }
+            if (flutters) v = v + V3x4{load(&o.bx[i]), load(&o.by[i]), load(&o.bz[i])};
             v = v * calm;
             const F4 v2 = dot(v, v);
             const M4 fast = v2 > top2;

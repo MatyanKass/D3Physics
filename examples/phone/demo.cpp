@@ -18,6 +18,7 @@
 #include "d3/physics/d3/vehicle.h"
 #include "d3/physics/d3/wet3d.h"
 #include "d3/physics/d3/world.h"
+#include "cloths.h"
 #include "fire_cards.h"
 #include "fire_haze.h"
 #include "live_fire.h"
@@ -121,7 +122,7 @@ struct Demo {
     Simulation sim;
     World& w = sim.world;
     Fracture* f = nullptr;
-    std::vector<int> cloths;
+    d3cloth::Sheets cloths;
     Blaze blaze{sim.world};
     double tide = 0;         // s, of the wave maker
     Vehicle car;
@@ -390,20 +391,16 @@ void build(int preset) {
         SoftWorld& soft = d.sim.soft();
         soft.params.wind = {3.5f, 0, 1.5f};
         add(d, BodyType::Static, {-6, 2.2f, -40}, {0.05f, 2.2f, 0.05f}, kMetal, 1000);
-        ClothDef c; c.density = 0.15f; c.stretch = 6000; c.collide = false;
-        const int flag = soft.addCloth(c, {-4.8, 3.6, -40}, {}, 17, 11, 2.3f, 1.4f);
-        const SoftView v = soft.view(flag);
-        float left = 1e9f;
-        for (int i = 0; i < v.vertices; ++i) left = std::min(left, v.x[i]);
-        for (int i = 0; i < v.vertices; ++i) if (v.x[i] < left + 0.01f) soft.pin(flag, i);
+        soft.params.gusts = 0.18f;
+        ClothDef c = clothOf(Fabric::Nylon); c.collide = false; c.allowSleep = false;
+        const int flag = d.cloths.add(soft, d3cloth::kFlag, c, {-4.80, 3.6, -40}, {}, 25, 16, 2.3f, 1.4f).id;
+        for (int r = 0; r < 16; ++r) soft.pin(flag, r * 25);
         for (int sx : {-1, 1}) add(d, BodyType::Static, {3.2f * float(sx), 1.7f, 18}, {0.1f, 1.7f, 0.1f}, kMetal, 1000);
-        ClothDef b; b.density = 0.3f; b.stretch = 15000; b.tearForce = 2500; b.thickness = 0.03f;
-        const int banner = soft.addCloth(b, {0, 2.1, 18}, {}, 25, 11, 6, 2.4f);
-        const SoftView u = soft.view(banner);
-        float top = -1e9f;
-        for (int i = 0; i < u.vertices; ++i) top = std::max(top, u.y[i]);
-        for (int i = 0; i < u.vertices; i += 3) if (u.y[i] > top - 0.01f) soft.pin(banner, i);
-        d.cloths = {flag, banner};
+        // held by ties that give way before the cloth does: whoever drives through takes it along
+        ClothDef b = clothOf(Fabric::Tarpaulin); b.tearForce = 4500; b.thickness = 0.03f; b.allowSleep = false;
+        d3cloth::Sheet& banner = d.cloths.add(soft, d3cloth::kBanner, b, {0, 1.55, 18}, {}, 33, 13, 6, 2.2f);
+        banner.holds = 0.06f;
+        for (int r = 0; r < 13; r += 4) for (int x : {0, 32}) { soft.pin(banner.id, r * 33 + x); soft.setPinStrength(banner.id, r * 33 + x, 900); }
     }
     // dummies
     for (int i = 0; i < 4; ++i) {
@@ -509,6 +506,7 @@ EX(demo_step) void demo_step() {
         if (lengthSq(f) > 0) d.w.applyForce(d.car.body(), f, hub);
     }
     d.sim.step(kDt);
+    d.cloths.step(d.sim.soft(), kDt, weather.wet);
     feedFires(d);
     d.blaze.step(d.sim.air());
     if (d.sim.has(Part::Water)) {
@@ -1231,20 +1229,11 @@ EX(demo_hot_hash) uint32_t demo_hot_hash() {   // of the gas and of all that was
     }
     return uint32_t(h ^ (h >> 32));
 }
-// Triangles of the cloths: 7 floats per corner (place, normal, 0 or 1: a pattern of squares). info[26] = corners.
+// The cloths, see cloths.h and shaders/cloth.vert.glsl. info[26]: how many floats.
 EX(demo_cloth) const float* demo_cloth() {
     static std::vector<float> out;
-    out.clear();
-    for (size_t k = 0; k < demo->cloths.size(); ++k) {
-        const SoftView v = demo->sim.soft().view(demo->cloths[k]);
-        const float ox = float(v.origin.x), oy = float(v.origin.y), oz = float(v.origin.z);
-        for (int t = 0; t + 2 < v.indexCount; t += 3) for (int c = 0; c < 3; ++c) {
-            const int i = int(v.indices[t + c]), square = t / 6, across = k == 0 ? 16 : 24;
-            const float o[] = {ox + v.x[i], oy + v.y[i], oz + v.z[i], v.nx[i], v.ny[i], v.nz[i], float((square % across / 2 + square / across / 2) % 2)};
-            out.insert(out.end(), o, o + 7);
-        }
-    }
-    info[26] = float(out.size() / 7);
+    demo->cloths.show(demo->sim.soft(), out);
+    info[26] = float(out.size());
     return out.data();
 }
 // ms of the last step: one per Part (governor.h), then of the water: bodies, flow, spray.

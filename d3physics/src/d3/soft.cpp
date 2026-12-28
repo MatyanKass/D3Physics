@@ -673,6 +673,7 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
         for (ChainSet& c : o.chains) std::fill(c.pull.begin(), c.pull.end(), 0.0f);
         for (Object& c : o.coarse) for (ChainSet& q : c.chains) std::fill(q.pull.begin(), q.pull.end(), 0.0f);
         solveTwist(o, s);
+        if (o.flutter > 0) feelGusts(o, s);
     }
     // What presses each other is calmed down together and alike, or one goes on pushing while the other holds still.
     float calm = 1;
@@ -719,6 +720,7 @@ void SoftWorld::Data::solveGroup(const Step& s, int g, const Runner& run) {
         }
         const auto open = [&](Object& o) {
             if (o.ease > 0 && o.together) slowDown(o, run);
+            if (o.flutter > 0 && s.params->airDensity > 0) { if (sub > 0) updateNormals(o, run); airOn(o, s, h); }
             moveFree(o, s, h, run);
             moveRoots(o, s, run);
             beginPins(o, s, h, float(sub + 1) / float(n));
@@ -946,7 +948,11 @@ void SoftWorld::Data::advance(World& world, const SoftParams& p, float dt) {
     for (int32_t k : active) for (const ChainSet& c : objects[size_t(k)].chains) for (const ChainGroup& g : c.groups) longest = std::max(longest, size_t(g.points));
     if (int(nodes.size()) < workers) nodes.resize(size_t(workers));
     for (LineScratch& v : nodes) if (v.node.size() < longest) { v.node.resize(longest); v.bay.resize(baySize(int(longest))); }
-    const Step s{&proxies, &objects, &world.data(), &p, world.params.gravity};
+    if (p.gusts > 0) {
+        drift = {drift.x + double(p.wind.x) * double(dt), drift.y + double(p.wind.y) * double(dt), drift.z + double(p.wind.z) * double(dt)};
+        blown += double(length(p.wind)) * double(dt);
+    }
+    const Step s{&proxies, &objects, &world.data(), &p, world.params.gravity, drift, blown};
     const int groups = int(groupStart.size()) - 1;
     // Small groups run side by side, a big one gets all threads for itself.
     constexpr int kBig = 1500;
@@ -1041,6 +1047,17 @@ int SoftWorld::Data::place(Object&& o, const DVec3& position, Quat rotation) {
     else { slot = int(objects.size()); if (slot > kSlotMask) return -1; objects.emplace_back(); }
     objects[size_t(slot)] = std::move(o);
     return idOf(objects[size_t(slot)]);
+}
+
+ClothDef clothOf(Fabric what) {
+    ClothDef d;
+    switch (what) {
+        case Fabric::Nylon: d.density = 0.12f; d.stretch = 40000; d.shear = 400; d.bend = 8e-6f; d.friction = 0.35f; d.flutter = 1; break;
+        case Fabric::Canvas: d.density = 0.45f; d.stretch = 80000; d.shear = 1500; d.bend = 1.5e-4f; d.friction = 0.6f; d.flutter = 1; break;
+        case Fabric::Tarpaulin: d.density = 0.25f; d.stretch = 100000; d.shear = 6000; d.bend = 3e-4f; d.friction = 0.35f; d.flutter = 1; break;
+        case Fabric::Rubber: d.density = 1.2f; d.stretch = 2500; d.compression = 0.05f; d.shear = 800; d.bend = 2e-4f; d.friction = 0.9f; d.stretchDamping = 0.01f; break;
+    }
+    return d;
 }
 
 int SoftWorld::addCloth(const ClothDef& d, const DVec3& position, Quat rotation, int nx, int ny, float width, float height) {
@@ -1290,6 +1307,15 @@ void SoftWorld::setTearForce(int id, float f) {
     wakeUp(*o);  // it may be too weak now for what hangs on it
     if (f < 1e29f) for (Object* x : {o, o->coarse.empty() ? o : &o->coarse[0]}) for (ChainSet& c : x->chains) if (c.pull.empty()) c.pull.assign(c.edges.size() * 4, 0.0f);
 }
+void SoftWorld::setLoad(int id, float load) {
+    Object* o = d_->get(id);
+    if (!o || o->kind != SoftKind::Cloth || !(load >= 0) || !std::isfinite(load)) return;
+    const float now = o->density + minf(load, 1e4f), k = o->perArea / now;
+    if (k == 1) return;
+    for (Object* x : {o, o->coarse.empty() ? nullptr : &o->coarse[0]}) if (x) for (size_t i = 0; i < size_t(x->n); ++i) { x->w[i] *= k; x->ws[i] *= k; }
+    o->lightest *= k; o->mass /= k; o->perArea = now;
+    wakeUp(*o);
+}
 bool SoftWorld::isAwake(int id) const { const Object* o = d_->get(id); return o && o->awake; }
 void SoftWorld::wake(int id) { if (Object* o = d_->get(id)) wakeUp(*o); }
 float SoftWorld::mass(int id) const {
@@ -1362,6 +1388,7 @@ size_t SoftWorld::memoryBytes() const {
 uint64_t SoftWorld::stateHash() const {
     StateHash h;
     if (d_->owed > 0) h.f32(d_->owed);
+    if (d_->blown > 0) h.f32(float(d_->blown));
     for (const Object& o : d_->objects) {
         if (!o.alive) { h.u8(0); continue; }
         h.u8(o.awake ? 2 : 1);
@@ -1416,6 +1443,7 @@ void SoftWorld::registerProperties(PropertyRegistry& reg, const std::string& pre
     number("wind/y", &params.wind.y, "m/s", -200, 200, "Wind along Y", O::Exact);
     number("wind/z", &params.wind.z, "m/s", -200, 200, "Wind along Z", O::Exact);
     number("airDensity", &params.airDensity, "kg/m^3", 0, 2000, "Density of the air (sea level, 20 C: 1.2); 0 = vacuum", O::Measured);
+    number("gusts", &params.gusts, "1", 0, 1, "Turbulence of the wind, rms over mean: open country 0.15, a town 0.3", O::Measured);
     number("pushout", &params.pushout, "m/s", 0, 100, "How fast an overlap that is already there is undone", O::Tuned);
     number("maxSpeed", &params.maxSpeed, "m/s", 1, 1000, "Nothing soft moves faster than this", O::Tuned);
     number("sleepDistance", &params.sleepDistance, "m", 0, 1, "Moving less than this in timeToSleep counts as lying still", O::Tuned);
