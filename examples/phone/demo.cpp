@@ -1148,11 +1148,27 @@ EX(demo_film) const uint32_t* demo_film(int kind, int small) {
     }
     return nullptr;
 }
+static d3fire::LiveFire pageLive;   // of the page; the native renderer has its own
 EX(demo_cards) const float* demo_cards(float ex, float ey, float ez) {
     static d3fire::Card out[d3fire::kCards];
-    cardCount = d3fire::cards(blazeOut, filmOf, ex, ey, ez, 0, out, d3fire::kCards);
+    cardCount = d3fire::cards(blazeOut, filmOf, ex, ey, ez, 0, out, d3fire::kCards, &pageLive);
     return out[0].foot;
 }
+EX(demo_live_program) const char* demo_live_program(int i) { return i < d3fire::kLivePasses ? d3fire::liveProgram(i) : ""; }
+EX(demo_live_level) const float* demo_live_level(int look) {   // boxes, textures of each, then width and height of every texture
+    static float out[2 + 2 * d3fire::kLiveTex]; const d3fire::LiveLevel l = d3fire::liveLevel(look); out[0] = float(l.boxes); out[1] = float(d3fire::kLiveTex);
+    for (int i = 0; i < d3fire::kLiveTex; ++i) { int s[2]; d3fire::LiveFire::size(l, i, s); out[2 + 2 * i] = float(s[0]); out[3 + 2 * i] = float(s[1]); }
+    pageLive.reset();
+    return out;
+}
+EX(demo_live) const float* demo_live(int look, float ex, float ey, float ez, double time) {   // one picture on: the passes to run, 48 floats each (LivePass); look 0: off
+    pageLive.step(blazeOut, d3fire::liveLevel(look), time, ex, ey, ez); if (look > 0) pageLive.look(blazeOut, time, ex, ey, ez); else pageLive.views.clear();
+    float space[16]; pageLive.space(space); demo_live_space(space);
+    return pageLive.passes.empty() ? nullptr : &pageLive.passes[0].prog;
+}
+EX(demo_live_count) int demo_live_count(int views) { return int(views ? pageLive.views.size() : pageLive.passes.size()); }
+EX(demo_live_list) const float* demo_live_list(int box) { return pageLive.list[box]; }
+EX(demo_live_views) const float* demo_live_views() { return pageLive.views.empty() ? nullptr : pageLive.views[0].at; }   // 28 floats each (LiveView)
 EX(demo_card_count) int demo_card_count() { return cardCount; }
 EX(demo_flames) const float* demo_flames() { return blazeOut.flames.data(); }
 EX(demo_glows) const float* demo_glows() { return blazeOut.glows.data(); }

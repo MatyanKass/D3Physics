@@ -8,7 +8,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -86,7 +85,7 @@ public:
             LiveView v{}; const float w = b.dx;
             for (int k = 0; k < 3; ++k) { v.at[k] = float(b.at[k]) * w; v.n[k] = float(level_.n[k]); v.mid[k] = v.at[k] + 0.5f * v.n[k] * w; }
             v.at[3] = w; v.n[3] = float(level_.cols);
-            Mix m = mix(b.kind); if (getenv("LIVEK")) m.thick = float(atof(getenv("LIVEK"))); if (getenv("LIVEG")) m.gain = float(atof(getenv("LIVEG")));
+            const Mix m = mix(b.kind);
             v.look[0] = m.thick; v.look[1] = m.smoke; v.look[2] = m.gain; v.look[3] = m.lean;
             v.air[0] = f.weather[4]; v.air[1] = m.hot; v.air[2] = float(std::fmod(now, 1000.0)); v.air[3] = 0.42f;
             v.go[0] = f.weather[0] * 0.5f; v.go[1] = 4.0f * std::sqrt(w / 0.035f); v.go[2] = f.weather[2] * 0.5f; v.go[3] = b.show;
