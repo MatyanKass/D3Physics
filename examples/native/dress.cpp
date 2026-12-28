@@ -41,8 +41,9 @@ void Wardrobe::make(const models::Library* l, const std::vector<Decor>* decor) {
 }
 
 // All parts of a thing without moving ones. Plants: near the leaves, far away the picture.
-void Wardrobe::put(const Scene& s, int model, float scale, V3 p, Q4 q) {
+void Wardrobe::put(const Scene& s, int model, float scale, V3 p, Q4 q, const float* look) {
     MeshItem i;
+    if (look) if (const float burnt = look[0] - std::floor(look[0]); burnt > 0) { i.lamps[0] = look[1] - std::floor(look[1]); i.lamps[1] = std::floor(look[1]) / 15; i.lamps[3] = -std::min(1.0f, burnt * 2.04f); }
     i.model = model; i.scale = scale; i.size = (card_[size_t(model)] ? tall_ : size_)[size_t(model)] * scale;
     const models::Model& m = l_->models[size_t(model)];
     if (m.paint[0] + m.paint[1] + m.paint[2] > 0) { std::memcpy(i.tint, m.paint, 12); i.tint[3] = 1; }
@@ -124,7 +125,7 @@ void Wardrobe::dress(Scene& s) {
         const int k = was && size_t(i.place()) < lastOf_.size() ? lastOf_[size_t(i.place())] : -1;
         const Item* o = k >= 0 && was->items[size_t(k)].shape == i.shape && was->items[size_t(k)].model == i.model ? &was->items[size_t(k)] : nullptr;
         const Pose p = between(o ? o->v : nullptr, i.v, s.mix);
-        put(s, i.model, i.scale, p.p, p.q);
+        put(s, i.model, i.scale, p.p, p.q, i.kind == 0 ? i.v + 10 : nullptr);
     }
     if (decor_) for (const Decor& d : *decor_) {
         const float far = len(V3{d.place[0], d.place[1], d.place[2]} - s.eye);

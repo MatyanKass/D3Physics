@@ -1,6 +1,7 @@
 // The scene with the drawn models: collision shapes made from them, and trees, fences and lamps along the track.
 // Part of sim.cpp. Without a library everything stays as in the browser, bit for bit.
 #pragma once
+#include <cmath>
 #include <map>
 #include <string>
 
@@ -34,7 +35,7 @@ struct Shapes {
     }
     // Boxes are known by their size and look.
     Fitted box(const float* v) const {   // Item::v
-        const float x = v[7], y = v[8], z = v[9], seed = v[11];
+        const float x = v[7], y = v[8], z = v[9], seed = v[11] - std::floor(v[11]);   // a burning one has its embers in the whole part
         auto is = [&](float a, float b, float c) { return std::fabs(x - a) < 0.002f && std::fabs(y - b) < 0.002f && std::fabs(z - c) < 0.002f; };
         const int look = int(v[10]);
         if (look == kBox) {
