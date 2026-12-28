@@ -126,7 +126,8 @@ inline int cards(const FrameData& f, const d3film::Film* const* films, float ex,
         const int k = std::min(int(at), q->n - 2);
         const float grown = (q->wide0 + (1 - q->wide0) * std::clamp(age / end, 0.0f, 1.0f)) * (1 + 0.13f * missed), left = std::max(0.0f, 1 - missed / 8), high = q->high * size * grown;
         // the wind takes along what floats; the foot, that still burns, stays behind for a while
-        const float t = b[3], tx_ = f.weather[0] * 0.7f * t, tz_ = f.weather[2] * 0.7f * t, away = std::sqrt(tx_ * tx_ + tz_ * tz_), reach = 0.9f * high, tie = away > reach ? 1 - reach / away : 0;
+        const float t = b[3], tx_ = f.weather[0] * 0.7f * t, tz_ = f.weather[2] * 0.7f * t, away = std::sqrt(tx_ * tx_ + tz_ * tz_), reach = 0.9f * high, gone = std::clamp((t / std::sqrt(size) - 0.8f) / 1.8f, 0.0f, 1.0f),
+                    tie = std::max(away > reach ? 1 - reach / away : 0.0f, gone);   // by then it has left the ground and drifts as a whole
         Card c{};
         const float foot[4] = {b[0] + tx_ * tie, b[1], b[2] + tz_ * tie, left > 0 ? 1.0f : 0.0f}; std::copy(foot, foot + 4, c.foot);
         const float turn = std::fmod(b[6] * 13, 1.0f) > 0.5f ? -1.0f : 1.0f;
@@ -135,7 +136,7 @@ inline int cards(const FrameData& f, const d3film::Film* const* films, float ex,
         const float frame[4] = {float(k), float(k + 1), at - float(k), std::min(1.2f * size * std::max(dy, 0.0f) / (flat + std::max(dy, 0.0f)), 1.2f * size) / high}; std::copy(frame, frame + 4, c.frame);
         const float move[4] = {q->moveX, q->moveY, 3.5f * size, 4 * size}; std::copy(move, move + 4, c.move);
         const float glow[4] = {q->light, 1 + 0.3f * night, left * left, petrol ? 1.0f : 2.0f}; std::copy(glow, glow + 4, c.glow);
-        c.tint[2] = high; c.film = petrol ? BallFilm : ChargeFilm; c.far = std::sqrt(flat * flat + dy * dy); c.radius = 0.75f * std::max(high + away * (1 - tie), q->wide * size * grown);
+        c.tint[2] = high; c.tint[3] = petrol ? 0.55f * gone : 0.0f; c.film = petrol ? BallFilm : ChargeFilm; c.far = std::sqrt(flat * flat + dy * dy); c.radius = 0.75f * std::max(high + away * (1 - tie), q->wide * size * grown);
         put(c);
     }
     std::sort(out, out + n, [](const Card& a, const Card& b) { return a.far > b.far; });

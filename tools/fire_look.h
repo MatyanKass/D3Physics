@@ -31,6 +31,7 @@ struct Look {
     float smoke = 30;     // 1/m of full soot that is cold
     float gain = 1;
     float bare = 0;       // cells over the ground that do not show: the vapour that is given there burns in a flat sheet
+    bool tones = false;    // of a charge: blue holds not light but the share of the pale dust (the mark of a cell over its soot)
     float lean = 0.75f;   // share of the fuel that the air can burn, from which on there is soot that glows
 };
 struct Dot { float r, g, b, through, u, v, w, sun[4]; };   // light, what gets through, velocity as seen times w, w; light on smoke from left, right, above, the eye
@@ -85,7 +86,7 @@ inline std::vector<Dot> picture(const Grid& g, const Look& look, int side, float
                     const float k = foot * foot * v[SOOT] * (look.thick * hot * edge * edge * (3 - 2 * edge) + look.smoke * (1 - hot)) * step * g.dx, cut = 1 - std::exp(-k);
                     const auto& c = body(T);
                     const float e = t * cut * look.gain;
-                    d.r += e * c[0]; d.g += e * c[1]; d.b += e * c[2];
+                    d.r += e * c[0]; d.g += e * c[1]; d.b += look.tones ? t * cut * std::clamp(v[TAG] / v[SOOT], 0.0f, 1.0f) : e * c[2];
                     const float m = t * cut * (0.05f + 0.2126f * c[0] + 0.7152f * c[1]);
                     d.u += m * (side ? v[VZ] : v[VX]); d.v += m * v[VY]; d.w += m;
                     if (sun) {
@@ -111,10 +112,10 @@ inline std::vector<Dot> picture(const Grid& g, const Look& look, int side, float
 }
 
 inline float tone(float c) { c *= 0.70f; return std::pow(std::clamp((c * (2.51f * c + 0.03f)) / (c * (2.43f * c + 0.59f) + 0.14f), 0.0f, 1.0f), 1 / 2.2f); }
-inline bool ppm(const char* path, const std::vector<Dot>& p, int w, int h, const float* back, bool lit = false) {
+inline bool ppm(const char* path, const std::vector<Dot>& p, int w, int h, const float* back, bool lit = false, bool tones = false) {
     std::vector<uint8_t> o;
-    for (int y = h - 1; y >= 0; --y) for (int x = 0; x < w; ++x) { const Dot& d = p[size_t(x) + size_t(w) * size_t(y)]; float c[3] = {d.r, 0.72f * d.g, d.b + 0.11f * std::pow(d.g, 1.9f)};   // camera() of hotlib.glsl
-        if (lit) { const float s[3] = {1.55f, 1.38f, 1.12f}, a[3] = {0.36f, 0.44f, 0.56f}; for (int i = 0; i < 3; ++i) c[i] += 0.17f * (s[i] * (0.48f * d.sun[1] + 0.72f * d.sun[2] + 0.3f * d.sun[3]) + a[i] * (0.6f * d.sun[2] + 0.4f * d.sun[3])); } for (int i = 0; i < 3; ++i) o.push_back(uint8_t(tone(c[i] + d.through * back[i]) * 255 + 0.5f)); }
+    for (int y = h - 1; y >= 0; --y) for (int x = 0; x < w; ++x) { const Dot& d = p[size_t(x) + size_t(w) * size_t(y)]; const float pale = tones ? 1 + 2.2f * std::clamp(d.b / std::max(1 - d.through, 0.01f), 0.0f, 1.0f) : 2.0f; float c[3] = {d.r, 0.72f * d.g, (tones ? 0.3f * d.g : d.b) + 0.11f * std::pow(d.g, 1.9f)};   // camera() of hotlib.glsl
+        if (lit) { const float s[3] = {1.55f, 1.38f, 1.12f}, a[3] = {0.36f, 0.44f, 0.56f}; for (int i = 0; i < 3; ++i) c[i] += 0.085f * pale * (s[i] * (0.48f * d.sun[1] + 0.72f * d.sun[2] + 0.3f * d.sun[3]) + a[i] * (0.6f * d.sun[2] + 0.4f * d.sun[3])); } for (int i = 0; i < 3; ++i) o.push_back(uint8_t(tone(c[i] + d.through * back[i]) * 255 + 0.5f)); }
     FILE* f = std::fopen(path, "wb"); if (!f) return false;
     std::fprintf(f, "P6\n%d %d\n255\n", w, h); std::fwrite(o.data(), 1, o.size(), f); return !std::fclose(f);
 }
