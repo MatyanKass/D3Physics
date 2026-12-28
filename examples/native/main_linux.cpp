@@ -34,7 +34,7 @@ struct Options {
     V3 eye, at;
     std::vector<Command> commands;
     std::vector<int> shots, blasts;
-    int fire = -1;
+    int fire = -1, warm = 0, span = 0;
     struct Press { int step, key, down; };   // --key: Key of app.h, held from that step on (down 1) or let go (0)
     std::vector<Press> keys;
     int thenStep = -1; Command then{Command::Place, {}};   // put the car elsewhere later
@@ -104,7 +104,8 @@ int pictures(const Options& o) {
                 if (i == o.thenStep) app.sim().send(o.then);
                 if (in(o.blasts, i)) app.sim().send({Command::Blast, {}});
                 app.advance(1);
-                if (i + 40 >= o.steps || near(i + 1)) app.frame(win, seconds());   // the water needs a few pictures to carry its patterns
+                const bool shown = i + 40 >= o.steps || near(i + 1); app.flowOnly = !shown;
+                if (shown || (o.warm > 0 && i + 4 + o.warm >= (o.shots.empty() ? o.steps : *std::max_element(o.shots.begin(), o.shots.end()) ) - o.span)) app.frame(win, seconds());   // the water needs a few pictures to carry its patterns
                 if (in(o.shots, i + 1)) { glFinish(); save(o.shot.substr(0, o.shot.rfind('.')) + "-" + std::to_string(i + 1) + ".png", o.w, o.h); }
             }
             app.frame(win, seconds());
@@ -200,6 +201,7 @@ int main(int argc, char** argv) {
         else if (a == "--blasts" || a == "--shots") { std::vector<int>& v = a == "--shots" ? o.shots : o.blasts; for (const char* c = next(); *c;) { char* e; v.push_back(int(std::strtol(c, &e, 10))); if (e == c) break; c = *e ? e + 1 : e; } }   // steps, 6,18,42
         else if (a == "--kind") o.commands.push_back({Command::Kind_, {float(std::atof(next()))}});
         else if (a == "--no-haze") o.haze = false;
+        else if (a == "--warm") std::sscanf(next(), "%d,%d", &o.warm, &o.span);   // steps of live fire before the first picture; steps from the first to the last
         else if (a == "--fire") o.fire = std::atoi(next());
         else if (a == "--weather") { Command c{Command::Weather, {}}; std::sscanf(next(), "%f,%f,%f,%f,%f,%f", &c.a[0], &c.a[1], &c.a[2], &c.a[3], &c.a[4], &c.a[5]); o.commands.push_back(c); }   // m/s, to (rad), humidity, degrees C, wetness, night
         else if (a == "--blast") o.commands.push_back({Command::Blast, {}});

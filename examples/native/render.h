@@ -35,6 +35,7 @@ struct Scene {
     const d3fire::FrameData* fx = nullptr;   // fires and blasts, see phone/fire_event.h
     bool haze = true;                     // hot air bends light; off for comparisons
     int fireLook = 2;                     // 0 weak .. 2 full, 3 for stills
+    bool flowOnly = false;                // only live fire goes on by a step, nothing is drawn: before a still
     double time = 0;                      // s, for what trembles and flickers
     bool modelItems = false;              // the items and scenery that have a model are among the meshes
     int coarser = 0;                      // steps of detail less for weak devices

@@ -59,6 +59,7 @@ public:
     bool haze = true;                      // hot air bends light
     bool showHud = true;
     const bool plain;
+    bool flowOnly = false;   // see Scene
     bool atOnce = false;                   // makeGl() waits for all textures: for pictures
     std::string error;
 

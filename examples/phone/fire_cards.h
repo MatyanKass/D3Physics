@@ -5,6 +5,7 @@
 
 #include "film.h"
 #include "fire_event.h"
+#include "live_fire.h"
 
 namespace d3fire {
 
@@ -53,12 +54,12 @@ private:
 };
 
 // The cards as seen from `eye`, the farthest first. films: by FilmKind, null where there is none.
-inline int cards(const FrameData& f, const d3film::Film* const* films, float ex, float ey, float ez, float back, Card* out, int most) {
+inline int cards(const FrameData& f, const d3film::Film* const* films, float ex, float ey, float ez, float back, Card* out, int most, const LiveFire* live = nullptr) {
     int n = 0;
     auto put = [&](const Card& c) { if (n < most && c.foot[3] > 0.01f) out[n++] = c; };
     const float night = f.weather[6];
     for (int i = 0; i < int(f.flames.size() / 12) && i < int(f.clock.size()); ++i) {
-        const float* p = &f.flames[size_t(i) * 12];
+        const float* p = &f.flames[size_t(i) * 12]; if (live && live->covers(p[0], p[1], p[2])) continue;
         const float D = std::max(p[3], 0.1f), kw = std::max(p[4] / 1000, 1.0f), gas = p[11], seed = p[10];
         const float dx = ex - p[0], dz = ez - p[2], dy = ey - (p[1] + 0.3f * p[5]), flat = std::max(std::sqrt(dx * dx + dz * dz), 0.05f);
         const float tx = dx / flat, tz = dz / flat;   // towards the eye

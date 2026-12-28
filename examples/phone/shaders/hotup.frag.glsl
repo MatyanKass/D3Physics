@@ -14,6 +14,7 @@ uniform int uShocks;
 uniform sampler2D uHaze; uniform float uHazy;   // bend of hot air, mrad, weight, distance (haze.frag); how many times stronger it is drawn, 0: none
 uniform vec2 uMirage;                  // 0..1 (fire_haze.h), time s
 uniform sampler2D uCards;               // the films of fire, in a field of their own
+uniform sampler2D uThin; uniform float uThinFar;   // live fire: how much thinner than the air what lies on the way is, m; how far away it burns, m, 0: none
 uniform ivec2 uCardsAt;                 // 0 none, 1 before the clouds, 2 behind them; how much finer that field is
 in vec2 uv; out vec4 o;
 // the colour x for which tone(x) is d
@@ -87,6 +88,11 @@ void main(){
       vec2 in_ = clamp(min(at, 1.0 - at) * 16.0, 0.0, 1.0);
       off += k.rg * 0.001 * uHazy * clamp((far - k.a / k.b) / far, 0.0, 1.0) * mix(0.3, 1.0, hot.a) * in_.x * in_.y / (2.0 * vec2(length(uS), length(uU)));
     }
+  }
+  if (uThinFar > 0.0 && far > uThinFar) {   // light turns towards the colder, denser air, by the slope of the refraction summed on the way (Gladstone and Dale)
+    vec2 e = 2.0 / vec2(textureSize(uThin, 1)); vec2 metres = 4.0 * e * uThinFar * vec2(length(uS), length(uU));
+    vec2 slope_ = vec2(textureLod(uThin, at + vec2(e.x, 0.0), 1.0).r - textureLod(uThin, at - vec2(e.x, 0.0), 1.0).r, textureLod(uThin, at + vec2(0.0, e.y), 1.0).r - textureLod(uThin, at - vec2(0.0, e.y), 1.0).r) / metres;
+    off -= clamp(slope_ * 2.7e-4 * 11.0, -0.004, 0.004) * (far - uThinFar) / far / (2.0 * vec2(length(uS), length(uU)));
   }
   if (uMirage.x > 0.0 && far > 25.0) {   // air over a road in the sun, looked along at a flat angle
     float flat_ = smoothstep(0.035, 0.006, abs(rd.y)) * smoothstep(25.0, 110.0, far);

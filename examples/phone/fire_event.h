@@ -17,7 +17,7 @@ struct Scorch { float x, z, radius, strength; };                          // 4 f
 struct Boom   { float x, y, z, age, chargeKg, fuelKg, seed, spare; };     // 8 floats; spare: 1 = in water, -1 = in the soil
 constexpr int kPuffs = 1200, kPuffFloats = 20, kFlames = 8, kGlows = 4, kShocks = 4, kShockFloats = 12, kEmbers = 16, kScorches = 8, kBooms = 4, kBoxes = 3, kBoxFloats = 24;
 struct FrameData {   // each vector holds whole records of the structs named; native snapshot; capacity reserved once
-    std::vector<float> puffs, flames, glows /*HotLight; of power -1: a crate that throws a shadow*/, shocks, embers, scorch, booms, boxes /*HotBox*/, clock /*puffs that each flame has played, fire_cards.h*/;
+    std::vector<float> puffs, flames, glows /*HotLight; of power -1: a crate that throws a shadow*/, shocks, embers, scorch, booms, boxes /*HotBox*/, fires, solids /*for live fire, live_fire.h*/, clock /*puffs that each flame has played, fire_cards.h*/;
     std::vector<uint8_t> matter[kBoxes], light[kBoxes];   // of HotVolumes, RGBA
     float weather[8] = {0, 0, 0, 0.5f, 293.15f, 0, 0, 0};   // wind x y z m/s; humidity 0..1; K; wetness of the ground 0..1; 1 at night; visibility, m
 };

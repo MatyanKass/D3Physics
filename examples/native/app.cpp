@@ -336,7 +336,7 @@ void App::frame(const View2D& win, double now) {
     s.before = v.before; s.now = test_ == 1 || test_ == 2 ? nullptr : v.now; s.mix = mix;
     s.eye = eye_; s.at = at_; s.hulls = &events_.hulls; s.dots = &dots_; s.waterLook = waterLook; s.glide = glide_; s.coarser = waterLook == 0 || level_ < 2 || sizeof(void*) == 4;
     const float scale = forceScale > 0 ? forceScale : std::min(1.0f, float(kSides[level_]) / float(std::min(win.w, win.h)));
-    s.fx = test_ == 1 || test_ == 2 ? nullptr : fx_; s.fireLook = fireLook; s.haze = haze; s.time = v.now ? v.now->time : 0;
+    s.fx = test_ == 1 || test_ == 2 ? nullptr : fx_; s.fireLook = fireLook; s.haze = haze; s.flowOnly = flowOnly; s.time = v.now ? v.now->time : 0;
     if (s.fx) {   // the shake of a blast, and its bang when the sound arrives
         const d3fire::Feel felt = d3fire::feel(s.fx->booms.data(), int(s.fx->booms.size() / 8), eye_.x, eye_.y, eye_.z, feel_);
         const V3 shake{felt.dx, felt.dy, felt.dz};

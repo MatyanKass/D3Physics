@@ -1,0 +1,32 @@
+// What stands and moves in the box and what gives off fuel. o: of a solid cell its velocity, 1; of a free one the share of
+// fuel that is kept there, how fast it streams off (m/s), how fast the share is reached (1/s, 0: at once), 0.
+#include "live.glsl"
+uniform vec4 uList[92];   // solids, 5 each: middle, kind (0 box, 1 ball, 2 capsule along y); half size, how much it burns; turn; velocity, share of fuel; spin, seed
+out vec4 o;               // then sources, 2 each: middle, radius; kind (0 a disc, 1 a ball that flies apart), share of fuel, m/s, seed
+void main(){
+  ivec3 c = cellAt(CELLS); float dx = uP[1].w; vec3 p = (vec3(c) + 0.5) * dx; o = vec4(0.0);
+  if (p.y + uP[1].y < uP[5].x) { o.a = 1.0; return; }
+  int ns = int(uP[5].z), nq = int(uP[5].w); float t = uP[3].w;
+  for (int i = 0; i < ns; i++) {
+    vec4 a = uList[i * 5], h = uList[i * 5 + 1], q = uList[i * 5 + 2], v = uList[i * 5 + 3], w = uList[i * 5 + 4];
+    vec3 r = p - a.xyz, l = unturn(q, r); float d;
+    if (a.w < 0.5) { vec3 e = abs(l) - max(h.xyz, vec3(0.6 * dx)); d = length(max(e, 0.0)) + min(max(e.x, max(e.y, e.z)), 0.0); }
+    else if (a.w < 1.5) d = length(l) - max(h.x, 0.6 * dx);
+    else { l.y -= clamp(l.y, -h.y, h.y); d = length(l) - max(h.x, 0.6 * dx); }
+    if (d < 0.0) { o = vec4(v.xyz + cross(w.xyz, r), 1.0); return; }
+    if (h.w > 0.0 && d < 1.25 * dx) {   // vapour comes out of its skin, in patches that wander
+      float n = textureLod(uNoise, l * 0.42 + vec3(w.w * 7.0, t * 0.045, w.w * 3.0), 0.0).r * 0.62 + textureLod(uNoise, l * 1.1 + vec3(t * 0.08, w.w * 5.0, 0.0), 0.0).b * 0.38;
+      float up = turn(q, step(max(abs(l.x) - h.x, abs(l.z) - h.z), abs(l.y) - h.y) * vec3(0.0, sign(l.y), 0.0)).y;   // more from on top, where it lies in its own flame
+      float gives = smoothstep(0.56, 0.72, n + 0.08 * h.w + 0.10 * max(up, 0.0));
+      if (gives > 0.02) o.xyz = vec3(v.w, 0.0, gives * mix(4.0, 9.0, max(up, 0.0)) * (0.3 + 0.7 * h.w));
+    }
+  }
+  for (int i = 0; i < nq; i++) {
+    vec4 a = uList[ns * 5 + i * 2], b = uList[ns * 5 + i * 2 + 1]; vec3 r = p - a.xyz;
+    if (b.x < 0.5 && r.y > -dx && r.y < 1.6 * dx) {
+      float n = textureLod(uNoise, vec3(p.x + uP[1].x, t * 0.35, p.z + uP[1].z) * 0.19 + b.w, 0.0).r * 0.6 + textureLod(uNoise, vec3(p.x + uP[1].x, t * 0.6, p.z + uP[1].z) * 0.55 + b.w, 0.0).b * 0.4;
+      float e = smoothstep(1.0, 0.82, length(r.xz) / a.w + 0.5 * (n - 0.5)), g = e * b.y * (b.z > 1.0 ? 1.0 : clamp((n - 0.36) * 5.0, 0.12, 1.8));
+      if (g > o.x) o.xy = vec2(g, b.z);
+    }
+  }
+}

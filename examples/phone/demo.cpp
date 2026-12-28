@@ -18,6 +18,7 @@
 #include "d3/physics/d3/world.h"
 #include "fire_cards.h"
 #include "fire_haze.h"
+#include "live_fire.h"
 #include "fire_spread.h"
 
 #define EX(name) extern "C" __attribute__((export_name(#name)))
@@ -962,6 +963,35 @@ EX(demo_car_wet_info) const float* demo_car_wet_info() {
 // called first, once a step. demo_fire_counts() says how many of each: puffs, flames, glows, shocks, embers, scorches,
 // booms, boxes. demo_matter(i), demo_light(i): the cells of box i.
 static d3fire::FrameData blazeOut;
+// What live fire has to know (live_fire.h): the fires, and every solid shape near one, as boxes, balls and capsules.
+static void gatherLive(d3fire::FrameData& f) {
+    f.fires.clear(); f.solids.clear();
+    std::array<int, 64> found{}; int count = 0; std::array<float, 64> burns{};
+    const World& w = demo->w;
+    auto fire = [&](const Vec3& p, float wide, float what, float power, float key, const Vec3& v) {
+        if (f.fires.size() >= size_t(d3fire::kFires * d3fire::kFireFloats)) return;
+        const float r[d3fire::kFireFloats] = {p.x, p.y, p.z, wide, what, clampf(power, 0.05f, 1.0f), key, bedAt(p.x, p.z), v.x, v.y, v.z}; f.fires.insert(f.fires.end(), r, r + d3fire::kFireFloats);
+        const float a = std::max(2.0f, 0.9f * wide); Aabb box; box.lo = {p.x - a, p.y - a, p.z - a}; box.hi = {p.x + a, p.y + 1.6f * a, p.z + a};
+        for (int b : w.overlapBox(box)) if (count < 64 && std::find(found.begin(), found.begin() + count, b) == found.begin() + count) found[size_t(count++)] = b;
+    };
+    for (size_t i = 0; i < demo->wood.size(); ++i) if (const Wood& c = demo->wood[i]; c.lit > 0 && c.power > 0 && w.alive(c.body)) fire(w.position(c.body), 0.8f, 0, c.power / 87000, float(100 + i), w.linearVelocity(c.body));
+    for (size_t i = 0; i + 12 <= f.flames.size(); i += 12) if (const float* p = &f.flames[i]; p[11] > 0.5f) fire({p[0], p[1], p[2]}, p[3], p[11], p[11] > 1.5f ? 1.0f : p[4] / 60000, 1000 + 4096 * p[10], {});
+    for (const Wood& c : demo->wood) if (c.lit > 0) for (int k = 0; k < count; ++k) if (found[size_t(k)] == c.body) burns[size_t(k)] = clampf(c.power / 87000, 0.0f, 1.0f);
+    for (int k = 0; k < count; ++k) {
+        const int b = found[size_t(k)]; const Quat turn = w.rotation(b); const Vec3 at = w.position(b), spin = w.angularVelocity(b);
+        for (int s : w.shapes(b)) {
+            ShapeView v; if (f.solids.size() >= size_t(d3fire::kSolids * d3fire::kSolidFloats) || !w.shape(s, v) || v.sensor) continue;
+            float kind = 0; Vec3 half = v.half, mid = v.position;
+            if (v.type == ShapeType::Sphere) { kind = 1; half = {v.radius, 0, 0}; }
+            else if (v.type == ShapeType::Capsule) { kind = 2; half = {v.radius, v.half.y, 0}; }
+            else if (v.type == ShapeType::Hull && v.hull) { half = (v.hull->bounds.hi - v.hull->bounds.lo) * 0.5f; mid = mid + rotate(v.rotation, (v.hull->bounds.hi + v.hull->bounds.lo) * 0.5f); }
+            else if (v.type != ShapeType::Box) continue;
+            const Vec3 p = at + rotate(turn, mid), u = w.velocityAt(b, {p.x, double(p.y), p.z}); const Quat q = turn * v.rotation;
+            const float r[d3fire::kSolidFloats] = {p.x, p.y, p.z, kind, half.x, half.y, half.z, burns[size_t(k)], q.x, q.y, q.z, q.w, u.x, u.y, u.z, 0.16f, spin.x, spin.y, spin.z, float(std::fmod(float(b % 1000) * 0.618f, 1.0f))};
+            f.solids.insert(f.solids.end(), r, r + d3fire::kSolidFloats);
+        }
+    }
+}
 // The smoke of a sheet of petrol is in its film up to the edge of that; from there on it is parcels, that come in over the
 // whole width of the plume. False: the parcel is drawn.
 static bool smokeInFilm(const d3fire::FrameData& f, HotPuff& q) {
@@ -1013,6 +1043,7 @@ EX(demo_puffs) const float* demo_puffs() {
         for (int c : demo->boxes) look(c);
         for (int k = 0; k < count; ++k) { const float v[8] = {at[k].x, at[k].y, at[k].z, 0.42f, -1}; f.glows.insert(f.glows.end(), v, v + 8); }
     }
+    gatherLive(f);
     f.embers.clear(); f.scorch.clear(); f.booms.clear();
     b.after.write(f);
     b.clock.step(f, kDt, f.clock);
