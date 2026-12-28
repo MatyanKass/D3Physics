@@ -18,7 +18,7 @@ void main(){
     float z = 2.0 * a.x - 1.0, w = 6.2831853 * a.y, l = sqrt(max(1.0 - z * z, 0.0)); vec3 dir = vec3(l * cos(w), z, l * sin(w));
     p += dir * aW.x * (0.25 + 1.35 * a.z * a.z + 0.25 * b.x) + v / speed * aW.x * (1.6 * (rel - 0.8)) ;
   } else if (film) {
-    if (a.w > 1.6 * torn - 0.25 || b.w > 0.6) return;
+    if (a.w > 1.6 * torn - 0.25 || b.w > 0.6 + 0.4 * clamp(torn, 0.0, 1.0)) return;
     p += aB.xyz * (2.0 * a.x) + aW.xyz * (2.2 * a.y - 1.1) + (b.xyz - 0.5) * 0.10 * torn; r = 0.0015 + 0.0045 * a.z * a.z;
   }
   vec3 to = p - uEye; float far = length(to); if (far < 0.5) return; vec3 d = to / far;
