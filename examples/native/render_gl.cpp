@@ -848,6 +848,7 @@ void GlRenderer::common(const Program& p, const M4& pv, const M4& sun, const Sce
     glUseProgram(p.id);
     glUniformMatrix4fv(p["uMat"], 1, GL_FALSE, pv.m); glUniformMatrix4fv(p["uSunMat"], 1, GL_FALSE, sun.m);
     glUniform3f(p["uEye"], s.eye.x, s.eye.y, s.eye.z); glUniform1i(p["uShadow"], 0); lightsUse(p);
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, shadowTex_);   // whatever was uploaded in between
     glUniform1f(p["uTime"], float(std::fmod(s.now->time - double((1 - s.mix) / 60), 1000.0)));
     air(p, s);
 }
@@ -967,6 +968,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         if (models) { common(P[MeshP], pv, sun, s); carWet(P[MeshP], s); meshes(0, MeshP); }
         common(P[Land], pv, sun, s);
         if (!s.now->wet.empty()) {
+            glActiveTexture(GL_TEXTURE1);   // unit 0 holds the shadows
             if (!wet_) { wet_ = texture(256, 256, GL_R8, GL_RED, GL_UNSIGNED_BYTE, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT); }
             if (wetIs_ != s.now->wetAt[2]) { wetIs_ = s.now->wetAt[2]; glBindTexture(GL_TEXTURE_2D, wet_); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 256, GL_RED, GL_UNSIGNED_BYTE, s.now->wet.data()); }
             bind(P[Land], {{"uWet", wet_}});
