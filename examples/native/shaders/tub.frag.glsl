@@ -11,7 +11,7 @@ void main(){
   vec3 h = uB[2].xyz, n0 = normalize(vN), d = vP - uEye; float far = length(d); d /= far; if (dot(n0, d) > 0.0) n0 = normalize(n0 - 1.05 * dot(n0, d) * d);
   vec2 xz = vL.xz, vAt = xz / (2.0 * h.xz) + 0.5; vec4 w = columns(clamp(vAt, 0.0, 1.0)); float speed = length(vV), deep = max(vThick, 0.0), mm = deep * 1000.0;
   vec3 up = turn(uB[1], vec3(0.0, 1.0, 0.0)); float level = clamp(dot(n0, up), 0.0, 1.0), steep = 1.0 - level;
-  float stir = clamp(max(w.z, 0.0) + smoothstep(0.9, 2.6, speed) * smoothstep(0.12, 0.45, steep) + 0.6 * smoothstep(1.4, 3.2, speed), 0.0, 1.0);
+  float stir = clamp(max(w.z, 0.0) + 0.45 * smoothstep(1.2, 3.2, speed) * smoothstep(0.12, 0.45, steep) + 0.35 * smoothstep(1.8, 3.8, speed), 0.0, 1.0);
   // ripples: small, from the shaking of the body and from what falls in; they ride on the water
   vec2 rip = texture(uRipple, xz / 1.13 + vec2(0.11, 0.07) * uTime).rg + texture(uRipple, xz.yx / 0.71 - vec2(0.09, 0.13) * uTime).rg - 1.0; float grain = texture(uRipple, xz / 0.83 + 0.4).r - 0.5;
   float amp = (0.035 + 0.22 * stir + 0.10 * smoothstep(0.2, 1.5, speed)) * smoothstep(1.0, 25.0, mm) * exp(-0.03 * far) * smoothstep(0.2, 0.8, level); vec2 slope = vec2(0.0);
@@ -27,7 +27,7 @@ void main(){
   // The water of the pond, twice as thick as there with what was on the floor, and with clouds of bubbles while it is stirred
   float puff = uQ < 1 ? 0.6 : smoothstep(0.30, 0.75, texture(uTile, xz / 2.3 + 0.02 * uTime).a * 0.5 + texture(uRipple, xz / 0.9 - 0.05 * uTime).b * 0.5 + 0.25 * stir);
   vec3 through = exp(-vec3(3.0, 1.35, 1.25) * way * 1.3), c = bed * 0.75 * through + vec3(0.030, 0.105, 0.105) * light * (1.0 - through);
-  c = mix(c, vec3(0.66, 0.86, 0.83) * light * 0.50, 0.75 * puff * smoothstep(0.0, 0.6, stir) * (1.0 - exp(-6.0 * way)));
+  c = mix(c, vec3(0.66, 0.86, 0.83) * light * 0.50, 0.55 * puff * smoothstep(0.05, 0.8, stir) * (1.0 - exp(-6.0 * way)));
   // What it mirrors: the sky, or the walls around it where the ray does not clear them
   vec3 r = reflect(d, n), l = unturn(uB[1], r); vec3 here = vL;
   vec2 t = max((sign(l.xz) * h.xz - here.xz) / (abs(l.xz) + 1e-4) * sign(l.xz), 0.0); float first = min(t.x, t.y);

@@ -43,11 +43,21 @@ float lineAt(float a) { return 135 + 32 * det::sin(2 * a) + 16 * det::sin(3 * a 
 float roadHeight(float a) { return 2.5f + 2.5f * det::sin(2 * a + 0.6f); }
 // A pond in the yard, 32 m square: deep in the east, a flat beach in the west where the waves run up.
 constexpr float kPondX = 34, kPondZ = -38, kPondLevel = -0.3f, kPondHalf = 16;
+constexpr float kFordX = -12, kFordZ = -2, kFordWide = 3.5f;
+// The bottom of the ford, m, every 2 m eastwards from kFordX (from the middle of the pond). A loaded pickup floats until its cab has
+// filled, so the hollow is long; the step out of it lifts the bonnet and puts the tailgate under; the way out is gentle, or the bed
+// would pour itself out over the tailgate.
+constexpr float kFord[15] = {0, -2, -3.4f, -3.6f, -3.6f, -3.6f, -3.6f, -2.4f, -1.1f, -1, -0.9f, -0.75f, -0.55f, -0.3f, 0};
 float pondAt(float x, float z) {
     x -= kPondX; z -= kPondZ;
     const float a = (x + 0.5f) / 16.5f, b = z / 15.0f, bowl = -2.6f * (1 - smooth(0.45f, 1, std::sqrt(a * a + b * b))), beach = std::min(0.0f, -0.07f * (x + 16.5f));
     const float t = std::clamp(0.5f + (bowl - beach) / 0.6f, 0.0f, 1.0f);   // the higher one, with a round edge
-    return std::min(0.0f, beach + (bowl - beach) * t + 0.15f * t * (1 - t) * (t < 1 && t > 0 ? 1.0f : 0.0f));
+    const float bed = beach + (bowl - beach) * t + 0.15f * t * (1 - t) * (t < 1 && t > 0 ? 1.0f : 0.0f);
+    // A ford through its middle, west to east, by its heights every 2 m
+    const float at = clampf(0.5f * (x - kFordX), 0, 14), in = (x > kFordX && x < 16 ? 1.0f : 0.0f) * smooth(kFordWide + 1.5f, kFordWide - 0.5f, std::fabs(z - kFordZ));
+    const int k = std::min(int(at), 13);
+    const float ford = kFord[k] + (kFord[k + 1] - kFord[k]) * (at - float(k));
+    return std::min(0.0f, bed + (ford - bed) * in);
 }
 struct Rock { float x, z, r, sink; };   // from the middle of the pond; m
 constexpr Rock kRocks[] = {{-9.2f, 1.6f, 0.85f, 0.25f}, {-8.0f, 3.1f, 0.6f, 0.2f}, {-10.4f, -4.4f, 0.55f, 0.15f}, {-6.6f, -6.2f, 1.1f, 0.3f}, {-11.6f, 5.8f, 0.45f, 0.12f}, {-5.6f, 6.4f, 0.95f, 0.1f}};
@@ -379,7 +389,11 @@ void build(int preset) {
         BodyDef b; b.type = BodyType::Static; b.position = {kPondX + 3, 0, kPondZ - 20}; b.material = kMetal;
         d.w.addHull(b, ramp);
         for (int i = 0; i < 5; ++i) add(d, BodyType::Dynamic, {kPondX + 1.6f * float(i) - 1, 0.4f, kPondZ + 6 - float(i % 2)}, {0.4f, 0.4f, 0.4f}, kBox, 300, 0.4f * float(i));
-        add(d, BodyType::Dynamic, {kPondX + 5, 0.2f, kPondZ - 4}, {1.5f, 0.15f, 1}, kBox, 450, 0.3f);
+        for (int i = 0; i < 4; ++i) {   // posts at both ends of the ford
+            const float x = kPondX + (i < 2 ? kFordX - 2 : 16.5f), z = kPondZ + kFordZ + (i % 2 ? 3.6f : -3.6f);
+            add(d, BodyType::Static, {x, bedAt(x, z) + 0.7f, z}, {0.09f, 0.9f, 0.09f}, kCone, 300);
+        }
+        add(d, BodyType::Dynamic, {kPondX + 5, 0.2f, kPondZ + 9}, {1.5f, 0.15f, 1}, kBox, 450, 0.3f);
         addBoat(d, {kPondX + 1, 0.05f, kPondZ - 8.5f}, 1.1f);
     }
     // a camp fire: a gas burner with crates around it that catch fire

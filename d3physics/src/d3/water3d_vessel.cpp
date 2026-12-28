@@ -131,8 +131,8 @@ int64_t WaterSurface::takeVessel(int vessel, int64_t units) {
 // ---------------------------------------------------------------- over the rim
 
 // Water that leaves at a place of the rim (or a leak: along = 0). A piece of a sheet where it falls, else straight into the cell.
-// thick: m, of the water as it goes over. A film thinner than kFilmSheet would be torn into clouds by the wall it runs down: a few drops of it show, the rest is below.
-void WaterSurface::Data::spill(const WaterParams& p, const DVec3& at1, Vec3 along, Vec3 out, Vec3 v, float speed, float thick, float fall, int64_t units, float dt, uint64_t place, float run) {
+// lumpy: the liquid of a tub, hollow: m/s, of the rim itself. thick: m, of the water as it goes over. A film thinner than kFilmSheet would be torn into clouds by the wall it runs down: a few drops of it show, the rest is below.
+void WaterSurface::Data::spill(const WaterParams& p, const DVec3& at1, Vec3 along, Vec3 out, Vec3 v, float speed, float thick, float fall, int64_t units, float dt, uint64_t place, float run, bool lumpy, Vec3 hollow) {
     if (units <= 0) return;
     const Vec3 way = v + out * speed;
     const float flight = dt * float(sheetStride(p.quality));   // s between two pieces of one place
@@ -166,7 +166,14 @@ void WaterSurface::Data::spill(const WaterParams& p, const DVec3& at1, Vec3 alon
         d.radius = det::cbrt(float(double(units) * unitVolume() * 0.2387324146));
         d.position = moved(at1, out * 0.01f + Vec3{0, minf(d.radius, 0.02f), 0});
         d.velocity = way;
-        if (sheet) {
+        // What runs along the rim faster than over it, or in a lump no wider than two hands, makes no sheet: its piece would be a
+        // flat strip. It falls as drops of all sizes.
+        const float across = length(cross(along, way - v)), slides = std::fabs(dot(way - hollow, along)) / maxf(length(along), 1e-3f);
+        const bool strip = sheet && lumpy && (length(along) < 0.11f || slides > 1.5f * speed || across < 0.5f * length(along) * length(way - v));
+        if (strip) {
+            const float r1 = noise01(steps * 131 + 17, place), r2 = noise01(steps * 131 + 19, place);
+            d.fine = 0.0015f + 0.007f * r1 * r1; d.spread = clampf(0.6f * length(along), 0.02f, 0.09f); d.loose = 0.15f + 0.3f * r2;
+        } else if (sheet) {
             // Longer than its way in one step, so that the pieces of one place lie over each other; and each place is ahead of
             // its neighbours by a part of a step of its own, or the pieces of a row would stand like stairs.
             d.span = 0.5f * flight * 1.35f;
@@ -807,7 +814,7 @@ void WaterSurface::Data::fillOpen(const WaterParams& p, World& world, float dt, 
                 thick = all / maxf(speed / all * dt * float(sheetStride(p.quality)) * ds * float(last - first + 1), 1e-5f);
                 if (thick > 0.25f * kFilmSheet) thick = maxf(thick, kFilmSheet);
             }
-            spill(p, moved(b.x, at1), edge * (0.5f * ds * float(last - first + 1)), out, rim, speed / all, thick, fall, sum, dt, uint64_t(k) * 128 + uint64_t(s * kSpouts + q), ds * (0.5f * float(first + last) + 0.5f) + 1.7f * float(s + 1));
+            spill(p, moved(b.x, at1), edge * (0.5f * ds * float(last - first + 1)), out, rim, speed / all, thick, fall, sum, dt, uint64_t(k) * 128 + uint64_t(s * kSpouts + q), ds * (0.5f * float(first + last) + 0.5f) + 1.7f * float(s + 1), liquid, here + cross(b.w, at1 - o.at.p));
             for (int n = q; n < std::min(q + block, kN); ++n) owed[n] -= part[n];
         }
     }
