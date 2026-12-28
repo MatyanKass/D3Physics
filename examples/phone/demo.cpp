@@ -794,6 +794,7 @@ EX(demo_puffs) const float* demo_puffs() {
     for (size_t i = 0; i < f.glows.size(); i += 8) {
         float* q = &f.glows[i]; const float t = float(std::fmod(b.now, 1000.0)) + 3.7f * float(i / 8), r = std::min(q[3], 0.6f);
         q[0] += r * (0.30f * det::sin(t * 6.1f) + 0.15f * det::sin(t * 13.7f)); q[2] += r * (0.30f * det::sin(t * 7.3f + 1) + 0.15f * det::sin(t * 11.9f));
+        q[4] *= std::clamp((q[5] - 950) / 400, 0.0f, 1.0f);   // colder than that nearly all of it is heat, not light
         q[4] *= 1 + 0.12f * det::sin(t * 9.7f) + 0.08f * det::sin(t * 17.3f);
     }
     if (const size_t lights = f.glows.size()) {
