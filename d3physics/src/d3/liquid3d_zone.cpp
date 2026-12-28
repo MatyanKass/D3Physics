@@ -390,7 +390,7 @@ void LiquidZone::Data::exchangeDrops() {
                 // A particle is as much water as a ball of 8 cm, and no such ball flies: it is a handful of about the largest drops
                 // that hold together, on their way apart (tuned: a tenth of the speed goes to the sides).
                 d.fine = 0.0045f * (0.6f + 0.4f * noise01(uint64_t(l.steps) * 65537u + uint64_t(q.grain), 1));
-                d.spread = 0.8f * l.h;
+                d.spread = 1.2f * l.h;
                 d.loose = 0.5f + 0.12f * length(d.velocity);
             }
             s.drops.push_back(d);
