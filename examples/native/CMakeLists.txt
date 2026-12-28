@@ -55,12 +55,20 @@ set(DEMO_FILMS ${CMAKE_CURRENT_SOURCE_DIR}/../phone/fire.films)
 add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/films.gen.h
   COMMAND ${Python3_EXECUTABLE} ${DEMO_TOOLS}/embed_films.py ${DEMO_FILMS} ${CMAKE_CURRENT_BINARY_DIR}/films.gen.h
   DEPENDS ${DEMO_FILMS} ${DEMO_TOOLS}/embed_films.py)
-add_library(demoapp STATIC app.cpp font.cpp render_gl.cpp sound.cpp ${CMAKE_CURRENT_BINARY_DIR}/shaders.gen.h ${CMAKE_CURRENT_BINARY_DIR}/films.gen.h)
+# the sound: made from the snapshot of the physics alone, so its check needs no picture
+add_library(demosound STATIC sound.cpp sound_mix.cpp sound_engine.cpp sound_modal.cpp)
+if(NOT MSVC)
+  target_compile_options(demosound PRIVATE -Wall -Wextra)
+endif()
+add_executable(d3sound_check EXCLUDE_FROM_ALL sound_check.cpp)
+target_link_libraries(d3sound_check PRIVATE demosound demosim)
+
+add_library(demoapp STATIC app.cpp font.cpp render_gl.cpp ${CMAKE_CURRENT_BINARY_DIR}/shaders.gen.h ${CMAKE_CURRENT_BINARY_DIR}/films.gen.h)
 if(DEMO_MODELS)
   target_sources(demoapp PRIVATE dress.cpp mesh_gl.cpp)
 endif()
 target_include_directories(demoapp PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(demoapp PUBLIC demosim)
+target_link_libraries(demoapp PUBLIC demosim demosound)
 if(NOT MSVC)
   target_compile_options(demoapp PRIVATE -Wall -Wextra)
 endif()

@@ -76,6 +76,7 @@ private:
     void control();
     void follow(const Sim::View& v, float mix, float dt);
     void effects(const Events& e);
+    void listen(const Frame& f);
     void flames(const Frame* f);
     void puff(V3 p, V3 v, float size, float life, const float* rgb, float a);
     void smoke(float dt);
@@ -132,7 +133,6 @@ private:
     std::vector<std::pair<float, int>> far_;
     Synth synth_;
     std::unique_ptr<Speaker> speaker_;   // after what it plays
-    double lastBang_ = 0;
     const d3fire::FrameData* fx_ = nullptr;   // fires and blasts of the frame that is drawn
     d3fire::FeelState feel_;
     int fireTop_ = 2, firePuffs_ = 0;
