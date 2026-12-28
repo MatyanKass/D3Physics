@@ -10,9 +10,20 @@
 - Демо в браузере: `WASM_CXX="zig c++ -target wasm32-wasi" tools/build_demo.sh` → `build/d3physics-demo.html`.
 - Родное демо: `cmake -S examples/native -B build/native && cmake --build build/native -j2`; `build/native/d3demo_check 3 60`
   (хеши на 1 и 3 потоках), `node tools/demo_hash.mjs 60` (то же в веб-версии), APK: `ANDROID_HOME=... tools/build_apk.sh`.
+- Фильмы огня: `g++ -O3 -march=native -ffast-math -fopenmp -std=c++20 tools/fire_bake.cpp -o build/fire_bake`, `build/fire_bake film ИМЯ ПАПКА`
+  (20..60 минут на фильм, 2 потока), `build/fire_bake pack examples/phone/fire.films ПАПКА pool pool4 pool8 crate crate4 carpet gas ball`. Быстрые пробы: `try`, `look`.
+- Звук демо: `cmake --build build/native --target d3sound_check && build/native/d3sound_check` (тесты; `wav ПАПКА [имя]`, `tour ФАЙЛ`, `cost`).
 - `tools/check_names.sh`: нет ли двух разных внутренних типов с одним именем (компоновщик молча путает их код). Внутренние
   типы модуля держать в своём пространстве имён или в безымянном.
 - Новые файлы `d3physics/src/d3/*.cpp`, `tests/test_*3d*.cpp`, `bench/bench_*3d*.cpp` CMake находит сам.
+
+## Как искать в коде и не тратить лимиты (для всех, и для агентов)
+- Карта кода: graphify (правило в глобальном CLAUDE.md). Собрать `graphify update . --no-cluster` (~40 с), дальше
+  `graphify def|callers|callees|chain|tests|outline ИМЯ`. В каждой рабочей копии карта своя. Одинаковые имена в 2D и 3D: `ФАЙЛ:ИМЯ`.
+- Целый файл длиннее 300 строк не читать, если хватает строк, на которые указала карта. Перед правкой открыть само место.
+- Вывод команд обрезать (`tail`, `grep`, `head`), логи писать в файл. Картинки сводить в один лист и смотреть один раз.
+- Агенту давать место (`файл:строка`, имена функций) и границы, а не «изучи проект». Новый агент только для независимой части,
+  проверяющий один и только для важного. Связанные шаги делает один и тот же.
 
 ## Законы
 - Одинаковый вход даёт одинаковые биты на x64, arm64, WASM и на любом числе потоков. Поэтому: никакого

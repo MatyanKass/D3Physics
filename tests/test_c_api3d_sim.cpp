@@ -67,8 +67,40 @@ static void water() {
     CHECK(d3p3_water_spray(nullptr, d.data(), 9) == 0 && d3p3_water_crests(nullptr, c.data(), 9, 1) == 0 && d3p3_water_hulls(nullptr, h.data(), 9) == 0 && d3p3_water_unit(nullptr) == 0, "nothing");
 }
 
+// A vessel on a body at rest: the water stands at volume over floor, and it weighs rho g V.
+static void vessels() {
+    d3p3_sim* s = d3p3_sim_create(1, 0);
+    d3p3_water_vessel_def def = d3p3_water_vessel_def_default();
+    CHECK(def.body == -1 && def.half.x == 0.5f && !def.enclosed && def.leaks[0].area == 0, "defaults");
+    CHECK(d3p3_water_vessel_add(s, &def) == -1 && d3p3_water_vessel_slots(s) == 0 && !d3p3_water_vessel_read(s, 0, nullptr) && d3p3_water_vessel_give(s, 0, 5) == 0, "no water");
+    d3p3_water_make(s, {0, 0, 0}, 32, 32, 0.25f, 0);
+    d3p3_water_ground(s, std::vector<float>(32 * 32, -3.0f).data());
+    d3p3_water_fill(s, -2);
+    CHECK(d3p3_water_vessel_add(s, &def) == -1 && d3p3_water_vessel_add(s, nullptr) == -1, "no body");
+    d3p3_body_def bd = d3p3_body_def_default(); bd.position = {0, 2, 0}; bd.type = D3P3_DYNAMIC; 
+    def.body = d3p3_body_create(d3p3_sim_world(s), &bd);
+    d3p3_shape_def sd = d3p3_shape_def_default(); sd.position = {0, -0.55f, 0};   // a thick floor under the hollow
+    d3p3_add_box(d3p3_sim_world(s), def.body, &sd, 0.55f, 0.05f, 0.55f);
+    { d3p3_body_def g = d3p3_body_def_default(); g.type = 0; g.position = {0, 1.3, 0}; sd.position = {0, 0, 0}; d3p3_add_box(d3p3_sim_world(s), d3p3_body_create(d3p3_sim_world(s), &g), &sd, 2, 0.1f, 2); }
+    const int v = d3p3_water_vessel_add(s, &def);
+    CHECK(v == 0 && d3p3_water_vessel_slots(s) == 1, "vessel %d", v);
+    const double unit = d3p3_water_unit(s);
+    const long long want = static_cast<long long>(0.3 / unit);
+    CHECK(d3p3_water_vessel_give(s, v, want) == want, "given");
+    d3p3_water_vessel q{};
+    for (int i = 0; i < 120; ++i) d3p3_sim_step(s, 1 / 60.0f);
+    CHECK(d3p3_water_vessel_read(s, v, &q) && q.units == want && std::fabs(q.volume - 0.3f) < 1e-4f && std::fabs(q.capacity - 1) < 1e-4f && !q.held, "%lld units, %g of %g m^3", q.units, double(q.volume), double(q.capacity));
+    CHECK(std::fabs(q.surface.y - (q.centre.y - 0.5 + 0.3)) < 1e-3 && q.normal.y > 0.999f && std::fabs(q.centre.y - 2) < 5e-3, "surface at %g", q.surface.y);
+    CHECK(std::fabs(q.force.y + 300 * 9.81f) < 0.01f * 300 * 9.81f, "weighs %g N", double(q.force.y));
+    CHECK(d3p3_water_vessel_take(s, v, 2 * want) == want && d3p3_water_vessel_read(s, v, &q) && q.units == 0, "taken");
+    d3p3_water_vessel_remove(s, v);
+    CHECK(!d3p3_water_vessel_read(s, v, &q) && !d3p3_water_vessel_read(s, -1, &q) && d3p3_water_vessel_give(nullptr, 0, 1) == 0 && d3p3_water_vessel_slots(nullptr) == 0, "gone");
+    d3p3_sim_destroy(s);
+}
+
 int main() {
     water();
+    vessels();
     {   // a plain use of everything
         d3p3_sim* s = scene(1);
         d3p3_world* w = d3p3_sim_world(s);

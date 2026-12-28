@@ -38,8 +38,7 @@ Out wheel(const WheelLook& w, int lod) {
     std::vector<Turned> t2 = tread;
     turnedX(o, MaterialId::Tread, t2, sides, std::round(2 * kPi * R / (w.offRoad ? 0.30 : 0.24)));
     turnedX(o, MaterialId::Rubber, side, sides, 4);
-    std::reverse(in.begin(), in.end());
-    if (lod == 0) in = {{in.front().r, in.front().a, true, 0}, {R - 0.04, -h - 0.002, false, 0.6}, {in.back().r, in.back().a, true, 1}};
+    if (lod == 0) in = {{in.front().r, in.front().a, true, 0}, {r + wall * 0.52, -h - 0.004, false, 0.5}, {R - 0.022, -h + 0.003, false, 0.88}, {in.back().r, in.back().a, true, 1}};
     turnedX(o, MaterialId::Rubber, in, lod == 0 ? 20 : lod == 1 ? 12 : 8, 4);
 
     if (lod == 2) {

@@ -106,7 +106,10 @@ void MeshPass::sort(const std::vector<MeshItem>& items, const Lens& lens, int co
         if (!seen && !lens.lit(&c.x, r)) continue;
         const float high = i.size * lens.pixels / std::max(0.1f, len(c - lens.eye));   // px of the whole thing
         if (p.kind == Part::Card && high < 4) continue;
-        const int lod = p.kind == Part::Card ? 0 : std::min(2, (high > 250 ? 0 : high > 60 ? 1 : 2) + coarser);
+        int lod = p.kind == Part::Card ? 0 : std::min(2, (high > 250 ? 0 : high > 60 ? 1 : 2) + coarser);
+        const bool inside = p.kind == Part::Cabin || p.kind == Part::SteeringWheel || p.kind == Part::GaugeSpeed || p.kind == Part::GaugeRpm;
+        if (inside && len(c - lens.eye) < 2.5f) lod = std::min(lod, int(p.lods.size()) - 1);   // the driver sees them on a weak phone too
+        else if (p.kind == Part::Cabin && lod > 0) continue;   // behind dark panes
         if (lod >= int(p.lods.size())) continue;   // too small to be seen, like the brakes of a distant car
         keys_.push_back({i.model, i.part, lod, i.mirror, seen, &i});
     }
@@ -114,7 +117,7 @@ void MeshPass::sort(const std::vector<MeshItem>& items, const Lens& lens, int co
     for (const Key& k : keys_) {
         const MeshItem& i = *k.item;
         if (groups_.empty() || groups_.back().model != k.model || groups_.back().part != k.part || groups_.back().lod != k.lod || groups_.back().mirror != k.mirror || groups_.back().seen != k.seen)
-            groups_.push_back({k.model, k.part, k.lod, int(inst_.size() / kFloats), 0, k.mirror, k.seen});
+            groups_.push_back({k.model, k.part, k.lod, int(inst_.size() / kFloats), 0, k.mirror, k.seen, k.item->lamps[0] > 0});
         ++groups_.back().count;
         inst_.insert(inst_.end(), i.place, i.place + 3); inst_.push_back(i.mirror ? -i.scale : i.scale);
         inst_.insert(inst_.end(), i.turn, i.turn + 4); inst_.insert(inst_.end(), i.tint, i.tint + 4); inst_.insert(inst_.end(), i.lamps, i.lamps + 4);
@@ -132,7 +135,7 @@ void MeshPass::draw(Pass pass, const Uniform& u) {
     glUniform1i(u("uTex"), 1);
     glActiveTexture(GL_TEXTURE1);
     glBindBuffer(GL_ARRAY_BUFFER, ib_);
-    const GLint base = u("uBase"), surf = u("uSurf"), glow = u("uGlow"), kind = u("uKind"), unpack = u("uUnpack");
+    const GLint base = u("uBase"), surf = u("uSurf"), glow = u("uGlow"), kind = u("uKind"), unpack = u("uUnpack"), car = u("uWetCar");
     for (const Group& g : groups_) {
         if (!shadow && !g.seen) continue;
         const Part& p = l_->models[size_t(g.model)].parts[size_t(g.part)];
@@ -152,6 +155,7 @@ void MeshPass::draw(Pass pass, const Uniform& u) {
             if (!shadow) {
                 glUniform4f(base, m.colour[0], m.colour[1], m.colour[2], m.alpha); glUniform4f(surf, m.roughness, m.metal, m.coat, m.detail);
                 glUniform4f(glow, m.emission[0], m.emission[1], m.emission[2], float(m.lamp)); glUniform2f(kind, m.tint ? 1.0f : 0.0f, !m.cutout ? 0.0f : p.kind == Part::Card ? 2.0f : 1.0f);
+                glUniform1f(car, g.car ? 1.0f : 0.0f);
             }
             if (pass != ShadowOnly) glBindTexture(GL_TEXTURE_2D, tex_[size_t(m.texture)]);
             if (m.twoSided) glDisable(GL_CULL_FACE);

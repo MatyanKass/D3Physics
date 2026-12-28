@@ -24,7 +24,7 @@ float roomAbove(const models::Model& m, const WheelDef& w, float most) {
     for (size_t k = 1; k <= 20; ++k) radius[k] = std::max(radius[k], radius[k - 1]);        // as wide as anything further out
     for (size_t k = 40; k-- > 21;) radius[k] = std::max(radius[k], radius[k + 1]);
     CHECK(std::fabs(radius[20] - w.radius) < 0.02f);
-    const models::Part& p = m.parts[0]; const models::Lod& l = p.lods[0]; float room = most;
+    const models::Part& p = m.parts[0]; const models::Lod& l = p.lods[0]; float room = most; const char* name = ""; Vec3 at0{};
     for (const models::Range& r : l.ranges) for (uint32_t i = r.first; i < r.first + r.count; i += 3) {
         Vec3 q[3]; for (uint32_t k = 0; k < 3; ++k) q[k] = at(p, m.vertices[l.firstVertex + m.indices[i + k]]);
         if (q[0].y < w.position.y + 0.1f) continue;    // axles and springs move with the wheel
@@ -32,9 +32,10 @@ float roomAbove(const models::Model& m, const WheelDef& w, float most) {
             const Vec3 x = q[0] * (a / 6.0f) + q[1] * (b / 6.0f) + q[2] * ((6 - a - b) / 6.0f) - w.position;
             const int k = int(std::lround(double(x.x) * 100)) + 20; if (k < 0 || k > 40) continue;
             const float rr = radius[size_t(k)] - 0.005f; if (rr <= 0 || std::fabs(x.z) > rr) continue;
-            room = std::min(room, std::max(0.0f, x.y - std::sqrt(rr * rr - x.z * x.z)));
+            { const float up = std::max(0.0f, x.y - std::sqrt(rr * rr - x.z * x.z)); if (up < room) { room = up; name = models::material(r.material).name; at0 = x + w.position; } }
         }
     }
+    if (room < most) std::printf("  nearest: %s at %.2f %.2f %.2f\n", name, double(at0.x), double(at0.y), double(at0.z));
     return room;
 }
 
@@ -69,7 +70,7 @@ int main(int argc, char** argv) {
     std::ifstream f(argc > 1 ? argv[1] : "build/models/models.bin", std::ios::binary);
     const std::vector<char> b((std::istreambuf_iterator<char>(f)), {});
     models::Library l; if (!models::load(l, reinterpret_cast<const uint8_t*>(b.data()), b.size())) { std::printf("no models.bin: bake first\n"); return 1; }
-    for (const models::Model& m : l.models) { if (m.name == "coupe") drive(m, vehiclePreset(VehiclePreset::Arcade), models::kCoupeRoom); if (m.name == "pickup") drive(m, models::pickupDef(), models::kPickupRoom); }
+    for (const models::Model& m : l.models) { if (m.name == "coupe") drive(m, vehiclePreset(VehiclePreset::Arcade), models::kCoupeRoom); if (m.name == "pickup") drive(m, models::pickupDef(), models::kPickupRoom); if (m.name == "lorry") drive(m, models::lorryDef(), models::kLorryRoom); if (m.name == "buggy") drive(m, models::buggyDef(), models::kBuggyRoom); }
     std::printf("%s\n", bad ? "FAILED" : "ok");
     return bad != 0;
 }

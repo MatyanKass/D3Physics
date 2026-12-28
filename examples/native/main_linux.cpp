@@ -1,4 +1,5 @@
 // Linux: a window through X11 and EGL, or pictures without any window (--shot), for tests.
+#include <algorithm>
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <X11/XKBlib.h>
@@ -24,13 +25,20 @@ using namespace app;
 namespace {
 
 struct Options {
+    bool haze = true;
     bool stat = false, plain = false, menu = false;
     std::string shot;
     int w = 1280, h = 720, steps = 60, threads = 0, look = 2, shadow = 2048;
     float density = 1, scale = 0, live = 0;
-    bool fixed = false, hud = true, touch = false, test = false, press = false;
+    bool fixed = false, ride = false, hud = true, touch = false, test = false, press = false;
     V3 eye, at;
     std::vector<Command> commands;
+    std::vector<int> shots, blasts;
+    int fire = -1, warm = 0, span = 0;
+    struct Press { int step, key, down; };   // --key: Key of app.h, held from that step on (down 1) or let go (0)
+    std::vector<Press> keys;
+    std::vector<std::pair<int, Command>> props;   // at that step
+    int thenStep = -1; Command then{Command::Place, {}};   // put the car elsewhere later
 };
 
 void save(const std::string& file, int w, int h) {
@@ -68,8 +76,9 @@ int pictures(const Options& o) {
         app.atOnce = !live;
         if (!app.makeGl()) return 1;
         View2D win; win.w = o.w; win.h = o.h; win.density = o.density; win.touch = o.touch; win.device = "Linux, no window";
-        app.waterLook = o.look; app.forceScale = o.scale; app.showHud = o.hud;
+        app.waterLook = o.look; if (o.fire >= 0) app.fireLook = o.fire; app.haze = o.haze; app.forceScale = o.scale; app.showHud = o.hud;
         if (o.fixed) app.fix(o.eye, o.at);
+        if (o.ride) app.ride(o.eye, o.at);
         for (const Command& k : o.commands) app.sim().send(k);
         if (o.stat) app.showAll();
         if (o.menu) app.key(Key::Worlds, true);
@@ -89,11 +98,22 @@ int pictures(const Options& o) {
             app.frame(win, seconds());
             std::printf("%d frames in %.1f s\n", n, seconds() - from);
         } else {
-            for (int i = 0; i < o.steps; ++i) { app.advance(1); if (i + 40 >= o.steps) app.frame(win, seconds()); }   // the water needs a few pictures to carry its patterns
+            const auto near = [&](int i) { for (int k : o.shots) if (k >= i && k < i + 4) return true; return false; };
+            const auto in = [](const std::vector<int>& v, int i) { return std::find(v.begin(), v.end(), i) != v.end(); };
+            for (int i = 0; i < o.steps; ++i) {
+                for (const auto& k : o.keys) if (k.step == i) app.key(Key(k.key), k.down != 0);
+                for (const auto& p : o.props) if (p.first == i) app.sim().send(p.second);
+                if (i == o.thenStep) app.sim().send(o.then);
+                if (in(o.blasts, i)) app.sim().send({Command::Blast, {}});
+                app.advance(1);
+                const bool shown = i + 40 >= o.steps || near(i + 1); app.flowOnly = !shown;
+                if (shown || (o.warm > 0 && i + 4 + o.warm >= (o.shots.empty() ? o.steps : *std::max_element(o.shots.begin(), o.shots.end()) ) - o.span)) app.frame(win, seconds());   // the water needs a few pictures to carry its patterns
+                if (in(o.shots, i + 1)) { glFinish(); save(o.shot.substr(0, o.shot.rfind('.')) + "-" + std::to_string(i + 1) + ".png", o.w, o.h); }
+            }
             app.frame(win, seconds());
         }
         glFinish();
-        if (!o.shot.empty()) save(o.shot, o.w, o.h);
+        if (!o.shot.empty() && o.shots.empty()) save(o.shot, o.w, o.h);
         const GLenum e = glGetError();
         if (e) { std::fprintf(stderr, "OpenGL error 0x%04x\n", e); bad = 1; }
         app.dropGl(false);
@@ -180,12 +200,23 @@ int main(int argc, char** argv) {
         else if (a == "--plain") o.plain = true;
         else if (a == "--stat") o.stat = true;
         else if (a == "--menu") o.menu = true;
+        else if (a == "--blasts" || a == "--shots") { std::vector<int>& v = a == "--shots" ? o.shots : o.blasts; for (const char* c = next(); *c;) { char* e; v.push_back(int(std::strtol(c, &e, 10))); if (e == c) break; c = *e ? e + 1 : e; } }   // steps, 6,18,42
+        else if (a == "--kind") o.commands.push_back({Command::Kind_, {float(std::atof(next()))}});
+        else if (a == "--no-haze") o.haze = false;
+        else if (a == "--warm") std::sscanf(next(), "%d,%d", &o.warm, &o.span);   // steps of live fire before the first picture; steps from the first to the last
+        else if (a == "--fire") o.fire = std::atoi(next());
+        else if (a == "--weather") { Command c{Command::Weather, {}}; std::sscanf(next(), "%f,%f,%f,%f,%f,%f", &c.a[0], &c.a[1], &c.a[2], &c.a[3], &c.a[4], &c.a[5]); o.commands.push_back(c); }   // m/s, to (rad), humidity, degrees C, wetness, night
         else if (a == "--blast") o.commands.push_back({Command::Blast, {}});
         else if (a == "--car") o.commands.push_back({Command::Car, {float(std::atof(next()))}});
         else if (a == "--crates") o.commands.push_back({Command::Crates, {50}});
         else if (a == "--coarse") o.commands.push_back({Command::Pond, {0.25f}});
-        else if (a == "--place") { Command c{Command::Place, {}}; std::sscanf(next(), "%f,%f,%f,%f,%f", &c.a[0], &c.a[1], &c.a[2], &c.a[3], &c.a[4]); o.commands.push_back(c); }
+        else if (a == "--prop") { int at = 0; Command c{Command::Prop, {}}; std::sscanf(next(), "%d,%f,%f,%f,%f,%f,%f", &at, &c.a[0], &c.a[1], &c.a[2], &c.a[3], &c.a[4], &c.a[5]); o.props.push_back({at, c}); }
+        else if (a == "--place") { Command c{Command::Place, {}}; std::sscanf(next(), "%f,%f,%f,%f,%f,%f", &c.a[0], &c.a[1], &c.a[2], &c.a[3], &c.a[4], &c.a[5]); o.commands.push_back(c); }
+        else if (a == "--then") std::sscanf(next(), "%d,%f,%f,%f,%f,%f,%f", &o.thenStep, &o.then.a[0], &o.then.a[1], &o.then.a[2], &o.then.a[3], &o.then.a[4], &o.then.a[5]);   // --place at that step
+        else if (a == "--key") { Options::Press k{}; if (std::sscanf(next(), "%d,%d,%d", &k.step, &k.key, &k.down) == 3 && k.key >= 0 && k.key <= int(Key::Back)) o.keys.push_back(k); }
         else if (a == "--eye") { o.fixed = true; std::sscanf(next(), "%f,%f,%f", &o.eye.x, &o.eye.y, &o.eye.z); }
+        else if (a == "--fill") o.commands.push_back({Command::Fill, {float(std::atof(next()))}});
+        else if (a == "--ride") { o.ride = true; std::sscanf(next(), "%f,%f,%f,%f,%f,%f", &o.eye.x, &o.eye.y, &o.eye.z, &o.at.x, &o.at.y, &o.at.z); }   // eye and what it looks at, in the axes of the car
         else if (a == "--at") std::sscanf(next(), "%f,%f,%f", &o.at.x, &o.at.y, &o.at.z);
         else { std::fprintf(stderr, "unknown: %s\n", a.c_str()); return 2; }
     }

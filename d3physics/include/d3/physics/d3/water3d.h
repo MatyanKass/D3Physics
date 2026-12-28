@@ -16,7 +16,8 @@
 //
 // Bodies of a World float (exact submerged volume of balls, boxes, capsules and hulls against the local
 // water plane), are braked, carried and slammed; the water gets the displaced volume and the momentum
-// back. A body that falls in digs a cavity, sends out a ring, the cavity falls shut and throws up a jet
+// back. A shape that can touch nothing (filter category 0 and mask 0) is a weight inside the body, the mass block
+// of a car for example: it displaces no water. A body that falls in digs a cavity, sends out a ring, the cavity falls shut and throws up a jet
 // (Worthington jet) of drops, which carry real water and give it back where they land.
 //
 // Far away there is no grid: with edge = Sea an endless sea of analytic waves (Ocean) continues the
@@ -158,7 +159,7 @@ struct SprayDrop {
     float crowd = 0;              // 0 alone .. 1 inside a sheet or blob
     float held = 0;               // s it has been resting on a body
     float strain = 0;             // 1: the wind has torn it
-    bool mist = false;            // a puff of fine droplets: collides with nothing, gives its water back when it is gone
+    bool mist = false;            // a puff of fine droplets: gives its water back when it is gone
     // A piece of a sheet, if span > 0: a flat parallelogram: `wide` to both sides of the position, and from there on by twice
     // `along`, to the piece thrown before it. It thins as it opens and ends as a handful of drops.
     float span = 0;               // s, half the time between it and the next piece of its row
@@ -171,8 +172,13 @@ struct SprayDrop {
     float grain[3] = {0, 0, 0};   // m, where it is in its sheet: along the edge, along the flight, and half its length there: for pictures
     // What a torn sheet leaves, if fine > 0: a cloud of droplets that fly together and drift apart.
     float fine = 0;               // m, radius of its droplets: these feel the air, not the ball of `radius`
-    float spread = 0;             // m, radius of the cloud
+    float spread = 0;             // m, radius of the cloud, and of mist
     float loose = 0;              // m/s, growth of `spread`
+    // The nearest solid that it reaches with its drawn size, set by settleDrops: it must not be drawn beyond that wall.
+    Vec3 wall;                    // points away from the solid; zero: none is near
+    float gap = 0;                // m, from `position` to the wall
+    float face = 0;               // m, the wall reaches no further than this to the sides
+    bool near = true;             // a solid may be near
 };
 
 // Where a drop fell into the water, for pictures: rings on it. The newest are kept for half a second, no more than 192.
@@ -210,6 +216,67 @@ struct SplashEvent {
     float level = 0;              // of the calm water, above origin.y
 };
 
+// ---------------------------------------------------------------- vessels
+
+// A hollow of a body that keeps water of its own: the bed of a pickup, a boat, a bucket, a cabin. Empty it displaces the water
+// around like a solid part, and the water in it is weight: so it floats, takes in water over a rim that the lake or a wave
+// stands above, through leaks and from drops, sinks deeper, spills when it tilts, and swashes to and fro.
+//
+// The water of an open vessel is a field of kCells x kCells columns that goes with the body: shallow water equations over its
+// floor, driven by gravity and by the acceleration and the turning of the body. It swashes, piles up at a wall, runs over the
+// rim where it stands high, leaves a film and dry places on the floor, and comes to rest. The push of each axis is brought down
+// by tanh(k h) / (k h) of the first wave of the box, so that this one has the right period 2 pi / sqrt(g k tanh(k h)) in deep water, too.
+//
+// Limits, honestly: a wave cannot curl over, and water does not fly: thrown up by a bump it stays a column. A body that lies on
+// its side or its roof (more than about 72 degrees to the pull that its water feels) has one plane for a surface, as an enclosed
+// vessel always has. No air is caught under a vessel turned over. Solid parts inside of the hollow that `blocks` does not tell of
+// count twice until it is full. Rain on the grid does not fall into it.
+struct VesselLeak {
+    Vec3 at;                      // m, in the body frame
+    float area = 0;               // m^2; the flow is 0.6 area sqrt(2 g head), Torricelli with a sharp edge
+    float width = 0;              // m, of a level slit, for the picture of what runs out; 0: a hole
+};
+struct VesselBlock {              // a solid part of the body that stands on the floor of the hollow: a wheel box, a bench
+    float x = 0, z = 0;           // m, its middle, from the middle of the hollow
+    float halfX = 0, halfZ = 0;   // m
+    float high = 0;               // m above the floor; 0: none
+};
+struct VesselDef {
+    int body = -1;
+    Vec3 centre, half{0.5f, 0.5f, 0.5f};  // m, of the hollow in the body frame; its y is up
+    float floorX = 1, floorZ = 1; // how wide it is at the floor against the top, 0.05 .. 1: a boat, a bucket
+    // Height of the wall above the floor on the sides -x, +x, -z, +z, m. Negative: as high as the hollow. Higher than the
+    // hollow: closed, the wall goes on up.
+    float rim[4] = {-1, -1, -1, -1};
+    // The solid shapes of the body fill this place already, as a cabin inside a hull: then it displaces nothing more and has no rim.
+    bool enclosed = false;
+    static constexpr int kLeaks = 4, kBlocks = 4;
+    VesselLeak leaks[kLeaks];
+    VesselBlock blocks[kBlocks];  // only of open vessels
+};
+struct Vessel {
+    VesselDef def;
+    bool alive = false;           // false: removed, or its body is gone; the number is given to the next one
+    // An open vessel whose body is in the box of a LiquidZone. Its water goes on as everywhere: weight, swash, over the rim
+    // and out of leaks. But what comes in over the rim is the liquid that gets there: to the liquid the vessel is solid up to
+    // its lowest rim, and takes what touches that until it is full. Enclosed vessels are never held.
+    bool held = false;
+    int64_t units = 0;            // water in it, in WaterSurface::unitVolume()
+    float volume = 0, capacity = 0;  // m^3
+    DVec3 centre;                 // of the hollow, in the world, as of the last step
+    Quat rotation;
+    DVec3 surface;                // a point of its water plane; of an open vessel: of the plane that fits its water best ...
+    Vec3 normal{0, 1, 0};         // ... and the normal of it
+    float foam = 0;               // 0..1, for pictures: water that has just fallen in
+    Vec3 force, torque;           // of its water on the body in the last step, N and N*m about the centre of mass
+    // The columns of an open vessel, i + kCells * j, i along x and j along z of the body, from its low corner. Empty if enclosed.
+    static constexpr int kCells = 16;
+    std::vector<float> floor;     // m above the floor of the hollow: its blocks, and the slope of its walls
+    std::vector<float> deep;      // m of water
+    std::vector<float> stir;      // 0..1, white by air: where it breaks or something fell in
+    std::vector<float> damp;      // 0..1, wet floor: 1 under water, then it dries
+};
+
 struct WaterStats {
     int tiles = 0, awakeTiles = 0, substeps = 0;
     int bodies = 0, drops = 0;
@@ -234,6 +301,9 @@ public:
 
     // Call before world.step(dt): it leaves the forces of the water in the bodies.
     void step(float dt, World* world = nullptr);
+    // Call after world.step(dt), when the bodies are where they will be drawn (Simulation does): with livingSpray it puts drops out
+    // of solids that moved onto them and finds the wall next to each. Without it drops lag one step behind moving bodies.
+    void settleDrops(World& world, float dt);
 
     // ---- the ground. World heights in m. Water keeps its depth when the ground under it moves.
     // The function is kept and asked again when the grid moves (moveTo).
@@ -319,9 +389,17 @@ public:
     struct BodyWater { float submerged = 0; float volume = 0; Vec3 force, torque; Vec3 buoyancy; float level = 0; bool found = false; };
     BodyWater bodyWater(int body) const;
 
+    // ---- vessels. Their water counts in volumeUnits().
+    int addVessel(const VesselDef& def);                                    // its number; -1: no such body, or no hollow
+    void removeVessel(int vessel);                                          // its water goes where it stands
+    const std::vector<Vessel>& vessels() const;
+    // Whole units into or out of it from outside, booked as addUnits() does. Returns what fitted or was there.
+    int64_t giveVessel(int vessel, int64_t units);
+    int64_t takeVessel(int vessel, int64_t units);
+
     // ---- the balance
     double unitVolume() const;                                              // m^3 of one unit: cell^2 / 2^20
-    int64_t volumeUnits() const;                                            // grid + drops + crests
+    int64_t volumeUnits() const;                                            // grid + drops + crests + vessels
     int64_t inflowUnits() const;                                            // everything ever added minus taken: volumeUnits() - inflowUnits() is constant
     double volume() const { return double(volumeUnits()) * unitVolume(); }
     double kineticEnergy() const;                                           // J, of the depth-averaged flow

@@ -26,6 +26,7 @@ button:focus-visible{outline:2px solid var(--hot);outline-offset:2px}
 #pedals button{height:58px;font-size:13px;padding:0}
 #pedals .gas{height:78px;font-size:16px}
 #msg,#bench{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(18,22,26,.82);padding:18px;text-align:center}
+#scene{display:none;position:fixed;right:12px;top:calc(64px + env(safe-area-inset-top));z-index:3;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px;max-height:60vh;overflow:auto}#scene.open{display:block}#scene label{display:grid;grid-template-columns:108px 130px 52px;gap:8px;align-items:center;min-height:32px;font-size:14px}#scene select{grid-column:2/4;font:inherit;color:var(--ink);background:#20262b;border:1px solid var(--line);border-radius:8px;min-height:30px}#scene i{font-style:normal;color:var(--dim);text-align:right}
 #bench{display:none}
 #card{background:#262d33;border:1px solid var(--line);border-radius:14px;padding:18px;width:min(560px,100%);max-height:100%;overflow:auto;text-align:left}
 #card h2{margin:0 0 4px;font-size:18px}
@@ -43,8 +44,12 @@ button:focus-visible{outline:2px solid var(--hot);outline-offset:2px}
 <body>
 <canvas id="c"></canvas>
 <div id="top">
-<button id="bCar">Аркада</button><button id="bBall">Шар</button><button id="bBlast">Взрыв</button><button id="bCrates">Ящики</button><button id="bSlow">Замедление</button><button id="bCam">Камера</button><button id="bUp">На колёса</button><button id="bReset">Заново</button><button id="bSound">Звук</button><button id="bTest">Тест скорости</button>
+<button id="bCar">Аркада</button><button id="bBall">Шар</button><button id="bBlast">Взрыв</button><button id="bScene">Сцена</button><button id="bCrates">Ящики</button><button id="bSlow">Замедление</button><button id="bCam">Камера</button><button id="bUp">На колёса</button><button id="bReset">Заново</button><button id="bSound">Звук</button><button id="bTest">Тест скорости</button>
 </div>
+<div id="scene"><label>Заряд<select id="wKind"><option value="0">взрывчатка, 1 кг</option><option value="1">бензин, 3 кг</option><option value="2">взрывчатка в земле</option></select></label>
+<label>Ветер<input id="wWind" type="range" min="0" max="15" step="0.5" value="2.5"><i></i></label><label>Куда дует<input id="wTo" type="range" min="0" max="360" step="5" value="25"><i></i></label>
+<label>Влажность<input id="wDamp" type="range" min="10" max="100" value="50"><i></i></label><label>Воздух<input id="wWarm" type="range" min="-20" max="40" value="20"><i></i></label>
+<label>Сырость земли<input id="wWet" type="range" min="0" max="100" step="5" value="0"><i></i></label><label>Ночь<input id="wNight" type="range" min="0" max="100" step="5" value="0"><i></i></label></div>
 <div id="stat"></div>
 <div id="speed"><b id="kmh">0</b><i id="gear">км/ч</i><div id="rpm"><span></span></div></div>
 <div id="stick"><span></span></div>
@@ -54,7 +59,7 @@ button:focus-visible{outline:2px solid var(--hot);outline-offset:2px}
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-const PACKED = '@WASM@';
+const PACKED = '@WASM@', FILMS = '@FILMS@';   // FILMS: the films of fire (film.h)
 let ex, mem = () => ex.memory.buffer;
 const F = (p, n) => new Float32Array(mem(), p, n);
 
@@ -134,8 +139,8 @@ let shadow, dots, spray;
 const MAXDROPS = 4200;
 const MAXDOTS = 1500, SH = Math.min(screen.width, screen.height) < 700 ? 1024 : 2048, SHR = 30;
 function setup() {
-  P = { thing: prog('thing.vert', 'thing.frag'), land: prog('land.vert', 'land.frag'), glass: prog('thing.vert', 'glass.frag'), shadow: prog('thing.vert', 'none.frag'), dot: prog('dot.vert', 'dot.frag'), sky: prog('full.vert', 'sky.frag'), last: prog('full.vert', 'last.frag'), pond: prog('pond.vert', 'pond.frag'), bed: prog('bed.vert', 'bed.frag'), fill: prog('full.vert', 'fill.frag'), wave: prog('full.vert', 'wave.frag'), tile: prog('full.vert', 'tile.frag'), splat: prog('spray.vert', 'splat.frag'), streak: prog('spray.vert', 'streak.frag'), mote: prog('mote.vert', 'mote.frag'), spray: prog('full.vert', 'spray.frag'), near: prog('full.vert', 'near.frag') };
-  { const vao = gl.createVertexArray(), b = gl.createBuffer(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, MAXDROPS * 80, gl.DYNAMIC_DRAW); for (let k = 0; k < 5; k++) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, 4, gl.FLOAT, false, 80, k * 16); gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null); spray = { vao, b, n: 0 }; }
+  P = { thing: prog('thing.vert', 'thing.frag'), land: prog('land.vert', 'land.frag'), basin: prog('basin.vert', 'basin.frag'), glass: prog('thing.vert', 'glass.frag'), shadow: prog('thing.vert', 'none.frag'), cloth: prog('cloth.vert', 'cloth.frag'), clothS: prog('cloth.vert', 'none.frag'), dot: prog('dot.vert', 'dot.frag'), sky: prog('full.vert', 'sky.frag'), last: prog('full.vert', 'last.frag'), pond: prog('pond.vert', 'pond.frag'), bed: prog('bed.vert', 'bed.frag'), under: prog('under.vert', 'under.frag'), dive: prog('full.vert', 'dive.frag'), fill: prog('full.vert', 'fill.frag'), wave: prog('full.vert', 'wave.frag'), tile: prog('full.vert', 'tile.frag'), splat: prog('spray.vert', 'splat.frag'), streak: prog('spray.vert', 'streak.frag'), mote: prog('mote.vert', 'mote.frag'), spray: prog('full.vert', 'spray.frag'), near: prog('full.vert', 'near.frag') };
+  { const vao = gl.createVertexArray(), b = gl.createBuffer(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, MAXDROPS * 96, gl.DYNAMIC_DRAW); for (let k = 0; k < 6; k++) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, 4, gl.FLOAT, false, 96, k * 16); gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null); spray = { vao, b, n: 0 }; }
   geo = [mesh(cube()), mesh(ball()), mesh(ball(true)), null, mesh(wheel()), mesh(cube(0.32)), mesh(cube(0.4, true))];
   const st = tex(SH, SH, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.DEPTH_COMPONENT24, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
   const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, st, 0); gl.drawBuffers([gl.NONE]);
@@ -148,11 +153,24 @@ function setup() {
   const lv = gl.createVertexArray(); gl.bindVertexArray(lv); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, t, gl.STATIC_DRAW); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
   [[0, 3, 0], [1, 3, 12], [2, 2, 24]].forEach(([l, n, o]) => { gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, n, gl.FLOAT, false, 32, o); }); gl.bindVertexArray(null);
   geo.land = { vao: lv, n: k };
-  pondSetup();
-  cloth = mesh([]); put(cloth, [[0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 11, 0]]);
+  pondSetup(); hotSetup();
+  cloth = { sheets: [], patch: [patch(1), patch(3)] };
   gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE);
 }
-let pond, cloth;
+let pond, cloth, carWetTex;
+// Water on the car: demo_car_wet() and demo_car_wet_info() in demo.cpp, shaders/wet.glsl. Nothing is uploaded while it is dry.
+function wetUse(pr) {
+  if (!pr.u.uCarWet) return;
+  const map = ex.demo_car_wet(), at = map ? F(ex.demo_car_wet_info(), 16) : [0, 0, 0];
+  gl.activeTexture(gl.TEXTURE7);
+  if (!carWetTex) carWetTex = tex(96, 296, gl.RGBA, gl.UNSIGNED_BYTE, gl.RGBA8, gl.LINEAR); else gl.bindTexture(gl.TEXTURE_2D, carWetTex);
+  gl.uniform1i(pr.u.uCarWet, 7); gl.uniform4f(pr.u.uWetPos, at[0], at[1], at[2], map ? 1 : 0);
+  if (map) {
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 96, 296, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(mem(), map, 4 * 96 * 296));
+    gl.uniform4f(pr.u.uWetRot, at[3], at[4], at[5], at[6]); gl.uniform3f(pr.u.uWetMid, at[7], at[8], at[9]); gl.uniform3f(pr.u.uWetHalf, at[10], at[11], at[12]); gl.uniform3f(pr.u.uWetDown, at[13], at[14], at[15]);
+  }
+  gl.activeTexture(gl.TEXTURE0);
+}
 const PONDX = 34, PONDZ = -38, PONDS = 32, PONDY = -0.3;
 function grid(w) { const pi = new Uint32Array((w - 1) * (w - 1) * 6); let k = 0; for (let z = 0; z < w - 1; z++) for (let x = 0; x < w - 1; x++) { const a = z * w + x; pi.set([a, a + w, a + 1, a + 1, a + w, a + w + 1], k); k += 6; }
   const v = gl.createVertexArray(); gl.bindVertexArray(v); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, pi, gl.STATIC_DRAW); gl.bindVertexArray(null); return { vao: v, n: k }; }
@@ -190,15 +208,74 @@ function pondPass() {
   gl.bindFramebuffer(gl.FRAMEBUFFER, pond.fbWave); gl.useProgram(P.wave.p); bind(P.wave, [['uFill', pond.fill], ['uField', pond.field]]); gl.uniform1f(P.wave.u.uCell, PONDS / W); gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE);
 }
+let wetTex = null, wetIs = -1;
+function vessels() {   // the nearest twenty, see hollows.glsl
+  const p = ex.demo_vessels(), all = ex.demo_vessel_count(), v = F(p, all * 20), data = new Float32Array(400), wet = [];
+  const near = [...Array(all).keys()].filter(a => v[a * 20 + 16] > 0 || v[a * 20 + 1] - Math.hypot(v[a * 20 + 7], v[a * 20 + 8], v[a * 20 + 9]) * Math.max(1, v[a * 20 + 10], v[a * 20 + 11]) < 1.5).sort((a, b) => Math.hypot(v[a * 20] - cam.eye[0], v[a * 20 + 2] - cam.eye[2]) - Math.hypot(v[b * 20] - cam.eye[0], v[b * 20 + 2] - cam.eye[2])).slice(0, 20);
+  near.forEach((a, k) => { const o = v.subarray(a * 20, a * 20 + 18); data.set([o[0], o[1], o[2], o[10], o[3], o[4], o[5], o[6], o[7], o[8], o[9], o[11], o[12], o[13], o[14], o[15], o[16], o[17], 0, 0], k * 20); if (o[16] > .002 * 4 * o[7] * o[9]) wet.push(k); });
+  return { data, wet, n: near.length };
+}
+// Water in open vessels, see basin.glsl: the nearest eight, 20 floats each, their columns in the texture.
+const basin = { tex: null, field: new Float32Array(1600) };
+function basins() {
+  const all = ex.demo_vessel_count(), v = F(ex.demo_vessels(), all * 20).slice(), out = [], far = a => Math.hypot(v[a * 20] - cam.eye[0], v[a * 20 + 2] - cam.eye[2]);
+  const near = [...Array(all).keys()].filter(a => v[a * 20 + 18] >= 0 && far(a) < 120).sort((a, b) => far(a) - far(b)).slice(0, 8); if (!near.length) return out;
+  if (!basin.tex) basin.tex = tex(20, 160, gl.RGBA, gl.HALF_FLOAT, gl.RGBA16F, gl.LINEAR);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, basin.tex);
+  near.forEach((a, k) => {
+    const o = v.subarray(a * 20, a * 20 + 20), code = o[18] | 0, c = F(ex.demo_vessel_cells() + (code & 7) * 4096, 1024), clamp = q => Math.min(15, Math.max(0, q - 2));
+    for (let j = 0; j < 20; ++j) for (let i = 0; i < 20; ++i) for (let q = 0; q < 4; ++q) basin.field[(j * 20 + i) * 4 + q] = c[(clamp(j) * 16 + clamp(i)) * 4 + q];
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 20 * k, 20, 20, gl.RGBA, gl.FLOAT, basin.field);
+    const shut = code >> 3; out.push({ b: new Float32Array([o[0], o[1], o[2], o[10], o[3], o[4], o[5], o[6], o[7], o[8], o[9], o[11], 0, 0, 0, 0, shut, o[17], k, o[19]]), shut: [shut & 1, shut >> 1 & 1, shut >> 2 & 1, shut >> 3 & 1] });
+  });
+  gl.bindTexture(gl.TEXTURE_2D, shadow.tex); return out;
+}
 function pondUse(pr) {
   bind(pr, [['uBehind', tgt.copy], ['uDepth', tgt.below], ['uFill', pond.fill], ['uWave', pond.wave], ['uGo', pond.go[pond.turn]], ['uTile', pond.tile], ['uRipple', pond.ripple], ['uLook', pond.look]]);
   gl.uniform4f(pr.u.uGrid, PONDX - PONDS / 2, PONDZ - PONDS / 2, PONDS, PONDY); gl.uniform4f(pr.u.uPhase, 0, 0, pond.weight, 0); if (pr.u.uTime) gl.uniform1f(pr.u.uTime, simTime % 1000); if (pr.u.uQ) gl.uniform1i(pr.u.uQ, waterQ); if (pr.u.uLens) gl.uniform2f(pr.u.uLens, (FAR + NEAR) / (NEAR - FAR), 2 * FAR * NEAR / (NEAR - FAR));
 }
-let simTime = 0, waterQ = 2; const NEAR = .15, FAR = 900;
-function waves() {
-  const p = ex.demo_cloth(), n = F(ex.demo_info(), 32)[26]; cloth.n = n; gl.bindBuffer(gl.ARRAY_BUFFER, cloth.vb); gl.bufferData(gl.ARRAY_BUFFER, F(p, n * 7), gl.STREAM_DRAW);
+// Is the eye below the level of the pond? The surface from below, and the water before the eye: under.frag.glsl, dive.frag.glsl.
+function dives() {
+  const x = (cam.eye[0] - PONDX) / PONDS + .5, z = (cam.eye[2] - PONDZ) / PONDS + .5, n = pond.W; if (!n || x <= 0 || x >= 1 || z <= 0 || z >= 1 || cam.eye[1] > PONDY + 1.5) return false;
+  const c = F(ex.demo_water(), n * n * 4).subarray(((z * n | 0) * n + (x * n | 0)) * 4); return cam.eye[1] < c[0] + .25 && c[1] > .02;
 }
-function cloths(pr) { if (!cloth.n) return; gl.disable(gl.CULL_FACE); gl.uniform1f(pr.u.uCap, 0); gl.bindVertexArray(cloth.vao); gl.drawArraysInstanced(gl.TRIANGLES, 0, cloth.n, 1); gl.enable(gl.CULL_FACE); }
+function indoors(ves) {
+  for (let k = 0; k < ves.n; k++) { const v = ves.data.subarray(k * 20, k * 20 + 20), l = turn([-v[4], -v[5], -v[6], v[7]], V.sub(cam.eye, [v[0], v[1], v[2]])); if (Math.abs(l[0]) < v[8] * Math.max(1, v[3]) && Math.abs(l[1]) < v[9] && Math.abs(l[2]) < v[10] * Math.max(1, v[11])) return true; }
+  return false;
+}
+function under(common, ves, f, s, u) {
+  const p = P.under; common(p); pondUse(p); gl.uniform3f(p.u.uRise, f[1], s[1], u[1]); gl.uniform4fv(p.u['uVes[0]'], ves.data); gl.uniform2i(p.u.uIn, ves.n, -1);
+  gl.cullFace(gl.FRONT); gl.bindVertexArray(pond.vao); gl.drawElements(gl.TRIANGLES, pond.n, gl.UNSIGNED_INT, 0); gl.cullFace(gl.BACK);
+}
+function dive(common, ves, f, s, u) {
+  const p = P.dive, { w, h } = tgt;
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST); gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb);
+  common(p); pondUse(p); gl.uniform3fv(p.u.uF, f); gl.uniform3fv(p.u.uS, s); gl.uniform3fv(p.u.uU, u); gl.uniform4fv(p.u['uVes[0]'], ves.data); gl.uniform2i(p.u.uIn, ves.n, -1);
+  gl.disable(gl.DEPTH_TEST); gl.depthMask(false); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.depthMask(true); gl.enable(gl.DEPTH_TEST);
+}
+let simTime = 0, waterQ = 2; const NEAR = .15, FAR = 900;
+// The sheets of cloth: their points go into a picture that cloth.vert reads, see cloths.h for the order.
+function patch(k) { // of one cell; k squares along a quarter of it
+  const v = []; for (let q = 0; q < 4; q++) for (let y = 0; y < k; y++) for (let x = 0; x < k; x++) for (const c of [0, 1, 2, 2, 1, 3]) v.push(((q & 1) * k + x + (c & 1)) / (2 * k), ((q >> 1) * k + y + (c >> 1)) / (2 * k), q & 1 ? 1 : -1, q & 2 ? 1 : -1);
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 16, 0); gl.bindVertexArray(null); return { vao, n: v.length / 4 };
+}
+function waves() {
+  const p = ex.demo_cloth(), n = F(ex.demo_info(), 32)[26], v = F(p, n), rows = Math.ceil(n / 1024); cloth.sheets = [];
+  if (!n) return;
+  for (let i = 0; i + 16 <= n; i += 16 + v[i + 6]) cloth.sheets.push([(i + 16) / 4, ...v.subarray(i, i + 6)]);
+  if (!cloth.data || cloth.data.length !== rows * 1024) cloth.data = new Float32Array(rows * 1024);
+  cloth.data.set(v); gl.activeTexture(gl.TEXTURE1);
+  if (cloth.rows !== rows) { if (cloth.tex) gl.deleteTexture(cloth.tex); cloth.tex = tex(256, rows, gl.RGBA, gl.FLOAT, gl.RGBA32F, gl.NEAREST); cloth.rows = rows; }
+  gl.bindTexture(gl.TEXTURE_2D, cloth.tex); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, rows, gl.RGBA, gl.FLOAT, cloth.data);
+}
+function cloths(pr, look) { // look 0: fewer corners and none of the fine work
+  if (!cloth.sheets.length) return;
+  const m = cloth.patch[look > 0 ? 1 : 0]; gl.disable(gl.CULL_FACE); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, cloth.tex); gl.uniform1i(pr.u.uCloth, 1);
+  if (pr.u.uFine) gl.uniform1f(pr.u.uFine, look > 0 ? 1 : 0); gl.bindVertexArray(m.vao);
+  for (const [first, nx, ny, w, h, kind, color] of cloth.sheets) { gl.uniform4f(pr.u.uSheet, first, nx, ny, 0); gl.uniform2f(pr.u.uSize, w, h); if (pr.u.uKind) gl.uniform2f(pr.u.uKind, kind, color); gl.drawArraysInstanced(gl.TRIANGLES, 0, m.n, (nx - 1) * (ny - 1)); }
+  gl.enable(gl.CULL_FACE);
+}
 function size() {
   const dpr = Math.min(devicePixelRatio || 1, 1.6) * quality, w = Math.max(2, Math.round(innerWidth * dpr)), h = Math.max(2, Math.round(innerHeight * dpr));
   if (tgt && tgt.w === w && tgt.h === h) return;
@@ -222,9 +299,9 @@ function airField(k) { // k: dots of the picture to one of the field
 }
 function drops(pv, common, f, s, u, t, asp) {
   const p = ex.demo_drops(), n = spray.n = Math.min(F(ex.demo_info(), 32)[27], MAXDROPS); spray.touched = 0; if (!n || spray.off) return;
-  const a = F(p, n * 20), { w, h } = tgt; gl.bindBuffer(gl.ARRAY_BUFFER, spray.b); gl.bufferSubData(gl.ARRAY_BUFFER, 0, a);
+  const a = F(p, n * 24), { w, h } = tgt; gl.bindBuffer(gl.ARRAY_BUFFER, spray.b); gl.bufferSubData(gl.ARRAY_BUFFER, 0, a);
   let x0 = 1, x1 = -1, y0 = 1, y1 = -1; // what they cover of the picture
-  for (let i = 0; i < n * 20; i += 20) for (let k = 0; k < (waterQ ? 2 : 1); k++) { const o = k * Math.max(0, a[i + 1] - PONDY), X = a[i] - .48029 / .72043 * o, Y = a[i + 1] - o, Z = a[i + 2] + .5003 / .72043 * o, /* its shadow, too */ W = pv[3] * X + pv[7] * Y + pv[11] * Z + pv[15]; if (W < .2) continue; const m = (a[i + 11] === 1 ? .7 : a[i + 11] === 4 ? .3 : a[i + 11] === 0 && a[i + 12] > 0 ? 2.4 * a[i + 12] + .05 + .0084 * Math.hypot(a[i + 4], a[i + 5], a[i + 6]) : a[i + 11] ? 2.1 * (Math.hypot(a[i + 12], a[i + 13], a[i + 14]) + Math.hypot(a[i + 16], a[i + 17], a[i + 18])) + .02 : .12 + .012 * Math.hypot(a[i + 4], a[i + 5], a[i + 6])) / (W * t) + .01, q = (pv[0] * X + pv[4] * Y + pv[8] * Z + pv[12]) / W, r = (pv[1] * X + pv[5] * Y + pv[9] * Z + pv[13]) / W; x0 = Math.min(x0, q - m); x1 = Math.max(x1, q + m); y0 = Math.min(y0, r - m); y1 = Math.max(y1, r + m); }
+  for (let i = 0; i < n * 24; i += 24) for (let k = 0; k < (waterQ ? 2 : 1); k++) { const o = k * Math.max(0, a[i + 1] - PONDY), X = a[i] - .48029 / .72043 * o, Y = a[i + 1] - o, Z = a[i + 2] + .5003 / .72043 * o, /* its shadow, too */ W = pv[3] * X + pv[7] * Y + pv[11] * Z + pv[15]; if (W < .2) continue; const m = (a[i + 11] === 1 ? .7 : a[i + 11] === 4 ? .3 : a[i + 11] === 0 && a[i + 12] > 0 ? 2.4 * a[i + 12] + .05 + .0084 * Math.hypot(a[i + 4], a[i + 5], a[i + 6]) : a[i + 11] ? 2.1 * (Math.hypot(a[i + 12], a[i + 13], a[i + 14]) + Math.hypot(a[i + 16], a[i + 17], a[i + 18])) + .02 : .12 + .012 * Math.hypot(a[i + 4], a[i + 5], a[i + 6])) / (W * t) + .01, q = (pv[0] * X + pv[4] * Y + pv[8] * Z + pv[12]) / W, r = (pv[1] * X + pv[5] * Y + pv[9] * Z + pv[13]) / W; x0 = Math.min(x0, q - m); x1 = Math.max(x1, q + m); y0 = Math.min(y0, r - m); y1 = Math.max(y1, r + m); }
   x0 = Math.max(-1, x0); y0 = Math.max(-1, y0); x1 = Math.min(1, x1); y1 = Math.min(1, y1); if (x1 <= x0 || y1 <= y0) return;
   const cut = (W, H) => { const a = Math.floor((x0 * .5 + .5) * W), b = Math.floor((y0 * .5 + .5) * H), c = Math.ceil((x1 * .5 + .5) * W), d = Math.ceil((y1 * .5 + .5) * H); gl.scissor(a, b, c - a, d - b); return (c - a) * (d - b); };
   gl.enable(gl.BLEND); gl.depthMask(false); gl.disable(gl.CULL_FACE); gl.enable(gl.SCISSOR_TEST);
@@ -234,16 +311,295 @@ function drops(pv, common, f, s, u, t, asp) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, A.fb2); gl.viewport(0, 0, A.w, A.h); gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST); gl.colorMask(false, false, false, true); gl.useProgram(P.near.p); gl.uniform4f(P.near.u.uLens, .15, 900, 0, 0); bind(P.near, [['uDepth', tgt.depth]]); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.colorMask(true, true, true, true); gl.enable(gl.BLEND); gl.enable(gl.SCISSOR_TEST);
     gl.bindFramebuffer(gl.FRAMEBUFFER, A.fb); gl.viewport(0, 0, A.w, A.h); spray.touched += cut(A.w, A.h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.disable(gl.DEPTH_TEST);
     gl.blendEquationSeparate(gl.FUNC_ADD, gl.MAX); gl.blendFunc(gl.ONE, gl.ONE);
-    const S = P.splat; common(S); gl.uniform3fv(S.u.uVel, cam.v || [0, 0, 0]); gl.uniform2f(S.u.uPx, A.h / (2 * t), h / (2 * t)); gl.uniform1f(S.u.uLevel, PONDY); gl.uniform1f(S.u.uGain, gain); gl.uniform1i(S.u.uQ, waterQ); gl.uniform4f(S.u.uLens, .15, 900, 1 / A.w, 1 / A.h); bind(S, [['uDepth', tgt.depth], ['uTile', pond.tile]]); gl.bindVertexArray(spray.vao);
+    const S = P.splat; common(S); gl.uniform3fv(S.u.uVel, cam.v || [0, 0, 0]); gl.uniform2f(S.u.uPx, A.h / (2 * t), h / (2 * t)); gl.uniform1f(S.u.uLevel, PONDY); gl.uniform1f(S.u.uGain, gain); gl.uniform1i(S.u.uQ, waterQ); gl.uniform4f(S.u.uLens, .15, 900, 1 / A.w, 1 / A.h); bind(S, [['uDepth', tgt.depth], ['uTile', pond.tile], ['uBelow', tgt.below]]); gl.bindVertexArray(spray.vao);
     for (const pass of canDraw ? [[0], [0, 2], [0, 2, 3]][waterQ] : [0]) { gl.uniform1f(S.u.uPass, pass); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); } /* itself, its shadow and its mirror picture on the water: these need numbers below 0 */
     gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); gl.viewport(0, 0, w, h); spray.touched += cut(w, h);
-    const C = P.spray; common(C); gl.uniform3fv(C.u.uF, f); gl.uniform3fv(C.u.uS, V.mul(s, t * asp)); gl.uniform3fv(C.u.uU, V.mul(u, t)); gl.uniform1f(C.u.uPx, A.h / (2 * t)); gl.uniform1f(C.u.uGain, gain); gl.uniform1i(C.u.uQ, waterQ); bind(C, [['uField', A.t], ['uBehind', A.back]]); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.enable(gl.DEPTH_TEST);
+    const C = P.spray; common(C); gl.uniform3fv(C.u.uF, f); gl.uniform3fv(C.u.uS, V.mul(s, t * asp)); gl.uniform3fv(C.u.uU, V.mul(u, t)); gl.uniform1f(C.u.uPx, A.h / (2 * t)); gl.uniform1f(C.u.uGain, gain); gl.uniform1i(C.u.uQ, waterQ); bind(C, [['uField', A.t], ['uBehind', A.back]]); gl.uniform2f(C.u.uLens, .15, 900); gl.enable(gl.DEPTH_TEST); /* the edges of things, dot by dot */ gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
   gl.disable(gl.SCISSOR_TEST); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   common(P.streak); gl.uniform1f(P.streak.u.uPass, 1); gl.bindVertexArray(spray.vao); if (waterQ > 0) gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
-  const M = P.mote; common(M); gl.uniform3fv(M.u.uVel, cam.v || [0, 0, 0]); gl.uniform1f(M.u.uPx, h / (2 * t)); gl.uniform1i(M.u.uQ, waterQ); gl.drawArraysInstanced(gl.POINTS, 0, [5, 14, 32][waterQ], n);
+  const M = P.mote; common(M); bind(M, [['uBehind', tgt.air.back]]); gl.uniform2f(M.u.uDots, 1 / w, 1 / h); gl.uniform3fv(M.u.uVel, cam.v || [0, 0, 0]); gl.uniform1f(M.u.uPx, h / (2 * t)); gl.uniform1i(M.u.uQ, waterQ); gl.drawArraysInstanced(gl.POINTS, 0, [5, 14, 32][waterQ], n);
   gl.depthMask(true); gl.enable(gl.CULL_FACE); gl.disable(gl.BLEND);
+}
+// ---------------------------------------------------------------- fire and explosions
+
+let fx = null, fxFed = null;   // the records of this picture; fxFed: a test hands them over
+const WIDTH = { puffs: 20, flames: 12, glows: 8, shocks: 12, embers: 8, scorch: 4, booms: 8, boxes: 24 };
+const FIRE = [ // dots of the picture to one of the clouds and to one of the flames, octaves of noise, lights, sparks, parcels asked, front of a blast, shimmer, steps through a cloud
+  [4, 2, 1, 1, 100, 160, 0, 0, 14], [4, 2, 2, 2, 400, 600, 1, 1, 24], [2, 1, 2, 4, 1500, 1200, 1, 1, 40], [1, 1, 3, 4, 5000, 4000, 1, 1, 72]];
+const touchy = matchMedia('(pointer:coarse)').matches, fireTop = touchy ? 1 : 2;
+let fireLook = fireTop, fireAsked = 0, hot = null;
+function fires(steps) {
+  const want = Math.min(FIRE[fireLook][5], 1200);   // as many as a picture's records hold (kPuffs of fire_event.h)
+  if (want !== fireAsked) { fireAsked = want; if (ex.demo_fire_quality) ex.demo_fire_quality(fireAsked); }
+  if (fxFed) { fx = fxFed; return; }
+  if (!steps && fx) return;
+  const at = {}; for (const k in WIDTH) at[k] = ex['demo_' + k]();   // demo_puffs() gathers all of them
+  const n = F(ex.demo_fire_counts(), 8); fx = {};
+  Object.keys(WIDTH).forEach((k, i) => fx[k] = F(at[k], n[i] * WIDTH[k]).slice());
+  fx.sky = F(ex.demo_sky(), 8).slice(); fx.matter = []; fx.light = [];   // the clouds are read where they lie, in this same frame
+  for (let i = 0; i < n[7]; i++) { fx.matter.push(ex.demo_matter(i)); fx.light.push(ex.demo_light(i)); }
+}
+// A body at t kelvin in linear sRGB, luminance 0.8 at 1500 K, by Planck's law; CIE 1931 as the multi-lobe fit of
+// Wyman, Sloan and Shirley, JCGT 2(2), 2013, https://jcgt.org/published/0002/02/01/
+const BB = (() => {
+  const lobe = (l, m, a, b) => Math.exp(-.5 * ((l - m) * (l < m ? a : b)) ** 2);
+  const planck = t => { let X = 0, Y = 0, Z = 0; for (let l = 380; l <= 780; l += 5) { const m = l * 1e-9, B = 3.7418e-16 / (m ** 5 * (Math.exp(1.4388e-2 / (m * t)) - 1));
+    X += B * (1.056 * lobe(l, 599.8, .0264, .0323) + .362 * lobe(l, 442, .0624, .0374) - .065 * lobe(l, 501.1, .049, .0382)); Y += B * (.821 * lobe(l, 568.8, .0213, .0247) + .286 * lobe(l, 530.9, .0613, .0322)); Z += B * (1.217 * lobe(l, 437, .0845, .0278) + .681 * lobe(l, 459, .0385, .0725)); }
+    return [Math.max(0, 3.2406 * X - 1.5372 * Y - .4986 * Z), Math.max(0, -.9689 * X + 1.8758 * Y + .0415 * Z), Math.max(0, .0557 * X - .204 * Y + 1.057 * Z)]; };
+  const lum = c => .2126 * c[0] + .7152 * c[1] + .0722 * c[2], ref = lum(planck(1500)), t = new Float32Array(256 * 4);
+  for (let i = 0; i < 256; i++) { const c = planck(700 + 1900 * i / 255); for (let j = 0; j < 3; j++) t[i * 4 + j] = Math.min(c[j] * .8 / ref, 6e4); t[i * 4 + 3] = 1; }
+  return t;
+})();
+// Tiling noise in the unit cube, 32 to a side: smooth, billows (S. Worley, "A cellular texture basis function", 1996), smooth, fine.
+function noiseTable() {
+  const N = 32, lat = (x, y, z, s) => { let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(z, 2147483647) + Math.imul(s, 1274126177)) >>> 0; h = Math.imul(h ^ (h >>> 13), 1103515245) >>> 0; h ^= h >>> 16; return (h & 0xffff) / 65535; };
+  const value = (x, y, z, n, s) => { const p = [x * n, y * n, z * n], i = p.map(Math.floor), f = p.map((v, k) => { const a = v - i[k]; return a * a * (3 - 2 * a); }); let sum = 0;
+    for (let c = 0; c < 8; c++) { const dx = c & 1, dy = c >> 1 & 1, dz = c >> 2; sum += (dx ? f[0] : 1 - f[0]) * (dy ? f[1] : 1 - f[1]) * (dz ? f[2] : 1 - f[2]) * lat((i[0] + dx) % n, (i[1] + dy) % n, (i[2] + dz) % n, s); } return sum; };
+  const billow = (x, y, z, n, s) => { const px = x * n, py = y * n, pz = z * n, i = Math.floor(px), j = Math.floor(py), k = Math.floor(pz); let best = 9;
+    for (let c = 0; c < 27; c++) { const a = i + c % 3 - 1, b = j + (c / 3 | 0) % 3 - 1, d = k + (c / 9 | 0) - 1, u = (a + n) % n, v = (b + n) % n, w = (d + n) % n;
+      const ex = a + lat(u, v, w, s + 1) - px, ey = b + lat(u, v, w, s + 2) - py, ez = d + lat(u, v, w, s + 3) - pz; best = Math.min(best, ex * ex + ey * ey + ez * ez); } return Math.max(0, 1 - Math.sqrt(best)); };
+  const t = new Uint8Array(N * N * N * 4); let at = 0;
+  for (let k = 0; k < N; k++) for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { const x = i / N, y = j / N, z = k / N;
+    for (const v of [.62 * value(x, y, z, 4, 1) + .26 * value(x, y, z, 8, 2) + .12 * value(x, y, z, 16, 3), .72 * billow(x, y, z, 4, 11) + .28 * billow(x, y, z, 8, 17) + .12, .62 * value(x, y, z, 4, 4) + .26 * value(x, y, z, 8, 5) + .12 * value(x, y, z, 16, 6), .6 * value(x, y, z, 8, 7) + .4 * value(x, y, z, 16, 8)]) t[at++] = Math.round(Math.max(0, Math.min(1, v)) * 255); }
+  return t;
+}
+function hotSetup() {
+  live = null;
+  for (const [k, v, f] of [['cloud', 'cloud.vert', 'cloud.frag'], ['film', 'film.vert', 'film.frag'], ['spark', 'spark.vert', 'spark.frag'], ['hotup', 'full.vert', 'hotup.frag'], ['haze', 'haze.vert', 'haze.frag']]) P[k] = prog(v, f);
+  const bb = tex(256, 1, gl.RGBA, gl.FLOAT, gl.RGBA16F, gl.LINEAR); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 1, gl.RGBA, gl.FLOAT, BB);
+  const noise = gl.createTexture(); gl.bindTexture(gl.TEXTURE_3D, noise); gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, 32, 32, 32, 0, gl.RGBA, gl.UNSIGNED_BYTE, noiseTable());
+  for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, k, gl.REPEAT); gl.generateMipmap(gl.TEXTURE_3D); gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.bindTexture(gl.TEXTURE_3D, null);
+  const cloud = []; for (let i = 0; i < 6; i++) { const c = gl.createTexture(); gl.bindTexture(gl.TEXTURE_3D, c); for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, k, gl.CLAMP_TO_EDGE); for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_3D, k, gl.LINEAR); cloud.push(c); }
+  gl.bindTexture(gl.TEXTURE_3D, null);
+  const sparks = gl.createVertexArray(), sb = gl.createBuffer(); gl.bindVertexArray(sparks); gl.bindBuffer(gl.ARRAY_BUFFER, sb); for (let a = 0; a < 2; a++) { gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 4, gl.FLOAT, false, 32, a * 16); }
+  gl.bindVertexArray(null);
+  hot = { bb, noise, cloud, cells: ['', '', ''], sparks, sb, w: 0, h: 0, t: null, fb: null, share: 0, solid: null, own: false, films: [], filmNext: FILMS.length > 16 ? 0 : -1, cw: 0, ch: 0, ct: null, cfb: null };
+}
+// One film a picture, from the first on, so that no picture waits for all of them.
+function filmMake() {
+  if (hot.filmNext < 0) return;
+  if (hot.filmNext === 0) { const raw = atob(FILMS), at = ex.demo_film_space(raw.length), to = new Uint8Array(ex.memory.buffer, at, raw.length); for (let i = 0; i < raw.length; i++) to[i] = raw.charCodeAt(i); }
+  if (hot.filmNext >= ex.demo_film_kinds()) { ex.demo_film(-1, 0); hot.filmNext = -1; return; }
+  const kind = hot.filmNext++, p = ex.demo_film(kind, fireLook < 2 ? 1 : 0); if (!p) return;
+  const [w, h, n, fine, a, b, c, more] = new Uint32Array(ex.memory.buffer, p, 8), all = [];
+  const sheet = (at, W, H, channels, inside, layout) => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t); gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, inside, W, H, n, 0, layout, gl.UNSIGNED_BYTE, new Uint8Array(ex.memory.buffer, at, W * H * n * channels));
+    for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, k, gl.CLAMP_TO_EDGE); gl.generateMipmap(gl.TEXTURE_2D_ARRAY); gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR); all.push(t); };
+  gl.activeTexture(gl.TEXTURE6); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  if (fine === 2) sheet(a, w, h, 2, gl.RG8, gl.RG); else sheet(a, w, h, 1, gl.R8, gl.RED);
+  sheet(b, w / 2, h / 2, 4, gl.RGBA8, gl.RGBA); if (more) sheet(c, w / 2, h / 2, 4, gl.RGBA8, gl.RGBA);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4); gl.bindTexture(gl.TEXTURE_2D_ARRAY, null); gl.activeTexture(gl.TEXTURE0); hot.films[kind] = all;
+}
+// The lights of the fires, from what they radiate. How strong the light is drawn is by taste, its colour is the table's.
+const glow = { at: new Float32Array(16), col: new Float32Array(16), n: 0 };
+let blocks = [];   // crates that throw a shadow in the light of a fire
+function glows() {
+  glow.n = 0; blocks = []; const g = fx ? fx.glows : [], n = g.length / 8;
+  for (let i = 0; i < n; i++) {
+    const o = i * 8, power = Math.max(g[o + 4], 0); if (g[o + 4] < 0) { if (blocks.length < 24 && fireLook > 0) blocks.push(g[o], g[o + 1], g[o + 2], g[o + 3]); continue; } if (glow.n >= FIRE[fireLook][3]) continue; let w = power <= 10500 ? power / 1500 : Math.min(400, 7 * Math.sqrt(power / 10500)); const big = Math.max(0, Math.min(1, (w - 10) / 90)); w *= Math.max(fx.sky ? .42 * fx.sky[6] : 0, .12 + .88 * big * big * (3 - 2 * big));   // by day a small fire hardly lights what is around it
+    if (w < .02) continue;
+    const k = Math.max(0, Math.min(255, Math.round((g[o + 5] - 700) / 1900 * 255))) * 4, top = Math.max(BB[k], BB[k + 1], BB[k + 2], 1e-6), a = glow.n * 4;
+    glow.at.set([g[o], g[o + 1], g[o + 2], w], a); glow.col.set([BB[k] / top, BB[k + 1] / top + .16, BB[k + 2] / top + .05, g[o + 3] * g[o + 3]], a); glow.n++;
+  }
+}
+// Dust in daylight: grey stone, brown earth, sand (HotSoil::shade 0, 0.5, 1); wet it is darker.
+function dustColour(shade, wet) { const a = [.125, .11, .092], b = [.19, .157, .122], c = [.5, .41, .29], t = 2 * shade, k = 1 - .55 * wet; return a.map((v, i) => k * (t < 1 ? v + (b[i] - v) * t : b[i] + (c[i] - b[i]) * (t - 1))); }
+function airUse(pr) { const w = fx && fx.sky; gl.uniform1f(pr.u.uNight, w ? w[6] : 0); gl.uniform1f(pr.u.uHaze, w && w[7] > 0 ? 3.912 / w[7] : 0); }   // the hour and the haze
+function glowUse(pr) { gl.uniform1i(pr.u.uHots, glow.n); if (pr.u.uBlocks) { gl.uniform1i(pr.u.uBlocks, blocks.length / 4); if (blocks.length) gl.uniform4fv(pr.u['uBlock[0]'], blocks); } if (glow.n) { gl.uniform4fv(pr.u['uHotAt[0]'], glow.at.subarray(0, glow.n * 4)); gl.uniform4fv(pr.u['uHotCol[0]'], glow.col.subarray(0, glow.n * 4)); } }
+// Glass writes depths of its own; those of what is solid are kept aside for the fire, which is laid over it.
+function keepSolid() {
+  const { w, h } = tgt;
+  if (!hot.solid || hot.solid.w !== w || hot.solid.h !== h) {
+    if (hot.solid) { gl.deleteTexture(hot.solid.t); gl.deleteFramebuffer(hot.solid.fb); }
+    const t = tex(w, h, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.DEPTH_COMPONENT24, gl.NEAREST), fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, t, 0); gl.drawBuffers([gl.NONE]);
+    hot.solid = { w, h, t, fb };
+    gl.bindTexture(gl.TEXTURE_2D, shadow.tex);   // making it took the place of the shadows
+  }
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, hot.solid.fb); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+  hot.own = true;
+}
+// Fire and smoke go into a coarse field of light and what gets through, far ones first, clipped by the depths of the
+// scene; the field is then laid over a copy of the picture and the copy is given back.
+// Live fire (live_fire.h): boxes of burning gas that the graphics chip solves; this walks through the list of its passes.
+let live = null, liveMost = 3;   // liveMost: how fine its cells may be on this device; ease() turns it down before the look of fire
+//   // { look, prog, at: [box][texture], fb, pair }
+function liveOff() { if (live) for (const b of live.boxes) { b.t.forEach(t => gl.deleteTexture(t)); b.fb.concat(b.pair).forEach(x => gl.deleteFramebuffer(x)); } live = live && { ...live, look: 0, boxes: [] }; }
+function liveStep() {
+  if (!canDraw || !fx || live === false) return;
+  if (!live) {
+    try { const names = []; for (let i = 0; ; i++) { const m = new Uint8Array(ex.memory.buffer, ex.demo_live_program(i), 32), n = String.fromCharCode(...m.subarray(0, m.indexOf(0))); if (!n) break; names.push(n); }
+      P.live = prog('cloud.vert', 'live.frag'); live = { look: 0, boxes: [], prog: names.map(n => prog('full.vert', n + '.frag')) };
+    } catch (e) { console.log('live fire: ' + e.message); live = false; return; }
+  }
+  const want = Math.min(fireLook, liveMost);
+  if (live.look !== want && (!live.look || ex.demo_live_fade(1))) {   // the films take over first, so that no fire jumps
+    liveOff(); live.look = want; const l = Array.from(F(ex.demo_live_level(want), 64)); gl.activeTexture(gl.TEXTURE4);
+    for (let b = 0; b < l[0]; b++) {
+      const box = { t: [], fb: [], pair: [] }; for (let i = 0; i < l[1]; i++) { box.t.push(tex(l[2 + 2 * i], l[3 + 2 * i], gl.RGBA, gl.HALF_FLOAT, gl.RGBA16F, gl.LINEAR)); box.fb.push(aim(box.t[i])); }
+      box.pair = [aim(box.t[2], box.t[5]), aim(box.t[4], box.t[5])]; live.boxes.push(box);
+      gl.disable(gl.SCISSOR_TEST); gl.clearColor(0, 0, 0, 0); for (const x of box.fb) { gl.bindFramebuffer(gl.FRAMEBUFFER, x); gl.clear(gl.COLOR_BUFFER_BIT); }
+    }
+  }
+  if (live.look === want) ex.demo_live_fade(0);
+  const at = ex.demo_live(live.look, ...cam.eye, simTime), n = at ? ex.demo_live_count(0) : 0; if (!n) return;
+  gl.disable(gl.BLEND); gl.disable(gl.SCISSOR_TEST); gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.depthMask(false); gl.bindVertexArray(null);
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_3D, hot.noise); const all = F(at, n * 48);
+  for (let i = 0; i < n; i++) {
+    const q = all.subarray(i * 48, i * 48 + 48), b = live.boxes[q[1]], p = live.prog[q[0]];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, q[3] >= 0 ? b.pair[q[2] === 2 ? 0 : 1] : b.fb[q[2]]); gl.viewport(0, 0, q[4], q[5]); gl.useProgram(p.p);
+    for (let k = 0; k < 4; k++) if (q[6 + k] >= 0) { gl.activeTexture(gl.TEXTURE4 + k); gl.bindTexture(gl.TEXTURE_2D, b.t[q[6 + k]]); gl.uniform1i(p.u['uT' + k], 4 + k); }
+    gl.uniform1i(p.u.uNoise, 3); gl.uniform4fv(p.u['uP[0]'], q.subarray(12, 48)); if (q[10]) gl.uniform4fv(p.u['uList[0]'], F(ex.demo_live_list(q[1]), 368));
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  for (let k = 0; k < 4; k++) { gl.activeTexture(gl.TEXTURE4 + k); gl.bindTexture(gl.TEXTURE_2D, null); }
+  gl.activeTexture(gl.TEXTURE0); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE);
+}
+// The boxes go into the field of the films; a second picture beside it takes how much thin hot air lies on the way.
+function liveDraw(boxes, use, cw, ch, area) {
+  if (hot.tw !== cw || hot.th !== ch) { if (hot.thin) { gl.deleteTexture(hot.thin); gl.deleteFramebuffer(hot.thinFb); } hot.tw = cw; hot.th = ch; gl.activeTexture(gl.TEXTURE8); hot.thin = tex(cw, ch, gl.RGBA, gl.HALF_FLOAT, gl.RGBA16F, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_NEAREST); gl.generateMipmap(gl.TEXTURE_2D); hot.thinFb = aim(hot.ct, hot.thin); gl.activeTexture(gl.TEXTURE0); }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, hot.thinFb); gl.viewport(0, 0, cw, ch); gl.disable(gl.SCISSOR_TEST); gl.clearBufferfv(gl.COLOR, 1, [0, 0, 0, 0]); gl.enable(gl.SCISSOR_TEST); area();
+  const q = P.live; use(q, cw, ch); gl.uniform1i(q.u.uField, 6); gl.uniform1i(q.u.uShade, 7); gl.bindVertexArray(null); gl.enable(gl.CULL_FACE); gl.cullFace(gl.FRONT);
+  for (const v of boxes) {
+    const t = live.boxes[v[27]].t; gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, t[v[20]]); gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, t[v[21]]);
+    ['uBoxAt', 'uBoxN', 'uLook', 'uAirK', 'uGo'].forEach((k, i) => gl.uniform4fv(q.u[k], v.subarray(i * 4, i * 4 + 4))); gl.uniform4fv(q.u.uTone, v.subarray(28, 32)); gl.drawArrays(gl.TRIANGLES, 0, 36);
+  }
+  gl.cullFace(gl.BACK); gl.disable(gl.CULL_FACE); for (const k of [6, 7]) { gl.activeTexture(gl.TEXTURE0 + k); gl.bindTexture(gl.TEXTURE_2D, null); } gl.activeTexture(gl.TEXTURE0);
+}
+function hotPass(pv, f, s, u, t, asp) {
+  const own = hot.own, depths = own ? hot.solid.t : tgt.depth;
+  hot.own = false; hot.share = 0;
+  if (!fx) return;
+  filmMake();
+  const level = fireLook, [divide, card, oct, , sparks, , withShock, shimmer, march] = FIRE[level], x = fx;
+  const clouds = Math.min(x.boxes.length / 24, 3), shocks = withShock ? Math.min(x.shocks.length / 12, 4) : 0, embers = Math.min(x.embers.length / 8, 16);
+  const { w, h } = tgt, back = 0, time = simTime % 1000, eye = cam.eye;
+  let cards = []; { const at = ex.demo_cards(...eye), n = ex.demo_card_count(), all = F(at, n * 32); for (let i = 0; i < n; i++) cards.push(all.slice(i * 32, i * 32 + 32)); }   // fire_cards.h
+  let burning = []; if (live && live.look) { const n = ex.demo_live_count(1), a = n ? F(ex.demo_live_views(), n * 32) : 0; for (let i = 0; i < n; i++) burning.push(a.slice(i * 32, i * 32 + 32)); }
+  let haze = [], mirage = 0;   // hot air that bends light: fire_haze.h
+  if (shimmer && canDraw && !window.plainAir) { const all = F(ex.demo_haze(...eye), 320), n = ex.demo_haze_count(); for (let i = 0; i < n; i++) haze.push(all.slice(i * 8, i * 8 + 8)); mirage = ex.demo_mirage(); }
+  if (!clouds && !cards.length && !shocks && !embers && !haze.length && !burning.length && !(mirage > 0)) return;
+  let x0 = 1, x1 = -1, y0 = 1, y1 = -1;   // what they cover of the picture
+  const cover = (c, r) => {
+    const d = V.sub(c, eye), z = V.dot(d, f); if (z < -r) return false;
+    if (z < r * 1.5 + NEAR) { x0 = y0 = -1; x1 = y1 = 1; return true; }
+    const px = V.dot(d, s) / z, py = V.dot(d, u) / z, m = r / (z - r), ax = px / (t * asp), ay = py / t, mx = m * (1 + Math.abs(px)) / (t * asp), my = m * (1 + Math.abs(py)) / t;
+    if (ax - mx > 1 || ax + mx < -1 || ay - my > 1 || ay + my < -1) return false;
+    x0 = Math.min(x0, ax - mx); x1 = Math.max(x1, ax + mx); y0 = Math.min(y0, ay - my); y1 = Math.max(y1, ay + my); return true;
+  };
+  const order = [];   // [distance, cloud]
+  for (let i = 0; i < clouds; i++) { const o = i * 24, p = x.boxes, half = [4, 5, 6].map(k => p[o + k] * p[o + 3] / 2); if (cover([p[o] + half[0], p[o + 1] + half[1], p[o + 2] + half[2]], Math.hypot(...half))) order.push([Math.hypot(...V.sub([p[o + 8], p[o + 9], p[o + 10]], eye)), i]); }
+  cards = cards.filter(c => cover([c[0] + .5 * c[8], c[1] + .5 * c[9], c[2] + .5 * c[10]], c[30]));
+  burning = burning.filter(v => cover([v[22], v[23], v[24]], v[25])); const flames = cards.length > 0 || burning.length > 0;
+  const field = order.length > 0 || flames;
+  for (let i = 0; i < shocks; i++) { const o = i * 12, p = x.shocks; cover([p[o], p[o + 1], p[o + 2]], Math.max(p[o + 3], p[o + 9])); }
+  haze = haze.filter(c => cover([c[0], c[1], c[2]], c[3])); if (mirage > 0) { x0 = y0 = -1; x1 = y1 = 1; }
+  x0 = Math.max(-1, x0); y0 = Math.max(-1, y0); x1 = Math.min(1, x1); y1 = Math.min(1, y1);
+  order.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+  if (x1 > x0 && y1 > y0 && field) hot.share = (x1 - x0) * (y1 - y0) / 4;
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, depths); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, hot.bb); gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_3D, hot.noise); gl.activeTexture(gl.TEXTURE0);
+  gl.disable(gl.CULL_FACE); gl.disable(gl.DEPTH_TEST); gl.depthMask(false);
+  const cut = (W, H, grow) => { const a = Math.max(0, Math.floor((x0 * .5 + .5) * W) - 2), b = Math.max(0, Math.floor((y0 * .5 + .5) * H) - 2), c = Math.min(W, Math.ceil((x1 * .5 + .5) * W) + 2), d = Math.min(H, Math.ceil((Math.min(1, y1 + grow) * .5 + .5) * H) + 2); return [a, b, c, d]; };
+  const scissor = r => gl.scissor(r[0], r[1], r[2] - r[0], r[3] - r[1]);
+  if (x1 > x0 && y1 > y0 && (field || shocks || haze.length || mirage > 0)) {
+    const direct = !canDraw, k = direct ? 1 : divide, fw = Math.ceil(w / k), fh = Math.ceil(h / k);
+    if (!direct) {
+      if (hot.w !== fw || hot.h !== fh) { if (hot.t) { gl.deleteTexture(hot.t); gl.deleteFramebuffer(hot.fb); } hot.w = fw; hot.h = fh; hot.t = tex(fw, fh, gl.RGBA, gl.HALF_FLOAT, gl.RGBA16F, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_NEAREST); gl.generateMipmap(gl.TEXTURE_2D); hot.fb = aim(hot.t); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, shadow.tex); }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, hot.fb); gl.viewport(0, 0, fw, fh); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.clearColor(0, 0, 0, 0);
+    } else {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb2); gl.viewport(0, 0, w, h);
+    }
+    const box = cut(direct ? w : fw, direct ? h : fh, 0);
+    gl.enable(gl.SCISSOR_TEST); scissor(box); gl.enable(gl.BLEND);
+    if (direct) gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE); else gl.blendFuncSeparate(gl.ONE, gl.SRC_ALPHA, gl.ZERO, gl.SRC_ALPHA);
+    const use = (p, fw, fh) => { gl.useProgram(p.p); gl.uniformMatrix4fv(p.u.uMat, false, pv); gl.uniform3fv(p.u.uEye, eye); gl.uniform3fv(p.u.uAhead, f); gl.uniform4f(p.u.uLens, NEAR, FAR, 1 / (direct ? w : fw), 1 / (direct ? h : fh));
+      gl.uniform1i(p.u.uDepth, 1); gl.uniform1i(p.u.uBB, 2); gl.uniform1i(p.u.uNoise, 3); gl.uniform1f(p.u.uPix, 2 * t / (direct ? h : fh)); gl.uniform1i(p.u.uDirect, direct ? 1 : 0); gl.uniform1i(p.u.uOct, direct ? 1 : oct); gl.uniform1i(p.u.uPlain, window.plainFire ? 1 : 0); glowUse(p); airUse(p); };
+    for (let i = 0; i < clouds; i++) {
+      const o = i * 24, n = [x.boxes[o + 4], x.boxes[o + 5], x.boxes[o + 6]], bytes = n[0] * n[1] * n[2] * 4, id = n.join();
+      [x.matter[i], x.light[i]].forEach((from, k) => {
+        const v = typeof from === 'number' ? new Uint8Array(ex.memory.buffer, from, bytes) : from; gl.bindTexture(gl.TEXTURE_3D, hot.cloud[i * 2 + k]);
+        if (hot.cells[i] !== id) gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, n[0], n[1], n[2], 0, gl.RGBA, gl.UNSIGNED_BYTE, v); else gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, n[0], n[1], n[2], gl.RGBA, gl.UNSIGNED_BYTE, v);
+      });
+      hot.cells[i] = id;
+    }
+    gl.bindTexture(gl.TEXTURE_3D, null);
+    if (order.length) {
+      const q = P.cloud, day = 1 - .965 * x.sky[6]; use(q, fw, fh); gl.uniform1i(q.u.uSteps, direct ? Math.min(march, 16) : march); gl.uniform1i(q.u.uMatter, 4); gl.uniform1i(q.u.uGlow, 5); gl.uniform4f(q.u.uSky, day, day, 0, 0);
+      for (const [, c] of order) {
+        const o = c * 24, b = x.boxes;
+        gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_3D, hot.cloud[c * 2]); gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_3D, hot.cloud[c * 2 + 1]); gl.activeTexture(gl.TEXTURE0);
+        const e = dustColour(b[o + 7], x.sky[5]);
+        gl.uniform4f(q.u.uBoxAt, b[o], b[o + 1], b[o + 2], b[o + 3]); gl.uniform4f(q.u.uBoxN, b[o + 4], b[o + 5], b[o + 6], b[o + 7]); gl.uniform4f(q.u.uCloud, b[o + 8], b[o + 9], b[o + 10], b[o + 11]); gl.uniform4f(q.u.uDrift, b[o + 16], b[o + 17], b[o + 18], b[o + 23]); gl.uniform4f(q.u.uSoil, e[0], e[1], e[2], 0);
+        gl.enable(gl.CULL_FACE); gl.cullFace(gl.FRONT); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 36); gl.cullFace(gl.BACK); gl.disable(gl.CULL_FACE);
+      }
+    }
+    // the films in a field of their own, that is finer: they cost a few reads a dot
+    const kc = direct ? 1 : burning.length ? Math.max(card, level > 2 ? 1 : 2) : card, /* marched flames are soft: half as fine will do, but for the best look */ cw = Math.ceil(w / kc), ch = Math.ceil(h / kc); let ahead = true;   // the flames lie before the clouds
+    if (flames) {
+      if (order.length) ahead = (burning.length ? burning[burning.length - 1][26] : cards[cards.length - 1][29]) < order[order.length - 1][0] + 1;
+      if (!direct) {
+        if (hot.cw !== cw || hot.ch !== ch) { if (hot.ct) { gl.deleteTexture(hot.ct); gl.deleteFramebuffer(hot.cfb); } hot.cw = cw; hot.ch = ch; hot.ct = tex(cw, ch, gl.RGBA, gl.HALF_FLOAT, gl.RGBA16F, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_NEAREST); gl.generateMipmap(gl.TEXTURE_2D); hot.cfb = aim(hot.ct); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, shadow.tex); }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, hot.cfb); gl.viewport(0, 0, cw, ch); gl.disable(gl.SCISSOR_TEST); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.clearColor(0, 0, 0, 0); gl.enable(gl.SCISSOR_TEST); scissor(cut(cw, ch, 0));
+      }
+      const q = P.film; use(q, cw, ch); gl.uniform1i(q.u.uFine, 6); gl.uniform1i(q.u.uMid, 7); gl.uniform1i(q.u.uSide, 8); gl.bindVertexArray(null);
+      for (const c of cards) {
+        const t = hot.films[c[28]]; [0, 1, 2].forEach(i => { gl.activeTexture(gl.TEXTURE6 + i); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t[i] || t[1]); });
+        ['uFoot', 'uAxis', 'uUp', 'uFrame', 'uMove', 'uGlow', 'uTint'].forEach((k, i) => gl.uniform4fv(q.u[k], c.subarray(i * 4, i * 4 + 4))); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
+      for (let i = 0; i < 3; i++) { gl.activeTexture(gl.TEXTURE6 + i); gl.bindTexture(gl.TEXTURE_2D_ARRAY, null); }
+      gl.activeTexture(gl.TEXTURE0);
+      if (burning.length && !direct) liveDraw(burning, use, cw, ch, () => scissor(cut(cw, ch, 0)));
+    }
+    if (haze.length) {   // a quarter as fine as the picture
+      const hw = Math.ceil(w / 4), hh = Math.ceil(h / 4), q = P.haze, d = new Float32Array(320);
+      if (hot.hw !== hw || hot.hh !== hh) { if (hot.ht) { gl.deleteTexture(hot.ht); gl.deleteFramebuffer(hot.hfb); } hot.hw = hw; hot.hh = hh; hot.ht = tex(hw, hh, gl.RGBA, gl.HALF_FLOAT, gl.RGBA16F, gl.LINEAR); hot.hfb = aim(hot.ht); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, shadow.tex); }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, hot.hfb); gl.viewport(0, 0, hw, hh); gl.disable(gl.SCISSOR_TEST); gl.clear(gl.COLOR_BUFFER_BIT); gl.enable(gl.SCISSOR_TEST); scissor(cut(hw, hh, 0));
+      gl.useProgram(q.p); gl.blendFunc(gl.ONE, gl.ONE); haze.forEach((c, i) => d.set(c, i * 8));
+      gl.uniformMatrix4fv(q.u.uMat, false, pv); gl.uniform3fv(q.u.uEye, eye); gl.uniform3fv(q.u.uS, s); gl.uniform3fv(q.u.uU, u); gl.uniform1i(q.u.uNoise, 3); gl.uniform1f(q.u.uTime, time); gl.uniform4fv(q.u['uBall[0]'], d);
+      gl.bindVertexArray(null); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, haze.length);
+    }
+    gl.disable(gl.BLEND);
+    if (!direct) { gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb2); gl.viewport(0, 0, w, h); }
+    // the glare of what is hotter than the picture can show reaches past the fire itself: the field needs its coarse levels
+    let glare = flames ? .3 : 0; for (let i = 0; i < clouds; i++) glare = Math.max(glare, x.boxes[i * 24 + 19]); for (let i = 0; i < shocks; i++) glare = Math.max(glare, x.shocks[i * 12 + 11]);
+    if (direct || !withShock) glare = 0;
+    if (glare > 0) { gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, hot.t); gl.generateMipmap(gl.TEXTURE_2D); if (flames) { gl.bindTexture(gl.TEXTURE_2D, hot.ct); gl.generateMipmap(gl.TEXTURE_2D); } gl.activeTexture(gl.TEXTURE0); if (x.sky[6] > .3) { x0 = y0 = -1; x1 = y1 = 1; } x0 = Math.max(-1, x0 - .3); x1 = Math.min(1, x1 + .3); y0 = Math.max(-1, y0 - .4); y1 = Math.min(1, y1 + .4); }
+    const all = cut(w, h, 0); scissor(all);
+    if (!direct) {
+      const U = P.hotup; gl.useProgram(U.p);
+      gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, tgt.color); gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, hot.t); gl.activeTexture(gl.TEXTURE0);
+      gl.uniform1i(U.u.uPic, 4); gl.uniform1i(U.u.uHot, 5); gl.uniform1f(U.u.uGlare, glare > 0 ? burning.length ? .12 + .88 * x.sky[6] : 1 : 0); gl.uniform1i(U.u.uDepth, 1); gl.uniform1i(U.u.uNoise, 3); gl.uniform4f(U.u.uLens, NEAR, FAR, 1 / w, 1 / h);
+      gl.uniform3fv(U.u.uEye, eye); gl.uniform3fv(U.u.uF, f); gl.uniform3fv(U.u.uS, V.mul(s, t * asp)); gl.uniform3fv(U.u.uU, V.mul(u, t));
+      const at4 = new Float32Array(16), wave = new Float32Array(16), fog = new Float32Array(16);
+      for (let i = 0; i < shocks; i++) { const o = i * 12, p = x.shocks; at4.set(p.subarray(o, o + 4), i * 4); wave.set([Math.max(p[o + 6], .05), p[o + 7], .11, p[o + 11]], i * 4); fog.set(p.subarray(o + 8, o + 11), i * 4); }  // how strongly it is shown: by taste
+      gl.uniform1i(U.u.uShocks, shocks); if (shocks) { gl.uniform4fv(U.u['uShock[0]'], at4); gl.uniform4fv(U.u['uWave[0]'], wave); gl.uniform4fv(U.u['uFog[0]'], fog); }
+      gl.uniform1f(U.u.uHazy, haze.length ? ex.demo_haze_looks() : 0); gl.uniform1i(U.u.uHaze, 7); gl.uniform2f(U.u.uMirage, mirage, time); gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, haze.length ? hot.ht : hot.t);
+      gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, flames ? hot.ct : hot.t); gl.activeTexture(gl.TEXTURE8); gl.bindTexture(gl.TEXTURE_2D, burning.length ? hot.thin : hot.t); gl.activeTexture(gl.TEXTURE0); gl.uniform1i(U.u.uThin, 8); gl.uniform1f(U.u.uThinFar, burning.length && shimmer && !window.plainAir ? burning[burning.length - 1][26] : 0); gl.uniform1i(U.u.uCards, 6); gl.uniform2i(U.u.uCardsAt, flames ? ahead ? 1 : 2 : 0, divide / kc);
+      gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, null); gl.activeTexture(gl.TEXTURE0);
+    }
+    gl.disable(gl.SCISSOR_TEST);
+    const r = direct ? box : all;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb2); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb); gl.blitFramebuffer(r[0], r[1], r[2], r[3], r[0], r[1], r[2], r[3], gl.COLOR_BUFFER_BIT, gl.NEAREST);
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); gl.viewport(0, 0, w, h);
+  if (embers) {   // sparks are too small for the coarse field
+    const p = P.spark, each = Math.min(600, Math.floor(sparks / embers)); gl.useProgram(p.p);
+    gl.uniformMatrix4fv(p.u.uMat, false, pv); gl.uniform3fv(p.u.uEye, eye); gl.uniform3f(p.u.uWind, x.sky[0], x.sky[1], x.sky[2]); gl.uniform3fv(p.u.uSoil, dustColour(clouds ? x.boxes[7] : .5, x.sky[5])); gl.uniform1f(p.u.uPx, h / (2 * t)); gl.uniform2f(p.u.uRes, w / 2, h / 2); gl.uniform1i(p.u.uEach, each); gl.uniform1i(p.u.uBB, 2);
+    // the parcels that hide most, by what they take out of the light times how large they look
+    const list = [], q = x.puffs, puffs = q.length / 20;
+    for (let i = 0; i < puffs; i++) { const o = i * 20, d = V.sub([q[o], q[o + 1], q[o + 2]], eye), score = q[o + 8] * q[o + 14] * q[o + 3] ** 3 / (V.dot(d, d) + 1); if (q[o + 3] > 0 && score > 0) list.push([score, o]); }
+    list.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+    const veils = Math.min(list.length, 32), veil = new Float32Array(128), thick = new Float32Array(32);
+    for (let i = 0; i < veils; i++) { const o = list[i][1]; veil.set([q[o] + q[o + 4] * back, q[o + 1] + q[o + 5] * back, q[o + 2] + q[o + 6] * back, q[o + 3] * (q[o + 13] > 1.5 ? .75 : .95)], i * 4); thick[i] = q[o + 8] * q[o + 14] * .8; }
+    gl.uniform1i(p.u.uVeils, veils); if (veils) { gl.uniform4fv(p.u['uVeil[0]'], veil); gl.uniform1fv(p.u['uVeilK[0]'], thick); }
+    gl.uniform3f(p.u.uOwn, 1 / w, 1 / h, own ? 1 : 0); gl.uniform1i(p.u.uDepth, own ? 1 : 2);   // never the depths that are attached here; where glass wrote depths of its own, sparks are tested against what is solid
+    gl.bindVertexArray(hot.sparks); gl.bindBuffer(gl.ARRAY_BUFFER, hot.sb); gl.bufferData(gl.ARRAY_BUFFER, x.embers.subarray(0, embers * 8), gl.STREAM_DRAW);
+    for (let a = 0; a < 2; a++) gl.vertexAttribDivisor(a, each);
+    if (!own) gl.enable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, embers * each); gl.disable(gl.BLEND);
+  }
+  gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 }
 const cam = { eye: [0, 5, -62], at: [0, 1, -52], yaw: 0, orbit: 0, lift: 0, mode: 0 };
 const bag = [[], [], [], [], [], [], []], clear = [[], [], [], [], [], [], []];
@@ -289,29 +645,57 @@ function things(set, pr, first) {
   }
 }
 function draw() {
+  liveStep();
   size(); sort(); upload(); waves(); pondPass();
   const { w, h } = tgt, asp = w / h, fov = asp > 1 ? 1.0 : 1.35;
+  glows();
   const view = look(cam.eye, cam.at), pv = mul4(persp(fov, asp, NEAR, FAR), view), f = V.norm(V.sub(cam.at, cam.eye)), s = V.norm(V.cross(f, [0, 1, 0])), u = V.cross(s, f), t = Math.tan(fov / 2);
   const mid = V.add(cam.at, V.mul([f[0], 0, f[2]], 12)), step = 2 * SHR / SH * 8, c = mid.map(x => Math.round(x / step) * step), sun = mul4(ortho(SHR, 1, 140), look(V.add(c, V.mul(SUN, 70)), c));
-  gl.bindFramebuffer(gl.FRAMEBUFFER, shadow.fb); gl.viewport(0, 0, SH, SH); gl.clear(gl.DEPTH_BUFFER_BIT); gl.useProgram(P.shadow.p); gl.uniformMatrix4fv(P.shadow.u.uMat, false, sun); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 2); things(bag, P.shadow, true); cloths(P.shadow); gl.disable(gl.POLYGON_OFFSET_FILL);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, shadow.fb); gl.viewport(0, 0, SH, SH); gl.clear(gl.DEPTH_BUFFER_BIT); gl.useProgram(P.shadow.p); gl.uniformMatrix4fv(P.shadow.u.uMat, false, sun); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 2); things(bag, P.shadow, true); gl.useProgram(P.clothS.p); gl.uniformMatrix4fv(P.clothS.u.uMat, false, sun); cloths(P.clothS, 0); gl.disable(gl.POLYGON_OFFSET_FILL);
   gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); gl.viewport(0, 0, w, h); gl.clear(gl.DEPTH_BUFFER_BIT | gl.COLOR_BUFFER_BIT);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, shadow.tex);
-  const common = pr => { gl.useProgram(pr.p); gl.uniformMatrix4fv(pr.u.uMat, false, pv); gl.uniformMatrix4fv(pr.u.uSunMat, false, sun); gl.uniform3fv(pr.u.uEye, cam.eye); gl.uniform1i(pr.u.uShadow, 0); gl.uniform4f(pr.u.uFire, fire.x, fire.y, fire.z, fire.w); };
-  common(P.thing); things(bag, P.thing); cloths(P.thing);
-  common(P.land); gl.bindVertexArray(geo.land.vao); gl.drawElements(gl.TRIANGLES, geo.land.n, gl.UNSIGNED_INT, 0);
+  const common = pr => { gl.useProgram(pr.p); gl.uniformMatrix4fv(pr.u.uMat, false, pv); gl.uniformMatrix4fv(pr.u.uSunMat, false, sun); gl.uniform3fv(pr.u.uEye, cam.eye); gl.uniform1i(pr.u.uShadow, 0); if (pr.u.uTime) gl.uniform1f(pr.u.uTime, simTime % 1000); glowUse(pr); airUse(pr); };
+  common(P.thing); wetUse(P.thing); things(bag, P.thing); common(P.cloth); cloths(P.cloth, waterQ);
+  common(P.land); { const n = fx ? Math.min(fx.scorch.length / 4, 8) : 0; gl.uniform1i(P.land.u.uScorches, n); if (n) gl.uniform4fv(P.land.u['uScorch[0]'], fx.scorch.subarray(0, n * 4)); }
+  { const a = ex.demo_wet(), at = F(ex.demo_wet_at(), 3);
+    if (a) {
+      gl.activeTexture(gl.TEXTURE1);
+      if (!wetTex) { wetTex = tex(256, 256, gl.RED, gl.UNSIGNED_BYTE, gl.R8, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT); }
+      gl.bindTexture(gl.TEXTURE_2D, wetTex); if (wetIs !== at[2]) { wetIs = at[2]; gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 256, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array(mem(), a, 65536)); }
+    }
+    bind(P.land, [['uWet', a ? wetTex : pond.tile]]); gl.uniform3f(P.land.u.uWetAt, at[0], at[1], a ? 1 : 0); }
+  gl.bindVertexArray(geo.land.vao); gl.drawElements(gl.TRIANGLES, geo.land.n, gl.UNSIGNED_INT, 0);
   common(P.bed); pondUse(P.bed); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-1, -2); gl.bindVertexArray(pond.bed.vao); gl.drawElements(gl.TRIANGLES, pond.bed.n, gl.UNSIGNED_INT, 0); gl.disable(gl.POLYGON_OFFSET_FILL);
-  gl.useProgram(P.sky.p); gl.uniform3fv(P.sky.u.uF, f); gl.uniform3fv(P.sky.u.uS, V.mul(s, t * asp)); gl.uniform3fv(P.sky.u.uU, V.mul(u, t)); gl.depthFunc(gl.LEQUAL); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.depthFunc(gl.LESS);
+  gl.useProgram(P.sky.p); airUse(P.sky); gl.uniform3fv(P.sky.u.uF, f); gl.uniform3fv(P.sky.u.uS, V.mul(s, t * asp)); gl.uniform3fv(P.sky.u.uU, V.mul(u, t)); gl.depthFunc(gl.LEQUAL); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.depthFunc(gl.LESS);
+  const below = dives(), wide = V.mul(s, t * asp), high = V.mul(u, t); let rooms = null;
   const seePond = Math.hypot(cam.eye[0] - PONDX, cam.eye[2] - PONDZ) < 160;
   if (seePond) {
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT | (waterQ > 0 ? gl.DEPTH_BUFFER_BIT : 0), gl.NEAREST);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); common(P.pond); pondUse(P.pond); gl.uniform3f(P.pond.u.uRise, f[1], s[1] * t * asp, u[1] * t); gl.bindVertexArray(pond.vao); gl.drawElements(gl.TRIANGLES, pond.n, gl.UNSIGNED_INT, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); common(P.pond); pondUse(P.pond); gl.uniform3f(P.pond.u.uRise, f[1], s[1] * t * asp, u[1] * t); const ves = vessels();
+    gl.uniform4fv(P.pond.u['uVes[0]'], ves.data); gl.uniform2i(P.pond.u.uIn, ves.n, -1); gl.bindVertexArray(pond.vao); gl.drawElements(gl.TRIANGLES, pond.n, gl.UNSIGNED_INT, 0);
+    gl.bindVertexArray(null); for (const k of ves.wet) { gl.uniform2i(P.pond.u.uIn, ves.n, k); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+    rooms = ves; if (below) under(common, ves, f, wide, high);
   }
+  const open = basins();
+  if (open.length) {
+    const b = P.basin;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT | (waterQ > 0 && !seePond ? gl.DEPTH_BUFFER_BIT : 0), gl.NEAREST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); common(b); bind(b, [['uBehind', tgt.copy], ['uDepth', tgt.below], ['uTile', pond.tile], ['uRipple', pond.ripple], ['uColumns', basin.tex]]);
+    gl.uniform4f(b.u.uPhase, 0, 0, 1, 0); gl.uniform1f(b.u.uTime, simTime % 1000); gl.uniform1i(b.u.uQ, waterQ); gl.uniform2f(b.u.uLens, (FAR + NEAR) / (NEAR - FAR), 2 * FAR * NEAR / (NEAR - FAR)); gl.bindVertexArray(null);
+    for (const o of open) { gl.uniform4fv(b.u['uB[0]'], o.b); gl.uniform4fv(b.u.uShut, o.shut); gl.drawArrays(gl.TRIANGLES, 0, 9600); }
+  }
+  const inside = below && rooms && indoors(rooms);   // then its panes come after the water
+  if (inside) dive(common, rooms, f, wide, high);
   drops(pv, common, f, s, u, t, asp);
-  const n = smokeOut(); if (n) { gl.useProgram(P.dot.p); gl.uniformMatrix4fv(P.dot.u.uMat, false, pv); gl.uniform1f(P.dot.u.uH, h / t); gl.bindVertexArray(dots.vao); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.drawArrays(gl.POINTS, 0, n); gl.depthMask(true); gl.disable(gl.BLEND); }
+  const n = smokeOut(); if (n) { gl.useProgram(P.dot.p); gl.uniformMatrix4fv(P.dot.u.uMat, false, pv); gl.uniform1f(P.dot.u.uH, h / t); bind(P.dot, [['uDepth', tgt.below]]); gl.uniform2f(P.dot.u.uLens, (FAR + NEAR) / (NEAR - FAR), seePond && waterQ > 0 ? 2 * FAR * NEAR / (NEAR - FAR) : 0); gl.bindVertexArray(dots.vao); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.drawArrays(gl.POINTS, 0, n); gl.depthMask(true); gl.disable(gl.BLEND); }
+  const burns = fx && (fx.puffs.length || fx.flames.length || fx.shocks.length || fx.embers.length);
   if (clear.some(l => l.length)) {
+    if (burns) keepSolid();
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); common(P.glass); gl.uniformMatrix4fv(P.glass.u.uView, false, pv); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tgt.copy); gl.uniform1i(P.glass.u.uBehind, 1); things(clear, P.glass, true); gl.activeTexture(gl.TEXTURE0);
   }
+  if (below && rooms && !inside) dive(common, rooms, f, wide, high);
+  hotPass(pv, f, s, u, t, asp);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h); gl.disable(gl.DEPTH_TEST); gl.useProgram(P.last.p); gl.bindTexture(gl.TEXTURE_2D, tgt.color); gl.uniform1i(P.last.u.uPic, 0); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.enable(gl.DEPTH_TEST);
 }
 
@@ -319,49 +703,61 @@ function draw() {
 const smoke = [];
 function puff(p, v, size, life, rgb, a) { if (smoke.length >= 550) smoke.shift(); smoke.push({ p, v, size, life, age: 0, rgb, a }); }
 function smokeStep(dt) { for (const s of smoke) { s.age += dt; s.p = V.add(s.p, V.mul(s.v, dt)); s.v = V.mul(s.v, 1 - 1.5 * dt); } let k = 0; for (const s of smoke) if (s.age < s.life) smoke[k++] = s; smoke.length = k; }
-// Where it burns, how strongly and how much soot there is comes from the cells of the air; the tongues of
-// flame are drawn by particles that rise from the burning cells, turn from yellow to red and shrink.
-const fire = { x: 0, y: -99, z: 0, w: 0 };
-function burn(dt) {
-  const p = ex.demo_fire(), n = F(ex.demo_info(), 32)[25], a = F(p, n * 6), t = performance.now() / 1000;
-  fire.x = a[0]; fire.y = a[1] + .4; fire.z = a[2]; fire.w += (Math.min(7, a[3] / 1500) * (.8 + .2 * Math.sin(t * 23) * Math.sin(t * 17.3)) - fire.w) * .3;
-  let flames = 0, soot = 0; for (let i = 1; i < n; i++) { flames += a[i * 6 + 3]; soot += a[i * 6 + 4]; }
-  let many = Math.min(130, 45 + 12 * flames) * dt * (flames > 0 ? 1 : 0); many = Math.floor(many + Math.random());
-  while (many-- > 0) { let k = Math.random() * flames, i = 1; while (i < n - 1 && (k -= a[i * 6 + 3]) > 0) i++; const o = i * 6, h = a[o + 5]; puff([a[o] + rnd(h * .6), a[o + 1] + rnd(h * .5), a[o + 2] + rnd(h * .6)], [rnd(.35), 1.7 + Math.random() * 1.3, rnd(.35)], .75, .35 + Math.random() * .4, null, .5); }
-  let dark = Math.floor(Math.min(14, 3 + soot * 2) * dt * (flames > 0 || soot > .1 ? 1 : 0) + Math.random());
-  while (dark-- > 0) puff([a[0] + rnd(.3), a[1] + 1.1 + rnd(.3), a[2] + rnd(.3)], [.8 + rnd(.3), 1.6, .3 + rnd(.3)], 1.0, 2.2 + Math.random(), [.20, .19, .18], .16);
-}
-function smokeOut() { const d = dots.data; let i = 0; const all = smoke.slice(-550); const far = all.map(s => [V.dot(V.sub(s.p, cam.eye), V.sub(s.p, cam.eye)), s]).sort((a, b) => b[0] - a[0]); for (const [, s] of far) { const t = s.age / s.life; if (s.rgb) d.set([...s.p, s.size * (0.4 + 1.3 * t), ...s.rgb, s.a * (1 - t)], i * 8); else d.set([...s.p, s.size * (1 - .75 * t), 1, .86 - .68 * t, .45 * (1 - t) ** 2, s.a * Math.min(1, t * 8) * (1 - t * t)], i * 8); i++; } if (i) { gl.bindBuffer(gl.ARRAY_BUFFER, dots.b); gl.bufferSubData(gl.ARRAY_BUFFER, 0, d, 0, i * 8); } return i; }
+function smokeOut() { const d = dots.data; let i = 0; const all = smoke.slice(-550); const far = all.map(s => [V.dot(V.sub(s.p, cam.eye), V.sub(s.p, cam.eye)), s]).sort((a, b) => b[0] - a[0]); for (const [, s] of far) { const t = s.age / s.life; d.set([...s.p, s.size * (0.4 + 1.3 * t), ...s.rgb, s.a * (1 - t)], i * 8); i++; } if (i) { gl.bindBuffer(gl.ARRAY_BUFFER, dots.b); gl.bufferSubData(gl.ARRAY_BUFFER, 0, d, 0, i * 8); } return i; }
 const rnd = s => (Math.random() * 2 - 1) * s;
 function effects() {
   const p = ex.demo_sparks(), n = F(ex.demo_info(), 32)[31], a = F(p, n * 7).slice();
-  let loud = 0;
   for (let i = 0; i < n; i++) {
     const o = i * 7, at = [a[o], a[o + 1], a[o + 2]], k = a[o + 6];
-    if (k < 0) { loud = Math.max(loud, -k); continue; }
-    if (k > 1.5) { loud = Math.max(loud, k); for (let j = 0; j < (k > 30 ? 22 : Math.min(5, k / 2)); j++) puff(V.add(at, [rnd(.4), rnd(.3), rnd(.4)]), [rnd(2), Math.random() * 2.2, rnd(2)], k > 30 ? 1.8 : 0.7, 0.8 + Math.random(), k > 30 && j < 9 ? [1, .62, .22] : [.70, .66, .60], 0.4); }
+    if (k < 0) continue;
+    if (k > 1.5) { for (let j = 0; j < (k > 30 ? 0 : Math.min(5, k / 2)); j++) puff(V.add(at, [rnd(.4), rnd(.3), rnd(.4)]), [rnd(2), Math.random() * 2.2, rnd(2)], 0.7, 0.8 + Math.random(), [.70, .66, .60], 0.4); }
     else if (i % 2) puff(at, [a[o + 3] * .4, a[o + 4] * .4 + .3, a[o + 5] * .4], 0.35, 0.8, [.72, .68, .62], 0.4);
   }
   const b = ex.demo_buffer(), m = ex.demo_skids(b), s = F(b, 64);
   for (let i = 0; i < m; i++) puff([s[4 * i] + rnd(.1), s[4 * i + 1] + .15, s[4 * i + 2] + rnd(.1)], [rnd(.4), .5, rnd(.4)], 0.8, 0.9, [.82, .82, .80], 0.25 * s[4 * i + 3]);
-  if (loud > 1) sound.bang(loud);
 }
 
 // ---------------------------------------------------------------- sound
+// The same synthesis as in the native program (examples/native/sound_mix.h), a small module of its own on the audio thread.
+const SOUND = '@SOUND@';
+const VOICE = `(bytes, rate) => {
+  const m = new WebAssembly.Module(bytes), im = {};
+  for (const i of WebAssembly.Module.imports(m)) (im[i.module] ??= {})[i.name] = () => 0;
+  const x = new WebAssembly.Instance(m, im).exports; if (x._initialize) x._initialize(); x.sound_open(rate);
+  const put = (d, to) => new Uint8Array(x.memory.buffer).set(new Uint8Array(d), to);
+  let v = new Float32Array(x.memory.buffer);
+  return {
+    hear(d) { put(d.scene, x.sound_scene()); if (d.count) put(d.events, x.sound_events()); put(d.ears, x.sound_ears()); x.sound_hear(d.count); },
+    render(l, r) { const p = x.sound_render(l.length) >> 2; if (v.buffer !== x.memory.buffer) v = new Float32Array(x.memory.buffer); for (let i = 0; i < l.length; i++) { l[i] = v[p + 2 * i]; r[i] = v[p + 2 * i + 1]; } }
+  };
+}`;
 const sound = {
-  ctx: null, on: false, last: 0,
-  toggle() {
-    if (!this.ctx) {
-      const c = this.ctx = new (window.AudioContext || window.webkitAudioContext)(); this.out = c.createGain(); this.out.connect(c.destination);
-      const low = c.createBiquadFilter(); low.type = 'lowpass'; low.frequency.value = 700; this.low = low; this.eg = c.createGain(); this.eg.gain.value = 0; low.connect(this.eg); this.eg.connect(this.out);
-      this.osc = [1, 0.5, 2.01].map((m, i) => { const o = c.createOscillator(); o.type = i === 1 ? 'square' : 'sawtooth'; const g = c.createGain(); g.gain.value = [.5, .35, .15][i]; o.connect(g); g.connect(low); o.start(); return [o, m]; });
-      const len = c.sampleRate, buf = c.createBuffer(1, len, len), d = buf.getChannelData(0); for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1; this.noise = buf;
-      const sk = c.createBufferSource(); sk.buffer = buf; sk.loop = true; const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1100; bp.Q.value = 3; this.sg = c.createGain(); this.sg.gain.value = 0; sk.connect(bp); bp.connect(this.sg); this.sg.connect(this.out); sk.start();
+  ctx: null, on: false, hear: null, fed: 0,
+  async open() {
+    const c = this.ctx = new (window.AudioContext || window.webkitAudioContext)(); this.out = c.createGain(); this.out.connect(c.destination); c.resume();
+    const bytes = await new Response(new Blob([Uint8Array.from(atob(SOUND), q => q.charCodeAt(0))]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    try {
+      const code = `const voice = ${VOICE}; registerProcessor('d3', class extends AudioWorkletProcessor { constructor(o) { super(); this.v = voice(o.processorOptions.bytes, sampleRate); this.port.onmessage = e => this.v.hear(e.data); } process(_, [o]) { this.v.render(o[0], o[1] || o[0]); return true; } });`;
+      await c.audioWorklet.addModule('data:text/javascript,' + encodeURIComponent(code));   // a blob: is refused to a page opened from a file
+      const n = new AudioWorkletNode(c, 'd3', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { bytes } }); n.connect(this.out); this.hear = d => n.port.postMessage(d);
+    } catch (e) {   // no audio thread here: between the pictures then
+      const v = (0, eval)(VOICE)(bytes, c.sampleRate), n = this.node = c.createScriptProcessor(2048, 0, 2);
+      n.onaudioprocess = e => v.render(e.outputBuffer.getChannelData(0), e.outputBuffer.getChannelData(1)); n.connect(this.out); this.hear = d => v.hear(d);
     }
-    this.on = !this.on; this.ctx.resume(); this.out.gain.value = this.on ? .5 : 0; $('bSound').classList.toggle('on', this.on);
   },
-  engine(rpm, load, skid) { if (!this.on) return; const t = this.ctx.currentTime; for (const [o, m] of this.osc) o.frequency.setTargetAtTime(Math.max(20, rpm / 60 * 2 * m), t, .03); this.eg.gain.setTargetAtTime(.10 + .16 * load, t, .05); this.low.frequency.setTargetAtTime(350 + 1500 * load + rpm * .1, t, .05); this.sg.gain.setTargetAtTime(skid > .3 ? .12 * skid : 0, t, .05); },
-  bang(k) { if (!this.on) return; const c = this.ctx, t = c.currentTime; if (t - this.last < .03) return; this.last = t; const s = c.createBufferSource(); s.buffer = this.noise; const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = k > 30 ? 260 : 400 + 2600 * Math.random(); const g = c.createGain(), v = Math.min(.9, .06 * Math.sqrt(k) * (k > 30 ? 3 : 1)), d = k > 30 ? 1.1 : .18; g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(.001, t + d); s.connect(f); f.connect(g); g.connect(this.out); s.start(t, Math.random() * .3, d); }
+  toggle() {
+    this.on = !this.on; if (!this.ctx) this.open();
+    if (this.on) this.ctx.resume(); else setTimeout(() => { if (!this.on) this.ctx.suspend(); }, 100);
+    this.out.gain.setTargetAtTime(this.on ? 1 : 0, this.ctx.currentTime, .02); $('bSound').classList.toggle('on', this.on);
+  },
+  step() { if (this.on && this.hear) this.at = ex.demo_sound(); },   // after every step: the blows of the next one take the place of these
+  tell() {
+    if (!this.on || !this.hear || !this.at) return;
+    const scene = ex.memory.buffer.slice(this.at, this.at + ex.demo_sound_size(0)), count = Math.min(64, ex.demo_sound_count()), e = ex.demo_sound_events(), f = V.norm(V.sub(cam.at, cam.eye)), inside = cam.mode === 2 ? 1 : 0;
+    new Float32Array(scene, 4, 1)[0] = slow ? .25 : 1;
+    const under = cam.eye[1] < -.3 && Math.max(Math.abs(cam.eye[0] - PONDX), Math.abs(cam.eye[2] - PONDZ)) < 16 ? (inside ? .6 : 1) : 0;
+    this.hear({ scene, count, events: ex.memory.buffer.slice(e, e + count * ex.demo_sound_size(1)), ears: new Float32Array([...cam.eye, ...f, inside, under]).buffer });
+  }
 };
 
 // ---------------------------------------------------------------- hands
@@ -379,6 +775,10 @@ $('bUp').onclick = () => ex.demo_upright();
 $('bReset').onclick = () => { ex.demo_init(preset); pondSetup(pond); smoke.length = 0; cam.snap = true; };
 $('bBall').onclick = () => { const f = V.norm(V.sub(cam.at, cam.eye)), p = V.add(cam.eye, V.mul(f, 1.5)); ex.demo_ball(p[0], p[1], p[2], f[0], f[1] + .04, f[2]); };
 $('bBlast').onclick = () => ex.demo_blast();
+// The scene: what is blown up and in what weather. The physics has all of it from here, the picture only follows.
+{ const read = () => { const v = k => +$('w' + k).value; ex.demo_blast_kind(v('Kind')); ex.demo_weather(v('Wind'), v('To') * Math.PI / 180, v('Damp') / 100, v('Warm'), v('Wet') / 100, v('Night') / 100);
+    for (const [k, u] of [['Wind', ' м/с'], ['To', '°'], ['Damp', ' %'], ['Warm', ' °C'], ['Wet', ' %'], ['Night', ' %']]) $('w' + k).nextElementSibling.textContent = $('w' + k).value + u; };
+  $('scene').addEventListener('input', read); $('bScene').onclick = () => { $('bScene').classList.toggle('on', $('scene').classList.toggle('open')); read(); }; }
 $('bCrates').onclick = () => ex.demo_crates(50);
 $('bSlow').onclick = () => { slow = !slow; $('bSlow').classList.toggle('on', slow); };
 $('bCam').onclick = () => { cam.mode = (cam.mode + 1) % 3; };
@@ -414,8 +814,9 @@ function ease(dt, rung) {
   const near = Math.hypot(cam.eye[0] - PONDX, cam.eye[2] - PONDZ) < 40, again = p => { p.wait = p.back < 15 ? Math.min(p.wait * 2, 240) : p.wait; p.slow = p.easy = 0; };
   for (const p of [pace, grain]) { p.back += dt; if (p.back > 120) p.wait = Math.max(8, p.wait - dt * .1); }
   pace.slow = fps < 42 ? pace.slow + dt : 0; pace.easy = fps > 55 ? pace.easy + dt : 0;
-  if (pace.slow > 2.5 && (near && waterQ > 0 || quality > .6)) { if (near && waterQ > 0) { waterQ--; given.push('w'); } else { quality -= .15; given.push('q'); } again(pace); }
-  else if (pace.easy > pace.wait && given.length) { if (given.pop() === 'w') waterQ++; else quality += .15; pace.easy = 0; pace.back = 0; }
+  const burning = hot.share > .01;   // only fire on the screen costs anything worth giving up
+  if (pace.slow > 2.5 && (burning && fireLook > 0 || near && waterQ > 0 || quality > .6)) { if (burning && live && Math.min(fireLook, liveMost) > 0) { liveMost = Math.min(fireLook, liveMost) - 1; given.push('l'); } else if (burning && fireLook > 0) { fireLook--; given.push('f'); } else if (near && waterQ > 0) { waterQ--; given.push('w'); } else { quality -= .15; given.push('q'); } again(pace); }
+  else if (pace.easy > pace.wait && given.length) { const k = given.pop(); if (k === 'l') liveMost++; else if (k === 'f') fireLook++; else if (k === 'w') waterQ++; else quality += .15; pace.easy = 0; pace.back = 0; }
   grain.slow = rung >= 4 ? grain.slow + dt : 0; grain.easy = rung <= 1 ? grain.easy + dt : 0;
   if (grain.slow > 3 && pond.W > 128) { ex.demo_pond(.25); pondSetup(pond); again(grain); }
   else if (grain.easy > grain.wait && pond.W < 256 && canDraw) { ex.demo_pond(.125); pondSetup(pond); grain.easy = 0; grain.back = 0; }
@@ -444,21 +845,24 @@ function frame(now) {
   let steps; const each = slow ? 4 : 1;
   if (!slow && dt > .0145 && dt < .0190) { steps = 1; debt = 0; } else { debt = Math.min(debt + dt * 60 / each, 4); steps = Math.floor(debt); debt -= steps; }
   control(dt);
-  const a = performance.now(); for (let k = 0; k < steps; k++) ex.demo_step(); simTime += steps / 60; const b = performance.now();
+  const a = performance.now(); for (let k = 0; k < steps; k++) { ex.demo_step(); sound.step(); } simTime += steps / 60; const b = performance.now();
   if (steps) { phys += ((b - a) / steps - phys) * .08; F(ex.demo_ms(), parts.length).forEach((v, k) => parts[k] += (v - parts[k]) * .08); effects(); }
-  burn(dt / each); smokeStep(dt / each);
-  const i = F(ex.demo_info(), 32).slice(); follow(i, dt); sound.engine(i[11], i[13], i[14]); draw();
+  fires(steps); smokeStep(dt / each);
+  const i = F(ex.demo_info(), 32).slice(); follow(i, dt); if (steps) sound.tell();
+  const felt = ex.demo_feel ? F(ex.demo_feel(cam.eye[0], cam.eye[1], cam.eye[2]), 4) : null, at0 = cam.at, eye0 = cam.eye;
+  if (felt) { cam.eye = V.add(eye0, [felt[0], felt[1], felt[2]]); cam.at = V.add(at0, [felt[0], felt[1], felt[2]]); }
+  draw(); cam.eye = eye0; cam.at = at0;
   ease(dt, i[28]);
   if (now - shown > 200) {
     shown = now; $('kmh').textContent = Math.round(Math.abs(i[10]) * 3.6); $('gear').textContent = 'км/ч · ' + (i[12] < 0 ? 'R' : i[12] === 0 ? 'N' : i[12]); $('rpm').firstElementChild.style.transform = `scaleX(${Math.min(1, i[11] / i[22])})`;
     const ms = (...k) => k.reduce((x, q) => x + parts[q], 0).toFixed(1).replace('.', ',');
-    $('stat').textContent = `${Math.round(fps)} кадров/с\nфизика ${phys.toFixed(1).replace('.', ',')} мс: вода ${ms(3)}, воздух ${ms(6)},\n  тела ${ms(0, 1)}, ткань ${ms(7)}\nтел ${i[16]}, движутся ${i[17]}\nкусков ${i[18]}\nпамять ${i[20].toFixed(1).replace('.', ',')} МБ\nкачество ${10 - i[28]} из 10\nвода ${pond.W}×${pond.W}, вид ${waterQ + 1} из 3`;
+    $('stat').textContent = `${Math.round(fps)} кадров/с\nфизика ${phys.toFixed(1).replace('.', ',')} мс: вода ${ms(3)}, воздух ${ms(6)},\n  тела ${ms(0, 1)}, ткань ${ms(7)}\nтел ${i[16]}, движутся ${i[17]}\nкусков ${i[18]}\nпамять ${i[20].toFixed(1).replace('.', ',')} МБ\nкачество ${10 - i[28]} из 10\nвода ${pond.W}×${pond.W}, вид ${waterQ + 1} из 3\nогонь, вид ${fireLook + 1} из 3`;
   }
 }
 (async () => {
   try {
     if (!gl) throw new Error('В этом браузере нет WebGL2');
-    await load(); ex.bench_make(5); ex.bench_step(30); ex.bench_free(); /* a small crash behind the curtain: the first real one must not wait for the compiler */ ex.demo_init(0); setup(); cam.snap = true; $('msg').remove(); window.demo = { ex, cam, get spray() { return { n: spray.n, touched: spray.touched, all: tgt.w * tgt.h }; }, hold(v) { paused = v; }, set noDrops(v) { spray.off = v; }, /* for pictures: which pass draws what */ set waterQ(v) { waterQ = v; }, set drag(v) { drag = v; }, setClock, ease, redraw() { if (cam.fixed) [cam.eye, cam.at] = cam.fixed; draw(); }, get state() { return { W: pond.W, waterQ, quality: +quality.toFixed(2), rung: F(ex.demo_info(), 32)[28], fps: Math.round(fps), canDraw }; }, set fps(v) { fps = v; }, advance(n) { /* for pictures */ for (let i = 0; i < n; i++) { ex.demo_step(); simTime += 1 / 60; if (i % 2) pondPass(); } if (cam.fixed) [cam.eye, cam.at] = cam.fixed; else follow(F(ex.demo_info(), 32).slice(), n / 60); draw(); }, get phys() { return phys; }, get fps() { return fps; } }; requestAnimationFrame(t => { last = t; requestAnimationFrame(frame); });
+    await load(); ex.bench_make(5); ex.bench_step(30); ex.bench_free(); /* a small crash behind the curtain: the first real one must not wait for the compiler */ ex.demo_init(0); setup(); cam.snap = true; $('msg').remove(); window.demo = { ex, cam, get spray() { return { n: spray.n, touched: spray.touched, all: tgt.w * tgt.h }; }, hold(v) { paused = v; }, set noDrops(v) { spray.off = v; }, /* for pictures: which pass draws what */ set waterQ(v) { waterQ = v; }, set fx(v) { fxFed = v; if (v) fx = v; }, get fx() { return fx; }, set fireLook(v) { fireLook = v; }, get fireLook() { return fireLook; }, fires, glError() { return gl.getError(); }, /* for tests: the light and what gets through, at a place of the picture given in -1..1 */ hotAt(x, y) { const v = new Float32Array(4); gl.bindFramebuffer(gl.FRAMEBUFFER, hot.fb); gl.readPixels(Math.floor((x * .5 + .5) * hot.w), Math.floor((y * .5 + .5) * hot.h), 1, 1, gl.RGBA, gl.FLOAT, v); return Array.from(v); }, gl, table: BB, noiseTable, set drag(v) { drag = v; }, setClock, ease, redraw() { if (cam.fixed) [cam.eye, cam.at] = cam.fixed; draw(); }, get state() { return { W: pond.W, waterQ, quality: +quality.toFixed(2), rung: F(ex.demo_info(), 32)[28], fps: Math.round(fps), canDraw }; }, set fps(v) { fps = v; }, advance(n) { /* for pictures */ for (let i = 0; i < n; i++) { ex.demo_step(); fires(1); simTime += 1 / 60; if (i % 2) pondPass(); } if (cam.fixed) [cam.eye, cam.at] = cam.fixed; else follow(F(ex.demo_info(), 32).slice(), n / 60); draw(); }, get phys() { return phys; }, get fps() { return fps; } }; requestAnimationFrame(t => { last = t; requestAnimationFrame(frame); });
   } catch (e) { $('msg').textContent = 'Не запустилось: ' + e.message; console.error(e); }
 })();
 </script>

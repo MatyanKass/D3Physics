@@ -1,6 +1,7 @@
 // The scene with the drawn models: collision shapes made from them, and trees, fences and lamps along the track.
 // Part of sim.cpp. Without a library everything stays as in the browser, bit for bit.
 #pragma once
+#include <cmath>
 #include <map>
 #include <string>
 
@@ -15,7 +16,7 @@ struct Shapes {
     std::map<const Hull*, Fitted> of;
     std::map<std::string, std::shared_ptr<const Hull>> made;
     int stones = 0;
-    int crate[2] = {-1, -1}, plank = -1, raft = -1, pole = -1, brick[4] = {-1, -1, -1, -1};
+    int crate[4] = {-1, -1, -1, -1}, plank = -1, raft = -1, pole = -1, brick[4] = {-1, -1, -1, -1};
 
     int find(const std::string& n) const { for (size_t i = 0; l && i < l->models.size(); ++i) if (l->models[i].name == n && !l->models[i].parts.empty()) return int(i); return -1; }
     // Hull k of a model, larger or smaller.
@@ -34,11 +35,11 @@ struct Shapes {
     }
     // Boxes are known by their size and look.
     Fitted box(const float* v) const {   // Item::v
-        const float x = v[7], y = v[8], z = v[9], seed = v[11];
+        const float x = v[7], y = v[8], z = v[9], seed = v[11] - std::floor(v[11]);   // a burning one has its embers in the whole part
         auto is = [&](float a, float b, float c) { return std::fabs(x - a) < 0.002f && std::fabs(y - b) < 0.002f && std::fabs(z - c) < 0.002f; };
         const int look = int(v[10]);
         if (look == kBox) {
-            if (x == y && y == z && x > 0.2f && x < 0.7f) return {crate[seed > 0.6f], x / 0.4f};
+            if (x == y && y == z && x > 0.2f && x < 0.7f) return {crate[seed < 0.36f ? 0 : seed < 0.64f ? 1 : seed < 0.80f ? 2 : 3], x / 0.4f};
             if (is(0.1f, 0.8f, 0.4f)) return {plank, 1};
             if (is(1.5f, 0.15f, 1)) return {raft, 1};
         } else if (look == kBrick) { if (is(0.125f, 0.055f, 0.06f)) return {brick[int(seed * 3.99f)], 1}; }
@@ -47,16 +48,90 @@ struct Shapes {
     }
 } shapes;
 
-constexpr int kPickup = 7;   // after the presets of the engine
+constexpr int kPickup = 7, kLorry = 8, kBuggy = 9;   // after the presets of the engine
 
+int carModel(int preset) { return shapes.find(preset == kPickup ? "pickup" : preset == kLorry ? "lorry" : preset == kBuggy ? "buggy" : preset <= 2 || preset == 4 ? "coupe" : "none"); }
 int fitCar(World& w, VehicleDef& def, int preset, const BodyDef& at) {
-    const int model = shapes.find(preset == kPickup ? "pickup" : preset <= 2 || preset == 4 ? "coupe" : "none");
+    const int model = carModel(preset);
     if (model < 0) return -1;
-    if (preset == kPickup) { def = models::pickupDef(); return models::makeBody(w, shapes.l->models[size_t(model)], def.chassis, at); }
+    if (preset >= kPickup) { def = preset == kPickup ? models::pickupDef() : preset == kLorry ? models::lorryDef() : models::buggyDef(); return models::makeBody(w, shapes.l->models[size_t(model)], def.chassis, at); }
     models::Model m; m.hulls = shapes.l->models[size_t(model)].hulls;   // the rally car stands higher
     const float lift = def.chassis.offset.y - ChassisDef{}.offset.y;
     for (models::Hull& h : m.hulls) for (size_t i = 1; i < h.points.size(); i += 3) h.points[i] += lift;
     return models::makeBody(w, m, def.chassis, at);
+}
+// Where a car takes in water: the bed of the pickup over its sides, and slowly what its two closed shapes stand for.
+std::vector<VesselDef> fitHollows(int preset) {
+    std::vector<VesselDef> out;
+    const int model = carModel(preset);
+    if (model < 0) return out;
+    const float lift = preset >= kPickup ? 0.0f : vehiclePreset(VehiclePreset(preset)).chassis.offset.y - ChassisDef{}.offset.y;
+    for (size_t k = 0; k < (preset == kBuggy ? 1 : 2) && k < shapes.l->models[size_t(model)].hulls.size(); ++k) {
+        const auto h = shapes.hull(model, k, 1, {-2, 1});
+        if (!h) continue;
+        const Vec3 half = (h->bounds.hi - h->bounds.lo) * 0.5f, at = center(h->bounds) + Vec3{0, lift, 0};
+        VesselDef v; v.enclosed = true;
+        // Nearly as long and wide as the shell, so that below the waterline it holds what the shell displaces, and as high as
+        // 0.94 of the shell's volume makes it: the rest is sheet metal, seats and engine.
+        const float x = 0.95f * half.x, z = 0.95f * half.z, high = minf(0.94f * h->volume / (4 * x * z), 1.9f * half.y);
+        const float low = at.y - half.y + 0.02f;
+        v.centre = {at.x, low + 0.5f * high, at.z}; v.half = {x, 0.5f * high, z};
+        for (int i = 0; i < 4; ++i) v.leaks[i] = {{at.x + (i & 1 ? 1 : -1) * x, low, at.z + (i & 2 ? 0.8f : -0.8f) * z}, 0.012f, 0};   // gaps around doors and hoods
+        out.push_back(v);
+    }
+    if (preset == kPickup) {
+        // the floor of the bed is a box of sheet metal: it floods too, or its solid collision shape would float a ton
+        VesselDef f; f.enclosed = true; f.centre = {0, 0.585f, -1.71f}; f.half = {0.88f, 0.075f, 0.82f};
+        for (int i = 0; i < 2; ++i) f.leaks[i] = {{i ? 0.88f : -0.88f, 0.52f, -2.4f}, 0.012f, 0};
+        out.push_back(f);
+        VesselDef v; v.centre = {0, 0.9035f, -1.71f}; v.half = {0.795f, 0.2465f, 0.805f};   // as the drawn liner
+        for (int i = 0; i < 2; ++i) v.blocks[i] = {i ? 0.70f : -0.70f, 0.15f, 0.125f, 0.545f, 0.408f};        // the wheel boxes
+        v.rim[3] = 9;                                                                    // the cab
+        v.leaks[0] = {{-0.4f, 0.659f, -2.58f}, 0.005f, 0.7f}; v.leaks[1] = {{0.4f, 0.659f, -2.58f}, 0.005f, 0.7f};   // under the tailgate
+        out.push_back(v);
+    }
+    if (preset == kLorry) {
+        VesselDef f; f.enclosed = true; f.centre = {0, 1.045f, -1.025f}; f.half = {1.06f, 0.045f, 1.87f};   // boards on a frame: it does not carry the lorry
+        for (int i = 0; i < 2; ++i) f.leaks[i] = {{i ? 1.05f : -1.05f, 1.0f, -2.5f}, 0.02f, 0};
+        out.push_back(f);
+        VesselDef v; v.centre = {0, 1.3125f, -1.025f}; v.half = {1.070f, 0.2125f, 1.872f};                     // between the drop sides
+        for (int i = 0; i < 4; ++i) v.leaks[i] = {{i & 1 ? 0.9f : -0.9f, 1.10f, i & 2 ? -2.89f : 0.84f}, 0.006f, 0.7f};
+        out.push_back(v);
+    }
+    if (preset == kBuggy) {
+        VesselDef v; v.centre = {0, 0.6815f, -0.425f}; v.half = {0.540f, 0.1785f, 0.970f}; v.rim[3] = 9;     // the tub; the nose closes it in front
+        for (int i = 0; i < 2; ++i) v.leaks[i] = {{i ? 0.35f : -0.35f, 0.505f, -1.30f}, 0.006f, 0.7f};
+        out.push_back(v);
+    }
+    return out;
+}
+// The inside of the drawn shells, about 3 cm within the paint (measured on the drawn triangles); the wheel arches are left
+// out, real ones flood. The last number names the hollow of fitHollows whose water stands there.
+std::vector<DryBox> fitDry(int preset) {
+    if (preset == kPickup) return {
+        {{0, 0.905f, -1.73f}, {0.92f, 0.265f, 0.87f}, 1, 1, 3},        // the bed, from under its floor to the tops of its sides: below that the pond is seen under the bumper
+        {{0, 0.65f, 0.74f}, {0.56f, 0.20f, 1.60f}, 1, 1, 0},           // between the front wheels
+        {{0, 0.65f, 0.05f}, {0.90f, 0.20f, 0.90f}, 1, 1, 0},           // between the sills
+        {{0, 1.00f, 0.69f}, {0.90f, 0.17f, 1.56f}, 1, 1, 0},           // bonnet and doors
+        {{0, 1.46f, -0.28f}, {0.73f, 0.33f, 0.58f}, 1.17f, 1, 1},      // cab
+        {{0, 1.32f, 0.56f}, {0.77f, 0.17f, 0.30f}, 1.1f, 1.4f, 1},     // behind the windscreen
+    };
+    if (preset == kLorry) return {
+        {{0, 1.30f, -1.025f}, {1.075f, 0.20f, 1.88f}, 1, 1, 3},         // between the drop sides
+        {{0, 1.30f, 1.84f}, {0.98f, 0.33f, 0.76f}, 1, 1, 0},            // the cab to its windows
+        {{0, 1.95f, 1.75f}, {0.90f, 0.42f, 0.62f}, 1.05f, 1.15f, 0},    // and up to its roof
+    };
+    if (preset == kBuggy) return {{{0, 0.6815f, -0.425f}, {0.545f, 0.18f, 0.975f}, 1, 1, 1}, {{0, 0.64f, 1.05f}, {0.34f, 0.12f, 0.55f}, 1, 1, 0}};
+    if (preset > 2 && preset != 4) return {};
+    const float lift = vehiclePreset(VehiclePreset(preset)).chassis.offset.y - ChassisDef{}.offset.y;
+    std::vector<DryBox> out{
+        {{0, 0.49f, -0.12f}, {0.53f, 0.27f, 1.85f}, 1, 1, 0},          // between the wheels, nose to tail
+        {{0, 0.49f, 0.0f}, {0.84f, 0.27f, 0.85f}, 1, 1, 0},            // between the sills
+        {{0, 0.78f, -0.15f}, {0.84f, 0.18f, 1.75f}, 1, 1, 0},          // above the wheels
+        {{0, 1.09f, -0.30f}, {0.55f, 0.18f, 0.62f}, 1.22f, 1.55f, 1},  // under the roof, wider and longer at the foot
+    };
+    for (DryBox& b : out) b.centre.y += lift;
+    return out;
 }
 std::shared_ptr<const Hull> fitHull(const char* what, float size) {
     std::string name = what;
@@ -64,6 +139,19 @@ std::shared_ptr<const Hull> fitHull(const char* what, float size) {
     const int model = shapes.find(name);
     return model < 0 ? nullptr : shapes.hull(model, 0, size, {model, size});
 }
+
+// A corner of the yard by the start: vehicles that stand there, stores and things of every day. kg 0: it never moves.
+struct YardThing { const char* name; float x, z, yaw, up, kg; };
+constexpr YardThing kYard[] = {
+    {"lorry", -10.0f, -36.0f, 0.5f, 0, 0}, {"buggy", 8.5f, -43.0f, -0.7f, 0, 0},
+    {"container red", -26.0f, -40.0f, 1.571f, 0, 0}, {"container blue", -26.0f, -33.0f, 1.571f, 0, 0}, {"container blue", -26.0f, -40.0f, 1.571f, 2.59f, 0},
+    {"drum rusty", -6.0f, -45.0f, 0.3f, 0, 24}, {"drum rusty", -6.7f, -45.3f, 2.1f, 0, 24}, {"drum plastic", -6.2f, -46.0f, 1.2f, 0, 10}, {"drum fire", -13.0f, -41.0f, 0.0f, 0, 0},
+    {"drum plastic", 13.0f, -35.0f, 0.4f, 0, 10}, {"drum rusty", 13.7f, -35.4f, 1.0f, 0, 24},
+    {"gas bottle", -13.4f, -34.0f, 0.2f, 0, 62}, {"gas bottle", -13.8f, -34.3f, 1.9f, 0, 62}, {"gas bottle", -13.3f, -34.6f, 0.8f, 0, 62},
+    {"fuel can", 10.6f, -42.0f, 0.4f, 0, 14}, {"fuel can", 10.9f, -42.3f, -0.5f, 0, 14}, {"fuel can", -5.5f, -44.2f, 1.3f, 0, 14},
+    {"bench", -18.6f, -40.5f, 1.571f, 0, 38}, {"bench", 16.0f, -47.0f, 1.0f, 0, 38},
+    {"cable reel", 12.0f, -30.0f, 0.6f, 0, 110}, {"cable reel", -16.0f, -28.0f, 1.9f, 0, 110},
+    {"sign", 4.6f, -44.0f, 3.1416f, 0, 0}, {"sign", -4.6f, -22.0f, 3.1416f, 0, 0}};
 
 // Things that never move. The same list for the physics and for the picture.
 std::vector<Decor> plant(const models::Library& l) {
@@ -113,6 +201,7 @@ std::vector<Decor> plant(const models::Library& l) {
         if (i % 2 == 0) put(variant(bush, p.x, p.z), p.x + rnd(2, 4), p.z + rnd(-3, 3), rnd(0, turnAll), rnd(0.7f, 1.2f), 0.05f);
     }
     for (int i = 0; i < 150; ++i) { const float a = rnd(0, turnAll); const Vec3 p = spot(a, (i % 2 ? 1.0f : -1.0f) * rnd(9, 15)); if (std::hypot(p.x, p.z) > 68) put(grass, p.x, p.z, rnd(0, turnAll), rnd(0.8f, 1.6f), 0.02f); }
+    for (const YardThing& t : kYard) if (const int m = s.find(t.name); m >= 0 && t.kg == 0) out.push_back({m, {t.x, bedAt(double(t.x), double(t.z)) + t.up, t.z}, t.yaw, 1});
     // around the pond, not in the way to the ramp and not on the beach where the waves run up
     for (int i = 0; i < 80; ++i) {
         const float a = rnd(0, turnAll), r = rnd(18.5f, 27), x = kPondX + r * det::cos(a), z = kPondZ + r * det::sin(a);
@@ -130,9 +219,9 @@ void fitShapes(const models::Library* l) {
     if (shapes.l != l) { shapes = {}; shapes.l = l; }
     shapes.stones = 0;
     if (!l) { fit = {}; return; }
-    shapes.crate[0] = shapes.find("crate"); shapes.crate[1] = shapes.find("crate 2"); shapes.plank = shapes.find("plank"); shapes.raft = shapes.find("raft"); shapes.pole = shapes.find("flag pole");
+    shapes.crate[0] = shapes.find("crate"); shapes.crate[1] = shapes.find("crate 2"); shapes.crate[2] = shapes.find("chest"); shapes.crate[3] = shapes.find("carton"); shapes.plank = shapes.find("plank"); shapes.raft = shapes.find("raft"); shapes.pole = shapes.find("flag pole");
     for (int i = 0; i < 4; ++i) shapes.brick[i] = shapes.find("brick " + std::to_string(i + 1));
-    fit.car = fitCar; fit.hull = fitHull;
+    fit.car = fitCar; fit.hull = fitHull; fit.hollows = fitHollows; fit.dry = fitDry;
 }
 void standScenery(World& w, const std::vector<Decor>& all) {
     for (const Decor& d : all) {
@@ -142,6 +231,24 @@ void standScenery(World& w, const std::vector<Decor>& all) {
         const int body = w.createBody(b);
         ShapeDef s; s.material = kMetal; s.friction = 0.6f;
         for (size_t k = 0; k < n; ++k) if (const auto h = shapes.hull(d.model, k, d.scale, {-2, 1})) w.attachHull(body, s, h);
+    }
+    // what can be knocked over: at rest until something comes
+    for (const YardThing& t : kYard) if (const int m = shapes.find(t.name); m >= 0 && t.kg > 0) {
+        BodyDef b; b.position = {double(t.x), double(bedAt(double(t.x), double(t.z)) + t.up + 0.004f), double(t.z)}; b.rotation = axisAngle({0, 1, 0}, t.yaw);
+        const int body = w.createBody(b);
+        std::vector<std::shared_ptr<const Hull>> parts; float volume = 0;
+        for (size_t k = 0; k < shapes.l->models[size_t(m)].hulls.size(); ++k) if (auto h = shapes.hull(m, k, 1, {k ? -2 : m, 1})) { volume += h->volume; parts.push_back(std::move(h)); }
+        ShapeDef s; s.material = kMetal; s.friction = 0.55f; s.density = t.kg / maxf(volume, 1e-3f);
+        for (const auto& h : parts) w.attachHull(body, s, h);
+    }
+    // the rowing boat floats on the pond: thin walls around its hollow, about 100 kg
+    if (const int m = shapes.find("rowboat"); m >= 0) {
+        BodyDef b; b.position = {double(kPondX + 4), double(kPondLevel), double(kPondZ + 2)}; b.rotation = axisAngle({0, 1, 0}, 2.2f);
+        const int body = w.createBody(b);
+        ShapeDef s; s.material = kMetal; s.density = 450;
+        for (size_t k = 0; k < shapes.l->models[size_t(m)].hulls.size(); ++k) if (const auto h = shapes.hull(m, k, 1, {k ? -2 : m, 1})) w.attachHull(body, s, h);
+        VesselDef v; v.body = body; v.centre = {0, 0.315f, -0.20f}; v.half = {0.52f, 0.145f, 1.20f}; v.floorX = 0.8f; v.floorZ = 0.95f;   // dry inside until a wave comes over
+        if (::demo->sim.has(Part::Water)) ::demo->sim.water().addVessel(v);
     }
 }
 

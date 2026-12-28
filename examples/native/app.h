@@ -6,6 +6,7 @@
 
 #include "dress.h"
 #include "font.h"
+#include "pace.h"
 #include "render.h"
 #include "sim.h"
 #include "sound.h"
@@ -26,7 +27,7 @@ struct View2D {
     bool touch = true;                   // show the pads
 };
 
-enum class Key { Up, Down, Left, Right, Hand, Nitro, Car, Ball, Blast, Crates, Slow, Cam, Upright, Reset, Sound, Test, Worlds, Volume, Back };
+enum class Key { Up, Down, Left, Right, Hand, Nitro, Car, Ball, Blast, Crates, Slow, Cam, Upright, Reset, Sound, Test, Worlds, Volume, Charge, Weather, Back };
 
 class App {
 public:
@@ -50,18 +51,24 @@ public:
     // for pictures
     void advance(int steps);
     void showAll() { statLong_ = true; }
+    void ride(V3 eye, V3 at) { ride_ = true; rideEye_ = eye; rideAt_ = at; }   // a camera on the car, in its axes
     void fix(V3 eye, V3 at) { fixed_ = true; eye_ = eye; at_ = at; }
     Sim& sim() { return sim_; }
     int waterLook = 2;
+    LiveGuard liveGuard_; int testLive_ = 3, testLook_ = 0, testShots_ = 0; double testSince_ = 0; std::string liveLine(int size) const;
+    int fireLook = -1;                     // 0 weak .. 2 full, 3 for stills; -1: by the kind of device
     float forceScale = 0;                  // of the picture against the window; 0: chosen by speed
+    bool haze = true;                      // hot air bends light
     bool showHud = true;
     const bool plain;
+    bool flowOnly = false;   // see Scene
     bool atOnce = false;                   // makeGl() waits for all textures: for pictures
     std::string error;
 
 private:
-    struct Puff { V3 p, v; float size, life, age; float rgb[3]; bool flame; float a; };
+    struct Puff { V3 p, v; float size, life, age; float rgb[3]; float a; };
     struct Rect { float x, y, w, h; bool has(float px, float py, float grow = 0) const { return px >= x - grow && px < x + w + grow && py >= y - grow && py < y + h + grow; } };
+    int charge_ = 0, sky_ = 0;   // which charge, which weather
     struct Button { const char* text; Key key; Rect at; bool on; };
     enum Role { Nothing, Camera, Used, Stick, Gas, Brake, Hand, Nitro, Press };
     struct Finger { int id; Role role; float x, y; int button; };
@@ -71,7 +78,8 @@ private:
     void control();
     void follow(const Sim::View& v, float mix, float dt);
     void effects(const Events& e);
-    void burn(const Frame& f, float dt);
+    void listen(const Frame& f);
+    void flames(const Frame* f);
     void puff(V3 p, V3 v, float size, float life, const float* rgb, float a);
     void smoke(float dt);
     void dots();
@@ -98,6 +106,7 @@ private:
     Events events_;
 
     // camera
+    bool ride_ = false; V3 rideEye_, rideAt_;
     bool fixed_ = false, snap_ = true;
     V3 eye_{0, 5, -62}, at_{0, 1, -52}, glide_{};
     Input pad_;                           // a gamepad
@@ -126,8 +135,9 @@ private:
     std::vector<std::pair<float, int>> far_;
     Synth synth_;
     std::unique_ptr<Speaker> speaker_;   // after what it plays
-    double lastBang_ = 0;
-    float fire_[4] = {0, -99, 0, 0};
+    const d3fire::FrameData* fx_ = nullptr;   // fires and blasts of the frame that is drawn
+    d3fire::FeelState feel_;
+    int fireTop_ = 2, firePuffs_ = 0;
     uint32_t seed_ = 12345;
     uint64_t seenStep_ = 0;
     int seenEra_ = 0;
@@ -147,7 +157,7 @@ private:
     // speed test
     int test_ = 0;           // 1 scenes, 2 the pond is being made, 3 the pond, 4 the table
     double testFrom_ = 0;
-    struct { Frame worst_; double loops = 0, alone = 0, wakes = 0, own = 0; float ghz = 0; int frames = 0, steps = 0, gpuFrames = 0; double time = 0, worst = 0, cpu = 0; double part[8] = {}, step = 0, stepWorst = 0, copy = 0; GpuTimes gpu, gpuWorst; uint64_t seen = 0; int thermalBefore = -1; bool crates = false; } pond_;
+    struct { Frame worst_; double loops = 0, alone = 0, wakes = 0, own = 0; float ghz = 0; int frames = 0, steps = 0, gpuFrames = 0; double time = 0, worst = 0, cpu = 0; double part[8] = {}, step = 0, stepWorst = 0, copy = 0; GpuTimes gpu, gpuWorst; struct { double fire = 0, flow = 0, all = 0, worst = 0, frame = 0; int n = 0, frames = 0; } live[3]; uint64_t seen = 0; int thermalBefore = -1; bool crates = false; } pond_;
     std::vector<double> frameTimes_;
 };
 

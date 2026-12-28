@@ -348,6 +348,92 @@ static void crest() {
     CHECK(pieces > 50 && fast < 9, "crest: %d pieces, %.1f m/s", pieces, fast);
 }
 
+// ---- spray against things: after every step no drop is in a solid, next to nothing of what is drawn of it lies behind a wall,
+// and behind a wall it stays dry. The things are boxes and balls, asked by formula.
+static void settle(WaterSurface& s, World& w) {
+#ifndef OLD
+    s.settleDrops(w, kDt);
+#endif
+}
+struct Thing { int body; Vec3 half; };   // half.y = 0: a ball of radius half.x
+static float outOf(const World& w, const Thing& t, const DVec3& p) {
+    const Vec3 q = invRotate(w.rotation(t.body), between(moved(DVec3{}, w.position(t.body)), p));
+    if (t.half.y <= 0) return length(q) - t.half.x;
+    const Vec3 a = vabs(q) - t.half, o = vmax(a, {});
+    return std::max({a.x, a.y, a.z}) > 0 ? length(o) : std::max({a.x, a.y, a.z});
+}
+struct Leak { long drops = 0, in = 0, points = 0, beyond = 0, most = 0; double deepest = 0; };
+// Points of the drawn extent, cut at SprayDrop::wall as the shaders do. Beyond: in a solid, or the way there from the middle leads through one.
+static void leaks(const WaterSurface& s, const World& w, const std::vector<Thing>& things, Leak& k) {
+    long in = 0;
+    for (const SprayDrop& d : s.drops()) {
+        ++k.drops;
+        std::vector<const Thing*> near;
+        const bool film = d.span > 0, cloud = !film && (d.fine > 0 || d.mist);
+        const float size = d.mist ? (d.spread > 0 ? d.spread : 0.1f + 0.5f * d.age) : 1.2f * d.spread + 0.01f, reach = film ? length(d.wide) + 2 * length(d.along) : cloud ? size : 0;
+        bool inside = false;
+        for (const Thing& t : things) { const float g = outOf(w, t, d.position); if (g < -0.002f) { inside = true; k.deepest = std::max(k.deepest, -double(g)); } if (g < reach) near.push_back(&t); }
+        in += inside;
+        if (!film && !cloud) continue;
+        for (int e = 0; e < 26; ++e) {
+            const int c = e < 13 ? e : e + 1;
+            const Vec3 g{float(c % 3 - 1), float(c / 3 % 3 - 1), float(c / 9 - 1)};
+            Vec3 x = film ? d.wide * (float(e % 5 - 2) * 0.5f) + d.along * (float(e / 5) * 0.4f) : normalize(g) * size;
+            if (film && e == 25) break;
+#ifndef OLD
+            if (lengthSq(d.wall) > 0) {
+                const float up = dot(x, d.wall), side = length(x - d.wall * up);
+                if (film) { if (d.gap + up < 0 && side < d.face) continue; }
+                else if (d.gap < size && d.face > 1.2f * size) { const float h = 0.5f * (size + d.gap); x += d.wall * ((up / size) * h - up + h - d.gap); }
+            }
+#endif
+            ++k.points;
+            bool shut = false;
+            for (const Thing* t : near) for (int n = 1; n <= 8 && !shut; ++n) shut = outOf(w, *t, moved(d.position, x * (0.125f * float(n)))) < -0.02f;
+            k.beyond += shut;
+        }
+    }
+    k.in += in; k.most = std::max(k.most, in);
+}
+static void objects() {
+    for (int what = 0; what < 6; ++what) {
+        const char* name[] = {"stack of crates", "wall", "raft", "ball and crate", "fast body", "blast behind a wall"};
+        WaterSurface s = pool(96, 0.25f, 0.6f, 6000);
+        s.params.air = true; s.params.quality = 1; s.params.bowSpray = 0.15f; s.params.breaking = true;
+        World w;
+        std::vector<Thing> things;
+        const auto box = [&](Vec3 at, Vec3 half, bool still, float turn = 0, Vec3 v = {}) { BodyDef b; b.position = moved(DVec3{}, at); b.type = still ? BodyType::Static : BodyType::Dynamic; b.density = 350; b.rotation = axisAngle({0, 1, 0}, turn); things.push_back({w.addBox(b, half), half}); if (!still) w.setLinearVelocity(things.back().body, v); };
+        if (what == 0) for (int y = 0; y < 4; ++y) for (int z = 0; z < 6 - y; ++z) box({3, -0.1f + 0.81f * float(y), -2.2f + 0.41f * float(y) + 0.83f * float(z)}, {0.4f, 0.4f, 0.4f}, y == 0);
+        if (what == 1 || what == 5) box({3, 3, 0}, {0.1f, 4, 11.8f}, true);
+        if (what == 2) box({2.5f, 0.1f, 0}, {1.6f, 0.12f, 1.6f}, false, 0.4f);
+        if (what == 3) { BodyDef b; b.position = {2.5, 0.8, 0}; b.density = 300; things.push_back({w.addSphere(b, 0.6f), {0.6f, 0, 0}}); box({2.6f, 2.5f, 0.2f}, {0.4f, 0.4f, 0.4f}, false, 0.3f); }
+        if (what == 4) { box({-6, 0.05f, 0}, {1.8f, 0.45f, 0.8f}, false, 0, {14, 0, 0}); box({3, 0.4f, 1.8f}, {0.5f, 1, 0.5f}, true, 0.5f); }
+        const int64_t start = s.volumeUnits() - s.inflowUnits();
+        Leak k;
+        long behind = 0;
+        for (int i = 0; i < 150; ++i) {
+            if (what < 4 && i < 90) for (int q = 0; q < 10; ++q) {   // a car's fan: sheets and clouds, 9 m/s towards the things
+                const float z = -1.8f + 0.4f * float(q);
+                SprayDrop d = drop(s, {-1.5, 0.15, double(z)}, {9, 2.0f + 0.3f * float((i + q) % 9), 0.1f * z}, 0.03);
+                if (q & 1) { d.fine = 0.002f; d.spread = 0.08f; d.loose = 0.8f; }
+                else { d.span = kDt / 2; d.wide = {0, 0.02f, 0.2f}; d.source = {}; d.along = d.velocity * d.span; d.open = {0, 0.1f, 0.5f}; }
+                s.addDrop(d);
+                if (q == 4) { d = drop(s, {-1.5, 0.6, double(z)}, {6, 2, 0}, 0.004); d.mist = true; d.radius = 0.0002f; s.addDrop(d); }
+            }
+            if (what == 5 && i == 5) s.blast({1.2, -0.3, 0}, 1.0f, 60000);
+            s.step(kDt, &w); w.step(kDt); settle(s, w);
+            leaks(s, w, things, k);
+            if (what == 1 || what == 5) for (const SprayDrop& d : s.drops()) behind += d.position.x > 3.1;
+        }
+        std::printf("%-20s %7ld drops, %5ld in solids (%ld in one step, %.3f m), %5.2f %% of the drawn points beyond, %ld behind the wall\n", name[what], k.drops, k.in, k.most, k.deepest, 100.0 * double(k.beyond) / double(std::max(k.points, 1l)), behind);
+        CHECK(k.drops > 1000, "%s: only %ld drops", name[what], k.drops);
+        CHECK(k.in == 0, "%s: %ld drops in solids", name[what], k.in);
+        CHECK(double(k.beyond) < 0.01 * double(k.points), "%s: %ld of %ld points beyond", name[what], k.beyond, k.points);
+        CHECK(behind == 0, "%s: %ld behind it", name[what], behind);
+        CHECK(s.volumeUnits() - s.inflowUnits() == start, "%s: %lld units off", name[what], (long long)(s.volumeUnits() - s.inflowUnits() - start));
+    }
+}
+
 // ---- the same bits; no memory; time
 static uint64_t scene(int threads, float quality, int per, long* news = nullptr, float* ms = nullptr, int* count = nullptr, bool snapshot = false) {
     Jobs jobs(threads);
@@ -368,8 +454,11 @@ static uint64_t scene(int threads, float quality, int per, long* news = nullptr,
         const long before = g_news;
         s.step(kDt, &w);
         if (news && i >= 150) *news += g_news - before;
-        if (i >= 60) { each.push_back(s.stats().msSpray); many += s.stats().drops; ++timed; }
         w.step(kDt);
+        const long still = g_news;
+        settle(s, w);
+        if (news && i >= 150) *news += g_news - still;
+        if (i >= 60) { each.push_back(s.stats().msSpray); many += s.stats().drops; ++timed; }
         if (snapshot && i == 100) { WaterSurface copy(s); World wc(w); s.step(kDt, &w); s = copy; s.setJobs(&jobs); w = wc; w.setJobs(&jobs); }
     }
     CHECK(s.volumeUnits() == s.inflowUnits(), "scene: %lld units off", (long long)(s.volumeUnits() - s.inflowUnits()));
@@ -378,11 +467,41 @@ static uint64_t scene(int threads, float quality, int per, long* news = nullptr,
     if (count) *count = int(many / timed);
     return s.stateHash() ^ (w.stateHash() * 31);
 }
+// ---- drops and haze born inside a solid, as beside a car: after one step none is left in it, against the pose that the
+// body has once it has moved too
+static void within() {
+    WaterSurface s = pool(64, 0.25f, 0.5f);
+    s.params.gravity = 0; s.params.dropBreakup = 0;
+    World w; w.params.gravity = {};
+    BodyDef b; b.position = {0, 3, 0}; b.density = 400; b.allowSleep = false;
+    const Vec3 half{1.0f, 0.4f, 0.6f};
+    const int box = w.addBox(b, half);
+    w.setLinearVelocity(box, {8, 0, 0});
+    w.step(kDt);   // the broad phase knows it
+    int born = 0;
+    for (int i = 0; i < 5; ++i) for (int j = 0; j < 3; ++j) for (int k = 0; k < 5; ++k) {
+        const Vec3 at = w.position(box) + Vec3{0.35f * float(i - 2), 0.15f * float(j - 1), 0.2f * float(k - 2)};
+        SprayDrop d = drop(s, moved(DVec3{}, at), {8, 0, 0}, 0.006);
+        if ((i + j + k) % 3 == 0) d.mist = 1;
+        s.addDrop(d); ++born;
+    }
+    const int64_t units = s.volumeUnits() - s.inflowUnits();
+    s.step(kDt, &w); w.step(kDt); settle(s, w);
+    int left = 0;
+    for (const SprayDrop& d : s.drops()) {
+        const Vec3 q = vabs(invRotate(w.rotation(box), between(moved(DVec3{}, w.position(box)), d.position))) - half;
+        left += std::max({q.x, q.y, q.z}) < -0.002f;
+    }
+    CHECK(left == 0, "%d of %d drops end the step inside the box", left, born);
+    CHECK(s.volumeUnits() - s.inflowUnits() == units, "born inside: %lld units off", (long long)(s.volumeUnits() - s.inflowUnits() - units));
+    std::printf("born inside: %d, inside after a step: %d\n", born, left);
+}
+
 static void bits() {
     long news = 0; float ms = 0; int count = 0;
     const uint64_t one = scene(1, 1, 24, &news, &ms, &count);
     std::printf("spray hash 0x%016" PRIx64 ": %d drops, %.2f ms\n", one, count, double(ms));
-    CHECK(one == 0xc077801516874154ULL, "golden hash changed: 0x%016" PRIx64, one);   // the same with gcc on x64 and clang on WebAssembly
+    CHECK(one == 0x7a78f9f672f35acaULL, "golden hash changed: 0x%016" PRIx64, one);   // the same with gcc on x64 and clang on WebAssembly
     CHECK(one == scene(2, 1, 24) && one == scene(4, 1, 24), "the number of threads changes the drops");
     CHECK(one == scene(1, 1, 24, nullptr, nullptr, nullptr, true), "a snapshot does not continue like the original");
     CHECK(news == 0, "%ld allocations in 90 steps", news);
@@ -392,7 +511,7 @@ static void bits() {
 }
 
 int main(int argc, char** argv) {
-    struct { const char* name; void (*run)(); } all[] = {{"air", air}, {"balance", balance}, {"slope", slope}, {"jet", jet}, {"sheet", sheet}, {"bow", bow}, {"wheel", wheel}, {"shot", shot}, {"blast", charge}, {"tearing", tearing}, {"crest", crest}, {"bits", bits}};
+    struct { const char* name; void (*run)(); } all[] = {{"air", air}, {"balance", balance}, {"slope", slope}, {"jet", jet}, {"sheet", sheet}, {"bow", bow}, {"wheel", wheel}, {"shot", shot}, {"blast", charge}, {"tearing", tearing}, {"crest", crest}, {"objects", objects}, {"within", within}, {"bits", bits}};
     for (auto& t : all) if (argc < 2 || std::strcmp(argv[1], t.name) == 0) t.run();
     return finish("water3d_spray");
 }

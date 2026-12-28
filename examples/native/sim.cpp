@@ -37,6 +37,7 @@ CarPose poseOf(const Vehicle& car, int preset, int colour) {
     }
     c.lift = preset > 6 ? 0 : car.def.chassis.offset.y - ChassisDef{}.offset.y;
     const float speed = car.state().speed;
+    c.kmh = std::fabs(speed) * 3.6f; c.rpm = car.state().rpm;
     c.brake = car.input.brake > 0.05f && speed > 0.3f ? 1.0f : 0.0f; c.back = car.state().gear < 0 ? 1.0f : 0.0f;
     return c;
 }
@@ -45,6 +46,11 @@ struct More {
     int world = 0;
     std::vector<Rival> rivals;
 } more;
+std::vector<std::pair<int, int>> otherCars() {   // for the holes in the pond
+    std::vector<std::pair<int, int>> out;
+    for (const Rival& r : more.rivals) out.push_back({r.car.body(), r.preset});
+    return out;
+}
 
 // On the centre line of the track, metres further on than the direction a.
 Vec3 onTrack(float a, float further, float side) {
@@ -57,6 +63,7 @@ float headingTo(Vec3 from, Vec3 to) { return det::atan2(to.x - from.x, to.z - fr
 void makeMore(int world) {
     ::Demo& d = *::demo;
     more.rivals.clear(); more.world = world;
+    ::fit.others = otherCars;
     if (world >= 1 && world <= 3) {   // a block of boxes, balls and capsules falls down beside the slab
         const int n = world == 1 ? 300 : world == 2 ? 1000 : 3000, nx = world == 3 ? 20 : 10, nz = world == 1 ? 5 : 10;
         for (int i = 0; i < n; ++i) {
@@ -337,10 +344,50 @@ void Sim::obey() {
         case Command::Crates: p_->hint.more("crates"); demo_crates(int(c.a[0])); break;
         case Command::Slow: p_->each = c.a[0] > 0 ? 4.0f : 1.0f; break;
         case Command::Pond: demo_pond(c.a[0]); attach(); break;
-        case Command::Place: demo_place(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4]); break;
+        case Command::Place: demo_place(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4]); if (c.a[5] != 0) demo_roll(c.a[5]); break;
         case Command::Volume: p_->volume = std::clamp(int(c.a[0]), 0, 2); if (!p_->live) volume(true); break;
+        case Command::Fire: demo_fire_quality(int(c.a[0])); break;
+        case Command::Kind_: demo_blast_kind(int(c.a[0])); break;
+        case Command::Weather: demo_weather(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4], c.a[5]); break;
+        case Command::Prop: demo_prop(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4], c.a[5]); attach(); break;
+        case Command::Fill: demo_fill(c.a[0]); break;
         case Command::Quality: p_->quality = int(c.a[0]); quality(); break;
     }
+}
+
+// Fires and explosions of this step, copied: the renderer may keep a frame for a few steps.
+static void snapFire(d3fire::FrameData& f) {
+    demo_puffs();
+    const d3fire::FrameData& b = blazeOut;
+    f.puffs = b.puffs; f.flames = b.flames; f.glows = b.glows; f.shocks = b.shocks; f.embers = b.embers; f.scorch = b.scorch; f.booms = b.booms; f.boxes = b.boxes; f.clock = b.clock; f.fires = b.fires; f.solids = b.solids;
+    std::copy(b.weather, b.weather + 8, f.weather);
+    for (size_t i = 0; i < b.boxes.size() / size_t(d3fire::kBoxFloats); ++i) {
+        const float* q = &b.boxes[i * size_t(d3fire::kBoxFloats)];
+        const size_t n = size_t(q[4]) * size_t(q[5]) * size_t(q[6]) * 4;
+        f.matter[i].assign(demo_matter(int(i)), demo_matter(int(i)) + n);
+        f.light[i].assign(demo_light(int(i)), demo_light(int(i)) + n);
+    }
+}
+
+// What the step sounds like: the player's car and the three others next to it, everything else from demo_sound().
+static void snapSound(d3sound::Scene& s, float pace) {
+    s = *demo_sound();
+    s.pace = pace;
+    const Vec3 at = ::demo->w.position(::demo->car.body());
+    int near[d3sound::kCars - 1]; float far[d3sound::kCars - 1]; int n = 0;
+    for (size_t i = 0; i < more.rivals.size(); ++i) {
+        const float r = length(Vec3(::demo->w.position(more.rivals[i].car.body())) - at);
+        if (n == d3sound::kCars - 1 && r >= far[n - 1]) continue;
+        int k = n < d3sound::kCars - 1 ? n++ : n - 1;
+        for (; k > 0 && far[k - 1] > r; --k) { far[k] = far[k - 1]; near[k] = near[k - 1]; }
+        far[k] = r; near[k] = int(i);
+    }
+    // each keeps its place as long as it is among the near ones, so that a voice stays with its car
+    static int kept[d3sound::kCars - 1] = {-1, -1, -1};
+    bool used[d3sound::kCars - 1] = {};
+    for (int& k : kept) { bool there = false; for (int i = 0; i < n; ++i) if (near[i] == k && !used[i]) there = used[i] = true; if (!there) k = -1; }
+    for (int& k : kept) if (k < 0) for (int i = 0; i < n; ++i) if (!used[i]) { used[i] = true; k = near[i]; break; }
+    for (int i = 0; i < d3sound::kCars - 1; ++i) if (kept[i] >= 0) { const Rival& r = more.rivals[size_t(kept[i])]; soundCar(*::demo, r.car, r.preset, i + 1, s.car[i + 1]); }
 }
 
 void Sim::doStep(double due) {
@@ -377,7 +424,7 @@ void Sim::doStep(double due) {
     f.zoneNew = p.zones;
     if (zone) {
         Skin& k = f.skins[0];
-        zone->surface(p.mesh);
+        zone->surface(p.mesh, &::demo->w);
         k.v = p.mesh.vertices; k.index = p.mesh.indices;
         const float x = float(p.mesh.origin.x), y = float(p.mesh.origin.y), z = float(p.mesh.origin.z);
         for (size_t i = 0; i + 9 < k.v.size(); i += 10) { k.v[i] += x; k.v[i + 1] += y; k.v[i + 2] += z; }
@@ -397,8 +444,8 @@ void Sim::doStep(double due) {
         const int rows = 32, slices = water ? (f.waterN + rows - 1) / rows : 0;
         p.jobs->chunks(slices + 3, 1, [&](int part, int, int, int) {
             if (part < slices) { if (flow) w.flowRows(f.flow.data(), part * rows, (part + 1) * rows); w.lookRows(f.look.data(), part * rows, (part + 1) * rows); }
-            else if (part == slices) { const float* fire = demo_fire(); f.fire.assign(fire, fire + size_t(info[25]) * 6); }
-            else if (part == slices + 1) { const float* cloth = demo_cloth(); f.cloth.assign(cloth, cloth + size_t(info[26]) * 7); }
+            else if (part == slices) snapFire(f.fx);
+            else if (part == slices + 1) { const float* cloth = demo_cloth(); f.cloth.assign(cloth, cloth + size_t(info[26])); }
             else { demo_items(); moreItems(); }
         }, "snapshot");
         if (flow) w.flowBodies(f.flow.data());
@@ -437,7 +484,11 @@ void Sim::doStep(double due) {
     f.cars.clear();
     f.cars.push_back(poseOf(::demo->car, ::demo->preset, ::demo->preset));
     for (size_t i = 0; i < more.rivals.size(); ++i) f.cars.push_back(poseOf(more.rivals[i].car, more.rivals[i].preset, int(i) % 7));
-    { const float* a = demo_drops(); f.drops.assign(a, a + size_t(info[27]) * 20); }
+    { const float* a = demo_drops(); f.drops.assign(a, a + size_t(info[27]) * 24); }
+    if (const uint8_t* a = demo_wet()) { f.wet.assign(a, a + kWetN * kWetN); std::copy(demo_wet_at(), demo_wet_at() + 3, f.wetAt.begin()); } else f.wet.clear();
+    { const float* a = demo_vessels(); f.vessels.assign(a, a + size_t(demo_vessel_count()) * 20);
+      const float* c = demo_vessel_cells(); f.cells.assign(c, c + cellsOut.size()); }
+    if (const uint8_t* m = demo_car_wet()) { f.carWet.assign(m, m + kCarWet); std::copy(demo_car_wet_info(), demo_car_wet_info() + 16, f.carWetAt.begin()); } else f.carWet.clear();
     if (water) {
         if (fields) {
             constexpr double kLife = 2.4;   // s a pattern is carried before it starts anew
@@ -450,6 +501,7 @@ void Sim::doStep(double due) {
     }
     demo_info();
     std::copy(info.begin(), info.end(), f.info.begin());
+    snapSound(f.sound, 1 / p.each);
     f.info[28] = float(::demo->sim.governor.rung());
     const float* s = demo_sparks(); const size_t sparkN = size_t(info[31]);
     const SimulationStats& st = ::demo->sim.stats();
@@ -470,6 +522,7 @@ void Sim::doStep(double due) {
     if (p.forget) p.fresh.clear();   // asked in between: the next step sends everything
     for (HullMesh& h : p.fresh) p.events.hulls.push_back(std::move(h));
     if (p.events.sparks.size() < 2000) for (size_t i = 0; i < sparkN; ++i, s += 7) p.events.sparks.push_back({{s[0], s[1], s[2]}, {s[3], s[4], s[5]}, s[6]});
+    { const int n = demo_sound_count(); const d3sound::Event* e = demo_sound_events(); if (p.events.sounds.size() < 400) p.events.sounds.insert(p.events.sounds.end(), e, e + n); }
     if (p.events.skids.size() < 200) { float b[64]; const int n = demo_skids(b); for (int i = 0; i < n; ++i) p.events.skids.push_back({{b[4 * i], b[4 * i + 1], b[4 * i + 2]}, b[4 * i + 3]}); }
     for (int k = Playhead::kSteps - 1; k > 0; --k) p.line[k] = p.line[k - 1];
     p.line[0] = int(&f - p.pool);

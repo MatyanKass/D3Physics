@@ -5,7 +5,8 @@ Everything is made by code in this folder: smooth bodies as fields, meshed, cut 
 
 ## Getting them
 - `models_bake models.bin [models.gen.h]` writes all models once, at build time. In the program: `load(library, bytes, size)`.
-- `texture(id)` makes the textures at start: 6.9 MB with all sizes, 0.14 to 0.19 s together on one core of a busy PC.
+  The file is packed (steps from the vertex before, static range ANS): 6.0 MB of models in 3.4 MB, unpacked in some 50 ms on a PC core.
+- `texture(id)` makes the textures at start: 9.5 MB with all sizes, some 0.2 s together on one core of a busy PC.
   Each may be made on a thread of its own. `TreeCards` is a picture of the baked plants: take it from `library.textures`.
   Upload as RGBA8, all sizes are there, `GL_REPEAT`, trilinear; anisotropy 2..4 helps the ground view of planks and treads.
 
@@ -27,6 +28,8 @@ Everything is made by code in this folder: smooth bodies as fields, meshed, cut 
 4. Cars: `Body` parts at the pose of the chassis body. `Wheel` at `Vehicle::wheelPose()`, times half a turn about Y for
    wheels with x < 0 (the outside of the wheel is +X). `Caliper` at the same hub with the steering but without the spin,
    on the right hand side mirrored (x -> -x, front faces turn over). `SteeringWheel`: `pivot`, `turn`, then about local Z.
+   `Cabin` is the inside of a car: draw it from near only (the demo: LOD 0 always, the coarser one within 2.5 m).
+   `GaugeSpeed`, `GaugeRpm`: needles, turned about local Z by `kGaugeSweep * value / kGaugeKmh` (or `kGaugeRpm`).
    `places` holds the hubs at rest, for pictures and checks.
 
 LOD by size on the screen: 0 above about 250 px height, 1 above 60 px, 2 below (weak phones: one step coarser).
@@ -49,10 +52,22 @@ Sizes in metres; origin: g = on the ground in the middle, c = in the middle of t
 
 | Model | Size, origin | Triangles by LOD | Hulls |
 |---|---|---|---|
-| coupe | 1.98 x 1.16 x 4.20, g | 33944 / 5350 / 1544 | 2 |
-| pickup | 2.15 x 1.71 x 5.23, g | 37792 / 6278 / 1836 | 8 |
-| crate | 0.80 x 0.80 x 0.80, c | 1068 / 292 / 12 | 1 |
-| crate 2 | 0.80 x 0.80 x 0.80, c | 1068 / 292 / 12 | 1 |
+| coupe | 1.98 x 1.16 x 4.20, g | 52695 / 11570 / 1544 | 3 |
+| pickup | 2.15 x 1.71 x 5.23, g | 63944 / 12879 / 1836 | 27 |
+| lorry | flatbed with drop sides, g | 44471 / 9404 / 1052 | 7 |
+| buggy | open, with a rear wing, g | 29024 / 4586 / 1430 | 21 |
+| crate | 0.80 x 0.80 x 0.80, c | 1264 / 292 / 12 | 1 |
+| drum rusty, drum fire, drum plastic | 0.60 x 0.90, g | about 800..1000 / 360..560 / 110..140 | 1 |
+| gas bottle | 0.30 x 1.20, g | 972 / 580 / 176 | 1 |
+| fuel can | 0.17 x 0.47 x 0.35, g | 472 / 216 / 12 | 1 |
+| bench | 1.80 x 0.86 x 0.55, g | 836 / 228 / 180 | 6 |
+| cable reel | 0.83 x 1.20 x 1.20, g | 1208 / 408 / 80 | 1 |
+| sign | 0.74 x 2.64, g | 332 / 268 / 120 | 4 |
+| container red, blue | 6.06 x 2.59 x 2.44, g | 2856 / 564 / 12 | 1 |
+| rowboat | 1.36 x 0.62 x 3.20, at the keel | 1376 / 400 / 200 | 35 |
+| crate 2 (slats) | 0.80 x 0.80 x 0.80, c | 876 / 300 / 12 | 1 |
+| chest (painted) | 0.80 x 0.80 x 0.80, c | 1144 / 428 / 12 | 1 |
+| carton | 0.80 x 0.80 x 0.80, c | 116 / 54 / 12 | 1 |
 | plank | 0.20 x 1.60 x 0.80, c | 352 / 12 | 1 |
 | barrel | 0.60 x 0.90 x 0.60, c | 1932 / 768 / 96 | 1 |
 | barrel red | 0.60 x 0.90 x 0.60, c | 1932 / 768 / 96 | 1 |
@@ -98,8 +113,10 @@ Fences: one piece every 2.5 m along x. The start gate is passed along z.
 ## Physics
 `Model::hulls` are convex, at most 64 points: call the engine's `buildHull(points, count, 64)`, its default is 32.
 `vehicles.h` (needs the engine) does this for a car: `makeBody`, and `pickupDef()` is the proposal for the pickup.
-How far the drawings stick out of their hulls: coupe 5 cm, pickup 7 cm (without mirrors, bar, step, axles), stones 3 % of
-their radius, loose things up to 2 cm. Of the two boxes of today's arcade car the coupe sticks out by up to 26 cm (tail).
+How far the drawings stick out of their hulls: coupe 3 cm, pickup, lorry and buggy up to 3.5 cm (without mirrors, bars,
+tubes, step, axles), stones 3 % of their radius, loose things up to 3.5 cm. The beds of the pickup and the lorry, the tub of
+the buggy and the rowing boat are hollows with walls around them.
+`lorryDef()` (3600 kg) and `buggyDef()` (780 kg) drive them, presets 8 and 9 of the demo. Of the two boxes of today's arcade car the coupe sticks out by up to 26 cm (tail).
 The hulls of the fence, lamp post and gate are coarse (up to 33 cm). Trees: only the trunk is solid.
 
     tools/build3d.sh        # the engine, build/3d/libd3.a

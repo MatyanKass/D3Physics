@@ -6,6 +6,9 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  add_compile_options(-fno-semantic-interposition)   # else gcc inlines no function of the library that could be replaced: 1 ms a step of the water
+endif()
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
 endif()
@@ -51,12 +54,24 @@ add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/shaders.gen.h
   COMMAND ${Python3_EXECUTABLE} ${DEMO_TOOLS}/embed_shaders.py ${CMAKE_CURRENT_BINARY_DIR}/shaders.gen.h
   COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_CURRENT_BINARY_DIR}/shaders.gen.h
   DEPENDS ${DEMO_SHADERS} ${DEMO_TOOLS}/embed_shaders.py ${DEMO_TOOLS}/shaders.py)
-add_library(demoapp STATIC app.cpp font.cpp render_gl.cpp sound.cpp ${CMAKE_CURRENT_BINARY_DIR}/shaders.gen.h)
+set(DEMO_FILMS ${CMAKE_CURRENT_SOURCE_DIR}/../phone/fire.films)
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/films.gen.h
+  COMMAND ${Python3_EXECUTABLE} ${DEMO_TOOLS}/embed_films.py ${DEMO_FILMS} ${CMAKE_CURRENT_BINARY_DIR}/films.gen.h
+  DEPENDS ${DEMO_FILMS} ${DEMO_TOOLS}/embed_films.py)
+# the sound: made from the snapshot of the physics alone, so its check needs no picture
+add_library(demosound STATIC sound.cpp sound_mix.cpp sound_engine.cpp sound_modal.cpp)
+if(NOT MSVC)
+  target_compile_options(demosound PRIVATE -Wall -Wextra)
+endif()
+add_executable(d3sound_check EXCLUDE_FROM_ALL sound_check.cpp)
+target_link_libraries(d3sound_check PRIVATE demosound demosim)
+
+add_library(demoapp STATIC app.cpp font.cpp render_gl.cpp ${CMAKE_CURRENT_BINARY_DIR}/shaders.gen.h ${CMAKE_CURRENT_BINARY_DIR}/films.gen.h)
 if(DEMO_MODELS)
   target_sources(demoapp PRIVATE dress.cpp mesh_gl.cpp)
 endif()
 target_include_directories(demoapp PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(demoapp PUBLIC demosim)
+target_link_libraries(demoapp PUBLIC demosim demosound)
 if(NOT MSVC)
   target_compile_options(demoapp PRIVATE -Wall -Wextra)
 endif()

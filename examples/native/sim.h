@@ -13,6 +13,7 @@
 
 #include "d3/core/jobs.h"
 #include "../phone/fire_event.h"
+#include "../phone/sound_event.h"
 #include "pace.h"
 
 namespace models { struct Library; }
@@ -43,6 +44,7 @@ struct CarPose {
     bool right[8];                // side of the car
     float lift = 0;               // m, how much higher the body sits than that of the arcade car
     float brake = 0, back = 0;    // lamps, 0..1
+    float kmh = 0, rpm = 0;       // for the dials
 };
 // A thing that never moves: trees, fences, lamps. Its frame stands on the ground.
 struct Decor { int model; float place[3], yaw, scale; };
@@ -63,14 +65,20 @@ struct Frame {
     double due = 0;           // s, the moment this step stands for
     double time = 0;          // s of physics since the start
     d3fire::FrameData fx;     // fire and explosions
+    d3sound::Scene sound{};   // what goes on, for the ear
     float each = 1 / 60.0f;   // s of real time between steps
     std::array<float, 32> info{};
     std::vector<Item> items;
     std::vector<CarPose> cars;      // the player's first
     std::vector<Skin> skins;
     std::vector<float> cloth;       // 7 floats a corner
-    std::vector<float> fire;        // demo_fire()
-    std::vector<float> drops;       // demo_drops(): 20 floats each, water in the air
+    std::vector<float> drops;       // demo_drops(): 24 floats each, water in the air
+    std::vector<float> vessels;     // demo_vessels(): 20 floats each, hollows with water of their own
+    std::vector<float> cells;       // demo_vessel_cells(): 1024 floats each, the water of the open ones
+    std::vector<uint8_t> wet;       // demo_wet(), empty: the ground is dry
+    std::array<float, 3> wetAt{};
+    std::vector<uint8_t> carWet;    // demo_car_wet(), empty: the car is dry
+    std::array<float, 16> carWetAt{};   // demo_car_wet_info()
     bool water = false;             // the two below are filled
     int waterN = 0;                 // cells along a side
     std::vector<float> flow;        // 4 a cell
@@ -93,13 +101,14 @@ struct Events {            // since the last look
     std::vector<Spark> sparks;
     std::vector<Skid> skids;
     std::vector<HullMesh> hulls;
-    void clear() { sparks.clear(); skids.clear(); hulls.clear(); }
+    std::vector<d3sound::Event> sounds;
+    void clear() { sparks.clear(); skids.clear(); hulls.clear(); sounds.clear(); }
 };
 
 struct Input { float gas = 0, brake = 0, steer = 0, hand = 0, nitro = 0; };
 
 struct Command {
-    enum Kind { World, Car, Upright, Reset, Ball, Blast, Crates, Slow, Pond, Place, Quality, Volume, Fire } kind;   // Volume: real liquid around the car, 0 off, 1 a box of 5 m, 2 one of 7.5 m
+    enum Kind { World, Car, Upright, Reset, Ball, Blast, Crates, Slow, Pond, Place, Quality, Volume, Fire, Kind_, Weather, Fill, Prop } kind;   // Volume: real liquid around the car, 0 off, 1 a box of 5 m, 2 one of 7.5 m; Fire: parcels of hot gas; Kind_: of the charge; Weather: demo_weather(); Fill: so many m^3 into every open vessel, for pictures; Prop: demo_prop(), too
     float a[6] = {};
 };
 

@@ -77,10 +77,8 @@ struct Skin {
     }
 };
 
-// Shared furniture; x: middle of the seat, y and z shift it
-kit::Out seat(double x, double y, double z, double error);
 kit::Out steeringWheel(double radius);
-// Fills in the occlusion of a car and packs body, wheels, calipers and steering wheel
-Model assemble(const char* name, kit::PartIn body, const WheelLook& look, const std::vector<kit::V>& hubs, const double* errors, kit::V steeringAt, double lean);
+// Fills in the occlusion of a car and packs body, wheels, calipers, steering wheel and more (the cabin, needles)
+Model assemble(const char* name, kit::PartIn body, const WheelLook& look, const std::vector<kit::V>& hubs, const double* errors, kit::V steeringAt, double lean, std::vector<kit::PartIn> more = {});
 
 }  // namespace models

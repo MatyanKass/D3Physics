@@ -3,71 +3,84 @@
 #include <algorithm>
 #include <cmath>
 
+#include "sound_mix.h"
+
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
+
 namespace app {
 
-namespace { constexpr float kPi = 3.14159265f; }
+using snd::kBlock;
 
-Synth::Synth(float hz) { rate(hz); }
-void Synth::rate(float hz) {
-    hz_ = hz;
-    noise_.resize(size_t(hz));
-    uint32_t s = 1;
-    for (float& v : noise_) { s = s * 1664525u + 1013904223u; v = float(s >> 8) / 8388608.0f - 1; }
-    const float w = 2 * kPi * 1100 / hz_, a = std::sin(w) / (2 * 3), n = 1 / (1 + a);   // a band around 1100 Hz
-    squeal_ = {}; squeal_.b0 = a * n; squeal_.b2 = -a * n; squeal_.a1 = -2 * std::cos(w) * n; squeal_.a2 = (1 - a) * n;
+namespace {
+// What dies away ends in numbers so small that a processor takes a hundred times longer over them: here they are zero.
+struct NoTiny {
+#if defined(__SSE2__) || defined(_M_X64)
+    unsigned was = _mm_getcsr();
+    NoTiny() { _mm_setcsr(was | 0x8040); }
+    ~NoTiny() { _mm_setcsr(was); }
+#elif defined(__aarch64__) && defined(__GNUC__)
+    uint64_t was = 0;
+    NoTiny() { __asm__ volatile("mrs %0, fpcr" : "=r"(was)); const uint64_t now = was | (uint64_t(1) << 24); __asm__ volatile("msr fpcr, %0" : : "r"(now)); }
+    ~NoTiny() { __asm__ volatile("msr fpcr, %0" : : "r"(was)); }
+#else
+    NoTiny() {}
+#endif
+};
+}  // namespace
+
+Synth::Synth(float hz) : mix_(std::make_unique<snd::Mixer>()) { rate(hz); }
+Synth::~Synth() = default;
+void Synth::rate(float hz) { hz_ = hz; open_ = 0; }   // no click at the start
+
+void Synth::hear(const d3sound::Scene& s, const d3sound::Event* e, int n, const d3sound::Ears& ears) {
+    // the events first: they are never heard before the scene they belong to is under way
+    uint32_t in = eventIn_.load(std::memory_order_relaxed); const uint32_t out = eventOut_.load(std::memory_order_acquire);
+    int lost = 0;
+    for (int i = 0; i < n; ++i) { if (in - out >= kEvents) { ++lost; continue; } events_[in % kEvents] = e[i]; ++in; }
+    if (lost) dropped_.fetch_add(lost, std::memory_order_relaxed);
+    eventIn_.store(in, std::memory_order_release);
+    const uint32_t at = sceneIn_.load(std::memory_order_relaxed);
+    if (at - sceneOut_.load(std::memory_order_acquire) >= kScenes) return;
+    scenes_[at % kScenes] = {s, ears};
+    sceneIn_.store(at + 1, std::memory_order_release);
 }
-float Synth::Filter::run(float x) {
-    const float y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2 + 1e-20f;
-    x2 = x1; x1 = x; y2 = y1; y1 = y;
-    return y;
-}
-// second order low pass (the bilinear transform of the analogue one)
-void Synth::low(Filter& f, float hz, float q) const {
-    const float w = 2 * kPi * std::clamp(hz, 20.0f, 0.45f * hz_) / hz_, c = std::cos(w), a = std::sin(w) / (2 * q), n = 1 / (1 + a);
-    f.b1 = (1 - c) * n; f.b0 = f.b2 = f.b1 / 2; f.a1 = -2 * c * n; f.a2 = (1 - a) * n;
-}
-void Synth::bang(float strength, float bright) {
-    const uint32_t i = in_.load(std::memory_order_relaxed);
-    queue_[i % kQueue].strength.store(strength, std::memory_order_relaxed);
-    queue_[i % kQueue].bright.store(bright, std::memory_order_relaxed);
-    in_.store(i + 1, std::memory_order_release);
+
+void Synth::fill() {
+    const uint32_t in = sceneIn_.load(std::memory_order_acquire); uint32_t out = sceneOut_.load(std::memory_order_relaxed);
+    if (in != out) {   // only the newest counts
+        const Now& now = scenes_[(in - 1) % kScenes];
+        mix_->take(now.scene, now.ears);
+        const float aim = std::sqrt(std::clamp(now.scene.pace, 0.05f, 1.0f));
+        pace_ += (aim - pace_) * 0.12f; if (std::fabs(aim - pace_) < 0.002f) pace_ = aim;
+        sceneOut_.store(in, std::memory_order_release);
+    }
+    const uint32_t have = eventIn_.load(std::memory_order_acquire); uint32_t took = eventOut_.load(std::memory_order_relaxed);
+    if (in != 0) { for (; took != have; ++took) mix_->event(events_[took % kEvents]); eventOut_.store(took, std::memory_order_release); }
+    float l[kBlock], r[kBlock];
+    mix_->block(l, r);
+    for (int i = 0; i < kBlock; ++i) { l_[(made_ + uint32_t(i)) % kHeld] = l[i]; r_[(made_ + uint32_t(i)) % kHeld] = r[i]; }
+    made_ += kBlock;
 }
 
 void Synth::render(float* out, int frames, int channels) {
-    const uint32_t in = in_.load(std::memory_order_acquire);
-    if (in - out_ > kQueue) out_ = in - kQueue;
-    for (; out_ != in; ++out_) {
-        const float k = queue_[out_ % kQueue].strength.load(std::memory_order_relaxed), b = queue_[out_ % kQueue].bright.load(std::memory_order_relaxed);
-        const bool big = k > 30;
-        Bang& x = bangs_[nextBang_ = (nextBang_ + 1) % 8];
-        const float v = std::min(0.9f, 0.06f * std::sqrt(k) * (big ? 3.0f : 1.0f)), t = big ? 1.1f : 0.18f;
-        x = {}; x.gain = v; x.left = int(t * hz_); x.fall = std::pow(0.001f / v, 1 / (t * hz_)); x.at = uint32_t(b * 0.3f * hz_);
-        low(x.f, big ? 260 : 400 + 2600 * b, 1.12f);
-    }
-    const float rpm = rpm_, load = load_, skid = skid_;
-    const float quick = 1 - std::exp(-1 / (0.03f * hz_)), calm = 1 - std::exp(-1 / (0.05f * hz_));
-    const float freq = std::max(20.0f, rpm / 30), loud = 0.10f + 0.16f * load, cut = 350 + 1500 * load + rpm * 0.1f, tyre = skid > 0.3f ? 0.12f * skid : 0;
-    const float times[3] = {1, 0.5f, 2.01f}, share[3] = {0.5f, 0.35f, 0.15f};
-    const size_t N = noise_.size();
+    const NoTiny guard;
+    const float rise = 100 / hz_;
     for (int i = 0; i < frames; ++i) {
-        freq_ += (freq - freq_) * quick; eng_ += (loud - eng_) * calm; tyre_ += (tyre - tyre_) * calm;
-        open_ = std::min(1.0f, open_ + 20 / hz_);   // no click at the start
-        if (i % 32 == 0) { cut_ += (cut - cut_) * std::min(1.0f, 32 * calm); low(engine_, cut_, 1.12f); }
-        float e = 0;
-        for (int k = 0; k < 3; ++k) {   // two saws and a square, their jumps rounded over a sample to each side
-            const float d = freq_ * times[k] / hz_;
-            float& p = phase_[k];
-            p += d; if (p >= 1) p -= 1;
-            auto edge = [d](float t) { if (t < d) { t /= d; return t + t - t * t - 1; } if (t > 1 - d) { t = (t - 1) / d; return t * t + t + t + 1; } return 0.0f; };
-            if (k == 1) { float q = p + 0.5f; if (q >= 1) q -= 1; e += share[k] * ((p < 0.5f ? 1.0f : -1.0f) + edge(p) - edge(q)); }
-            else e += share[k] * (2 * p - 1 - edge(p));
-        }
-        const float n = noise_[noiseAt_]; noiseAt_ = uint32_t((noiseAt_ + 1) % N);
-        float s = engine_.run(e) * eng_ + squeal_.run(n) * tyre_;
-        for (Bang& b : bangs_) if (b.left > 0) { s += b.f.run(noise_[b.at]) * b.gain; b.gain *= b.fall; b.at = uint32_t((b.at + 1) % N); --b.left; }
-        s *= 0.5f * open_;
-        s = s / (1 + std::max(0.0f, std::fabs(s) - 0.6f));   // many blows at once: softer instead of torn
-        for (int c = 0; c < channels; ++c) *out++ = std::clamp(s, -1.0f, 1.0f);
+        const uint32_t k = uint32_t(int64_t(at_));
+        while (made_ - k < 4 || made_ - k > kHeld) fill();
+        const float t = float(at_ - std::floor(at_));
+        auto take = [&](const float* v) {   // cubic; at the rate of the mixer it passes the samples as they are
+            const float a = v[k % kHeld], b = v[(k + 1) % kHeld], c = v[(k + 2) % kHeld], d = v[(k + 3) % kHeld];
+            return b + 0.5f * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)));
+        };
+        open_ = std::min(1.0f, open_ + rise);
+        const float g = open_ * (0.6f + 0.4f * pace_), l = std::clamp(take(l_) * g, -1.0f, 1.0f), r = std::clamp(take(r_) * g, -1.0f, 1.0f);
+        if (channels == 1) *out++ = 0.5f * (l + r);
+        else { *out++ = l; *out++ = r; for (int c = 2; c < channels; ++c) *out++ = 0; }
+        at_ += double(snd::kRate / hz_ * pace_);
+        if (at_ >= 4294967296.0) at_ -= 4294967296.0;   // with made_
     }
 }
 

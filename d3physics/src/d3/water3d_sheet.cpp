@@ -81,14 +81,14 @@ bool WaterSurface::Data::throwPiece(int i, int j, const SprayDrop& piece, double
 }
 
 WaterSurface::Data::Edge* WaterSurface::Data::edgeOf(int32_t body, const DVec3& at1, Vec3 v, float dt) {
-    if (edges.capacity() < 64) edges.reserve(64);
+    if (edges.capacity() < kEdges) edges.reserve(kEdges);
     Edge* found = nullptr;
     size_t kept = 0;
     for (size_t q = 0; q < edges.size(); ++q) if (edges[q].step + 1 >= steps || edges[q].step >= steps) edges[kept++] = edges[q];
     edges.resize(kept);
     for (Edge& e : edges) if (e.body == body && e.step < steps && lengthSq(between(e.at, at1) - e.v * dt) < 0.3f * 0.3f) { found = &e; break; }
     if (!found) {
-        if (edges.size() == edges.capacity()) return nullptr;
+        if (edges.size() >= kEdges) return nullptr;
         edges.emplace_back();
         found = &edges.back();
         found->body = body; found->v = v;
@@ -107,7 +107,7 @@ void WaterSurface::Data::hullSheets(const WaterParams& p, const World& world, fl
     if (!(p.bowSpray > 0) || hulls.empty()) return;
     const World::Data& wd = world.data();
     const int step = sheetStride(p.quality);
-    if (fronts.capacity() < 512) fronts.reserve(512);
+    if (fronts.capacity() < kFronts) fronts.reserve(kFronts);
     for (const Floater& f : floaters) {
         if (!f.out.found || f.asleep || size_t(f.body) >= wd.bodies.size()) continue;
         const Body& body = wd.bodies[size_t(f.body)];
@@ -123,7 +123,7 @@ void WaterSurface::Data::hullSheets(const WaterParams& p, const World& world, fl
         float sum = 0;
         fronts.clear();
         for (const HullCell& q : hulls) {
-            if (q.body != f.id || fronts.size() == fronts.capacity()) continue;
+            if (q.body != f.id || fronts.size() >= kFronts) continue;
             // the way out of the hull, from the cells around
             float ox = 0, oz = 0;
             for (int e = -2; e <= 2; ++e) for (int a = -2; a <= 2; ++a) {

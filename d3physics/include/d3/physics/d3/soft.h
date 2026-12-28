@@ -78,6 +78,7 @@ struct SoftParams {
     float quality = 1.0f;          // 0..1 for everything; each object has its own on top (they multiply)
     Vec3 wind;                     // m/s
     float airDensity = 1.2f;       // kg/m^3; 0: no air at all
+    float gusts = 0;               // turbulence of the wind, rms / mean (open country 0.15, a town 0.3). Only cloth with `flutter` feels it
     float pushout = 1.0f;          // m/s: how fast an overlap that is already there is undone
     float maxSpeed = 200.0f;       // m/s
     bool enableSleep = true;
@@ -97,6 +98,8 @@ struct SoftDef {
     float lift = 0.6f;             // share of the drag that acts along the normal instead of the wind
     float quality = 1.0f;          // share of the sub-steps; below 0.5 no self collision, half the rate, below 0.25 a quarter ...; 0 freezes
     bool collide = true;
+    bool pushes = true;            // false: bodies feel nothing of it, neither weight nor pull, and are to it as if driven. Several times cheaper for a
+                                   // cover or clothes on something much heavier; nothing can hang on it
     bool allowSleep = true;
     Filter filter;
     uint64_t userData = 0;
@@ -112,8 +115,14 @@ struct ClothDef : SoftDef {
     bool selfCollision = false;    // folds keep `selfDistance` apart
     float selfDistance = 0;        // m; 0 = the size of a cell. Larger is cut down to the size of a cell
     bool tethers = false;          // long range attachments: no point gets farther from its nearest pin than the unstretched cloth allows
+    float flutter = 0;             // 0..1, sheets only: the inertia of the air that follows its bends, 1 = thin wing theory. Makes a flag wave
     float pressure = 0;            // Pa above the air outside, for closed surfaces (balloons, tyres)
 };
+
+// Typical numbers of what a sheet is made of (weights and strengths as the trade gives them for such goods, stiffness across
+// the threads and bending of the usual size; not measured on one piece). thickness, tearForce and size stay yours.
+enum class Fabric : uint8_t { Nylon, Canvas, Tarpaulin, Rubber };
+ClothDef clothOf(Fabric what);
 
 struct RopeDef : SoftDef {         // thickness = radius
     float density = 1000.0f;       // kg/m^3
@@ -239,6 +248,7 @@ public:
     void setQuality(int object, float quality);
     void setPressure(int object, float pascal);
     void setTearForce(int object, float force);                 // as in the def; ropes: breakForce
+    void setLoad(int object, float kgPerM2);                    // cloth: water (or sand, snow) in it, on top of its own density. A flag drinks 0.1, canvas 0.5
     bool isAwake(int object) const;
     void wake(int object);
     float mass(int object) const;
