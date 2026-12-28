@@ -5,7 +5,7 @@
 namespace models {
 
 std::vector<std::string> modelNames() {
-    std::vector<std::string> n{"coupe", "pickup"};
+    std::vector<std::string> n{"coupe", "pickup", "lorry", "buggy"};
     for (const auto& list : {propNames(), plantNames()}) n.insert(n.end(), list.begin(), list.end());
     return n;
 }
@@ -13,7 +13,7 @@ Model buildModel(const std::string& name) {
     if (name == "coupe") return makeCoupe();
     if (name == "pickup") return makePickup();
     Model m;
-    if (!makeProp(name, m)) makePlant(name, m);
+    if (!makeRig(name, m) && !makeProp(name, m)) makePlant(name, m);
     return m;
 }
 Library build() {

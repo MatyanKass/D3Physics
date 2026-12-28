@@ -5,6 +5,7 @@
 namespace models {
 Model makeCoupe();
 Model makePickup();
+bool makeRig(const std::string& name, Model& out);     // rigs.cpp: the lorry and the buggy
 bool makeProp(const std::string& name, Model& out);
 bool makePlant(const std::string& name, Model& out);
 std::vector<std::string> propNames();
