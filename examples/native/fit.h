@@ -123,8 +123,8 @@ std::vector<VesselDef> fitHollows(int preset) {
         for (int i = 0; i < 2; ++i) v.blocks[i] = {i ? 0.70f : -0.70f, 0.15f, 0.125f, 0.545f, 0.408f};        // the wheel boxes
         v.rim[3] = 9;                                                                    // the cab
         // under the tailgate and up both its sides, where its lines are drawn; and a drain in each corner of the floor
-        v.gaps[0] = {{-0.77f, 0.659f, -2.60f}, {0.77f, 0.659f, -2.60f}, 0.005f, {0, -1, -0.35f}};
-        for (int i = 0; i < 2; ++i) v.gaps[1 + i] = {{i ? 0.77f : -0.77f, 0.67f, -2.60f}, {i ? 0.77f : -0.77f, 1.15f, -2.60f}, 0.004f, {0, 0, -1}};
+        v.gaps[0] = {{-0.77f, 0.659f, -2.60f}, {0.77f, 0.659f, -2.60f}, 0.0025f, {0, -1, -0.35f}};
+        for (int i = 0; i < 2; ++i) v.gaps[1 + i] = {{i ? 0.77f : -0.77f, 0.67f, -2.60f}, {i ? 0.77f : -0.77f, 1.15f, -2.60f}, 0.002f, {0, 0, -1}};
         for (int i = 0; i < 4; ++i) v.gaps[3 + i] = {{i & 1 ? 0.70f : -0.71f, 0.49f, i & 2 ? -0.97f : -2.40f}, {i & 1 ? 0.71f : -0.70f, 0.49f, i & 2 ? -0.97f : -2.40f}, 0.015f, {0, -1, 0}};
         out.push_back(v);
     }
