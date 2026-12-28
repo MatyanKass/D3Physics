@@ -46,11 +46,11 @@ void main(){
   vec2 q = (vP.xz - uGrid.xy) / uGrid.z; vec4 f = texture(uFill, q), go = texture(uGo, q), m = texture(uWave, q); vec3 n0 = normalize(vN), to = vP - uEye; float far = length(to); vec3 d = to / far;
   if (own > 0.5) f.ba = vec2(0.0);   // the milk and foam there are those of the pond under it
   // near its edge the box is drawn as the height field next to it
-  vec2 in_ = min(vP.xz - uHole.xy, uHole.zw - vP.xz); float same = smoothstep(0.35, 0.10, abs(vP.y - m.z)) /* what was thrown up there is no part of it */, rim = same * (1.0 - smoothstep(0.05, 0.8, min(in_.x, in_.y))), depth = max(vP.y - uGrid.w - f.g, 0.0), wide = same * (1.0 - smoothstep(0.45, 1.2, min(in_.x, in_.y))), thick = mix(vThick, depth, wide);   // the mesh does not know well how deep it is near its edge
+  vec2 in_ = min(vP.xz - uHole.xy, uHole.zw - vP.xz); float high = vP.y - uGrid.w - m.b, same = smoothstep(0.35, 0.10, abs(high)) /* what was thrown up there is no part of it */, rim = same * (1.0 - smoothstep(0.05, 0.8, min(in_.x, in_.y))), depth = max(vP.y - uGrid.w - f.g, 0.0), wide = same * (1.0 - smoothstep(0.45, 1.2, min(in_.x, in_.y))), thick = mix(vThick, depth, wide);   // the mesh does not know well how deep it is near its edge
   n0 = normalize(mix(n0, normalize(vec3(-m.x, 1.0, -m.y)), rim));
   if (dot(n0, d) > 0.0) n0 = normalize(n0 - 1.05 * dot(n0, d) * d);   // seen past the rim of a wave
   // apart from the pond: less than a hand thick, or thrown up, and nothing of the pond right below
-  float lone = max(smoothstep(0.20, 0.10, vThick), max(smoothstep(0.75, 0.45, vThick) * smoothstep(0.85, 0.55, n0.y), smoothstep(0.30, 0.50, vP.y - m.z))) * smoothstep(0.06, 0.2, depth - 1.5 * vThick) * (1.0 - wide); vec4 loose = vec4(0.0);
+  float lone = max(max(smoothstep(0.20, 0.10, vThick), smoothstep(0.75, 0.45, vThick) * smoothstep(0.85, 0.55, n0.y)) * smoothstep(0.06, 0.2, depth - 1.5 * vThick), smoothstep(0.25, 0.45, high)) * (1.0 - wide); vec4 loose = vec4(0.0);
   if (lone > 0.0) { loose = sheet(n0, d, far, vThick, length(vV - uVel)); if (lone >= 1.0) { o = loose; return; } }
   float flat_ = smoothstep(0.3, 0.8, n0.y), speed = mix(length(vV), m.a, rim) * (1.0 - own);   // in a truck it rides along
   float amp = (0.035 + 0.10 * own + 0.16 * smoothstep(0.1, 1.6, speed)) * exp(-0.025 * far) * smoothstep(0.0, 0.05, thick); vec2 wind = vec2(0.10, 0.045) * uTime;

@@ -8,7 +8,7 @@ void main(){ // x: m of water that scatters (counted as droplets of 1.8 mm), y: 
   float z = texture(uDepth, gl_FragCoord.xy * uLens.zw).r * 2.0 - 1.0, wall = 2.0 * uLens.x * uLens.y / (uLens.y + uLens.x - z * (uLens.y - uLens.x)), here = 1.0 / gl_FragCoord.w;
   if (uPass > 1.5) { // on the water, wherever its surface is seen
     float y = uEye.y + (vP.y - uEye.y) * wall / here, t = s * fA.x * (fA.z > 0.5 ? 1.0 : 200.0) * smoothstep(0.32, 0.14, abs(y - uLevel)); if (uPass < 2.5 && wall < here - 1.5) discard;
-    o = vec4(0.0, 0.0, uPass > 2.5 ? 0.05 * t : -0.8 * t, 0.0); return; }
+    o = vec4(0.0, 0.0, uPass > 2.5 ? 0.03 * t * pow(1.0 - abs(uEye.y - y) / length(vec3(uEye.x - vP.x, uEye.y - y, uEye.z - vP.z)), 4.0) * (0.4 + 1.2 * texture(uTile, vP.xz * 0.7).a) /* as much as the water mirrors at that angle */ : -0.8 * t, 0.0); return; }
   float front = smoothstep(-0.03, 0.05 + 0.3 * fA.z, wall - here); if (front <= 0.0) discard;
   float t = s * fA.x * front * smoothstep(-0.03, 0.0, vG);
   if (fA.z > 0.5) { o = vec4(0.0, 0.0, t * (uQ > 0 ? 0.3 + 1.4 * texture(uTile, vQ * 0.12 + fB.x * vec2(7.31, 3.17)).a : 1.0), 0.0); return; }

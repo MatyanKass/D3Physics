@@ -22,7 +22,7 @@ void main(){
   vec2 a = vec2(dot(W, e1), dot(W, e2)) * film, b = vec2(dot(B, e1), dot(B, e2)) * film, v = vec2(dot(V, e1), dot(V, e2)) / 120.0;
   v *= min(1.0, 0.035 * far / max(length(v), 1e-5)); // half the way in 1/60 s, and no more than a small share of the picture
   float seed = aL.y; vec3 fly = aV.xyz * flip; v += cloud * vec2(dot(fly, e1), dot(fly, e2)) * 0.9 * aW.x / max(length(aV.xyz), 1.0); // large droplets run ahead, fine ones stay behind
-  float round = film > 0.5 ? 0.006 : mist > 0.5 ? aW.x : cloud > 0.5 ? 1.2 * aW.x + 0.01 : r * mix(2.8, 3.2, aV.w) + 0.015; round = max(round, 1.4 / px); if (uPass > 1.5 && uPass < 2.5) { round += 0.12 + 0.12 * over; v *= 0.3; }   // the drops of a cloud lie apart: its shadow is a soft patch, no streak
+  float round = film > 0.5 ? 0.006 : mist > 0.5 ? aW.x : cloud > 0.5 ? 1.2 * aW.x + 0.01 : r * mix(2.8, 3.2, aV.w) + 0.015; round = max(round, 1.4 / px); if (uPass > 2.5) round += 0.15; else if (uPass > 1.5) { round += 0.12 + 0.12 * over; v *= 0.3; }   // the drops of a cloud lie apart: its shadow is a soft patch, no streak
   // beside a solid a cloud is flat: it ends at the wall and is as thick again as it is far from it
   vec4 wall = wallOf(aC); vec3 lean = vec3(0.0); vec2 n2 = vec2(0.0); wall.xyz *= flip;
   if (aC.w > 0.0 && film < 0.5 && (uPass < 1.5 || uPass > 2.5) && wall.w < round) {
@@ -43,7 +43,7 @@ void main(){
     vS = vec2(aW.w + dot(a, k) * length(aW.xyz), aB.w - aV.w * (1.0 + dot(b, k)));
     if (aC.w > 0.0 && uPass < 0.5) { vec3 o = W * dot(a, k) + B * (1.0 + dot(b, k)); float up = dot(o, wall.xyz); vG = max(wall.w + up, length(o - wall.xyz * up) - aC.w); }   // how far this dot is from the wall
   } else vS = vec2(c.x * len * (cloud > 0.5 ? 0.45 : 1.0), c.y * wide) + seed * vec2(7.31, 3.17);
-  if (uPass > 1.5) thick = min(thick, 0.0025);
+  if (uPass > 1.5) thick = min(thick, uPass > 2.5 ? 0.0006 : 0.0025);   // a cluster of clouds makes no white ball in the mirror
   if (film > 0.5 && aC.w > 0.0 && abs(wall.y) < 0.6) thick *= mix(0.04, 1.0, smoothstep(0.03, 0.15, wall.w));   // clear water running down a wall is hardly seen
   float own = min(length(aV.xyz), length(aV.xyz - uVel));   // m/s against the ground or against what the camera goes along with
   fA = vec4(thick, cloud > 0.5 ? clamp(1.6 * aL.x + smoothstep(2.8, 4.5, length(aV.xyz)), 0.0, 1.0) : aL.x, mist, film > 0.5 ? max(smoothstep(3.0, 4.5, own), step(0.0, aV.y)) - 1.0 : cloud); /* w of a sheet: below 0 it is slow; of a cloud: how white; slow water without bubbles is large clear drops */ fB = vec4(seed, film * (1.0 + step(aV.y, -0.3)), /* 2: a sheet that falls */ film > 0.5 ? torn : cloud * max(smoothstep(0.08, 0.30, aW.x), smoothstep(0.12, 0.35, aL.z)), wide * px); // of a cloud: how far it has come apart
