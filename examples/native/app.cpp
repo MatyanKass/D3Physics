@@ -372,7 +372,7 @@ void App::startTest() {
     test_ = 1;
     sim_.bench();
 }
-constexpr double kFireTest = 21;   // s, when the test ends
+constexpr double kFireStage = 4;   // s for each size of the cells
 // What live fire costs with these cells, for the table and the log.
 std::string App::liveLine(int size) const {
     const auto& q = pond_.live[size]; const double n = std::max(1, q.n); const d3fire::LiveLevel l = d3fire::liveLevel(size);
@@ -395,17 +395,21 @@ void App::test(const Sim::View& v, float) {
         const double t = last_ - testFrom_;
         if (t > 1.5 && !pond_.crates) { pond_.crates = true; sim_.send({Command::Crates, {50}}); }
         static double before = 0;
-        if (t > 9 && t <= kFireTest) {   // then live fire near by, each size of its cells in turn, the last with films
-            if (testLive_ > 2) { testLook_ = fireLook; before = 0; }
-            fireLook = 2; testLive_ = 2 - std::min(2, int((t - 9) / 4)); eye_ = {-14.0f, 1.6f, -41.6f}; at_ = {-16, 0.8f, -38};
-            if (std::fmod(t - 9, 4.0) > 2) {   // films and new cells have changed places by then
+        if (t > 9 && testLive_ != 0) {   // then live fire near by, each size of its cells in turn, the last with films
+            if (testLive_ > 2) { testLook_ = fireLook; testLive_ = 2; testSince_ = last_; testShots_ = 0; before = 0; }
+            else if (last_ - testSince_ > kFireStage && testShots_ > 16) { --testLive_; testSince_ = last_; testShots_ = 0; before = 0; }
+        }
+        const bool fires = testLive_ < 3;
+        if (fires) {
+            fireLook = 2; eye_ = {-14.0f, 1.6f, -41.6f}; at_ = {-16, 0.8f, -38}; ++testShots_;
+            if (last_ - testSince_ > 2 && testShots_ > 10) {   // films and new cells have changed places by then, and the card's clock, some pictures late, tells of these cells
                 auto& to = pond_.live[testLive_]; const GpuTimes g = gl_->times();
                 if (before > 0) { to.frame += last_ - before; ++to.frames; }
                 before = last_;
                 if (g.known) { ++to.n; to.fire += g.fire; to.flow += g.flow; to.all += g.all; to.worst = std::max(to.worst, double(g.fire + g.flow)); }
-            } else before = 0;
+            }
         }
-        if (t > 1 && t <= 9) {   // the first second does not count
+        if (t > 1 && !fires) {   // the first second does not count
             if (before > 0) { const double d = last_ - before; ++pond_.frames; pond_.time += d; pond_.worst = std::max(pond_.worst, d); pond_.cpu += double(cpuMs_); pond_.own += double(cpuOwn_); frameTimes_.push_back(d); }
             before = last_;
             if (v.now->step != pond_.seen) {
@@ -425,8 +429,8 @@ void App::test(const Sim::View& v, float) {
                 pond_.gpuWorst.all = std::max(pond_.gpuWorst.all, g.all);
             }
         }
-        if (t > kFireTest) {
-            before = 0; test_ = 4; if (testLive_ < 3) fireLook = testLook_; testLive_ = 3;
+        if (testLive_ == 0 && last_ - testSince_ > kFireStage && testShots_ > 16) {
+            before = 0; test_ = 4; fireLook = testLook_; testLive_ = 3;
             for (int k = 2; k >= 0; --k) logLine("test: " + liveLine(k));
             sim_.send({Command::Quality, {-1}});
             sim_.pause(true);

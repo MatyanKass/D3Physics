@@ -55,7 +55,7 @@ public:
     void fix(V3 eye, V3 at) { fixed_ = true; eye_ = eye; at_ = at; }
     Sim& sim() { return sim_; }
     int waterLook = 2;
-    LiveGuard liveGuard_; int testLive_ = 3, testLook_ = 0; std::string liveLine(int size) const;
+    LiveGuard liveGuard_; int testLive_ = 3, testLook_ = 0, testShots_ = 0; double testSince_ = 0; std::string liveLine(int size) const;
     int fireLook = -1;                     // 0 weak .. 2 full, 3 for stills; -1: by the kind of device
     float forceScale = 0;                  // of the picture against the window; 0: chosen by speed
     bool haze = true;                      // hot air bends light
