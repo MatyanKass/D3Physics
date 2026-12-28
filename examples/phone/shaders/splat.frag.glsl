@@ -34,6 +34,6 @@ void main(){ // x: m of water that scatters (counted as droplets of 1.8 mm), y: 
     t *= 1.0 - (uQ > 0 ? 0.65 : 0.15) * smoothstep(0.3, 1.0, fB.z) * (1.0 - smoothstep(0.002, 0.012, fA.x)); // come apart and thin: single drops now (mote.vert)
   }
   float air = white * 0.0016 * (1.0 - exp(-t / 0.0016));   // the air is in its skin: a thicker sheet is not whiter
-  if (fB.y < 0.5) air = 0.004 * (1.0 - exp(-t / 0.004));
-  o = vec4(air, fB.y < 0.5 ? 0.0 : t - air, 0.0, 0.0) * uGain; o.a = 1.0 / max(here, 1.0);
+  if (fB.y < 0.5) { float w = fA.w > 0.5 ? 0.12 + 0.88 * fA.y : 1.0; air = 0.004 * (1.0 - exp(-t / 0.004)) * w; t *= 1.0 - w; } else t -= air;   // slow water without bubbles is clear
+  o = vec4(air, t, 0.0, 0.0) * uGain; o.a = 1.0 / max(here, 1.0);
 }
