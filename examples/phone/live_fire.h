@@ -101,12 +101,12 @@ public:
 private:
     struct Mix { float made, burnt, cool, hot, thick, smoke, gain, lean; };   // soot 1/s, K/s, K; look
     static Mix mix(int kind) {
-        if (kind == 2) return {24, 14, 2600, 1900, 3.0f, 9, 0.9f, 1.3f};
+        if (kind == 2) return {24, 14, 2600, 1900, 3.0f, 13, 0.9f, 1.3f};
         if (kind == 1) return {14, 400, 2600, 1900, 3.0f, 2, 1.0f, 1.2f};
         return {24, 260, 3000, 1900, kSootHides, 12, 1.3f, 1.25f};
     }
     struct Box {
-        bool on = false, leave = false, fresh = true; float show = 0, age = 0; int kind = 0, seen = 0, fires = 0; float beat = 0, key = -1, dx = 0.035f, out = 0, lead[2] = {0, 0}, fireAt[4][3] = {};
+        bool on = false, leave = false, fresh = true; float show = 0, age = 0, ball = 9; int kind = 0, seen = 0, fires = 0; float beat = 0, key = -1, dx = 0.035f, out = 0, lead[2] = {0, 0}, fireAt[4][3] = {};
         long at[3] = {0, 0, 0}, was[3] = {0, 0, 0}; float ground = 0;
         int s = S0, v = V0, p = P0, l = L0;   // which textures hold what is now
     } box_[kBoxes];
@@ -169,7 +169,7 @@ private:
         Box& b = box_[which]; const float dx = b.dx; const int* n = level_.n;
         const float at[3] = {float(b.at[0]) * dx, float(b.at[1]) * dx, float(b.at[2]) * dx}, mid[3] = {at[0] + 0.5f * float(n[0]) * dx, at[1] + 0.4f * float(n[1]) * dx, at[2] + 0.5f * float(n[2]) * dx};
         // what is solid in the box, the nearest to its middle first
-        float* l = list[which]; int solids = 0, sources = 0;
+        float* l = list[which]; int solids = 0, sources = 0; b.ball += dt;
         {
             std::pair<float, int> near[kSolids]; int m = 0;
             for (int i = 0; i < int(f.solids.size() / kSolidFloats) && i < kSolids; ++i) {
@@ -185,12 +185,13 @@ private:
             float* to = l + solids * kSolidFloats + sources * 8; if (to + 8 > l + kListFloats) break;
             if (p[4] > 2.5f) {   // the first moments of a blast
                 if (p[12] > 0.10f) continue;
-                const float r = 0.28f * p[3];
+                const float r = 0.28f * p[3]; b.ball = 0;
                 const float v[8] = {p[0] - at[0], p[1] - at[1], p[2] - at[2], std::max(r * (0.6f + 6 * p[12]), 2 * dx), 2.0f, 0.5f, 1.7f * std::sqrt(9.81f * p[3]) * (1 - 6 * p[12]), p[13]};
                 std::copy(v, v + 8, to); ++sources; continue;
             }
-            const bool gas = p[4] < 1.5f;
-            const float v[8] = {p[0] - at[0], p[1] - at[1], p[2] - at[2], std::max(0.5f * p[3], 1.2f * dx), 0, (gas ? 0.5f : 0.105f) * std::min(1.0f, 0.4f + p[5]), gas ? 2.5f : 0.25f, p[6] * 0.37f};
+            const bool gas = p[4] < 1.5f; const float comes = gas ? 1.0f : std::clamp((b.ball - 1.1f) / 1.8f, 0.0f, 1.0f);   // the ball tears its fire off the ground; what is left there burns up later
+            if (comes < 0.05f) continue;
+            const float v[8] = {p[0] - at[0], p[1] - at[1], p[2] - at[2], std::max(0.5f * p[3], 1.2f * dx), 0, (gas ? 0.5f : 0.105f * std::sqrt(comes)) * std::min(1.0f, 0.4f + p[5]), gas ? 2.5f : 0.25f, p[6] * 0.37f};
             std::copy(v, v + 8, to); ++sources;
         }
         const Mix m = mix(b.kind);

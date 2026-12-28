@@ -27,7 +27,7 @@ void main(){
       // streams of gas side by side, thin or missing between, that run up
       float stream = smoothstep(0.30, 0.48, textureLod(uNoise, vec3(r.x * 2.2 + w.w, r.y * 0.35 - t * 0.45, r.z * 2.2), 0.0).r);
       float side = smoothstep(foot - 0.03, foot + 0.10, high);
-      float fan = (0.3 + 0.7 * h.w) * (1.0 + 0.18 * min(length(v.xyz - uP[3].xyz * 0.7), 14.0));   // moving air fans the embers
+      float fan = (0.3 + 0.7 * h.w) * (1.0 + 0.07 * min(length(v.xyz - uP[3].xyz * 0.7), 14.0));   // moving air fans the embers
       // The sheet on a wall is thinner than a cell at its foot and grows upwards: y below 0 says how much soot the cell can hold there, 1 + y.
       float full = smoothstep(foot - 0.05, foot + 0.60, high); full = 0.02 + 0.88 * (0.12 + 0.88 * full) * full * mix(mix(0.8, 0.08, smoothstep(foot, foot + 0.30, high)), 1.0, stream);
       o.xyz = vec3(v.w * mix(mix(0.60, 0.75, high) * mix(0.85, 1.1, stream), 1.0, top), mix(full - 1.0, 0.7, top), mix(side * 14.0, lid * 5.5, top) * uP[8].z * fan);
@@ -38,7 +38,10 @@ void main(){
     vec4 a = uList[ns * 5 + i * 2], b = uList[ns * 5 + i * 2 + 1]; vec3 r = p - a.xyz;
     if (b.x > 1.5) {          // a blast: thrown out all round, in jets
       float d = length(r), n = textureLod(uNoise, r / max(d, dx) * 0.33 + b.w, 0.0).r;
-      if (d < a.w * (0.7 + 0.6 * n)) o = vec4(b.y, b.z * mix(0.35, 1.7, smoothstep(0.35, 0.68, n)), 0.0, 0.0);
+      if (d < a.w * (0.7 + 0.6 * n)) {   // spray and vapour in rich clots with air between: it burns all through, not only around
+        float clot = textureLod(uNoise, r / a.w * 0.45 + b.w * 1.7, 0.0).r * 0.6 + textureLod(uNoise, r / a.w * 0.9 + b.w, 0.0).b * 0.4;
+        o = vec4(b.y * mix(0.13, 1.0, smoothstep(0.42, 0.68, clot)), b.z * mix(0.35, 1.7, smoothstep(0.35, 0.68, n)), 0.0, 0.0);
+      }
       continue;
     }
     if (b.x < 0.5 && r.y > -dx && r.y < 1.6 * dx) {

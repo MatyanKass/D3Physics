@@ -33,7 +33,7 @@ void main(){
     if (fine > 0.0) at += fine * 2.4 * (mix(textureLod(uNoise, n0 * vec3(2.7) + 0.13, 0.0).brg, textureLod(uNoise, n1 * vec3(2.7) + 0.61, 0.0).brg, w) - 0.5);
     vec4 m = 0.5 * (field(uField, at - axis * blur, uBoxN.xyz) + field(uField, at + axis * blur, uBoxN.xyz));   // as long as a camera's shutter is open
     thin += (1.0 - uAirK.x / max(a.w, uAirK.x)) * ds * trans;
-    float side = min(min(min(q.x, uBoxN.x - q.x), min(q.z, uBoxN.z - q.z)), uBoxN.y - q.y), edge = smoothstep(0.0, 7.0, side) * uGo.w;
+    float side = min(min(min(q.x, uBoxN.x - q.x), min(q.z, uBoxN.z - q.z)), uBoxN.y - q.y), edge = smoothstep(0.0, 0.15 * uBoxN.x, side + min(side, 6.0) * 4.0 * bend.x) * uGo.w;   // what leaves the box thins out in shreds, not at a wall
     // Where soot has only begun, at the foot, or has nearly burnt away, at the tips, the flame is faint.
     // Soot glows in the sheet where fuel meets air (Burke and Schumann 1928); richer gas within it is dark and clear.
     float f = m.x / ZST, T = uAirK.x + max(0.0, rise(clamp(m.x, 0.0, 1.0)) - 0.7 * m.y), b = (f - uLook.w) / (f > uLook.w ? 0.66 : 0.36), sheet = m.z * smoothstep(0.0, 0.55, m.z) * exp(-b * b) * smoothstep(1480.0, 1780.0, T) * edge;   // scraps that cool go out

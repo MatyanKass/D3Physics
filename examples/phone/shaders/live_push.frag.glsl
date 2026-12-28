@@ -20,7 +20,7 @@ void main(){
     vec3 e = textureLod(uNoise, (w - t * 1.3) * a, 0.0).rab + textureLod(uNoise, (w - t * 2.1) * b + 0.31, 0.0).bra - 1.0;
     v += dt * uP[8].y * stir * e;
   }
-  if (S.x > 0.0 && S.y > 1.5) { vec3 r = m * dx - uP[6].xyz; r.y = 0.75 * max(r.y, 0.0); v = r / max(length(r), 0.5 * dx) * S.y; }
+  if (S.x > 0.0 && S.y > 1.5) { vec3 r = m * dx - uP[6].xyz; r.y = 0.75 * max(r.y, 0.0); v = r / max(length(r), 0.5 * dx) * S.y; v.y += 0.4 * S.y; }
   else if (S.x > 0.0) v.y = max(v.y, max(S.y, 0.0));
   if (uP[6].w > 0.0) { vec3 r = m * dx - uP[6].xyz; float d = length(r), k = smoothstep(uP[7].x, 0.0, uP[6].w - d) * step(d, uP[6].w); v += r / max(d, 0.1) * k * uP[7].y * min(dt * 60.0, 1.0); }
   float rim = min(min(m.x, n.x - m.x), min(m.z, n.z - m.z));   // near the sides the air is that of the world
