@@ -23,7 +23,6 @@ void main(){
   else if (k < 9.5) { c = mix(vec3(0.88,0.66,0.20), vec3(0.20,0.20,0.21), step(0.82, abs(sin(vL.y * 26.0)))); gloss = 0.2; }
   else if (k < 10.5) { c = mix(vec3(0.75,0.12,0.10), vec3(0.92,0.90,0.84), step(0.5, fract(atan(vL.x, vL.z) * 0.955 + 0.5))); gloss = 0.6; }
   else if (k > 11.5 && k < 12.5) { vec3 q = vL + s * 9.0; float g = (noise(q.xy * 7.0) + noise(q.yz * 7.0) + noise(q.zx * 7.0)) / 3.0, h = (noise(q.xy * 29.0) + noise(q.yz * 31.0) + noise(q.zx * 27.0)) / 3.0; g = clamp((g - 0.5) * 1.9 + 0.5, 0.0, 1.0); h = clamp((h - 0.5) * 1.8 + 0.5, 0.0, 1.0); c = mix(vec3(0.30,0.25,0.21), vec3(0.52,0.45,0.38), g) * (0.65 + 0.6 * h); float wet = smoothstep(0.10, 0.0, vP.y + 0.3 - 0.12 * g) * step(abs(vP.x - 34.0), 16.0) * step(abs(vP.z + 38.0), 16.0); c *= mix(1.0, 0.45, wet); gloss = mix(0.05, 0.5, wet); vec3 m = normalize(vL * vec3(0.64, 1.8, 1.0)); n = normalize(mix(n, turn(fRot, m), 0.93) + 0.45 * vec3(noise(q.yz * 6.0) + noise(q.xy * 21.0 + 3.0) - 1.0, noise(q.zx * 7.0 + 5.0) + noise(q.yz * 23.0) - 1.0, noise(q.xy * 6.5 + 9.0) + noise(q.zx * 19.0) - 1.0)); }
-  else if (k < 11.5) { c = vEx > 0.5 ? vec3(0.88,0.86,0.80) : vec3(0.62,0.09,0.07); gloss = 0.05; }
   else if (k < 20.5) { // paint
     vec3 p0 = vec3(0.80,0.20,0.06), p1 = vec3(0.10,0.24,0.55), p2 = vec3(0.12,0.40,0.24), p3 = vec3(0.72,0.55,0.12), p4 = vec3(0.55,0.57,0.58), p5 = vec3(0.30,0.33,0.20), p6 = vec3(0.12,0.12,0.13);
     c = s < 0.5 ? p0 : s < 1.5 ? p1 : s < 2.5 ? p2 : s < 3.5 ? p3 : s < 4.5 ? p4 : s < 5.5 ? p5 : p6;

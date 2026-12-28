@@ -445,7 +445,7 @@ void Sim::doStep(double due) {
         p.jobs->chunks(slices + 3, 1, [&](int part, int, int, int) {
             if (part < slices) { if (flow) w.flowRows(f.flow.data(), part * rows, (part + 1) * rows); w.lookRows(f.look.data(), part * rows, (part + 1) * rows); }
             else if (part == slices) snapFire(f.fx);
-            else if (part == slices + 1) { const float* cloth = demo_cloth(); f.cloth.assign(cloth, cloth + size_t(info[26]) * 7); }
+            else if (part == slices + 1) { const float* cloth = demo_cloth(); f.cloth.assign(cloth, cloth + size_t(info[26])); }
             else { demo_items(); moreItems(); }
         }, "snapshot");
         if (flow) w.flowBodies(f.flow.data());
