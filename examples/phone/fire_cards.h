@@ -126,8 +126,8 @@ inline int cards(const FrameData& f, const d3film::Film* const* films, float ex,
         const float at = d3::det::pow(std::clamp((age - 0.03f) / end, 0.0f, 1.0f), 1 / 1.7f) * float(q->n - 1);
         const int k = std::min(int(at), q->n - 2);
         const float grown = (q->wide0 + (1 - q->wide0) * std::clamp(age / end, 0.0f, 1.0f)) * (1 + 0.13f * missed), left = std::max(0.0f, 1 - missed / 8),
-            burst = petrol ? 0.0f : d3::det::exp(-b[3] / 0.30f),   // a charge first throws its cloud out low and wide, then the heat lifts it
-            high = q->high * size * grown * (1 - 0.38f * burst), broad = q->wide * size * grown * (1 + 0.45f * burst);
+            burst = petrol ? 0.0f : d3::det::exp(-b[3] / 0.45f),   // a charge first throws its cloud out low and wide, then the heat lifts it
+            high = q->high * size * grown * (1 - 0.32f * burst), broad = q->wide * size * grown * (1 + 0.45f * burst);
         // the wind takes along what floats; the foot, that still burns, stays behind for a while
         const float t = b[3], tx_ = f.weather[0] * 0.7f * t, tz_ = f.weather[2] * 0.7f * t, away = std::sqrt(tx_ * tx_ + tz_ * tz_), reach = 0.9f * high, gone = std::clamp((t / std::sqrt(size) - 0.8f) / 1.8f, 0.0f, 1.0f),
                     tie = std::max(away > reach ? 1 - reach / away : 0.0f, gone);   // by then it has left the ground and drifts as a whole
