@@ -212,7 +212,7 @@ private:
             if (b.kind == 4) continue;
             if (p[4] > 2.5f) {   // the first moments of a blast
                 if (t > 0.10f) continue;
-                const float r = 0.335f * p[3]; b.ball = t;
+                const float r = 0.25f * p[3]; b.ball = t;
                 const float v[8] = {p[0] - at[0], p[1] + 0.3f * r - at[1], p[2] - at[2], std::max(r * (0.6f + 6 * t), 2 * dx), 2.0f, 0.12f, 17.0f * (1 - 6 * t), p[13]};
                 std::copy(v, v + 8, to); ++sources; continue;
             }
