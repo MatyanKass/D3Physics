@@ -4,8 +4,11 @@
 #include <cmath>
 #include <vector>
 
+#include "d3/core/detmath.h"
+#include "d3/core/detmath.h"
 #include "d3/physics/d3/soft.h"
 #include "d3/physics/d3/world.h"
+#include "fire_spread.h"
 
 namespace d3cloth {
 using namespace d3;
@@ -87,18 +90,22 @@ struct Sheets {
         if (done) { s.ties.clear(); soft.setTearForce(s.id, 6000); }
     }
 
-    // A fire beside them, once a step: three tenths of its power are light and heat, equal to all sides. Thin cloth chars from about
-    // 10 kW/m^2 and is burnt through after some 200 kJ/m^2 more: a rule of the demo, not of a cloth that was measured. The holes are
-    // only drawn, and what burns gives no heat of its own.
-    void heat(const SoftWorld& soft, const DVec3& fire, float power, float dt) {
-        const float at = 0.3f * power / 12.566f;            // W/m^2 a metre away
+    // A fire beside them, once a step: d3fire::heatOn, as for the crates, and the same 25 kW/m^2 on the mean in the
+    // flame that stands on it, as high as Heskestad's 0.235 Q^0.4 - 1.02 D (kW, m). Cloth that is thin chars from about 10 kW/m^2 and is burnt
+    // through after some 200 kJ/m^2 above that: a rule of the demo, not of a cloth that was measured. The holes are only drawn, and
+    // what burns gives no heat of its own.
+    void heat(const SoftWorld& soft, const DVec3& fire, float power, Vec3 blow, float dt) {
+        const float high = 0.35f + std::max(0.0f, 0.235f * d3::det::pow(power / 1000, 0.4f) - 1.02f * 0.75f), wide = 0.6f;   // m; the crate is 0.7 m high
         for (Sheet& s : all) {
             const SoftView v = soft.view(s.id);
-            const float far = std::max(s.width, s.height) + std::sqrt(at / 10000);
+            const float far = std::max(s.width, s.height) + 3;
             const Vec3 o = less(v.origin, fire);
             if (v.vertices != s.nx * s.ny || lengthSq(o + v.at(v.vertices / 2)) > far * far) continue;
             for (int i = 0; i < v.vertices; ++i) {
-                const float flux = at / std::max(lengthSq(o + v.at(i)), 0.09f) * (1 - 0.6f * s.wet) - 10000;
+                const Vec3 p = o + v.at(i);
+                const float off = 1 - (p.x * p.x + p.z * p.z) / (wide * wide);
+                const bool above = off > 0 && p.y > 0 && p.y < high;
+                const float flux = (d3fire::heatOn(p.x, p.y, p.z, power, blow.x, blow.z) + (above ? 50000 * off : 0.0f)) * (1 - 0.6f * s.wet) - 10000;
                 if (flux <= 0) continue;
                 if (s.burnt.empty()) s.burnt.assign(size_t(v.vertices), 0);
                 s.burnt[size_t(i)] = std::min(1.0f, s.burnt[size_t(i)] + flux * dt / 200000);

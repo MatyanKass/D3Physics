@@ -535,7 +535,7 @@ EX(demo_step) void demo_step() {
     d.sim.step(kDt);
     d.cloths.step(d.sim.soft(), d.w, kDt, weather.wet);
     feedFires(d);
-    for (const Wood& i : d.wood) if (i.power > 1000 && d.w.alive(i.body)) d.cloths.heat(d.sim.soft(), d.w.position(i.body), i.power, kDt);
+    for (const Wood& i : d.wood) if (i.power > 1000 && d.w.alive(i.body)) d.cloths.heat(d.sim.soft(), d.w.position(i.body), i.power, Vec3{det::cos(weather.from), 0, det::sin(weather.from)} * weather.speed, kDt);
     d.blaze.step(d.sim.air());
     if (d.sim.has(Part::Water)) {
         if (!d.wetFits) {
