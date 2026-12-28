@@ -231,7 +231,7 @@ void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterPar
             d.wide += d.open * dt;
         }
         if (d.fine <= 0 && !d.mist && !(d.span > 0) && d.radius > kStableDrop && d.crowd < 0.3f && d.age > 0.1f && p.dropBreakup > 0) {   // no drop of that size holds together
-            d.fine = kStableDrop * (0.3f + 0.5f * noise01(uint64_t(d.units), 5)); d.spread = 1.5f * d.radius; d.loose = 0.04f * length(d.velocity) + 0.15f;
+            d.fine = kStableDrop * (0.3f + 0.5f * noise01(uint64_t(d.units), 5)); d.spread = 2.2f * d.radius; d.loose = 0.06f * length(d.velocity) + 0.2f + 5 * d.radius;
         }
         const bool cloud = d.fine > 0 && !d.mist && !(d.span > 0);
         const float size = cloud ? minf(d.fine, d.radius) : d.radius;
