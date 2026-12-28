@@ -59,7 +59,7 @@ inline int cards(const FrameData& f, const d3film::Film* const* films, float ex,
     auto put = [&](const Card& c) { if (n < most && c.foot[3] > 0.01f) out[n++] = c; };
     const float night = f.weather[6];
     for (int i = 0; i < int(f.flames.size() / 12) && i < int(f.clock.size()); ++i) {
-        const float* p = &f.flames[size_t(i) * 12]; if (live && live->covers(p[0], p[1], p[2])) continue;
+        const float* p = &f.flames[size_t(i) * 12]; const float film = 1 - (live ? live->shows(p[0], p[1], p[2]) : 0.0f); if (film < 0.01f) continue;
         const float D = std::max(p[3], 0.1f), kw = std::max(p[4] / 1000, 1.0f), gas = p[11], seed = p[10];
         const float dx = ex - p[0], dz = ez - p[2], dy = ey - (p[1] + 0.3f * p[5]), flat = std::max(std::sqrt(dx * dx + dz * dz), 0.05f);
         const float tx = dx / flat, tz = dz / flat;   // towards the eye
@@ -72,7 +72,7 @@ inline int cards(const FrameData& f, const d3film::Film* const* films, float ex,
         if (windy >= 0 && !films[windy]) windy = low ? (films[Petrol8] ? int(Petrol8) : -1) : films[Pool4] ? int(Pool4) : -1;
         const float share = windy < 0 ? 0.0f : low ? 1.0f : std::clamp((aside - 0.35f) * 5, 0.0f, 1.0f);
         for (int pass = 0; pass < 2; ++pass) {
-            const int kind = pass ? windy : calm; const float part = pass ? share : 1 - share;
+            const int kind = pass ? windy : calm; const float part = (pass ? share : 1 - share) * film;
             if (kind < 0 || part <= 0) continue;
             const d3film::Film* q = films[kind];
             if (!q) q = films[Pool];

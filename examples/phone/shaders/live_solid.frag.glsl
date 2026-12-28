@@ -17,8 +17,8 @@ void main(){
     if (h.w > 0.0 && d < 1.25 * dx) {   // vapour comes out of its skin, in patches that wander
       float n = textureLod(uNoise, l * 0.42 + vec3(w.w * 7.0, t * 0.045, w.w * 3.0), 0.0).r * 0.62 + textureLod(uNoise, l * 1.1 + vec3(t * 0.08, w.w * 5.0, 0.0), 0.0).b * 0.38;
       float up = turn(q, step(max(abs(l.x) - h.x, abs(l.z) - h.z), abs(l.y) - h.y) * vec3(0.0, sign(l.y), 0.0)).y;   // more from on top, where it lies in its own flame
-      float gives = smoothstep(0.56, 0.72, n + 0.08 * h.w + 0.10 * max(up, 0.0));
-      if (gives > 0.02) o.xyz = vec3(v.w, 0.0, gives * mix(4.0, 9.0, max(up, 0.0)) * (0.3 + 0.7 * h.w) * (1.0 + 0.45 * min(length(v.xyz - uP[3].xyz * 0.7), 14.0)));   // moving air fans the embers
+      float gives = smoothstep(0.47, 0.66, n + 0.06 * h.w + 0.22 * max(up, 0.0));
+      if (gives > 0.02) o.xyz = vec3(v.w, 0.0, gives * mix(3.0, 9.0, max(up, 0.0)) * uP[8].z * (0.3 + 0.7 * h.w) * (1.0 + 0.45 * min(length(v.xyz - uP[3].xyz * 0.7), 14.0)));   // moving air fans the embers
     }
   }
   for (int i = 0; i < nq; i++) {

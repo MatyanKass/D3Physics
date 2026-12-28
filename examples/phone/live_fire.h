@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -21,6 +22,9 @@ constexpr int kFireFloats = 16, kFires = 12;
 // In FrameData::solids, 20 floats, as uList in live_solid.frag.glsl, but in the world: middle, kind; half size, how much it
 // burns; turn; velocity, share of fuel; spin, seed.
 constexpr int kSolidFloats = 20, kSolids = 48, kBoxSolids = 14, kSources = 6;
+
+// How much the glowing soot of a wood fire hides of what is behind it, 1/m at full soot. The one number for how dense a flame looks.
+constexpr float kSootHides = 6.5f;
 
 struct LiveLevel { int boxes, n[3], cols; };
 inline LiveLevel liveLevel(int look) {   // by the look of fire; none: films
@@ -52,9 +56,14 @@ public:
     }
     void reset() { for (Box& b : box_) b = Box{}; last_ = -1; }
     // The fire at that place is shown live.
-    bool covers(float x, float y, float z) const {
-        for (const Box& b : box_) if (b.on && b.seen > 4) for (int i = 0; i < b.fires; ++i) if (std::fabs(b.fireAt[i][0] - x) + std::fabs(b.fireAt[i][1] - y) + std::fabs(b.fireAt[i][2] - z) < 0.8f) return true;
-        return false;
+    float shows(float x, float y, float z) const {   // 0..1
+        for (const Box& b : box_) if (b.on) for (int i = 0; i < b.fires; ++i) if (std::fabs(b.fireAt[i][0] - x) + std::fabs(b.fireAt[i][1] - y) + std::fabs(b.fireAt[i][2] - z) < 0.8f) return b.show;
+        return 0;
+    }
+
+    // Where the live boxes are, 8 floats each: corner, sizes, m; how much they show 0..1; spare. For the smoke beyond them.
+    void space(float* out) const {
+        for (int i = 0; i < kBoxes; ++i) for (int k = 0; k < 8; ++k) { const Box& b = box_[i]; out[i * 8 + k] = !b.on || k == 7 ? 0 : k < 3 ? float(b.at[k]) * b.dx : k < 6 ? float(level_.n[k - 3]) * b.dx : b.show; }
     }
 
     // One picture later. now: s, evenly running; eye.
@@ -64,6 +73,7 @@ public:
         if (dt < 0) dt = 1 / 60.0;
         if (dt < 1 / 130.0) return;
         last_ = now;
+        for (Box& b : box_) if (b.on) b.show = std::clamp(b.show + (b.leave ? -2.5f : b.age > 0.35f ? 2.0f : 0.0f) * float(dt), 0.0f, 1.0f), b.age += float(dt);   // the gas first has to come up to a flame, then the film gives way
         choose(f, ex, ey, ez);
         const int n = dt > 1 / 28.0 ? 2 : 1;   // a slow picture: two steps, the time beyond them is lost
         for (int i = 0; i < n; ++i) for (int b = 0; b < level.boxes; ++b) if (box_[b].on) run(f, b, std::min(float(dt) / float(n), 1 / 30.0f), now, i == 0);
@@ -76,10 +86,10 @@ public:
             LiveView v{}; const float w = b.dx;
             for (int k = 0; k < 3; ++k) { v.at[k] = float(b.at[k]) * w; v.n[k] = float(level_.n[k]); v.mid[k] = v.at[k] + 0.5f * v.n[k] * w; }
             v.at[3] = w; v.n[3] = float(level_.cols);
-            const Mix m = mix(b.kind);
+            Mix m = mix(b.kind); if (getenv("LIVEK")) m.thick = float(atof(getenv("LIVEK"))); if (getenv("LIVEG")) m.gain = float(atof(getenv("LIVEG")));
             v.look[0] = m.thick; v.look[1] = m.smoke; v.look[2] = m.gain; v.look[3] = m.lean;
-            v.air[0] = f.weather[4]; v.air[1] = m.hot; v.air[2] = float(std::fmod(now, 1000.0)); v.air[3] = 0.55f;
-            v.go[0] = f.weather[0] * 0.5f; v.go[1] = 2.2f * std::sqrt(w / 0.035f); v.go[2] = f.weather[2] * 0.5f;
+            v.air[0] = f.weather[4]; v.air[1] = m.hot; v.air[2] = float(std::fmod(now, 1000.0)); v.air[3] = 0.42f;
+            v.go[0] = f.weather[0] * 0.5f; v.go[1] = 4.0f * std::sqrt(w / 0.035f); v.go[2] = f.weather[2] * 0.5f; v.go[3] = b.show;
             v.field = float(b.s); v.shade = float(b.l);
             v.radius = 0.5f * w * std::sqrt(v.n[0] * v.n[0] + v.n[1] * v.n[1] + v.n[2] * v.n[2]);
             v.far = std::sqrt((v.mid[0] - ex) * (v.mid[0] - ex) + (v.mid[1] - ey) * (v.mid[1] - ey) + (v.mid[2] - ez) * (v.mid[2] - ez)); v.box = float(i);
@@ -93,10 +103,10 @@ private:
     static Mix mix(int kind) {
         if (kind == 2) return {60, 9, 2600, 1900, 26, 15, 0.24f, 0.5f};
         if (kind == 1) return {22, 300, 2600, 1900, 9, 3, 0.7f, 0.75f};
-        return {60, 260, 2600, 1900, 48, 6, 0.13f, 0.6f};
+        return {60, 260, 3000, 1900, kSootHides, 12, 1.2f, 1.25f};
     }
     struct Box {
-        bool on = false; int kind = 0, seen = 0, fires = 0; float key = -1, dx = 0.035f, out = 0, lead[2] = {0, 0}, fireAt[4][3] = {};
+        bool on = false, leave = false; float show = 0, age = 0; int kind = 0, seen = 0, fires = 0; float beat = 0, key = -1, dx = 0.035f, out = 0, lead[2] = {0, 0}, fireAt[4][3] = {};
         long at[3] = {0, 0, 0}, was[3] = {0, 0, 0}; float ground = 0;
         int s = S0, v = V0, p = P0, l = L0;   // which textures hold what is now
     } box_[kBoxes];
@@ -115,7 +125,8 @@ private:
             int mine = -1; for (int i = 0; i < n; ++i) if (at(i)[6] == q.key && !taken[i]) mine = i;
             if (mine >= 0) {
                 int better = -1; for (int i = 0; i < n; ++i) if (!taken[i] && i != mine && score(i) > 1.8f * score(mine) && !held(at(i)[6], b)) better = i;
-                if (better >= 0) { q = Box{}; continue; }
+                if (better >= 0) q.leave = true;
+                if (q.leave && q.show <= 0) { q = Box{}; continue; }
                 put(q, f, mine, taken); q.out = 0;
             } else if ((q.out += 1 / 60.0f) > 3.0f) q = Box{};   // burnt out: the last gas drifts off
         }
@@ -182,6 +193,9 @@ private:
             P[27] = s[3]; P[28] = std::max(s[6], 4 * dx) + 343 * dt; P[29] = std::min(343 * x / (1.4f * std::sqrt(1 + 0.857f * x)), 60.0f);
             break;
         }
+        // a fire as wide as D puffs at 1.5/sqrt(D) Hz (Cetegen and Ahmed, Combust. Flame 93, 1993); the wind breaks that up
+        { float D = 0.9f; for (size_t i = 0; i + kFireFloats <= f.fires.size(); i += kFireFloats) if (f.fires[i + 6] == b.key) D = std::max(f.fires[i + 3], 0.3f);
+          b.beat += dt * 1.5f / std::sqrt(D); const float w = std::sqrt(f.weather[0] * f.weather[0] + f.weather[2] * f.weather[2]); P[34] = 1 + 0.45f * std::sin(6.2831853f * b.beat) / (1 + 0.3f * w); }
         auto pass = [&](int prog, int dst, std::initializer_list<int> tex, float own = 0, int dst2 = -1, int divide = 1, float own2 = 0) {
             LivePass q{}; int wh[2]; size(level_, dst, wh);
             q.prog = float(prog); q.box = float(which); q.dst = float(dst); q.dst2 = float(dst2); q.w = float(wh[0]); q.h = float(wh[1]);
@@ -196,7 +210,7 @@ private:
         pass(CarryPass, S1, {s, v});
         pass(BurnPass, s2, {s, v, S1, Solid}, 0, Grow);
         pass(CurlPass, Curl, {v});
-        pass(PushPass, v2, {v, s2, Curl, Solid}, 0.8f, -1, 1, 26.0f * std::sqrt(dx / 0.035f));
+        pass(PushPass, v2, {v, s2, Curl, Solid}, 0.7f, -1, 1, 18.0f * std::sqrt(dx / 0.035f));
         int p = b.p == P0 ? P1 : P0; pass(DivPass, p, {v2, Grow, Solid, b.p});
         auto relax = [&](int& t, int a, int c, int times, int divide) { for (int i = 0; i < times; ++i) { const int to = t == a ? c : a; pass(RelaxPass, to, {t}, i & 1 ? 0.56f : 1.39f, -1, divide); t = to; } };
         relax(p, P0, P1, 2, 1);

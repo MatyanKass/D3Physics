@@ -1,6 +1,8 @@
 // D3 Physics in a web page: the simulation side. index.html draws what this file tells it.
 // Built by tools/build_demo.sh into one HTML file that works offline.
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -1002,6 +1004,19 @@ static void gatherLive(d3fire::FrameData& f) {
 }
 // The smoke of a sheet of petrol is in its film up to the edge of that; from there on it is parcels, that come in over the
 // whole width of the plume. False: the parcel is drawn.
+// Where the renderer shows live fire (LiveFire::space()): its own smoke is seen there, the parcels take over near the top.
+// Written by the thread that draws; for the picture only.
+static std::atomic<float> liveSpace[16];
+EX(demo_live_space) void demo_live_space(const float* p) { for (int i = 0; i < 16; ++i) liveSpace[i].store(p[i], std::memory_order_relaxed); }
+static float beyondLive(const HotPuff& q) {
+    float left = 1;
+    for (int b = 0; b < 2; ++b) {
+        float s[8]; for (int k = 0; k < 8; ++k) s[k] = liveSpace[b * 8 + k].load(std::memory_order_relaxed);
+        if (s[6] <= 0 || q.x < s[0] || q.x > s[0] + s[3] || q.z < s[2] || q.z > s[2] + s[5] || q.y < s[1]) continue;
+        left = std::min(left, 1 - s[6] * (1 - clampf((q.y - s[1] - 0.72f * s[4]) / (0.25f * s[4]), 0.0f, 1.0f)));
+    }
+    return left;
+}
 static bool smokeInFilm(const d3fire::FrameData& f, HotPuff& q) {
     for (size_t i = 0; i + 12 <= f.flames.size(); i += 12) {
         const float* p = &f.flames[i]; if (p[11] < 1.5f) continue;
@@ -1070,6 +1085,7 @@ EX(demo_puffs) const float* demo_puffs() {
             q.radius *= 1 + 0.25f * gust;
             q.x += up * (0.16f * det::sin(born * 2.3f) + 0.09f * det::sin(born * 5.1f + 2)); q.z += up * (0.16f * det::sin(born * 1.9f + 4) + 0.09f * det::sin(born * 4.3f));
         }
+        if (q.kind == 1) { q.extinction *= beyondLive(q); if (q.extinction < 1e-4f) continue; }
         const float* v = &q.x;
         if (q.kind == 1 && q.radius > 0.5f && b.seen.size() + 5 * size_t(d3fire::kPuffFloats) + (f.puffs.size() - i) <= f.puffs.size() + size_t(200 * d3fire::kPuffFloats)) {
             // A wide fire sends up few and big parcels. Each is drawn as five smaller ones with the same soot, that lag behind

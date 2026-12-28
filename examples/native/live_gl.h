@@ -3,6 +3,8 @@
 #pragma once
 #include "../phone/live_fire.h"
 
+extern "C" void demo_live_space(const float* boxes);   // demo.cpp
+
 namespace app {
 
 class LiveGl {
@@ -10,7 +12,7 @@ public:
     d3fire::LiveFire fire;
     // look: as Scene::fireLook; false: nothing burns live
     template <class P> bool step(const d3fire::FrameData& f, int look, double now, V3 eye, P* programs, GLuint noise, GLuint empty) {
-        const d3fire::LiveLevel level = d3fire::liveLevel(look);
+        d3fire::LiveLevel level = d3fire::liveLevel(look); if (getenv("LIVEONE")) level.boxes = 1;
         if (level.boxes == 0) { if (made_.boxes) drop(); return false; }
         if (std::memcmp(&level, &made_, sizeof level)) { drop(); made_ = level; }
         fire.step(f, level, now, eye.x, eye.y, eye.z);
