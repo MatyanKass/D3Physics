@@ -196,7 +196,8 @@ struct LiquidZone::Data {
     void countColumns();
     void findDepths();
     void exchangeDrops();
-    struct Hollow { int32_t vessel = -1; Vec3 at; Mat3 turn; Vec3 half; Vec3 middle; Vec3 reach; int64_t room = 0; };   // cells; middle: from the middle of the vessel to `at`, m
+    struct Hollow { int32_t vessel = -1; Vec3 at; Mat3 turn; Vec3 half; Vec3 middle; Vec3 reach; Vec3 v; int64_t room = 0; };   // cells; middle: from the middle of the vessel to `at`, m; v: m/s
+    float span = 0;                            // s: the last way of the particles
     std::vector<Hollow> hollows;
     struct Leaver { int32_t grain, to; };
     std::vector<int64_t> pocket;               // per column of the box: units that fell there and are no whole particle yet
@@ -356,7 +357,12 @@ void LiquidZone::Data::exchangeDrops() {
         const Vec3 r = Vec3{g.x, g.y, g.z} - b.at;
         if (std::fabs(r.x) > b.reach.x || std::fabs(r.y) > b.reach.y || std::fabs(r.z) > b.reach.z) return false;
         const Vec3 q = tmul(b.turn, r);
-        return std::fabs(q.x) < b.half.x && std::fabs(q.z) < b.half.z && q.y > -b.half.y && q.y < b.half.y + touch;
+        if (std::fabs(q.x) >= b.half.x || std::fabs(q.z) >= b.half.z || q.y <= -b.half.y || q.y >= b.half.y + touch) return false;
+        const float brim = b.half.y - touch;
+        if (q.y > brim) return true;
+        // deeper: it fell in from above, or it was pressed through a wall and goes back
+        const Vec3 was = q - tmul(b.turn, Vec3{g.u, g.v, g.w} - b.v) * (span / l.h);
+        return was.y > brim && std::fabs(was.x) < b.half.x + touch && std::fabs(was.z) < b.half.z + touch;
     };
     auto way = [&](const Grain& g) {
         for (size_t v = 0; v < hollows.size(); ++v) if (hollows[v].room >= per && over(v, g)) return int32_t(v);
@@ -488,6 +494,7 @@ void LiquidZone::Data::findHollows() {
             o.at = b.x + rotate(b.q, q.at) * (1 / l.h);
             o.turn = toMat3(b.q * q.turn);
             o.half = q.half * (1 / l.h);
+            o.v = b.v + cross(b.w, rotate(b.q, q.at));
             o.middle = mul(o.turn, Vec3{0, q.half.y - v.def.half.y - (q.hull ? 0.0f : 0.01f), 0});
             const Vec3 e = o.half + Vec3{0, 0.5f, 0};
             o.reach = vabs(o.turn.cx) * e.x + vabs(o.turn.cy) * e.y + vabs(o.turn.cz) * e.z;
@@ -499,6 +506,7 @@ void LiquidZone::Data::findHollows() {
 
 void LiquidZone::Data::finish() {
     if (!(liquid.data().pending > 0)) return;
+    span = liquid.data().pending;
     liquid.data().stepMotion();
     findHollows();
     exchangeDrops();

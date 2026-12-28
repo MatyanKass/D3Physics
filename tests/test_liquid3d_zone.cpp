@@ -320,12 +320,12 @@ static void hollow() {
     LiquidZone z(w, d);
     const int64_t all = z.volumeUnits();
     const double room = 4 * 0.76 * 0.56 * 0.56;
-    double fullest = 0, tipped = 1e9, off = 0;
+    double fullest = 0, tipped = 1e9, off = 0, early = 0, late = 0;
     int inside = 0;
-    for (int s = 0; s < 420; ++s) {
-        const float down = s < 90 ? -0.75f : s >= 180 && s < 300 ? 0.75f : 0.0f;
+    for (int s = 0; s < 510; ++s) {   // three seconds under: over the rim it takes two
+        const float down = s < 90 ? -0.75f : s >= 270 && s < 390 ? 0.75f : 0.0f;
         world.setLinearVelocity(box, {0, down, 0});
-        world.setAngularVelocity(box, {0, 0, s >= 300 && s < 360 ? 1.5f : 0.0f});
+        world.setAngularVelocity(box, {0, 0, s >= 390 && s < 450 ? 1.5f : 0.0f});
         z.step(kDt, &world);
         world.step(kDt);
         z.settle(world);
@@ -333,7 +333,9 @@ static void hollow() {
         CHECK(z.volumeUnits() == all, "step %d: %lld units, not %lld", s, (long long)z.volumeUnits(), (long long)all);
         off = std::max(off, std::fabs(double(z.owedUnits()) * w.unitVolume()));
         const double in = double(w.vessels()[size_t(k)].units) * w.unitVolume();
-        if (s < 290) fullest = std::max(fullest, in);
+        if (s == 105) early = in;
+        if (s == 165) late = in;
+        if (s < 380) fullest = std::max(fullest, in);
         tipped = in;
         if (s & 1) {
             const Liquid& l = z.liquid();
@@ -348,6 +350,11 @@ static void hollow() {
         }
     }
     std::printf("hollow in the zone: %.3f of %.3f m3 at most, %.4f after it was tipped by 86 degrees, owed at most %.4f m3\n", fullest, room, tipped, off);
+    // a broad crest passes 1.7 h^1.5 m2/s (critical flow, 2/3 h sqrt(2/3 g h)); the rim is 5.6 m long and 0.13 m under the pond.
+    // Faster than that by half would be water that came through the walls.
+    const double weir = 1.705 * std::pow(-(0.7 - 0.75 * 1.5 + 0.3), 1.5) * 2 * (1.6 + 1.2);
+    std::printf("over the rim %.3f m3/s, weir %.3f\n", late - early, weir);
+    CHECK((late - early) / weir > 0.7 && (late - early) / weir < 1.4, "%g m3/s over the rim, the weir gives %g", late - early, weir);
     CHECK(fullest > 0.98 * room && fullest < 1.001 * room, "the hollow holds %g of %g m3", fullest, room);
     CHECK(tipped < 0.1 * room, "%g m3 stay in a tipped box", tipped);
     CHECK(inside == 0, "%d particles in the box", inside);

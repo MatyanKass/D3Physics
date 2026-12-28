@@ -133,4 +133,27 @@ static void momentum() {
     CHECK(std::fabs(u.y) < 0.05f, "%f", double(u.y));
 }
 
-int main() { drive(); empties(); momentum(); return finish("water3d_tub"); }
+// At 15 m/s it runs out as at rest: what is behind the car stays behind. (The bed once drove over its own drops and never emptied.)
+static void leavesBehind() {
+    double left[2] = {};
+    for (int fast = 0; fast < 2; ++fast) {
+        World w; WaterSurface s = yard(-4);
+        BodyDef b; b.type = BodyType::Kinematic; b.position = {0, 0, fast ? -11.0 : 0.0};
+        const int body = w.createBody(b);
+        walls(w, body, kBed);
+        VesselDef d;
+        d.gaps[0] = {{-0.7f, -kBed.y, -kBed.z - 0.05f}, {0.7f, -kBed.y, -kBed.z - 0.05f}, 0.02f, {0, -1, -0.35f}};
+        const int v = bedOf(w, s, body, d);
+        s.setLiquidVessel(v);
+        s.giveVessel(v, int64_t(0.4 / s.unitVolume()));
+        w.setLinearVelocity(body, {0, 0, fast ? 15.0f : 0.0f});
+        for (int i = 0; i < 80; ++i) { s.step(kDt, &w); w.step(kDt); }
+        left[fast] = litres(s, v);
+        CHECK(s.volumeUnits() == s.inflowUnits(), "account");
+    }
+    std::printf("out of 400 l after 1.3 s: %.1f l at rest, %.1f l at 15 m/s\n", left[0], left[1]);
+    CHECK(400 - left[0] > 20, "nothing ran out: %f", left[0]);
+    CHECK(std::fabs((400 - left[1]) / (400 - left[0]) - 1) < 0.1, "%f against %f", left[1], left[0]);
+}
+
+int main() { drive(); empties(); leavesBehind(); momentum(); return finish("water3d_tub"); }

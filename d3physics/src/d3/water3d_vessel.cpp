@@ -238,12 +238,13 @@ int64_t WaterSurface::Data::intoVessel(size_t k, Vec3 r, Vec3 velocity, int64_t 
     return fits;
 }
 
-// A drop that came down in a hollow stays there.
-bool WaterSurface::Data::dropInVessel(const SprayDrop& d, bool lands, float density) {
+// A drop that came down in a hollow stays there. The drop is where it is at the end of the step and the hollow where it was at
+// the beginning: without its way a fast car would drive over the water that has just run out behind it.
+bool WaterSurface::Data::dropInVessel(const SprayDrop& d, bool lands, float density, float dt) {
     for (size_t k = 0; k < vessels.size(); ++k) {
         Vessel& v = vessels[k];
         if (!v.alive || v.def.enclosed || !holds[k].known) continue;
-        const Vec3 r = between(v.centre, d.position), e = v.def.half;
+        const Vec3 r = between(v.centre, d.position) - holds[k].v * dt, e = v.def.half;
         if (lengthSq(r) > lengthSq(e)) continue;
         const Vec3 q = invRotate(v.rotation, r);
         const float up = (q.y + e.y) / (2 * e.y);
@@ -678,7 +679,7 @@ void WaterSurface::Data::fillOpen(const WaterParams& p, World& world, float dt, 
     const bool throws = steps % uint64_t(sheetStride(p.quality)) == 0;
     if (liquid) {
         constexpr int kClumps = 5;
-        struct Clump { int n = 0; Vec3 at, v; float xx = 0, zz = 0, xz = 0, x = 0, z = 0; } up[kClumps * kClumps];
+        struct Clump { int n = 0; Vec3 at, v; float xx = 0, zz = 0, x = 0, z = 0; } up[kClumps * kClumps];
         for (const Tub::Leaver& q : tub.out) {
             const Vec3 at1 = o.at.p + mul(R, q.at), speed = mul(R, q.v);
             flows = true; carry(at1, here + cross(b.w, at1 - o.at.p) + speed - o.drift, tub.per, false);
@@ -690,9 +691,9 @@ void WaterSurface::Data::fillOpen(const WaterParams& p, World& world, float dt, 
                 o.owed[q.side * kSpouts + q.place] += tub.per;
                 continue;
             }
-            // thrown out over the top: what goes up side by side is one sheet, see below
+            // thrown out over the top: what goes up side by side stays together, see below
             Clump& c = up[size_t(std::clamp(int((q.at.x + e.x) / (2 * e.x) * kClumps), 0, kClumps - 1) + kClumps * std::clamp(int((q.at.z + e.z) / (2 * e.z) * kClumps), 0, kClumps - 1))];
-            ++c.n; c.at += at1; c.v += speed; c.xx += q.at.x * q.at.x; c.zz += q.at.z * q.at.z; c.xz += q.at.x * q.at.z; c.x += q.at.x; c.z += q.at.z;
+            ++c.n; c.at += at1; c.v += speed; c.xx += q.at.x * q.at.x; c.zz += q.at.z * q.at.z; c.x += q.at.x; c.z += q.at.z;
         }
         for (size_t m = 0; m < size_t(kClumps * kClumps); ++m) {
             const Clump& c = up[m];
@@ -706,18 +707,12 @@ void WaterSurface::Data::fillOpen(const WaterParams& p, World& world, float dt, 
             d.position = moved(b.x, at1); d.source = here + cross(b.w, at1 - o.at.p); d.velocity = d.source + speed;
             d.units = int32_t(std::min<int64_t>(units, 2000000000)); d.radius = det::cbrt(float(double(d.units) * unit * 0.2387324146));
             const float fast = length(speed);
-            if (p.livingSpray && c.n >= 3) {
-                // across: the longer side of the patch, as wide as its particles and half of one more on each side
-                const float xx = c.xx * one - c.x * c.x * one * one, zz = c.zz * one - c.z * c.z * one * one, xz = c.xz * one - c.x * c.z * one * one;
-                const float half = 0.5f * (xx - zz), root = std::sqrt(half * half + xz * xz), big = 0.5f * (xx + zz) + root;
-                const Vec3 axis = xx >= zz ? Vec3{half + root, 0, xz} : Vec3{xz, 0, root - half};
-                d.wide = mul(R, lengthSq(axis) > 1e-10f ? normalize(axis) : Vec3{1, 0, 0}) * (1.7f * std::sqrt(maxf(big, 0)) + 0.04f);
-                d.span = clampf(0.16f / maxf(fast, 0.3f), 1.0f * dt, 0.12f);
-                d.along = speed * d.span; d.torn = 0.02f + 0.30f * noise01(id, 5);
-                d.grain[0] = float(m); d.grain[1] = -float(steps % 4096) * dt * fast; d.grain[2] = length(d.along);
-            } else if (p.livingSpray) {   // few big drops, more small ones
-                const float t = noise01(id, 1);
-                d.fine = 0.0015f + 0.0085f * t * t * t; d.spread = 0.04f + 0.05f * noise01(id, 2); d.loose = 0.25f + 0.10f * fast;
+            if (p.livingSpray) {
+                // The sheet itself is still the liquid's, up to its lid. Over that it has torn: heaps as wide as the patch, few big
+                // drops and more small ones.
+                const float xx = c.xx * one - c.x * c.x * one * one, zz = c.zz * one - c.z * c.z * one * one, t = noise01(id, 1);
+                d.fine = 0.0015f + 0.0085f * t * t * t; d.spread = 0.03f + 0.04f * noise01(id, 2) + 0.8f * std::sqrt(maxf(xx + zz, 0));
+                d.loose = (0.15f + 0.35f * noise01(id, 3)) * minf(1.0f, 0.3f + 0.2f * fast);
             }
             drops.push_back(d);
         }

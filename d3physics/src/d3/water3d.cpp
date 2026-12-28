@@ -897,7 +897,7 @@ void WaterSurface::Data::moveDrops(const WaterParams& p, const Ocean& ocean, flo
         const float drag = 0.375f * p.dropDrag * 1.2f / maxf(1.0f, p.density) / maxf(d.radius, 1e-4f) * length(d.velocity);
         d.velocity = d.velocity * (1.0f / (1.0f + dt * drag));
         d.position = moved(d.position, d.velocity * dt);
-        if (!vessels.empty() && dropInVessel(d, false, p.density)) continue;
+        if (!vessels.empty() && dropInVessel(d, false, p.density, dt)) continue;
         int i, j;
         if (!cellOf(d.position.x, d.position.z, i, j)) {
             // beyond the grid: gone at the height of the origin or the sea

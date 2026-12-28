@@ -21,6 +21,7 @@ void main(){ // x: m of water that scatters (counted as droplets of 1.8 mm), y: 
     float age = fB.y - 3.0, full = smoothstep(0.005, 0.03, fA.x), cut = smoothstep(0.03, 0.26, age) * (1.0 - 0.6 * full); float strand = textureLod(uTile, vS * vec2(4.6, 0.22) + 0.13, lS + 0.5).r; if (uQ > 0) strand = 0.55 * strand + 0.45 * textureLod(uTile, vS * vec2(11.0, 0.5) + 0.57, lS + 1.6).r;
     float bead = textureLod(uTile, vS * vec2(9.0, 3.6) + 0.31, lS + 1.5).r, thread = smoothstep(0.40, 0.62, strand);
     t *= mix(0.75 + 0.5 * strand, 2.6 * thread, cut) * mix(1.0, 1.7 * smoothstep(0.36, 0.60, bead), max(smoothstep(0.22, 0.45, age), fB.z) * (1.0 - 0.6 * full)) * smoothstep(0.0, 0.25, s);
+    t *= mix(1.0, smoothstep(0.0, 0.30, s + 0.9 * (strand - 0.62)), full * smoothstep(0.10, 0.35, age));   // thick water that has left the edge: ragged ends, no capsules
     if (t < 1e-5) discard;
     white = clamp(0.02 + 0.22 * cut * (1.0 - full) * smoothstep(0.50, 0.75, strand) + 0.5 * fB.z * fB.z + 0.12 * fA.y, 0.0, 1.0);   // clear water: white is only what has torn
   } else if (fB.y > 0.5) { // a sheet: glassy, wrinkled along its flight; then holes that eat it up, and what is left between them is torn water
