@@ -25,7 +25,8 @@ void main(){
   if (uPlain == 1) billow = 0.56;
   // ragged skin: the radius goes out on a billow and in between two
   float edge = q + (0.56 - billow) * 0.95;
-  float body = kind > 1.5 ? smoothstep(1.12, 0.3, edge + (m.r - 0.5) * 0.8) : smoothstep(1.02, 0.78, edge);
+  // (with no float target the picture is full size and unfiltered: there the skin is softer)
+  float body = kind > 1.5 ? smoothstep(1.12, 0.3, edge + (m.r - 0.5) * 0.8) : smoothstep(1.02, uDirect == 1 && kind > 0.5 ? 0.3 : 0.78, edge);
   if (body <= 0.0) discard;
   float re = r * clamp(1.0 + (billow - 0.56) * 0.95, 0.5, 1.3), h = sqrt(max(re * re - d2, 0.0016 * r * r));
   float t0 = max((-b - h) / stretch, uLens.x), t1 = min((-b + h) / stretch, sceneFar(rd)), l = max(t1 - t0, 0.0);

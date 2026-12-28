@@ -40,13 +40,13 @@ void main(){
       vec3 glow = blackbody(T) * e * (1.0 - 0.35 * smoothstep(0.7, 1.3, zr));
       // blue at the foot of a gas flame, where there is no soot yet
       glow += uMove.w * vec3(0.05, 0.14, 0.55) * body * smoothstep(0.24, 0.03, zr) * smoothstep(0.55, 0.95, rr) * ds * (2.0 / max(D, 0.2));
-      float a = 1.0 - exp(-body * (0.7 + 2.0 * zr) * ds / max(D, 0.2) * 1.3);
+      float a = 1.0 - exp(-body * (0.7 + 0.8 * zr) * ds / max(D, 0.2) * 1.3);
       light += trans * glow; trans *= 1.0 - a * 0.8;
       if (trans < 0.03) break;
     }
   }
   float cover = 1.0 - trans;
   if (cover < 0.004 && dot(light, vec3(1.0)) < 0.004) discard;
-  if (uDirect == 1) { float c = clamp(max(cover, dot(light, vec3(0.45))), 0.02, 1.0); o = vec4(tone(light / c), c); return; }
+  if (uDirect == 1) { float c = clamp(max(cover, dot(light, vec3(0.45))), 0.02, 1.0); o = vec4(tone(capped(light / c)), c); return; }
   o = vec4(light, trans);
 }

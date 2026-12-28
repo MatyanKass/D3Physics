@@ -25,8 +25,11 @@ vec3 glowAround(vec3 p){
   for (int i = 0; i < uHots; i++) { vec3 t = uHotAt[i].xyz - p; c += uHotCol[i].rgb * uHotAt[i].w / (0.4 + dot(t, t) + 3.0 * uHotCol[i].a); }
   return c;
 }
+// without a float target the mixing happens after tone mapping: very hot light is held back at its own hue, else yellow
+// mixed with black soot turns olive
+vec3 capped(vec3 c){ c *= min(1.0, 1.9 / max(c.r, 1e-3)); c.g *= mix(1.0, 0.55, smoothstep(0.8, 1.8, c.r)); return c; }
 // what the pass writes: light added and share of the light behind that gets through
 vec4 hotOut(vec3 light, float cover){
-  if (uDirect == 1) return vec4(tone(light / max(cover, 0.02)), cover);
+  if (uDirect == 1) return vec4(tone(capped(light / max(cover, 0.02))), cover);
   return vec4(light, 1.0 - cover);
 }
