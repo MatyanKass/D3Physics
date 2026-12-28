@@ -39,6 +39,8 @@ struct Set {
     Law law; Look look; float curl;
     int w = 128, h = 256, n = 64; float rate = 24, before = 1.6f;   // the film: dots, frames, frames a second, s until it starts
     float wideAt0 = 0, wideAtEnd = 0; // m, of the picture of a ball
+    float ratio = 1;                 // a ball: how fast its fuel is thrown, over that of 2.8 kg of petrol
+    bool charge = false;             // explosive: burnt already, full of soot, and it sweeps dust off the ground
     float ball = 0;               // kg of petrol thrown about at once; 0: a standing fire. The film then lasts `rate` s.
 };
 // When a frame of a film that does not go round is taken, s: close together at first.
@@ -63,6 +65,10 @@ Set make(const std::string& n) {
     if (n == "ball") {
         s.name = "ball"; s.nx = 288; s.ny = 352; s.nz = 288; s.dx = 0.049f; s.ball = 2.8f; s.curl = 0.9f; s.wide = s.deep = 4.6f; s.patches = 1; s.flux = 0.022f;
         s.look.thick = 26; s.look.lean = 0.5f; s.look.smoke = 15; s.look.gain = 0.24f; s.w = 256; s.h = 320; s.rate = 5.5f; s.wideAt0 = 10.5f; s.wideAtEnd = 28; s.law.sootBurn = 9; s.law.cool = 2300;
+    }
+    if (n == "charge") {   // a kilogram of explosive on the ground; the gas of it as so much burnt fuel
+        s.name = "charge"; s.nx = 256; s.ny = 288; s.nz = 256; s.dx = 0.04f; s.ball = 0.55f; s.charge = true; s.ratio = 2.5f; s.curl = 1.0f; s.wide = s.deep = 3; s.flux = 0;
+        s.look.thick = 26; s.look.lean = 0.5f; s.look.smoke = 15; s.look.gain = 0.24f; s.w = 256; s.h = 288; s.n = 56; s.rate = 5; s.wideAt0 = 7; s.wideAtEnd = 18; s.law.sootBurn = 3; s.law.cool = 9000; s.law.hot = 1080;
     }
     return s;
 }
@@ -105,14 +111,14 @@ struct Run {
         for (int k = 0; k < s.nz; ++k) for (int j = 0; j < s.ny; ++j) for (int i = 0; i < s.nx; ++i) {
             const float x = (float(i) + 0.5f - float(s.nx) * s.at) * s.dx, y = (float(j) + 0.5f) * s.dx, z = (float(k) + 0.5f - float(s.nz) * 0.5f) * s.dx, r = std::sqrt(x * x + y * y + z * z);
             if (r > 2 * r0) continue;
-            const float u = x / r, v = y / r, w = z / r;
-            const float ray = 0.55f * noise(u * 2.3f + 9, v * 2.3f + 9, w * 2.3f + 9, 21) + 0.30f * noise(u * 5 + 9, v * 5 + 9, w * 5 + 9, 22) + 0.15f * noise(u * 11 + 19, v * 11 + 19, w * 11 + 19, 23);
+            const float u = x / r, v = y / r, w = z / r; const uint32_t own = s.charge ? 100 : 0;   // a shape of its own
+            const float ray = 0.55f * noise(u * 2.3f + 9, v * 2.3f + 9, w * 2.3f + 9, 21 + own) + 0.30f * noise(u * 5 + 9, v * 5 + 9, w * 5 + 9, 22 + own) + 0.15f * noise(u * 11 + 19, v * 11 + 19, w * 11 + 19, 23 + own);
             const float edge = r0 * (0.45f + 1.1f * ray), in = std::clamp((edge - r) / (6 * s.dx) + 0.5f, 0.0f, 1.0f);
             if (in <= 0) continue;
             V8& c = g.a[g.at(i, j, k)];
-            const float mid = noise(x * 1.9f + 60, y * 1.9f + 60, z * 1.9f + 60, 25), fine = noise(x * 4.5f + 90, y * 4.5f + 90, z * 4.5f + 90, 24), least = 0.6f * noise(x * 8 + 90, y * 8 + 90, z * 8 + 90, 26) + 0.4f * noise(x * 5 + 30, y * 5 + 30, z * 5 + 30, 27);
-            const float lump = std::max(0.0f, 0.34f * mid + 0.33f * fine + 0.33f * least - 0.2f) / 0.3f, fast = in * 32 * (r / edge) * (0.4f + 1.2f * ray) * (0.2f + 0.6f * fine + 1.0f * least);
-            c[MIX] = std::min(1.0f, in * kMist * std::pow(lump, 1.7f)); c[OLD] = g.law.air; c[LOSS] = g.law.rise(c[MIX]);
+            const float mid = noise(x * 1.9f + 60, y * 1.9f + 60, z * 1.9f + 60, 25 + own), fine = noise(x * 4.5f + 90, y * 4.5f + 90, z * 4.5f + 90, 24 + own), least = 0.6f * noise(x * 8 + 90, y * 8 + 90, z * 8 + 90, 26 + own) + 0.4f * noise(x * 5 + 30, y * 5 + 30, z * 5 + 30, 27 + own);
+            const float lump = std::max(0.0f, 0.34f * mid + 0.33f * fine + 0.33f * least - 0.2f) / 0.3f, fast = in * 32 * s.ratio * (r / edge) * (0.4f + 1.2f * ray) * (0.2f + 0.6f * fine + 1.0f * least);
+            c[MIX] = std::min(1.0f, in * kMist * std::pow(lump, 1.7f)); c[OLD] = g.law.air; c[LOSS] = s.charge ? 0.3f * g.law.rise(c[MIX]) : g.law.rise(c[MIX]); if (s.charge) { c[TAG] = 1; c[SOOT] = 0.5f * in * lump; }
             c[VX] = u * fast; c[VY] = (0.2f + 1.15f * v) * fast; c[VZ] = w * fast;
         }
         g.faces();
@@ -122,6 +128,14 @@ struct Run {
     void step(float dt, int cycles) {
         const float t = float(g.time);
         g.step(dt, cycles, [&](int i, int j, int k, V8& v, float d) {
+            if (s.charge) {   // the gas that rushes out along the ground takes dust with it
+                const float x = (float(i) + 0.5f - float(s.nx) * s.at) * s.dx, z = (float(k) + 0.5f - float(s.nz) * 0.5f) * s.dx, r = std::sqrt(x * x + z * z), front = 1 + 9 * std::sqrt(t);
+                if (j < 4 && t < 0.7f && r < front && r > 0.2f * front) {
+                    const float gust = noise(x * 2.2f + 7, z * 2.2f + 7, 3, 41) * noise(x * 6 + 7, z * 6 + 7, 5, 42) * 4, out = std::exp(-4 * t) * gust;
+                    v[SOOT] += 1.1f * out * d; v[VX] += x / r * 45 * out * d; v[VZ] += z / r * 45 * out * d; v[VY] += 26 * out * d;
+                }
+                return;
+            }
             if (s.ball > 0) {   // the flame runs out from the charge through the mist
                 if (j < 3 && t > 0.3f) v[MIX] += (1 - v[MIX]) * std::min(1.0f, bed[size_t(i + s.nx * k)] * s.flux * std::clamp((2.8f - t) / 1.6f, 0.0f, 1.0f) * d / (3 * s.dx));
                 if (t > 0.25f || v[TAG] > 0.5f || v[MIX] < 0.004f) return;
@@ -172,7 +186,7 @@ int film(const Set& s, const std::string& dir) {
     for (int i = 0; i < all; ++i) {
         const double at = s.ball > 0 ? double(when(s, i)) : double(s.before) + double(i) / double(s.rate);
         while (r.g.time < at - 1e-6) r.step(std::min(r.dt(s.ball > 0 ? 1 / 60.0f : 1 / 120.0f), float(at - r.g.time) + 1e-6f), 2);
-        if (s.ball > 0 && r.g.dx == s.dx && at > 1.25) r.widen(288, 384, 256);
+        if (s.ball > 0 && r.g.dx == s.dx && at > (s.charge ? 0.7 : 1.25)) r.widen(s.charge ? 256 : 288, s.charge ? 288 : 384, 256);
         f.push_back(frameOf(r, 2));
         if (i % 8 == 0) { std::printf("%s: frame %d of %d, %.0f s of work\n", s.name, i, all, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()); std::fflush(stdout); }
     }

@@ -15,9 +15,9 @@ struct Card {               // the uniforms of film.vert/frag, 32 floats
 constexpr int kCardFloats = 32, kCards = 24;
 static_assert(sizeof(Card) == kCardFloats * 4);
 
-enum FilmKind { Pool, Pool4, Pool8, Wood, Wood4, Carpet, GasFilm, BallFilm, kFilms };
+enum FilmKind { Pool, Pool4, Pool8, Wood, Wood4, Carpet, GasFilm, BallFilm, ChargeFilm, kFilms };
 inline int filmKind(const char* name) {
-    const char* names[kFilms] = {"pool", "pool4", "pool8", "crate", "crate4", "carpet", "gas", "ball"};
+    const char* names[kFilms] = {"pool", "pool4", "pool8", "crate", "crate4", "carpet", "gas", "ball", "charge"};
     for (int i = 0; i < kFilms; ++i) if (!std::strcmp(name, names[i])) return i;
     return -1;
 }
@@ -42,9 +42,6 @@ private:
     struct Seat { float seed = -1, at = 0; };
     Seat seats_[kFlames];
 };
-
-// The film of a ball of petrol gives way to the cloud of HotGas (0 .. 1), that has risen as high by then; age, s.
-inline float ballGone(float age) { const float t = std::clamp((age - 3.9f) / 1.5f, 0.0f, 1.0f); return t * t * (3 - 2 * t); }
 
 // The cards as seen from `eye`, the farthest first. films: by FilmKind, null where there is none.
 inline int cards(const FrameData& f, const d3film::Film* const* films, float ex, float ey, float ez, float back, Card* out, int most) {
@@ -103,26 +100,28 @@ inline int cards(const FrameData& f, const d3film::Film* const* films, float ex,
             }
         }
     }
-    if (const d3film::Film* q = films[BallFilm]) for (size_t i = 0; i + 8 <= f.booms.size(); i += 8) {
+    for (size_t i = 0; i + 8 <= f.booms.size(); i += 8) {
         const float* b = &f.booms[i];
-        if (!(b[5] > 0) || b[7] > 0) continue;
+        const bool petrol = b[5] > 0;
+        const d3film::Film* q = films[petrol ? BallFilm : ChargeFilm];
+        if (!q || b[7] != 0) continue;   // in water or in the soil
         // sizes go with the cube root of the fuel (A. F. Roberts 1982), times of what rises by its own heat with the root of the size
-        const float size = d3::det::cbrt(b[5] / 2.8f), age = (b[3] + back) / std::sqrt(size), end = q->rate;
+        const float size = petrol ? d3::det::cbrt(b[5] / 2.8f) : d3::det::cbrt(b[4]), age = (b[3] + back) / std::sqrt(size), end = q->rate;
         const float dx = ex - b[0], dy = ey - b[1] - 3 * size, dz = ez - b[2], flat = std::max(std::sqrt(dx * dx + dz * dz), 0.5f), tx = dx / flat, tz = dz / flat;
         const float at = d3::det::pow(std::clamp((age - 0.03f) / end, 0.0f, 1.0f), 1 / 1.7f) * float(q->n - 1);
         const int k = std::min(int(at), q->n - 2);
-        const float grown = q->wide0 + (1 - q->wide0) * std::clamp(age / end, 0.0f, 1.0f), high = q->high * size * grown;
+        const float grown = q->wide0 + (1 - q->wide0) * std::clamp(age / end, 0.0f, 1.0f) + 0.035f * std::max(0.0f, age - end), late = std::max(0.0f, age - end), left = std::max(0.0f, 1 - late / 7), high = q->high * size * grown;
         // the wind takes along what floats; the foot, that still burns, stays behind for a while
         const float t = b[3], tx_ = f.weather[0] * 0.7f * t, tz_ = f.weather[2] * 0.7f * t, away = std::sqrt(tx_ * tx_ + tz_ * tz_), reach = 0.9f * high, tie = away > reach ? 1 - reach / away : 0;
         Card c{};
-        const float foot[4] = {b[0] + tx_ * tie, b[1], b[2] + tz_ * tie, 1 - ballGone(age)}; std::copy(foot, foot + 4, c.foot);
+        const float foot[4] = {b[0] + tx_ * tie, b[1] + size * 6 * (1 - d3::det::exp(-0.4f * late)), b[2] + tz_ * tie, left > 0 ? 1.0f : 0.0f}; std::copy(foot, foot + 4, c.foot);
         const float turn = std::fmod(b[6] * 13, 1.0f) > 0.5f ? -1.0f : 1.0f;
         const float axis[4] = {tz * turn, 0, -tx * turn, q->wide * size * grown}; std::copy(axis, axis + 4, c.axis);
         const float up[4] = {tx_ * (1 - tie), high, tz_ * (1 - tie), q->foot / q->wide}; std::copy(up, up + 4, c.up);
         const float frame[4] = {float(k), float(k + 1), at - float(k), std::min(1.2f * size * std::max(dy, 0.0f) / (flat + std::max(dy, 0.0f)), 1.2f * size) / high}; std::copy(frame, frame + 4, c.frame);
         const float move[4] = {q->moveX, q->moveY, 3.5f * size, 4 * size}; std::copy(move, move + 4, c.move);
-        const float glow[4] = {q->light, 1 + 0.3f * night, 1, 1}; std::copy(glow, glow + 4, c.glow);
-        c.tint[2] = high; c.film = BallFilm; c.far = std::sqrt(flat * flat + dy * dy); c.radius = 0.75f * std::max(high + away * (1 - tie), q->wide * size * grown);
+        const float glow[4] = {q->light, 1 + 0.3f * night, left * left, petrol ? 1.0f : 2.0f}; std::copy(glow, glow + 4, c.glow);
+        c.tint[2] = high; c.film = petrol ? BallFilm : ChargeFilm; c.far = std::sqrt(flat * flat + dy * dy); c.radius = 0.75f * std::max(high + away * (1 - tie), q->wide * size * grown);
         put(c);
     }
     std::sort(out, out + n, [](const Card& a, const Card& b) { return a.far > b.far; });

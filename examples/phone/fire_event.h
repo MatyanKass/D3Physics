@@ -14,7 +14,7 @@ namespace d3fire {
 // dark clods that live -life s and fall.
 struct Ember  { float x, y, z, age, speed, count, seed, life; };
 struct Scorch { float x, z, radius, strength; };                          // 4 floats
-struct Boom   { float x, y, z, age, chargeKg, fuelKg, seed, spare; };     // 8 floats; spare: 1 = in water
+struct Boom   { float x, y, z, age, chargeKg, fuelKg, seed, spare; };     // 8 floats; spare: 1 = in water, -1 = in the soil
 constexpr int kPuffs = 1200, kPuffFloats = 20, kFlames = 8, kGlows = 4, kShocks = 4, kShockFloats = 12, kEmbers = 16, kScorches = 8, kBooms = 4, kBoxes = 3, kBoxFloats = 24;
 struct FrameData {   // each vector holds whole records of the structs named; native snapshot; capacity reserved once
     std::vector<float> puffs, flames, glows /*HotLight; of power -1: a crate that throws a shadow*/, shocks, embers, scorch, booms, boxes /*HotBox*/, clock /*puffs that each flame has played, fire_cards.h*/;
@@ -78,7 +78,7 @@ public:
         ++count_;
         if (booms_ == kBooms) { for (int i = 1; i < kBooms; ++i) { boom_[i - 1] = boom_[i]; soil_[i - 1] = soil_[i]; } --booms_; }
         soil_[booms_] = q.high < 1 && !q.water ? q.loose * (1 + q.wet) * (q.depth > 0 ? 2.0f : 1.0f) : 0.0f;
-        boom_[booms_++] = {q.x, q.y, q.z, 0, q.chargeKg, q.fuelKg, rnd(0, 0), q.water ? 1.0f : 0.0f};
+        boom_[booms_++] = {q.x, q.y, q.z, 0, q.chargeKg, q.fuelKg, rnd(0, 0), q.water ? 1.0f : q.depth > 0 ? -1.0f : 0.0f};
         if (q.water) {
             // the finest of the spray: a column and a ring of haze, sizes after the crown that the water throws up itself
             const float w = d3::det::cbrt(std::max(q.chargeKg, 0.05f));
@@ -103,7 +103,7 @@ public:
     void step(float dt, float windX, float windZ) {
         time_ += dt;
         for (int i = 0; i < booms_; ++i) boom_[i].age += dt;
-        while (booms_ > 0 && boom_[0].age > 8) { for (int i = 1; i < booms_; ++i) { boom_[i - 1] = boom_[i]; soil_[i - 1] = soil_[i]; } --booms_; }
+        while (booms_ > 0 && boom_[0].age > 14) { for (int i = 1; i < booms_; ++i) { boom_[i - 1] = boom_[i]; soil_[i - 1] = soil_[i]; } --booms_; }
         // the oldest burnt patch pales before its place is needed
         for (int i = 0; i < scorches_; ++i) {
             const float aim = i == 0 && scorches_ == kScorches ? 0 : 0.95f;
@@ -137,7 +137,7 @@ public:
         auto ember = [&f](const Ember& e) { if (f.embers.size() < size_t(kEmbers) * 8) f.embers.insert(f.embers.end(), &e.x, &e.x + 8); };
         for (int i = 0; i < booms_; ++i) {
             const Boom& b = boom_[i];
-            if (b.spare == 0 && b.age < 2.4f) {
+            if (b.spare <= 0 && b.age < 2.4f) {
                 if (b.fuelKg > 0) ember({b.x, b.y + 0.2f, b.z, b.age, 14, std::clamp(90 * b.fuelKg, 40.0f, 300.0f), b.seed, 1.8f});
                 else ember({b.x, b.y + 0.1f, b.z, b.age, 55, std::clamp(70 * b.chargeKg, 30.0f, 200.0f), b.seed, 0.45f});
             }

@@ -815,7 +815,7 @@ EX(demo_puffs) const float* demo_puffs() {
     b.seen.reserve(size_t(d3fire::kPuffs * d3fire::kPuffFloats)); b.seen.clear();
     for (size_t i = 0; i < f.puffs.size(); i += size_t(d3fire::kPuffFloats)) {
         HotPuff q; std::memcpy(&q, &f.puffs[i], sizeof q);
-        if (q.petrol > 0) { const float there = d3fire::ballGone(q.age); if (there <= 0) continue; q.extinction *= there * (0.4f + 3.6f * q.seed * q.seed); }
+        if (q.petrol > 0) continue;   // a film shows it (fire_cards.h)
         else if (q.kind == 1) {
             // Smoke of a fire. It grows out of the tips of the film; it left them in gusts, a little to this side and to that,
             // so the column swells and winds; and what has lost its heat and hangs still comes apart.
@@ -992,9 +992,10 @@ EX(demo_blast) void demo_blast() {
             if (blastKind == 1) {   // a tenth of the petrol never flies: it burns where it fell, for some seconds
                 for (const Spill& old : d.spills) d.blaze.gas.burner({old.key, old.at, 1, 0, 2});
                 d.spills.clear();
+                // one low carpet; as it goes out from its edge, two puddles are left
                 for (int k = 0; k < 3; ++k) {
-                    const float turn = 2.1f * float(k) + 0.7f * float(d.spilt), wide = 2.6f - 0.45f * float(k), sx = float(at.x) + 1.1f * det::cos(turn), sz = float(at.z) + 1.1f * det::sin(turn);
-                    d.spills.push_back({200 + d.spilt++ % 24, {sx, double(bed) + 0.02, sz}, wide, kFilmBurns * 0.785f * wide * wide * (3.0f + 1.2f * float(k))});
+                    const float turn = 2.6f * float(k) + 0.7f * float(d.spilt), wide = k == 0 ? 4.2f : 1.5f - 0.3f * float(k), off = k == 0 ? 0.0f : 1.2f, sx = float(at.x) + off * det::cos(turn), sz = float(at.z) + off * det::sin(turn);
+                    d.spills.push_back({200 + d.spilt++ % 24, {sx, double(bed) + 0.02, sz}, wide, kFilmBurns * 0.785f * wide * wide * (k == 0 ? 3.6f : 2.0f + 0.8f * float(k)), k == 0 ? 0.6f : 3.6f});
                 }
             }
         }

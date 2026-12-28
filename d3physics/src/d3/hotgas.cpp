@@ -71,7 +71,7 @@ struct Parcel {
     Vec3 v;
     Vec3 xi;                 // place in the unit ball of its fireball
     double mass = 0, heat = 0, fuel = 0;  // kg, J above ambient, kg
-    bool petrol = false;                  // came out of a blast with fuel
+    bool petrol = false;                  // of a blast with fuel or of a charge that lies open
     float fuel0 = 0, air = 0;             // fuel at the start; kg of air taken in and not used up
     float soot = 0;          // kg; of dust: cross section, m^2
     float q = 0, age = 0, life = 0;       // m/s, s, s (0: until it can no longer be seen)
@@ -401,6 +401,7 @@ void HotGas::Data::startBlast(const HotBlast& in) {
             Parcel k;
             k.owner = slot;
             k.type = kBall;
+            k.petrol = depth <= 0;
             k.xi = dir * r;
             k.p = moved(s.c, k.xi * s.R);
             // the parts are not alike: some rise fast, others stay low

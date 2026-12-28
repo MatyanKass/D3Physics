@@ -6,7 +6,7 @@ precision highp sampler2DArray;
 uniform sampler2DArray uFine, uMid, uSide;
 uniform vec4 uFoot, uAxis, uUp, uFrame;
 uniform vec4 uMove;    // share of the picture a frame that full motion is; radius of the bed m; depth of the fire m
-uniform vec4 uGlow;    // light of code 255; how bright a camera that is set for the scene sees it; how much soot hides; 1: cloud of a blast
+uniform vec4 uGlow;    // light of code 255; how bright a camera that is set for the scene sees it; how much soot hides; 1: cloud of petrol, 2: of explosive
 uniform vec4 uTint;    // blue at the foot 0..1; share of the height that is blue; height of the film m; share of the height in which the foot fades in
 float lightOf(float code){ return (exp2(code * 5.930737) - 1.0) / 60.0; }
 void main(){
@@ -44,7 +44,7 @@ void main(){
     vec3 smoke = (vec3(1.55, 1.38, 1.12) * sun + vec3(0.36, 0.44, 0.56) * open + vec3(0.13, 0.115, 0.09) * 0.6) * day;
     if (cloud > 0.5) { float near = lightOf(textureLod(uFine, vec3(at, uFrame.x), 4.0).r) + lightOf(textureLod(uFine, vec3(at, uFrame.x), 5.5).r); smoke += vec3(1.0, 0.34, 0.07) * near * uGlow.x * uGlow.y * 1.5; }
     smoke += glowAround(vW) * 0.05;
-    c += (cloud > 0.5 ? vec3(0.095, 0.09, 0.088) : vec3(0.16, 0.155, 0.15)) * smoke * cover;
+    c += (cloud > 1.5 ? vec3(0.150, 0.143, 0.133) : cloud > 0.5 ? vec3(0.095, 0.09, 0.088) : vec3(0.16, 0.155, 0.15)) * smoke * cover;
   }
   if (uDirect == 1) { float k = clamp(max(cover, dot(c, vec3(0.45))), 0.02, 1.0); o = vec4(tone(capped(c / k)), k); return; }
   o = vec4(c, 1.0 - cover);

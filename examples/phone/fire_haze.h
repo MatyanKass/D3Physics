@@ -22,7 +22,7 @@ struct Haze {   // 8 floats
 };
 constexpr int kHazes = 40;
 // The physical shift of a crate fire 10 m away is about a third of a pixel at 1080p; it is drawn this many times stronger, for looks.
-constexpr float kHazeLooks = 11;
+constexpr float kHazeLooks = 30;
 
 inline float hazeBend(float kelvin, float ambient) {
     return kelvin > ambient ? 2.7e-4f * 293 * (1 / ambient - 1 / kelvin) * 2.45f : 0.0f;
