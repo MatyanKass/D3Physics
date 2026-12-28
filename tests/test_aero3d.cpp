@@ -5,6 +5,8 @@
 #include <vector>
 
 #include "check.h"
+#include "d3/core/detmath.h"
+#include "d3/core/jobs.h"
 #include "d3/physics/d3/environment.h"
 #include "d3/physics/d3/vehicle.h"
 
@@ -64,7 +66,8 @@ float lost(float speed, bool warm) {
 
 // The force of the air alone: cars in a world without gravity and ground, so no tyre takes part.
 // The first one is the car asked about; `ahead` > 0 puts a second one that many metres before it.
-Vec3 airForce(const AeroDef& aero, Vec3 velocity, Vec3 wind, float ahead = 0, float* share = nullptr, Vec3* torque = nullptr) {
+Vec3 airForce(const AeroDef& aero, Vec3 velocity, Vec3 wind, float ahead = 0, float* share = nullptr, Vec3* torque = nullptr,
+              float wheel = 0, DVec3* com = nullptr, const AeroDef* leader = nullptr) {
     World w;
     w.params.gravity = {};
     EnvParams ep;
@@ -72,9 +75,13 @@ Vec3 airForce(const AeroDef& aero, Vec3 velocity, Vec3 wind, float ahead = 0, fl
     Environment env(ep);
     VehicleDef d = vehiclePreset(VehiclePreset::Arcade);
     d.aero = aero;
+    if (wheel > 0) for (WheelDef& t : d.wheels) t.position.z = t.position.z > 0 ? 0.5f * wheel : -0.5f * wheel;
     std::vector<Vehicle> cars;
+    cars.reserve(2);
     cars.emplace_back(w, d, DVec3{0, 50, 0}, Quat{}, velocity);
+    if (leader) d.aero = *leader;
     if (ahead > 0) cars.emplace_back(w, d, DVec3{0, 50, double(ahead)}, Quat{}, velocity);
+    if (com) *com = w.centerOfMass(cars[0].body());
     for (Vehicle& c : cars) c.update(w, kDt);
     env.step(kDt, &w);
     w.step(kDt);
@@ -83,7 +90,7 @@ Vec3 airForce(const AeroDef& aero, Vec3 velocity, Vec3 wind, float ahead = 0, fl
     w.setLinearVelocity(cars[0].body(), velocity);
     w.setAngularVelocity(cars[0].body(), {});
     cars[0].update(w, kDt);
-    if (share) *share = 0;
+    if (share) *share = cars[0].state().airShare;
     if (torque) *torque = cars[0].state().torque;
     return cars[0].state().force;
 }
@@ -92,6 +99,63 @@ Vec3 airForce(const AeroDef& aero, Vec3 velocity, Vec3 wind, float ahead = 0, fl
 float wakeShare(float dragArea, float x) {
     const float s = std::sqrt(dragArea / (3.6f * kPiF)) + 0.2f * std::cbrt(dragArea * x);
     return dragArea / (4 * kPiF * s * s);
+}
+
+// An aero with a side force and nothing else.
+AeroDef sideOnly(float drag, float side, float point) {
+    AeroDef a;
+    a.drag = drag; a.side = side; a.sidePoint = point; a.liftFront = a.liftRear = 0;
+    return a;
+}
+// Air of `speed` m/s that meets a standing car `deg` from ahead, coming from its right (it blows to +X, its left).
+Vec3 from(float deg, float speed) {
+    float s, c;
+    det::sincos(deg * kPiF / 180, s, c);
+    return {speed * s, 0, -speed * c};
+}
+
+// A car coasting in neutral at 30 m/s through a side wind: place and nose after 3 s.
+void crossWind(float wind, double& x, float& nose) {
+    World w = flat();
+    EnvParams ep;
+    ep.wind = {wind, 0, 0}; ep.windProfile = 0;
+    Environment env(ep);
+    VehicleDef d = vehiclePreset(VehiclePreset::Arcade);
+    d.aero = yawAero(VehiclePreset::Arcade);
+    d.gearbox.automatic = false;
+    Vehicle c(w, d, {0, 0, 0}, {}, {0, 0, 30});
+    for (int i = 0; i < 180; ++i) { c.input.gear = 0; c.update(w, kDt); env.step(kDt, &w); w.step(kDt); }
+    x = w.position(c.body()).x;
+    nose = rotate(w.rotation(c.body()), {0, 0, 1}).x;
+}
+
+// Twenty cars with side forces in a gusty side wind, close enough to sit in each other's wake.
+uint64_t field(int threads) {
+    Jobs jobs(threads);
+    World w = flat();
+    w.setJobs(&jobs);
+    EnvParams ep;
+    ep.wind = {12, 0, 4}; ep.gust = 0.3f;
+    Environment env(ep);
+    env.setJobs(&jobs);
+    std::vector<Vehicle> cars;
+    for (int i = 0; i < 20; ++i) {
+        VehicleDef d = vehiclePreset(VehiclePreset(i % 4));
+        d.aero = yawAero(VehiclePreset(i % 4));
+        cars.emplace_back(w, d, DVec3{6.0 * (i % 4), 0.05, 9.0 * (i / 4)}, Quat{}, Vec3{0, 0, 20});
+        cars.back().input.throttle = 0.5f; cars.back().input.steer = 0.05f * float(i % 3 - 1);
+    }
+    float most = 0;
+    for (int i = 0; i < 240; ++i) {
+        updateVehicles(w, cars.data(), int(cars.size()), kDt, &jobs);
+        for (const Vehicle& c : cars) most = maxf(most, c.state().airShare);
+        env.step(kDt, &w);
+        w.step(kDt);
+    }
+    CHECK(most > 0.05f, "no car was ever in a slipstream: %g", most);
+    uint64_t h = 0;
+    for (const Vehicle& c : cars) h = h * 1099511628211ull ^ c.stateHash();
+    return h;
 }
 }  // namespace
 
@@ -127,6 +191,80 @@ int main() {
     {
         const float f = airForce(vehiclePreset(VehiclePreset::Arcade).aero, {}, {15, 0, 0}).x;
         CHECK(std::fabs(f / (0.5f * 1.2f * 0.65f * 225) - 1) < 1e-3f, "%g N", f);
+    }
+    // T4. Our curve table and the axes: at 10 deg the wind tunnel rows of the DrivAer table come back
+    // (CFx -0.120, CFy -0.141, CMz -0.056 on 5 m^2 and 2.5 m). A check of table, signs and interpolation only.
+    {
+        DVec3 com;
+        Vec3 T;
+        const Vec3 F = airForce(sideOnly(0.57f, 2.2f, 0.40f), {}, from(10, 30), 0, nullptr, &T, 2.5f, &com);
+        const float moment = T.y + float(com.z) * F.x - float(com.x) * F.z;  // about the middle between the axles
+        const float q = 0.5f * 1.2f * 900;
+        CHECK(std::fabs(F.z / (-0.120f * q * 5) - 1) < 0.03f, "along %g N", F.z);
+        CHECK(std::fabs(F.x / (0.141f * q * 5) - 1) < 0.03f, "side %g N", F.x);
+        CHECK(std::fabs(moment / (0.056f * q * 5 * 2.5f) - 1) < 0.03f, "yaw moment %g N*m", moment);
+    }
+    // T5. Against cars this curve was not made from: NASA/JPL 1978, full scale. The side area is set from the
+    // 20 deg point, the force at 9 deg is the prediction. The van shows the limit of one curve shape.
+    {
+        struct Car { const char* name; float area, cy9, cy20, within; };
+        for (const Car& k : {Car{"Chevette", 1.765f, 0.419f, 0.913f, 0.05f}, Car{"Horizon", 1.906f, 0.413f, 0.893f, 0.05f}, Car{"van", 2.593f, 0.581f, 1.062f, 0.20f}}) {
+            const float side = k.cy20 * k.area / 0.625f, measured = k.cy9 * k.area * 0.6f * 900;
+            const float f = airForce(sideOnly(0.65f, side, 0.25f), {}, from(9, 30)).x;
+            std::printf("%s: side force at 9 deg %.0f N, measured %.0f N\n", k.name, double(f), double(measured));
+            CHECK(std::fabs(f / measured - 1) < k.within, "%s: %g N, measured %g N", k.name, f, measured);
+        }
+    }
+    // T6. The air takes energy, never gives: the force never points against the air as it meets the car.
+    for (float side : {0.3f, 2.2f, 8.0f}) {
+        float worst = 0;
+        for (int deg = -180; deg <= 180; ++deg) {
+            const Vec3 air = from(float(deg), 30);
+            worst = minf(worst, dot(airForce(sideOnly(0.65f, side, 0.25f), {}, air), air));
+        }
+        CHECK(worst >= -0.01f, "side %g: the force does %g W", side, worst);
+    }
+    // T7. A side wind turns the nose away from it (the force acts ahead of the middle); mirrored, mirrored.
+    {
+        double a, b;
+        float na, nb;
+        crossWind(20, a, na);
+        crossWind(-20, b, nb);
+        std::printf("side wind 20 m/s at 30 m/s, 3 s: %.2f m, nose %.2f deg\n", a, double(det::atan2(na, 1) * 180 / kPiF));
+        CHECK(a > 0.2 && na > 0.001f, "moved %g m, nose %g", a, na);
+        CHECK(std::fabs(a + b) < 0.02 * a && std::fabs(na + nb) < 0.02f * na, "not mirrored: %g and %g m, nose %g and %g", a, b, na, nb);
+    }
+    // T9. One and three threads, the same bits.
+    {
+        const uint64_t a = field(1), b = field(3);
+        CHECK(a == b, "1 thread %016" PRIx64 ", 3 threads %016" PRIx64, a, b);
+    }
+    // T10. A FIT, not validation: two 1:10 vans in file, gap 0.5 car lengths, drag of the second -42 % (R4).
+    {
+        AeroDef a = sideOnly(0.65f, 0, 0);
+        a.towDrag = 1.06f;
+        const float alone = airForce(a, {0, 0, 30}, {}).z, behind = airForce(a, {0, 0, 30}, {}, 6.75f).z;
+        std::printf("6.75 m behind: %.2f of the drag\n", double(behind / alone));
+        CHECK(std::fabs(behind / alone - 0.58f) < 0.05f, "%g of the drag", behind / alone);
+    }
+    // T11. A FIT: front downforce a following F1 car kept in 2019, 55 % at 10 m and 65 % at 20 m (news, R5).
+    {
+        AeroDef a = sideOnly(0.65f, 0, 0), lead = sideOnly(1.3f, 0, 0);
+        a.liftFront = 1; a.dirtyFront = 1.4f;
+        const float alone = airForce(a, {0, 0, 40}, {}).y;
+        const float x[2] = {10, 20}, keeps[2] = {0.55f, 0.64f};
+        for (int i = 0; i < 2; ++i) {
+            const float f = airForce(a, {0, 0, 40}, {}, x[i], nullptr, nullptr, 0, nullptr, &lead).y;
+            std::printf("%g m behind: %.2f of the front downforce\n", double(x[i]), double(f / alone));
+            CHECK(std::fabs(f / alone - keeps[i]) < 0.05f, "%g m: %g kept", x[i], f / alone);
+        }
+    }
+    // T12. The own wake is not a slipstream: alone, in a side wind and with a tail wind faster than the car.
+    for (const Vec3 wind : {Vec3{20, 0, 0}, Vec3{0, 0, 40}}) {
+        float share = -1;
+        const Vec3 f = airForce(sideOnly(0.65f, 2.2f, 0.25f), {0, 0, 10}, wind, 0, &share);
+        CHECK(share == 0, "share %g", share);
+        CHECK(std::isfinite(f.x), "force %g", f.x);
     }
     return finish("aero3d");
 }

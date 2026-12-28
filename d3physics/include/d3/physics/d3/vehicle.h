@@ -118,6 +118,16 @@ struct AeroDef {
     float drag = 0.65f;           // Cd * A, m^2
     float liftFront = 0.2f, liftRear = 0.3f;  // downforce: -Cl * A at the front and rear axle, m^2
     float airDensity = 1.2f;
+    // The car at an angle to the air (side wind, sliding). side = 0: none of it, drag along the air and no side force.
+    // The force follows curves over the yaw angle taken from one saloon shape (DrivAer wind tunnel data) and acts
+    // at one point, so yaw and roll moments come from the lever. It is off the real car by 16 % for a van at 9 deg.
+    float side = 0;               // Cy * A at 90 deg yaw, m^2
+    float sidePoint = 0.25f;      // where it acts at small yaw, wheelbases ahead of the middle between the axles
+    float sideHeight = 0.5f;      // m above the origin of the vehicle frame
+    // In the slipstream of others (share of the air that is their wake, see Environment). Fitted, not measured:
+    // the air is slower there by itself; these add what a slower air alone does not give.
+    float towDrag = 1;            // drag times 1 - towDrag * share
+    float dirtyFront = 1;         // front downforce times 1 - dirtyFront * share
 };
 
 struct AssistDef {
@@ -184,6 +194,9 @@ struct VehicleDef {
 
 enum class VehiclePreset { Arcade, Drift, Rally, Truck, Realistic, Tank, Motorcycle };
 VehicleDef vehiclePreset(VehiclePreset p);
+// The preset's aero with a side force, for def.aero. The presets themselves have none (side = 0). Tank and
+// motorcycle come back as they are.
+AeroDef yawAero(VehiclePreset p);
 
 struct VehicleInput {
     float throttle = 0, brake = 0;      // 0..1
@@ -231,6 +244,7 @@ struct VehicleState {
     bool abs = false, traction = false, stability = false;  // working right now
     bool asleep = false;
     Vec3 force, torque;           // N, N*m on the chassis in the last step, without gravity
+    float airShare = 0;          // of the air at the car that is the slipstream of others, 0..1
 };
 
 class Vehicle {

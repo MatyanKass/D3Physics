@@ -46,6 +46,20 @@ float ratioOf(const GearboxDef& g, int gear) {
 
 struct TyreOut { float fx = 0, fy = 0, bx = 0, by = 0, stiff = 0, slip = 0; };
 
+// How the force of the air turns with the yaw angle: DrivAer saloon, J. Wind Eng. Ind. Aerodyn. 277 (2026)
+// 106578, table A.6, normalised. c: along the car, times Cd*A at 0 deg; s: sideways, times Cy*A at 90 deg;
+// p: where it acts (CMz / CFy), times its value at small angles. 180 deg of p is filled in.
+struct YawShape { float c, s, p; };
+YawShape yawShape(float deg) {
+    static const float at[9] = {0, 10, 20, 30, 45, 60, 90, 135, 180};
+    static const YawShape k[9] = {{1.00f, 0, 1.00f}, {1.05f, 0.32f, 1.00f}, {1.18f, 0.625f, 0.93f}, {1.30f, 0.89f, 0.75f}, {1.54f, 1.11f, 0.60f},
+                                  {1.13f, 1.04f, 0.50f}, {-0.60f, 1.00f, -0.15f}, {-2.39f, 0.75f, -1.56f}, {-1.58f, 0, -1.50f}};
+    int i = 1;
+    while (i < 8 && deg > at[i]) ++i;
+    const float t = clampf((deg - at[i - 1]) / (at[i] - at[i - 1]), 0.0f, 1.0f);
+    return {mix(k[i - 1].c, k[i].c, t), mix(k[i - 1].s, k[i].s, t), mix(k[i - 1].p, k[i].p, t)};
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------- making
@@ -452,11 +466,27 @@ void Vehicle::drive(float dt) {
         rollI = inertiaAbout(fwd);
         const float half = 0.5f * maxf(def.aero.airDensity, 0.0f);
         // the air as the car meets it: wind and slipstream count here, and nowhere in the assists
-        const Vec3 u = c_.air - c_.v;
-        F += u * (half * maxf(def.aero.drag, 0.0f) * length(u));
-        float zMax = 0, zMin = 0, along = dot(u, fwd);
+        const AeroDef& air = def.aero;
+        const Vec3 u0 = c_.air - c_.v;
+        const float drag = maxf(air.drag, 0.0f), tow = 1 - clampf(air.towDrag * c_.share, 0.0f, 0.9f);
+        float zMax = 0, zMin = 0, along = dot(u0, fwd);
         for (int i = 0; i < n; ++i) { const float z = def.wheels[size_t(i)].position.z; zMax = i ? maxf(zMax, z) : z; zMin = i ? minf(zMin, z) : z; }
-        const Vec3 ff = up * (-half * def.aero.liftFront * along * along), fr = up * (-half * def.aero.liftRear * along * along);
+        if (!(air.side > 0)) F += u0 * (half * drag * length(u0) * tow);
+        else {
+            auto yawOf = [&](Vec3 u) { return det::atan2(std::fabs(dot(u, left)), -dot(u, fwd)) * 57.29578f; };
+            // Where it acts, from the angle at the centre; then the air as that point meets it. A force that
+            // follows the air at its own point damps turning and cannot feed energy into the car.
+            const float p = yawShape(yawOf(u0)).p;
+            const Vec3 point = c_.toFrame + fwd * (0.5f * (zMax + zMin) + air.sidePoint * p * (zMax - zMin)) + up * air.sideHeight;
+            const Vec3 u = c_.air - (c_.v + cross(c_.w, point));
+            const YawShape k = yawShape(yawOf(u));
+            const float uf = dot(u, fwd), ul = dot(u, left), uu = dot(u, up), q = half * (uf * uf + ul * ul);
+            const Vec3 f = fwd * (-q * drag * k.c * tow) + left * (sign(ul) * q * air.side * k.s) + up * (half * drag * length(u) * uu);
+            F += f;
+            T += cross(point, f);
+        }
+        const float front = maxf(0.0f, 1 - maxf(air.dirtyFront, 0.0f) * c_.share);
+        const Vec3 ff = up * (-half * air.liftFront * along * along * front), fr = up * (-half * air.liftRear * along * along);
         F += ff + fr;
         T += cross(c_.toFrame + fwd * zMax, ff) + cross(c_.toFrame + fwd * zMin, fr);
     }
@@ -859,6 +889,7 @@ void Vehicle::drive(float dt) {
     state_.throttle = gas;
     state_.engineLoad = clampf(usedTorque * part / maxf(torqueAt(en, engine_), 1.0f), 0.0f, 1.0f);
     state_.nitro = nitro_;
+    state_.airShare = c_.share;
     state_.abs = absOn;
     state_.force = P * (1 / dt);
     state_.torque = L * (1 / dt);
@@ -1094,6 +1125,16 @@ VehicleDef vehiclePreset(VehiclePreset p) {
     return d;
 }
 
+AeroDef yawAero(VehiclePreset p) {
+    AeroDef a = vehiclePreset(p).aero;
+    if (p == VehiclePreset::Tank || p == VehiclePreset::Motorcycle) return a;
+    // Side: DrivAer (2.2 m^2). Point: tuned, between DrivAer 0.40 and the NASA cars 0.15..0.21 wheelbases.
+    a.side = 2.2f; a.sidePoint = 0.25f; a.sideHeight = 0.5f;
+    a.towDrag = 1.0f; a.dirtyFront = 1.4f;  // fitted: 1:10 vans in file, F1 2019 as reported
+    if (p == VehiclePreset::Truck) { a.side = 8; a.sidePoint = 0.1f; }  // tuned
+    return a;
+}
+
 void Vehicle::registerProperties(PropertyRegistry& reg, const std::string& prefix) {
     using O = PropOrigin;
     auto number = [&](const char* name, float* field, const char* units, double lo, double hi, const char* text) { reg.addFloat(prefix + name, field, units, lo, hi, text, O::Tuned); };
@@ -1136,6 +1177,11 @@ void Vehicle::registerProperties(PropertyRegistry& reg, const std::string& prefi
     number("drag", &def.aero.drag, "m^2", 0, 50, "Cd * A");
     number("liftFront", &def.aero.liftFront, "m^2", -10, 20, "Downforce at the front");
     number("liftRear", &def.aero.liftRear, "m^2", -10, 20, "Downforce at the rear");
+    number("side", &def.aero.side, "m^2", 0, 100, "Cy * A at 90 deg yaw; 0: no side force");
+    number("sidePoint", &def.aero.sidePoint, "1", -1, 1, "Where the side force acts, wheelbases ahead of the middle");
+    number("sideHeight", &def.aero.sideHeight, "m", -2, 5, "Height of the point of the side force");
+    number("towDrag", &def.aero.towDrag, "1", 0, 5, "Drag lost in a slipstream, per share of wake");
+    number("dirtyFront", &def.aero.dirtyFront, "1", 0, 5, "Front downforce lost in a slipstream, per share of wake");
     AssistDef& a = def.assist;
     number("abs", &a.abs, "1", 0, 1, "Keeps braked wheels turning");
     number("traction", &a.traction, "1", 0, 1, "Less gas when the driven wheels spin");

@@ -137,7 +137,7 @@ int d3p3_vehicle_read(const d3p3_sim* s, int v, d3p3_vehicle_state* o) {
     if (o) *o = {};
     if (!c) return 0;
     const VehicleState& q = c->state();
-    if (o) *o = {c->body(), q.gear, q.wheelsOnGround, q.speed, q.rpm, q.engineLoad, q.driftAngle, q.airTime, q.landing, q.nitro};
+    if (o) *o = {c->body(), q.gear, q.wheelsOnGround, q.speed, q.rpm, q.engineLoad, q.driftAngle, q.airTime, q.landing, q.nitro, q.airShare};
     return 1;
 }
 int d3p3_vehicle_wheels(const d3p3_sim* s, int v, d3p3_wheel* o, int capacity) {
@@ -149,6 +149,34 @@ int d3p3_vehicle_wheels(const d3p3_sim* s, int v, d3p3_wheel* o, int capacity) {
         o[i] = {out(p), out(r), c->def.wheels[size_t(i)].radius, c->def.wheels[size_t(i)].width, c->wheel(i).skid, c->wheel(i).grounded};
     }
     return c->wheelCount();
+}
+
+static d3p3_vehicle_aero out(const AeroDef& a) { return {a.drag, a.liftFront, a.liftRear, a.airDensity, a.side, a.sidePoint, a.sideHeight, a.towDrag, a.dirtyFront}; }
+int d3p3_vehicle_aero_get(const d3p3_sim* s, int v, d3p3_vehicle_aero* o) {
+    const Vehicle* c = s ? at(s->cars, v) : nullptr;
+    if (o) *o = {};
+    if (!c) return 0;
+    if (o) *o = out(c->def.aero);
+    return 1;
+}
+void d3p3_vehicle_aero_set(d3p3_sim* s, int v, const d3p3_vehicle_aero* a) {
+    Vehicle* c = s && a ? at(s->cars, v) : nullptr;
+    if (!c) return;
+    auto keepIn = [](float x, float lo, float hi, float was) { return x >= lo && x <= hi ? x : was; };  // a bad number changes nothing
+    AeroDef& d = c->def.aero;
+    d.drag = keepIn(a->drag, 0, 50, d.drag);
+    d.liftFront = keepIn(a->lift_front, -10, 20, d.liftFront);
+    d.liftRear = keepIn(a->lift_rear, -10, 20, d.liftRear);
+    d.airDensity = keepIn(a->air_density, 0, 100, d.airDensity);
+    d.side = keepIn(a->side, 0, 100, d.side);
+    d.sidePoint = keepIn(a->side_point, -1, 1, d.sidePoint);
+    d.sideHeight = keepIn(a->side_height, -2, 5, d.sideHeight);
+    d.towDrag = keepIn(a->tow_drag, 0, 5, d.towDrag);
+    d.dirtyFront = keepIn(a->dirty_front, 0, 5, d.dirtyFront);
+}
+void d3p3_vehicle_aero_yaw(int preset, d3p3_vehicle_aero* o) {
+    if (!o) return;
+    *o = preset >= 0 && preset <= D3P3_MOTORCYCLE ? out(yawAero(VehiclePreset(preset))) : d3p3_vehicle_aero{};
 }
 
 // ---------------------------------------------------------------- characters
