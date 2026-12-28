@@ -764,6 +764,7 @@ EX(demo_vessels) const float* demo_vessels() {
             const Vec3 c = at + rotate(turn, box.centre);
             Vec3 n{0, 1, 0};
             float level = -10, volume = 0, foam = 0;
+            bool closed = false;
             if (mine && box.vessel >= 0 && box.vessel < int(mine->size())) {
                 const Vessel& v = all[size_t((*mine)[size_t(box.vessel)])];
                 if (!v.def.enclosed) {   // an open bed: its water within its own walls and above its floor. The box of the shell is larger, water would show under and behind the tailgate
@@ -777,8 +778,9 @@ EX(demo_vessels) const float* demo_vessels() {
                     const Vec3 surface = at + rotate(turn, v.def.centre) + rotate(since, between(v.centre, v.surface));
                     level = dot(n, surface - c); volume = v.volume; foam = v.foam;
                 }
-            }
-            hollowOut(c, turn, box.half, box.floorX, box.floorZ, n, level, volume, box.vessel >= 0 && mine && all[size_t((*mine)[size_t(std::min(box.vessel, int(mine->size()) - 1))])].def.enclosed ? -1 - foam : foam);
+                closed = true;
+            } else if (mine && box.vessel >= 0 && !mine->empty()) closed = all[size_t(mine->back())].def.enclosed;   // a motorcycle has no vessels at all
+            hollowOut(c, turn, box.half, box.floorX, box.floorZ, n, level, volume, closed ? -1 - foam : foam);
         }
     };
     car(demo->car.body(), demo->preset, &demo->hollows);
