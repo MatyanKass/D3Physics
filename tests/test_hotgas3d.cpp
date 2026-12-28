@@ -358,6 +358,87 @@ static void cInterface() {
     d3p3_hot_destroy(nullptr);
 }
 
+// Three more blasts 40 m away, a tenth of a second later, share the budget with the first fireball and leave it
+// whole: it still meets Roberts' size and duration.
+static void volley() {
+    for (int budget : {160, 600}) {
+        HotParams p;
+        p.maxPuffs = budget;
+        HotGas h(p);
+        const float M = 8;
+        h.blast({{0, 0, 0}, M, 0});
+        double D = 0, duration = 0;
+        for (int s = 1; s <= 120; ++s) {
+            if (s == 6) for (int k = 1; k < 4; ++k) h.blast({{40.0 * k, 0, 0}, 2, 0.5f});
+            h.step(kDt);
+            double volume = 0, mass = 0;
+            for (const HotPuff& q : puffsOf(h)) {
+                if (q.kind == 2 || std::fabs(q.x) > 20) continue;
+                const double r = double(q.radius) / hot::kDraw;
+                volume += r * r * r;
+                mass += r * r * r / double(q.temperature);
+            }
+            if (mass > 0 && volume / mass > 1100) { duration = s * double(kDt); D = std::max(D, 2 * std::cbrt(volume)); }
+        }
+        std::printf("first of four blasts, %d parcels: %.2f m, %.2f s\n", budget, D, duration);
+        CHECK(std::fabs(D / (5.8 * std::cbrt(double(M))) - 1) < 0.2, "budget %d: diameter %g", budget, D);
+        CHECK(std::fabs(duration / (0.45 * std::cbrt(double(M))) - 1) < 0.3, "budget %d: duration %g", budget, duration);
+    }
+}
+
+// Nothing vanishes while it can be seen: the sum of fade changes little from one step to the next, up to the
+// age at which the last parcel goes.
+static void fading() {
+    HotGas h;
+    h.blast({{0, 0.2, 0}, 2, 0.5f});
+    double before = 0, most = 0, worst = 0;
+    for (int s = 1; s <= 3700; ++s) {
+        h.step(kDt);
+        double now = 0;
+        for (const HotPuff& q : puffsOf(h)) now += double(q.fade);
+        most = std::max(most, now);
+        worst = std::max(worst, before - now);
+        before = now;
+    }
+    CHECK(puffsOf(h).empty() && most > 100, "after 61 s %zu parcels, %g seen at most", puffsOf(h).size(), most);
+    CHECK(worst < 0.02 * most, "%g of %g gone in one step", worst, most);
+}
+
+// A blast beyond maxBlasts takes the oldest one's place: its ball is not drawn smaller for it.
+static void letGo() {
+    HotParams p;
+    p.maxPuffs = 2000;
+    p.maxBlasts = 1;
+    HotGas h(p);
+    h.blast({{0, 0.2, 0}, 2, 0});
+    for (int i = 0; i < 12; ++i) h.step(kDt);
+    const std::vector<HotPuff> a = puffsOf(h);
+    h.blast({{100, 0.2, 0}, 2, 0});
+    h.step(kDt);
+    const std::vector<HotPuff> b = puffsOf(h);
+    int seen = 0;
+    double worst = 0;
+    for (const HotPuff& q : a)
+        for (const HotPuff& r : b)
+            if (q.seed == r.seed && std::fabs(q.x - r.x) < 2) { ++seen; worst = std::max(worst, std::fabs(double(r.radius / q.radius) - 1)); break; }
+    CHECK(seen > int(a.size()) / 2 && worst < 0.15, "%d of %zu parcels, radius changed by %g", seen, a.size(), worst);
+}
+
+// Inputs at the ends of what a float holds give numbers, not NaN.
+static void extremes() {
+    for (float f : {1e-45f, 1e-40f, 1e-3f, 1e5f, 3e38f}) {
+        HotGas h;
+        h.blast({{0, 0, 0}, f, f});
+        h.burner({1, {5, 0, 0}, f, 70000, 0});
+        h.burner({2, {9, 0, 0}, 0.7f, f, 1});
+        for (int i = 0; i < 90; ++i) h.step(i == 3 ? 1e-40f : kDt);
+        bool fine = true;
+        for (const HotPuff& q : puffsOf(h)) fine = fine && std::isfinite(q.x + q.y + q.z + q.radius + q.vx + q.vy + q.vz + q.temperature + q.extinction + q.flame + q.fade);
+        const HotTotals t = h.totals();
+        CHECK(fine && std::isfinite(t.fuelEnergy + t.heat + t.radiated + t.mass + t.massIn), "input %g", double(f));
+    }
+}
+
 // Processor time of one step with its views, two blasts and a burner; printed, not checked.
 static void cost() {
     for (int n : {160, 600, 1200}) {
@@ -390,6 +471,10 @@ int main() {
     shape();
     grid();
     cInterface();
+    volley();
+    fading();
+    letGo();
+    extremes();
     cost();
     return finish("hotgas3d");
 }
