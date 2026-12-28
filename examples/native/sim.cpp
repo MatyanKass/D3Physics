@@ -344,7 +344,7 @@ void Sim::obey() {
         case Command::Crates: p_->hint.more("crates"); demo_crates(int(c.a[0])); break;
         case Command::Slow: p_->each = c.a[0] > 0 ? 4.0f : 1.0f; break;
         case Command::Pond: demo_pond(c.a[0]); attach(); break;
-        case Command::Place: demo_place(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4]); break;
+        case Command::Place: demo_place(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4]); if (c.a[5] != 0) demo_roll(c.a[5]); break;
         case Command::Volume: p_->volume = std::clamp(int(c.a[0]), 0, 2); if (!p_->live) volume(true); break;
         case Command::Fire: demo_fire_quality(int(c.a[0])); break;
         case Command::Kind_: demo_blast_kind(int(c.a[0])); break;

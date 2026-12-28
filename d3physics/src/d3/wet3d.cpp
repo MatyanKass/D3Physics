@@ -326,7 +326,7 @@ void Wetness::step(float dt, const World& world, WaterSurface* water) {
         if (!b.wet) continue;
         flow(b, dt);
         run(b, dt);
-        dry(b, dt);
+        dry(b, dt, params.dryTime > 0 ? Vec3{} : rotate(conj(world.rotation(body)), params.sunFrom));
 
         // ---- lower edges drip
         const int64_t hangs = std::max<int64_t>(1, unitsOf(double(params.dripVolume / (1 + speed * speed * 0.01f))));   // the wind tears it off sooner
@@ -341,7 +341,7 @@ void Wetness::step(float dt, const World& world, WaterSurface* water) {
             s.position = x + arm;
             s.velocity = v + cross(spin, x + arm - toVec3(world.centerOfMass(body)));
             s.units = int32_t(each * many);
-            if (many > 1) { s.fine = det::cbrt(float(double(one) * kWetUnit * 0.2387)); s.spread = 0.03f; s.loose = 0.05f; }
+            if (many > 1) { s.fine = det::cbrt(float(double(one) * kWetUnit * 0.2387)); s.spread = 0.012f; s.loose = 0.01f; }
             water->addDrop(s);
         };
         for (int n = 0, k = int(steps_ * 7 % 64); n < 64 && drips < params.drips * size(); ++n, k = (k + 23) % 64) {
@@ -424,7 +424,7 @@ void Wetness::run(WetBody& b, float dt) {
     constexpr int kParts = 24, kPart = kWetTrailBytes / 4 / kParts;
     {
         uint8_t* t = b.trail.data() + size_t(steps_ % kParts) * kPart * 4;
-        const int lose = std::max(1, int(float(kParts) * dt * 255 / 9 * (1 + params.wind * length(b.air)) + 0.5f));   // 9 s at rest
+        const int lose = std::max(1, int(float(kParts) * dt * 255 / (params.dryTime > 0 ? 9.0f : 60.0f) * (1 + params.wind * length(b.air)) + 0.5f));   // 10 um of water at rest
         for (int k = 0; k < kPart; ++k, t += 4) {
             const int w = t[2] - lose;
             t[2] = uint8_t(w > 0 ? w : 0);
@@ -523,11 +523,23 @@ void Wetness::run(WetBody& b, float dt) {
     }
 }
 
-void Wetness::dry(WetBody& b, float dt) {
-    const float rate = (1 + params.wind * length(b.air)) / std::max(1.0f, params.dryTime);
+float wetEvaporation(float kelvin, float humidity, float speed, float absorbed) {
+    const float c = std::clamp(kelvin - 273.15f, -40.0f, 60.0f), q = 1 / (c + 243.04f), full = 610.94f * det::exp(17.625f * c * q), slope = full * 17.625f * 243.04f * q * q;
+    const float watts = (slope * absorbed + (5.7f + 3.8f * std::max(speed, 0.0f)) * full * (1 - std::clamp(humidity, 0.0f, 1.0f))) / (slope + 66.0f);
+    return std::max(0.0f, watts / 2.45e9f);   // J/m^3 to evaporate water
+}
+
+void Wetness::dry(WetBody& b, float dt, Vec3 sun) {   // sun: from where, in the body frame
+    float loss[kFaces], mean = 0;   // m/s
+    for (int f = 0; f < kFaces; ++f) {
+        const float up = (f & 1 ? -1.0f : 1.0f) * (f < 2 ? sun.x : f < 4 ? sun.y : sun.z);
+        loss[f] = params.dryTime > 0 ? params.film * (1 + params.wind * length(b.air)) / std::max(1.0f, params.dryTime)
+                                     : wetEvaporation(params.kelvin, params.humidity, params.breeze + length(b.air), params.sun * std::max(0.0f, up));
+        mean += loss[f] / float(kFaces);
+    }
     bool any = false;
     for (int f = 0; f < kFaces; ++f) {
-        const float each = float(unitsOf(double(params.film) * double(cellArea(b.def.half, f)))) * dt * rate;
+        const float each = float(double(loss[f]) * double(cellArea(b.def.half, f)) / kWetUnit) * dt;
         for (int k = 0; k < kFaceCells; ++k) {
             const int c = f * kFaceCells + k;
             if (b.film[c] <= 0 && b.drops[c] <= 0) continue;
@@ -542,7 +554,7 @@ void Wetness::dry(WetBody& b, float dt) {
     }
     for (int k = 0; k < 64; ++k) {   // at an edge it dries like a wet spot of 5 cm^2
         if (b.edge[k] <= 0) continue;
-        const int32_t go = std::min(b.edge[k], int32_t(params.film * 5e-4f * float(1 / kWetUnit) * dt * rate + noise01(steps_, uint64_t(k) + 9900)));
+        const int32_t go = std::min(b.edge[k], int32_t(mean * 5e-4f * float(1 / kWetUnit) * dt + noise01(steps_, uint64_t(k) + 9900)));
         b.edge[k] -= go;
         sum_.gone += go;
         any = any || b.edge[k] > 0;
@@ -550,7 +562,7 @@ void Wetness::dry(WetBody& b, float dt) {
     for (int k = 0; k < kWetRunners; ++k) {
         WetRunner& r = b.runners[k];
         if (r.face < 0) continue;
-        const int32_t go = std::min(r.units, int32_t(params.film * 5e-4f * float(1 / kWetUnit) * dt * rate + noise01(steps_, uint64_t(k) + 10000)));
+        const int32_t go = std::min(r.units, int32_t(mean * 5e-4f * float(1 / kWetUnit) * dt + noise01(steps_, uint64_t(k) + 10000)));
         r.units -= go;
         sum_.gone += go;
         any = true;

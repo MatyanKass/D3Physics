@@ -772,15 +772,16 @@ EX(demo_fields) const float* demo_fields(float dt, float keepA, float keepB, flo
         const float* m = &flow[4 * c];
         float y = m[0], under = bed[c], air = look[3 * c], foam = look[3 * c + 1], u = m[2], v = m[3];
         if (m[1] <= 0.002f) {
-            float sum = 0, k = 0, a = 0, f = 0; u = v = 0;
+            float sum = 0, k = 0, a = 0, f = 0, most = 0; u = v = 0;
             for (int b = std::max(0, j - 1); b <= std::min(n - 1, j + 1); ++b) for (int e = std::max(0, i - 1); e <= std::min(n - 1, i + 1); ++e) {
                 const size_t q = size_t(b * n + e);
                 if (flow[4 * q + 1] <= 0.002f) continue;
-                const float g = b == j || e == i ? 2.0f : 1.0f;
+                const float g = (b == j || e == i ? 2.0f : 1.0f) * (flow[4 * q + 1] > 0.03f ? 1.0f : 0.01f);   // as fill.frag.glsl does it
+                most = std::max(most, flow[4 * q + 1]);
                 sum += g * flow[4 * q]; k += g; a += g * look[3 * q]; f += g * look[3 * q + 1]; u += g * flow[4 * q + 2]; v += g * flow[4 * q + 3];
             }
             const bool stone = m[0] > bed[c] + 0.04f;
-            y = k > 0 ? std::min(sum / k, stone ? m[0] - 0.02f : bed[c] + 0.004f) : bed[c] - 0.05f;
+            y = k > 0 ? std::min(sum / k, stone ? m[0] + (most > 0.03f ? 0.5f : -0.02f) : bed[c] + 0.004f) : stone ? std::max(bed[c] - 0.05f, level) : bed[c] - 0.05f;
             if (k > 0) { u /= k; v /= k; }
             if (stone) { air = k > 0 ? a / k : 0; foam = k > 0 ? f / k : 0; }
         } else if (m[0] - m[1] > under + 0.04f) under = m[0] - m[1];   // a film that runs over a stone
@@ -814,6 +815,10 @@ EX(demo_prop) void demo_prop(float kind, float x, float y, float z, float vx, fl
         EnvBody wood; wood.material = kEnvWood; wood.thickness = 0.01f; d.sim.air().bindBody(b, wood); d.wood.push_back({b, 60});
     } else if (k == 2) { if (!d.wood.empty()) { d.w.setLinearVelocity(d.wood.back().body, {vx, 0, vz}); d.w.wake(d.wood.back().body); } }
     else { const int b = add(d, k == 1 ? BodyType::Kinematic : BodyType::Static, {x, y, z}, {0.45f, 0.12f, 0.45f}, kMetal, 1000); if (k == 1) d.w.setLinearVelocity(b, {vx, 0, vz}); }
+}
+EX(demo_roll) void demo_roll(float angle) {   // for pictures: the car turned about its length by so many rad, where it is
+    const int b = demo->car.body();
+    placeCar(*demo, demo->preset, demo->w.position(b), demo->w.rotation(b) * axisAngle({0, 0, 1}, angle));
 }
 EX(demo_fill) void demo_fill(float cubic) {   // for pictures: so many m^3 into every open vessel
     WaterSurface& w = demo->sim.water();
@@ -1183,6 +1188,8 @@ void takeWeather(Demo& d) {
     d.sim.air().params.ambientTemperature = weather.kelvin;
     d.sim.soft().params.wind = wind;
     d.blaze.gas.weather(weather.kelvin, weather.humidity);
+    WetParams& w = d.wet.params;
+    w.kelvin = weather.kelvin; w.humidity = weather.humidity; w.breeze = weather.speed; w.sun = 500 * (1 - weather.night); w.sunFrom = {0.48029f, 0.72043f, -0.50030f};   // SUN of common.glsl
 }
 }  // namespace
 EX(demo_weather) void demo_weather(float speed, float to, float humidity, float celsius, float wet, float night) {

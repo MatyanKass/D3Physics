@@ -40,10 +40,10 @@ void main(){
   float lacquer = uSurf.z;
   if (uWetCar > 0.5) {
     w = wetSurface(vP, n, normalize(vN), s, uSurf.z > 0.0 || uBase.a < 1.0 || uSurf.y > 0.5 ? 0.0 : 1.0);
-    base *= w.dark; n = w.n; rough = mix(rough, 0.04, max(w.film, w.cover) ); lacquer = max(lacquer, w.gloss * 0.9);
+    base *= w.dark; n = w.n; lacquer = max(lacquer, w.gloss * 0.9);
     nl = max(dot(n, SUN), 0.0); nv = max(dot(n, -d), 0.02);
   } else if (uKind.y < 0.5) { float wl = drowned(vP); base *= mix(1.0, 0.5, wl); rough = mix(rough, 0.15, wl); }
-  vec3 f0 = mix(vec3(0.04), base, metal), body = base * (1.0 - metal), h = normalize(SUN - d), sun = vec3(1.55,1.38,1.12) * s;
+  vec3 f0 = mix(vec3(0.04 * (1.0 - 0.9 * max(w.film, w.cover))), base, metal),   /* under water (n 1.33) plastic mirrors a tenth; the water itself is the clear coat below */ body = base * (1.0 - metal), h = normalize(SUN - d), sun = vec3(1.55,1.38,1.12) * s;
   vec3 amb = mix(vec3(0.16,0.15,0.13), vec3(0.34,0.42,0.54), n.y * 0.5 + 0.5) * vAo;
   float open = clamp(vAo * 1.6 - 0.15, 0.0, 1.0);   // a corner that sees little sky does not mirror it either
   vec3 mirror = around(reflect(d, n), rough) * share(f0, rough, nv) * open + f0 * sun * glint(max(dot(n, h), 0.0), rough) * nl * 0.8;

@@ -22,7 +22,7 @@ void main(){
   vec2 a = vec2(dot(W, e1), dot(W, e2)) * film, b = vec2(dot(B, e1), dot(B, e2)) * film, v = vec2(dot(V, e1), dot(V, e2)) / 120.0;
   v *= min(1.0, 0.035 * far / max(length(v), 1e-5)); // half the way in 1/60 s, and no more than a small share of the picture
   float seed = aL.y; vec3 fly = aV.xyz * flip; v += cloud * vec2(dot(fly, e1), dot(fly, e2)) * 0.9 * aW.x / max(length(aV.xyz), 1.0); // large droplets run ahead, fine ones stay behind
-  float round = film > 0.5 ? 0.006 : mist > 0.5 ? aW.x : cloud > 0.5 ? 1.2 * aW.x + 0.01 : r * mix(2.8, 3.2, aV.w) + 0.015; round = max(round, 1.4 / px);
+  float round = film > 0.5 ? 0.006 : mist > 0.5 ? aW.x : cloud > 0.5 ? 1.2 * aW.x + 0.01 : r * mix(2.8, 3.2, aV.w) + 0.015; round = max(round, 1.4 / px); if (uPass > 1.5 && uPass < 2.5) { round += 0.12 + 0.12 * over; v *= 0.3; }   // the drops of a cloud lie apart: its shadow is a soft patch, no streak
   // beside a solid a cloud is flat: it ends at the wall and is as thick again as it is far from it
   vec4 wall = wallOf(aC); vec3 lean = vec3(0.0); vec2 n2 = vec2(0.0); wall.xyz *= flip;
   if (aC.w > 0.0 && film < 0.5 && (uPass < 1.5 || uPass > 2.5) && wall.w < round) {

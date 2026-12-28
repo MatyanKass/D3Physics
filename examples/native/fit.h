@@ -109,7 +109,7 @@ std::vector<VesselDef> fitHollows(int preset) {
 // out, real ones flood. The last number names the hollow of fitHollows whose water stands there.
 std::vector<DryBox> fitDry(int preset) {
     if (preset == kPickup) return {
-        {{0, 0.825f, -1.73f}, {0.92f, 0.345f, 0.87f}, 1, 1, 3},        // the bed, to the tops of its sides
+        {{0, 0.905f, -1.73f}, {0.92f, 0.265f, 0.87f}, 1, 1, 3},        // the bed, from under its floor to the tops of its sides: below that the pond is seen under the bumper
         {{0, 0.65f, 0.74f}, {0.56f, 0.20f, 1.60f}, 1, 1, 0},           // between the front wheels
         {{0, 0.65f, 0.05f}, {0.90f, 0.20f, 0.90f}, 1, 1, 0},           // between the sills
         {{0, 1.00f, 0.69f}, {0.90f, 0.17f, 1.56f}, 1, 1, 0},           // bonnet and doors
