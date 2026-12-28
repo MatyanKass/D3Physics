@@ -187,8 +187,9 @@ void fillCar(Demo& d) {
 
 // Crates on the deck of the pickup and the lorry (their numbers in fit.h), under a tarpaulin.
 void loadCar(Demo& d, Quat turn) {
+    // The bed of the pickup stays empty: it carries water out of the pond. Crates under a sheet ride on the lorry.
     const bool lorry = d.preset == 8;
-    if (!lorry && d.preset != 7) return;
+    if (!lorry) return;
     const float half = lorry ? 0.40f : 0.30f, floor = lorry ? 1.105f : 0.665f;
     const Vec3 deck{0, floor + half + 0.01f, lorry ? -1.025f : -1.71f};
     const int along = lorry ? 4 : 2;
