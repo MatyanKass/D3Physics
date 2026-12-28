@@ -247,7 +247,8 @@ const bag = [[], [], [], [], [], [], []], clear = [[], [], [], [], [], [], []];
 function sort() {
   const p = ex.demo_items(), n = F(ex.demo_info(), 32)[30], a = F(p, n * 14);
   for (const b of bag) b.length = 0; for (const b of clear) b.length = 0;
-  for (let i = 0; i < n; i++) { const o = i * 14, k = a[o]; (a[o + 12] === 5 ? clear : bag)[k].push(Array.prototype.slice.call(a, o, o + 14)); }
+  const id = new Uint32Array(a.buffer, a.byteOffset, a.length);   // [1] holds the bits of a shape number, see item() in demo.cpp
+  for (let i = 0; i < n; i++) { const o = i * 14, k = a[o], v = Array.prototype.slice.call(a, o, o + 14); v[1] = id[o + 1]; (a[o + 12] === 5 ? clear : bag)[k].push(v); }
 }
 // A round stone in a hull: the hull is where the largest of n.x / d over its planes is 1, the stone where their power mean is.
 function stone(tri) {
