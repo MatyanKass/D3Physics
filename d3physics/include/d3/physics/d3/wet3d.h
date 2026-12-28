@@ -10,8 +10,8 @@
 // Bodies do not feel it. The water is counted: held() == taken + rained - dripped - gone, to the unit.
 //
 // Limits, honestly: a box, not the shape of the body; fit() lets every cell know the slope of the real surface, but its
-// water still goes to the next cell of the box. At most kWetRunners drops of a body run at a time, the rest wait. Drying is
-// far faster than the 10..30 minutes of a real car, so that it can be seen (WetParams::dryTime). Units: SI, amounts in
+// water still goes to the next cell of the box. At most kWetRunners drops of a body run at a time, the rest wait. It dries
+// as fast as the air, wind and sun of WetParams have it, a tenth of an hour to an hour; dryTime makes it a fixed time. Units: SI, amounts in
 // units of 2^-30 m^3 (about a microlitre). Same input, same bits.
 #pragma once
 
@@ -43,8 +43,13 @@ struct WetDef {
 
 struct WetParams {
     float film = 0.00015f;      // m, the film a dipped place keeps
-    float dryTime = 90.0f;      // s until that film and its drops are gone at rest
-    float wind = 0.08f;         // dryTime is shorter by 1 + wind * speed (m/s)
+    float dryTime = 0;          // s until that film and its drops are gone at rest, shorter by 1 + wind * speed; 0: as the air below has it
+    float wind = 0.08f;         // s/m
+    float kelvin = 293.15f;     // of the air
+    float humidity = 0.5f;      // of the air, 0..1
+    float breeze = 2.5f;        // m/s, wind past a body at rest
+    float sun = 500;            // W/m^2 that a face square to the sun takes up: 700 of sunshine on middling paint; 0: shade
+    Vec3 sunFrom{0, 1, 0};      // unit vector to the sun
     float splash = 0.012f;      // s^2/m: the pond reaches this times speed^2 higher on a moving body, at most 0.3 m
     float spray = 4.0f;         // 1/s: how often a place on top gets a splash when the body drives through water at 10 m/s
     float dripVolume = 6e-8f;   // m^3, of a drop that leaves a lower edge (4.9 mm across)
@@ -56,6 +61,10 @@ struct WetParams {
 // m, radius of the largest drop that holds on where `pull` (m/s^2) pulls it along the surface: weight 1.28 rho R^3 a (a cap of
 // 70 degrees) against 2 R sigma hold (C. G. L. Furmidge, 1962). 2.3 mm on a wall under gravity.
 float wetHeldRadius(float pull, float hold);
+// m/s of water that evaporates from a wet face, never below 0: L E = (D R + h (e_s - e)) / (D + g) (H. L. Penman, 1948) with
+// h = 5.7 + 3.8 speed W/(m^2 K) for a plate in the wind (W. H. McAdams, 1954), e_s by Magnus, D its slope, g = 66 Pa/K.
+// absorbed: W/m^2 of radiation the face takes up. 0.15 mm at 20 C, half humid, 2.5 m/s: 14 minutes in the sun, 70 in shade.
+float wetEvaporation(float kelvin, float humidity, float speed, float absorbed);
 
 // A drop that runs.
 struct WetRunner {
@@ -117,7 +126,7 @@ public:
 private:
     void flow(WetBody& b, float dt);
     void run(WetBody& b, float dt);
-    void dry(WetBody& b, float dt);
+    void dry(WetBody& b, float dt, Vec3 sun);
     std::vector<WetBody> bodies_;
     Balance sum_;
     uint64_t steps_ = 0;

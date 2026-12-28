@@ -1116,6 +1116,8 @@ void takeWeather(Demo& d) {
     d.sim.air().params.ambientTemperature = weather.kelvin;
     d.sim.soft().params.wind = wind;
     d.blaze.gas.weather(weather.kelvin, weather.humidity);
+    WetParams& w = d.wet.params;
+    w.kelvin = weather.kelvin; w.humidity = weather.humidity; w.breeze = weather.speed; w.sun = 500 * (1 - weather.night); w.sunFrom = {0.48029f, 0.72043f, -0.50030f};   // SUN of common.glsl
 }
 }  // namespace
 EX(demo_weather) void demo_weather(float speed, float to, float humidity, float celsius, float wet, float night) {
