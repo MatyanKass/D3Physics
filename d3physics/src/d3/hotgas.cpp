@@ -9,6 +9,12 @@
 // What the model does not do: parcels feel the ground and, where the Environment has a grid, solid cells
 // (a free parcel stops there), nothing else. Parcels of one fireball do not push each other apart; they
 // share its motion, its turbulence and its surface.
+// Beyond the 30 kg of Roberts' data the fireball is not to be trusted: it lasts shorter and radiates less
+// than the fits say (100 kg: 1.5 s against 2.1 s, share 0.24; 1000 kg: 2.4 s against 4.5 s, share 0.19).
+// Fuel and charge are taken as 0 below 1 g and as 100 t above that.
+// The budget: a new blast asks for a share that is smaller the more blasts younger than 3 s there are, and
+// room is made by joining neighbours within the fullest group (the ball, stem or dust of one blast, or the
+// free smoke), so no blast removes another one; its parcels only get coarser.
 // HotTotals::heat is all the energy the parcels hold: sensible heat and fuel not yet burnt.
 #include "d3/physics/d3/hotgas.h"
 
@@ -41,9 +47,12 @@ constexpr float kStemShare = 0.12f;     // ... of its stem
 constexpr float kDustShare = 0.18f;     // ... of the dust ring
 constexpr float kStemFuel = 0.06f;      // of the fuel feeds the stem, burnt on the way
 constexpr float kWrinkle = 1.6f;        // the turbulent surface of a fireball over that of the smooth ball
+constexpr float kOldest = 60.0f;        // s: no parcel is kept longer
+constexpr float kYoung = 3.0f;          // s: a blast this young still has a share of the budget of its own
 }  // namespace tuned
 
 constexpr float kExtinctionPerSoot = 8700.0f;  // m^2/kg, as EnvParams::smokeExtinction
+constexpr int kSun = 24;                       // cells across the grid that shades the smoke
 enum Class : int32_t { kBall = 0, kSmoke = 1, kDust = 2 };
 
 struct Parcel {
@@ -89,6 +98,7 @@ struct Burner {
 };
 
 struct Heated { double x, y, z, w, xx, zz; };  // moments of the burning cells of one brick
+struct Group { int count = 0; float age = 0; };  // parcels of one owner and class; sum of their ages
 
 }  // namespace
 
@@ -99,8 +109,9 @@ struct HotGas::Data {
     std::vector<Burner> burners;
     std::vector<Heated> heated;
     std::vector<std::pair<float, int>> order;  // for the sun
-    std::vector<float> column;                 // 32 x 32 optical depths towards the sun
+    std::vector<float> column;                 // kSun x kSun optical depths towards the sun
     std::vector<float> weights;
+    std::vector<Group> groups;                 // three classes for each owner, the free ones first
     int budget = 0;
     uint32_t blastCount = 0, autoCount = 0, puffCount = 0;
     double fuelEnergy = 0, radiated = 0, droppedEnergy = 0, massIn = 0, droppedMass = 0;
@@ -148,39 +159,64 @@ struct HotGas::Data {
         a.soot += b.soot;
         derive(a);
     }
-    // Frees one place: the oldest smoke joins its nearest neighbour of the same fireball and kind.
+    // Frees one place. It is taken from the group that holds most parcels, smoke that has aged counting up to
+    // twice: there the smallest parcel joins a near and small one. So the groups come to share the budget.
     void makeRoom() {
         const int n = int(parcels.size());
-        int old = -1, mate = -1;
-        float best = -1;
-        for (int pass = 0; pass < 3 && mate < 0; ++pass) {
-            best = -1;
-            old = -1;
-            for (int i = 0; i < n; ++i) {
-                const Parcel& k = parcels[size_t(i)];
-                const bool fits = pass == 0 ? k.type == kSmoke || (k.type == kBall && k.T < 900) : pass == 1 ? k.type != kDust : true;
-                if (fits && k.age > best) { best = k.age; old = i; }
-            }
-            if (old < 0) continue;
-            const Parcel& a = parcels[size_t(old)];
-            float near = 1e30f;
-            for (int i = 0; i < n; ++i) {
-                const Parcel& k = parcels[size_t(i)];
-                if (i == old || k.owner != a.owner || k.type != a.type) continue;
-                const float d = lengthSq(between(a.p, k.p));
-                if (d < near) { near = d; mate = i; }
-            }
+        if (n == 0) return;
+        auto groupOf = [](const Parcel& k) { return size_t((k.owner + 1) * 3 + k.type); };
+        std::fill(groups.begin(), groups.end(), Group{});
+        for (const Parcel& k : parcels) { Group& g = groups[groupOf(k)]; ++g.count; g.age += k.age; }
+        size_t full = groups.size();
+        float most = 0;
+        for (size_t i = 0; i < groups.size(); ++i) {
+            const Group& g = groups[i];
+            if (g.count < 2) continue;
+            const float weight = float(g.count) * (1 + minf(g.age / float(g.count), 8.0f) / 8);
+            if (weight > most) { most = weight; full = i; }
         }
-        if (old < 0) return;
-        if (mate >= 0) merge(parcels[size_t(mate)], parcels[size_t(old)]);
-        else drop(parcels[size_t(old)]);
-        parcels.erase(parcels.begin() + old);
+        int out = -1, mate = -1;
+        if (full < groups.size()) {
+            for (int i = 0; i < n; ++i) {
+                const Parcel& k = parcels[size_t(i)];
+                if (groupOf(k) == full && (out < 0 || k.mass < parcels[size_t(out)].mass)) out = i;
+            }
+            const Parcel& a = parcels[size_t(out)];
+            float best = 0;
+            for (int i = 0; i < n; ++i) {
+                const Parcel& k = parcels[size_t(i)];
+                if (i == out || groupOf(k) != full) continue;
+                const float cost = (lengthSq(between(a.p, k.p)) + 1e-4f) * (1 + float(k.mass / a.mass));
+                if (mate < 0 || cost < best) { best = cost; mate = i; }
+            }
+            merge(parcels[size_t(mate)], a);
+        } else {  // one parcel in every group: the oldest goes
+            out = 0;
+            for (int i = 1; i < n; ++i) if (parcels[size_t(i)].age > parcels[size_t(out)].age) out = i;
+            drop(parcels[size_t(out)]);
+        }
+        parcels.erase(parcels.begin() + out);
     }
     void add(Parcel k) {
         while (!parcels.empty() && int(parcels.size()) >= budget) makeRoom();
         if (budget <= 0) { drop(k); return; }
+        if (!(k.life > 0)) k.life = tuned::kOldest;
         derive(k);
         parcels.push_back(k);
+    }
+    // Mixing-limited burning: the share x / (1 + x) of the fuel, as far as the air taken in and the hottest
+    // flame allow. Returns the kg burnt.
+    float burn(Parcel& k, float x) const {
+        double df = k.fuel * double(x / (1 + x));
+        df = std::min(df, double(k.air / tuned::kAirPerFuel));
+        const double room = (k.mass * kCp * double(tuned::kHottest - params.ambient) - k.heat) / tuned::kFuelHeat;
+        df = std::min(df, std::max(room, 0.0));
+        if (k.fuel - df < 1e-7) df = k.fuel <= double(k.air / tuned::kAirPerFuel) ? k.fuel : df;
+        k.fuel -= df;
+        k.air = maxf(0, k.air - float(df) * tuned::kAirPerFuel);
+        k.heat += df * tuned::kFuelHeat;
+        k.soot += float(df) * tuned::kSootYield;
+        return float(df);
     }
 
     void startBlast(const HotBlast& in);
@@ -194,32 +230,38 @@ struct HotGas::Data {
 void HotGas::Data::startBlast(const HotBlast& in) {
     if (!std::isfinite(in.position.x + in.position.y + in.position.z) || !(in.fuelKg >= 0) || !(in.chargeKg >= 0)) return;
     if (!std::isfinite(in.fuelKg) || !std::isfinite(in.chargeKg) || blasts.empty()) return;
+    // less than a gram is nothing, and beyond 100 t single precision has no business here
+    const float M = in.fuelKg < 1e-3f ? 0.0f : minf(in.fuelKg, 1e5f), charge = in.chargeKg < 1e-3f ? 0.0f : minf(in.chargeKg, 1e5f);
     int slot = -1;
     for (size_t i = 0; i < blasts.size() && slot < 0; ++i) if (!blasts[i].used) slot = int(i);
     if (slot < 0) {  // the oldest lets go of its parcels
         slot = 0;
         for (size_t i = 1; i < blasts.size(); ++i) if (blasts[i].age > blasts[size_t(slot)].age) slot = int(i);
-        for (Parcel& k : parcels) if (k.owner == slot) { k.owner = -1; if (k.type == kBall) k.type = kSmoke; }
+        // its ball stays a ball on its own, with the stir the whole one had
+        for (Parcel& k : parcels) if (k.owner == slot) { k.owner = -1; if (k.type == kBall) k.q = blasts[size_t(slot)].q; }
     }
+    int young = 0;
+    for (size_t i = 0; i < blasts.size(); ++i) young += int(i) != slot && blasts[i].used && blasts[i].age < tuned::kYoung;
+    const float part = float(budget) / float(1 + young);
     Blast& s = blasts[size_t(slot)];
     s = Blast{};
     s.used = true;
     s.p = s.c = in.position;
     s.number = ++blastCount;
-    s.fuelKg = in.fuelKg;
-    s.chargeKg = in.chargeKg;
-    s.W3 = det::cbrt(in.chargeKg);
-    s.over = in.chargeKg > 0 ? 1.0f : 0.0f;
+    s.fuelKg = M;
+    s.chargeKg = charge;
+    s.W3 = det::cbrt(charge);
+    s.over = charge > 0 ? 1.0f : 0.0f;
     s.ground = groundAt(in.position.x, in.position.z);
     s.q = tuned::kBallStir;
-    const float M = in.fuelKg, M3 = det::cbrt(M);
+    const float M3 = det::cbrt(M);
     const float high = float(in.position.y) - s.ground;
     s.lift = clampf((high - M3) / (2 * M3 + 0.1f), 0.0f, 1.0f);
     if (s.lift == 0) s.c.y = double(s.ground);
 
-    s.ball = M > 0 ? std::max(8, int(tuned::kBallShare * float(budget))) : 0;
-    s.stem = M > 0 && s.lift < 1 ? std::max(4, int(tuned::kStemShare * float(budget))) : 0;
-    s.dust = in.chargeKg > 0 && high < 2 + 2 * s.W3 ? std::max(8, int(tuned::kDustShare * float(budget))) : 0;
+    s.ball = M > 0 ? std::max(8, int(tuned::kBallShare * part)) : 0;
+    s.stem = M > 0 && s.lift < 1 ? std::max(4, int(tuned::kStemShare * part)) : 0;
+    s.dust = charge > 0 && high < 2 + 2 * s.W3 ? std::max(8, int(tuned::kDustShare * part)) : 0;
     if (s.ball <= 0) return;
 
     const double ballFuel = double(M) * (s.stem ? 1 - tuned::kStemFuel : 1.0f), each = ballFuel / s.ball;
@@ -379,19 +421,7 @@ void HotGas::Data::stepBlasts(float dt, const Environment* air) {
             massIn += double(in);
             derive(k);
             float burnedNow = 0;
-            if (k.fuel > 0) {
-                const float x = burnRate * dt;
-                double df = k.fuel * double(x / (1 + x));
-                df = std::min(df, double(k.air / tuned::kAirPerFuel));
-                const double room = (k.mass * kCp * double(tuned::kHottest - params.ambient) - k.heat) / tuned::kFuelHeat;
-                df = std::min(df, std::max(room, 0.0));
-                if (k.fuel - df < 1e-7) df = k.fuel <= double(k.air / tuned::kAirPerFuel) ? k.fuel : df;
-                k.fuel -= df;
-                k.air = maxf(0, k.air - float(df) * tuned::kAirPerFuel);
-                k.heat += df * tuned::kFuelHeat;
-                k.soot += float(df) * tuned::kSootYield;
-                burnedNow = float(df);
-            }
+            if (k.fuel > 0) burnedNow = burn(k, burnRate * dt);
             k.flame = maxf(clampf(burnedNow / (k.fuel0 * dt) * 0.25f, 0.0f, 1.0f), k.flame * 0.85f);
             derive(k);
             if (k.T > tuned::kSootAbove) k.soot *= det::exp(-dt / tuned::kSootLife);
@@ -429,6 +459,7 @@ void HotGas::Data::stepBlasts(float dt, const Environment* air) {
 
 // Parcels on their own: stem, chimney smoke, dust.
 void HotGas::Data::stepParcels(float dt, const Environment* air) {
+    const float fades = det::exp(-dt / 1.6f);  // the dust in the air thins
     for (Parcel& k : parcels) {
         k.age += dt;
         if (k.type == kBall && k.owner >= 0) continue;
@@ -448,9 +479,16 @@ void HotGas::Data::stepParcels(float dt, const Environment* air) {
         const float b0 = k.b, V0 = k.V;
         const double m0 = k.mass;
         Vec3 w = k.v - carry;
-        const float dm = entrained(rhoAir, k.T / params.ambient, 4 * kPiF * b0 * b0, length(w), k.q, kEntrain, dt);
+        // a ball that its blast has let go of: most of each parcel is still hidden behind the others
+        const float open = k.type == kBall ? 0.25f : 1.0f;
+        const float dm = entrained(rhoAir, k.T / params.ambient, open * 4 * kPiF * b0 * b0, length(w), k.q, kEntrain, dt);
         k.mass += double(dm);
         massIn += double(dm);
+        if (k.type == kBall && k.fuel > 0) {  // its blast has let go of it
+            k.air += dm;
+            derive(k);
+            burn(k, tuned::kBurnMix * k.q / maxf(k.b, 0.05f) * dt);
+        }
         k.q = decayed(k.q, maxf(b0, 0.05f), dt);
         derive(k);
         const float low = groundAt(k.p.x, k.p.z) + 0.5f * k.b;
@@ -460,7 +498,7 @@ void HotGas::Data::stepParcels(float dt, const Environment* air) {
         k.v = carry + w;
         if (k.type == kDust) {
             k.v.y -= 0.5f * dt / (1 + 2 * dt);                       // the soil settles
-            k.soot *= det::exp(-dt / 1.6f);
+            k.soot *= fades;
         }
         DVec3 next = moved(k.p, k.v * dt);
         const float floor = groundAt(next.x, next.z) + (k.type == kDust ? 0.5f : 0.3f) * k.b;
@@ -472,8 +510,8 @@ void HotGas::Data::stepParcels(float dt, const Environment* air) {
         }
         k.p = next;
         if (k.type != kDust) {
-            const float eps = emissivity(kappa(k), k.b);
-            const float T1 = radiate(k.T, params.ambient, eps * 4 * kPiF * k.b * k.b * kSigma, k.mass * kCp, dt);
+            const float eps = emissivity(kappa(k), k.type == kBall ? 1.5f * k.b : k.b), face = open * 4 * kPiF * k.b * k.b;
+            const float T1 = radiate(k.T, params.ambient, eps * face * kSigma, k.mass * kCp, dt);
             const double lost = std::max(0.0, std::min(k.heat, double(k.T - T1) * k.mass * kCp));
             k.heat -= lost;
             radiated += lost;
@@ -608,7 +646,7 @@ void HotGas::Data::stepBurners(float dt, const Environment* air) {
     }
 }
 
-// How much of the sun reaches each parcel: a 32 x 32 grid of optical depths across the light, filled
+// How much of the sun reaches each parcel: a 24 x 24 grid of optical depths across the light, filled
 // from the sun's side.
 void HotGas::Data::light() {
     const int n = int(parcels.size());
@@ -626,21 +664,26 @@ void HotGas::Data::light() {
         order.emplace_back(-dot(p, s), i);
     }
     std::sort(order.begin(), order.end());
-    const float cell = maxf(0.25f, maxf(hi[0] - lo[0], hi[1] - lo[1]) / 31.0f);
+    const float cell = maxf(0.25f, maxf(hi[0] - lo[0], hi[1] - lo[1]) / float(kSun - 1));
     std::fill(column.begin(), column.end(), 0.0f);
     for (auto [unused, i] : order) {
         (void)unused;
         Parcel& k = parcels[size_t(i)];
         const Vec3 p = between(o, k.p);
         const float u = (dot(p, a) - lo[0]) / cell, v = (dot(p, c) - lo[1]) / cell;
-        const int cu = std::clamp(int(u + 0.5f), 0, 31), cv = std::clamp(int(v + 0.5f), 0, 31);
-        k.sunLight = det::exp(-column[size_t(cv * 32 + cu)]);
-        const float r = k.b / cell, tau = minf(depth(k) * 0.67f, 6.0f);  // mean way through a ball: 4 b / 3
-        if (r < 0.75f) { column[size_t(cv * 32 + cu)] += tau * minf(1.0f, 3.14159f * r * r); continue; }
-        const int u0 = std::max(0, int(u - r)), u1 = std::min(31, int(u + r) + 1), v0 = std::max(0, int(v - r)), v1 = std::min(31, int(v + r) + 1);
-        for (int y = v0; y <= v1; ++y)
-            for (int x = u0; x <= u1; ++x)
-                if ((float(x) - u) * (float(x) - u) + (float(y) - v) * (float(y) - v) <= r * r) column[size_t(y * 32 + x)] += tau;
+        const int cu = std::clamp(int(u + 0.5f), 0, kSun - 1), cv = std::clamp(int(v + 0.5f), 0, kSun - 1);
+        k.sunLight = det::exp(-column[size_t(cv * kSun + cu)]);
+        const float r = k.b / cell, tau = minf(depth(k) * k.fade * 0.67f, 6.0f);  // mean way through a ball: 4 b / 3
+        if (r < 0.75f) { column[size_t(cv * kSun + cu)] += tau * minf(1.0f, 3.14159f * r * r); continue; }
+        const int u0 = std::max(0, int(u - r)), u1 = std::min(kSun - 1, int(u + r) + 1), v0 = std::max(0, int(v - r)), v1 = std::min(kSun - 1, int(v + r) + 1);
+        for (int y = v0; y <= v1; ++y) {  // row by row across the disc: this is the dearest loop of a step
+            const float dy = float(y) - v, rest = r * r - dy * dy;
+            if (rest < 0) continue;
+            const float half = std::sqrt(rest);
+            const int from = std::max(u0, int(std::ceil(u - half))), to = std::min(u1, int(std::floor(u + half)));
+            float* row = &column[size_t(y * kSun)];
+            for (int x = from; x <= to; ++x) row[x] += tau;
+        }
     }
 }
 
@@ -655,7 +698,8 @@ HotGas::HotGas(const HotParams& p) : d_(new Data) {
     d.heated.reserve(512);
     d.order.reserve(size_t(d.params.maxPuffs));
     d.weights.reserve(size_t(d.params.maxPuffs));
-    d.column.resize(32 * 32);
+    d.groups.resize(d.blasts.size() * 3 + 3);
+    d.column.resize(kSun * kSun);
     d.rhoAir = airDensity(p.pressure, p.ambient);
 }
 HotGas::~HotGas() = default;
@@ -665,7 +709,7 @@ void HotGas::burner(const HotBurner& in) {
     if (!std::isfinite(in.power) || !std::isfinite(in.position.x + in.position.y + in.position.z) || !(in.diameter > 0) || !std::isfinite(in.diameter)) return;
     Burner* at = nullptr;
     for (Burner& b : d.burners) if (b.used && b.key == in.key) at = &b;
-    if (!(in.power > 0)) { if (at) at->used = false; return; }
+    if (!(in.power >= 1)) { if (at) at->used = false; return; }  // less than a watt is out
     if (!at)
         for (Burner& b : d.burners)
             if (!b.used) {
@@ -678,8 +722,8 @@ void HotGas::burner(const HotBurner& in) {
             }
     if (!at) return;
     at->p = in.position;
-    at->d = in.diameter;
-    at->power = in.power;
+    at->d = clampf(in.diameter, 0.02f, 100.0f);
+    at->power = minf(in.power, 1e10f);
     at->gas = in.gas;
     at->automatic = false;
 }
@@ -688,7 +732,7 @@ void HotGas::blast(const HotBlast& b) { d_->startBlast(b); }
 
 void HotGas::step(float dt, const Environment* air) {
     Data& d = *d_;
-    if (!(dt > 0) || !std::isfinite(dt)) return;
+    if (!(dt >= 1e-6f) || !std::isfinite(dt)) return;  // velocities are differences over dt
     if (air) d.findBurners(*air);
     d.stepBurners(dt, air);
     d.stepBlasts(dt, air);
@@ -699,10 +743,10 @@ void HotGas::step(float dt, const Environment* air) {
         Parcel& k = d.parcels[i];
         const float tau = d.depth(k), warm = k.T - d.params.ambient;
         const bool thin = tau < 0.01f && warm < 100 && !(k.fuel > 1e-6) && k.age > 0.5f;
-        const bool old = (k.life > 0 && k.age >= k.life) || k.age > 60;
+        const bool old = k.age >= k.life;
         if (thin || old) { d.drop(k); continue; }
         k.fade = clampf((tau - 0.01f) / 0.09f + clampf((warm - 100) / 400.0f, 0.0f, 1.0f), 0.0f, 1.0f);
-        if (k.life > 0) k.fade = minf(k.fade, clampf((k.life - k.age) / (0.4f * k.life), 0.0f, 1.0f));
+        k.fade = minf(k.fade, clampf((k.life - k.age) / (0.4f * k.life), 0.0f, 1.0f));
         if (kept != i) d.parcels[kept] = k;
         ++kept;
     }
@@ -728,7 +772,7 @@ int HotGas::puffs(HotPuff* out, int max) const {
         o.radius = k.b * grow;
         o.vx = k.v.x; o.vy = k.v.y; o.vz = k.v.z;
         o.temperature = k.T;
-        o.extinction = d.extinction(k) / (grow * grow * grow) * (ball ? grow : 1.0f);  // same depth of soot over the larger ball
+        o.extinction = d.extinction(k) / grow;  // the same depth of soot across the larger ball
         o.flame = k.flame;
         o.sunLight = k.sunLight;
         o.age = k.age;

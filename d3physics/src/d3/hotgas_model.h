@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstring>
 
 #include "d3/core/detmath.h"
 #include "d3/physics/d3/math3.h"
@@ -26,7 +27,20 @@ constexpr float kDecay = 0.6f;           // Cq of dq/dt = -q^2 / (Cq b): a closu
 inline float airDensity(float pressure, float T) { return pressure * kMolar / (kGas * T); }
 inline float temperatureOf(double mass, double heat, float ambient) { return mass > 0 ? ambient + float(heat / (mass * kCp)) : ambient; }
 inline float volumeOf(double mass, float T, float pressure) { return float(mass) * kGas * T / (pressure * kMolar); }
-inline float radiusOf(float volume) { return det::cbrt(volume * (3.0f / (4.0f * kPiF))); }
+// Radius of a ball. Its own cube root, single precision: det::cbrt takes five Newton steps in double and
+// every parcel needs this twice a step. A bit trick (about 3 % off), then three Newton steps with the
+// four basic operations only, so the bits are the same on every machine.
+inline float radiusOf(float volume) {
+    const float a = volume * (3.0f / (4.0f * kPiF));
+    if (!(a > 1e-30f) || !(a < 1e30f)) return a > 0 ? det::cbrt(a) : 0.0f;
+    uint32_t bits;
+    std::memcpy(&bits, &a, 4);
+    bits = bits / 3 + 0x2A514067u;
+    float y;
+    std::memcpy(&y, &bits, 4);
+    for (int i = 0; i < 3; ++i) y -= (y * y * y - a) / (3.0f * y * y);
+    return y;
+}
 
 // Air taken in during dt through an area that moves at `relative` m/s through it and is stirred at q m/s.
 // A parcel lighter than the air takes in less: the flux goes with sqrt(rho_air rho_parcel) (F. P. Ricou,
