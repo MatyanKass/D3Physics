@@ -58,7 +58,9 @@ public:
 
     Liquid& liquid();
     const Liquid& liquid() const;
-    void surface(LiquidMesh& out);                // the part to be drawn: it ends in the middle of the rim
+    // The part to be drawn: it ends in the middle of the rim. With the world, after its step: around a body the surface goes along
+    // with it to where the body is now, else it lags one or two steps and stands through its walls.
+    void surface(LiquidMesh& out, const World* world = nullptr);
     // Where the liquid is drawn and the height field is not: x0, z0, x1, z1.
     struct Rect { double x0, z0, x1, z1; bool holds(double x, double z) const { return x > x0 && x < x1 && z > z0 && z < z1; } };
     Rect rect() const;

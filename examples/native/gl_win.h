@@ -26,7 +26,7 @@ using GLchar = char; using GLsizeiptr = std::ptrdiff_t; using GLintptr = std::pt
     X(void, GetProgramiv, (GLuint, GLenum, GLint*)) X(void, GetShaderInfoLog, (GLuint, GLsizei, GLsizei*, GLchar*)) X(void, GetShaderiv, (GLuint, GLenum, GLint*)) \
     X(const GLubyte*, GetStringi, (GLenum, GLuint)) X(GLint, GetUniformLocation, (GLuint, const GLchar*)) X(void, InvalidateFramebuffer, (GLenum, GLsizei, const GLenum*)) \
     X(void, LinkProgram, (GLuint)) X(void, RenderbufferStorage, (GLenum, GLenum, GLsizei, GLsizei)) X(void, ShaderSource, (GLuint, GLsizei, const GLchar* const*, const GLint*)) \
-    X(void, Uniform1f, (GLint, GLfloat)) X(void, Uniform1i, (GLint, GLint)) X(void, Uniform2f, (GLint, GLfloat, GLfloat)) X(void, Uniform3f, (GLint, GLfloat, GLfloat, GLfloat)) \
+    X(void, Uniform1f, (GLint, GLfloat)) X(void, Uniform1i, (GLint, GLint)) X(void, Uniform2f, (GLint, GLfloat, GLfloat)) X(void, Uniform2i, (GLint, GLint, GLint)) X(void, Uniform3f, (GLint, GLfloat, GLfloat, GLfloat)) \
     X(void, Uniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat)) X(void, Uniform1fv, (GLint, GLsizei, const GLfloat*)) X(void, Uniform4fv, (GLint, GLsizei, const GLfloat*)) X(void, UniformMatrix4fv, (GLint, GLsizei, GLboolean, const GLfloat*)) \
     X(void, UseProgram, (GLuint)) X(void, VertexAttrib2fv, (GLuint, const GLfloat*)) X(void, VertexAttrib3fv, (GLuint, const GLfloat*)) X(void, VertexAttrib4fv, (GLuint, const GLfloat*)) \
     X(void, TexImage3D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*)) \

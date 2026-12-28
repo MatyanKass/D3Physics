@@ -3,7 +3,8 @@
 // and fine ones stay behind. Sheets that tear shed theirs from the holes. One instance per cloud, gl_VertexID counts its drops.
 #include "common.glsl"
 #include "light.glsl"
-layout(location=0) in vec4 aP; layout(location=1) in vec4 aV; layout(location=2) in vec4 aL; layout(location=3) in vec4 aW; layout(location=4) in vec4 aB;
+#include "wall.glsl"
+layout(location=0) in vec4 aP; layout(location=1) in vec4 aV; layout(location=2) in vec4 aL; layout(location=3) in vec4 aW; layout(location=4) in vec4 aB; layout(location=5) in vec4 aC;
 uniform mat4 uMat; uniform vec3 uVel; uniform float uPx; uniform int uQ; // uPx: dots to a metre at 1 m
 flat out vec4 vC; flat out vec4 vS; // light, cover; way on the screen (x, y down), length over width, bend
 vec4 rnd(uint n){ uvec4 q = uvec4(n) * uvec4(1597334677u, 3812015801u, 2798796415u, 1979697957u); q = (q ^ (q >> 15u)) * 2246822519u; q ^= q >> 13u; q *= 3266489917u; return vec4(q >> 16u) / 65535.0; }
@@ -18,9 +19,10 @@ void main(){
     float z = 2.0 * a.x - 1.0, w = 6.2831853 * a.y, l = sqrt(max(1.0 - z * z, 0.0)); vec3 dir = vec3(l * cos(w), z, l * sin(w));
     p += dir * aW.x * (0.25 + 1.35 * a.z * a.z + 0.25 * b.x) + v / speed * aW.x * (1.6 * (rel - 0.8)) ;
   } else if (film) {
-    if (a.w > 1.6 * torn - 0.25 || b.w > 0.6) return;
+    if (a.w > 1.6 * torn - 0.25 || b.w > 0.6 + 0.4 * clamp(torn, 0.0, 1.0)) return;
     p += aB.xyz * (2.0 * a.x) + aW.xyz * (2.2 * a.y - 1.1) + (b.xyz - 0.5) * 0.10 * torn; r = 0.0015 + 0.0045 * a.z * a.z;
   }
+  if (aC.w > 0.0) { vec4 wall = wallOf(aC); vec3 o = p - aP.xyz; float up = dot(o, wall.xyz), in1 = wall.w + up - 0.004; if (in1 < 0.0 && length(o - wall.xyz * up) < aC.w) p -= wall.xyz * in1; }   // it ran against the wall
   vec3 to = p - uEye; float far = length(to); if (far < 0.5) return; vec3 d = to / far;
   float px = uPx / far, wide = 2.0 * r * px; vec4 c = uMat * vec4(p, 1.0), e = uMat * vec4(p + (v - uVel) * 0.012, 1.0); if (c.w < 0.2 || e.w < 0.2) return;
   // its way while the shutter is open (1/80 s), on the screen in dots

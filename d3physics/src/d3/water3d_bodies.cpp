@@ -21,6 +21,7 @@
 
 #include "d3/core/detmath.h"
 #include "water3d_impl.h"
+#include "water3d_six.h"
 #include "world_impl.h"
 
 namespace d3::phys::dim3 {
@@ -268,6 +269,17 @@ void WaterSurface::Data::carryDip(const Hump& from, const Visit& v, float share,
 
 namespace {
 
+bool chord(const Hull& hull, const Transform& at, Vec3 dir, float x, float z, float& lo, float& hi) {
+    const Vec3 o = applyInv(at, Vec3{x, 0, z});
+    lo = -1e30f; hi = 1e30f;
+    for (size_t f = 0; f < hull.normals.size(); ++f) {
+        const float a = dot(hull.normals[f], dir), b = hull.offsets[f] - dot(hull.normals[f], o);
+        if (std::fabs(a) < 1e-7f) { if (b < 0) return false; continue; }
+        if (a > 0) hi = minf(hi, b / a); else lo = maxf(lo, b / a);
+        if (!(lo < hi)) return false;
+    }
+    return true;
+}
 // Vertical line through a convex shape: y from lo to hi, relative to the centre of mass. dir: up, as the shape sees it.
 bool chord(const Shape& s, const Transform& at, Vec3 dir, float x, float z, float& lo, float& hi) {
     const Vec3 o = applyInv(at, Vec3{x, 0, z});
@@ -317,31 +329,8 @@ bool chord(const Shape& s, const Transform& at, Vec3 dir, float x, float z, floa
     }
 }
 
-struct Six { float a[6][6] = {}; float r[6] = {}; };
-// Gauss without pivoting: the matrix is symmetric and positive.
-void solveSix(Six& s) {
-    for (int k = 0; k < 6; ++k) {
-        const float d = s.a[k][k];
-        if (!(d > 0)) { s.r[k] = 0; continue; }
-        const float id = 1.0f / d;
-        for (int i = k + 1; i < 6; ++i) {
-            const float f = s.a[i][k] * id;
-            if (f == 0) continue;
-            for (int j = k; j < 6; ++j) s.a[i][j] -= f * s.a[k][j];
-            s.r[i] -= f * s.r[k];
-        }
-    }
-    for (int k = 5; k >= 0; --k) {
-        float v = s.r[k];
-        for (int j = k + 1; j < 6; ++j) v -= s.a[k][j] * s.r[j];
-        s.r[k] = s.a[k][k] > 0 ? v / s.a[k][k] : 0.0f;
-    }
-}
-void addSym(Six& s, int at, const Sym3& m) {
-    s.a[at][at] += m.xx; s.a[at + 1][at + 1] += m.yy; s.a[at + 2][at + 2] += m.zz;
-    s.a[at][at + 1] += m.xy; s.a[at + 1][at] += m.xy; s.a[at][at + 2] += m.xz; s.a[at + 2][at] += m.xz; s.a[at + 1][at + 2] += m.yz; s.a[at + 2][at + 1] += m.yz;
-}
-bool floats(const Shape& s) { return s.c.type <= ShapeType::Hull && !s.sensor; }
+// A shape that can touch nothing is a weight placed inside a body, such as the mass block of a drawn car: it displaces no water.
+bool floats(const Shape& s) { return s.c.type <= ShapeType::Hull && !s.sensor && !(s.filter.category == 0 && s.filter.mask == 0 && s.filter.group <= 0); }
 
 }  // namespace
 
@@ -370,6 +359,9 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
     columns.clear();
     humpCells.clear();
     ++knownStep;
+    const auto eachHollow = [&](int id, auto&& fn) {
+        for (size_t q = 0; q < vessels.size(); ++q) if (vessels[q].alive && !vessels[q].def.enclosed && !vessels[q].held && vessels[q].def.body == id) fn(holds[q]);
+    };
     auto look = [&](int slot, const Floater* old, bool moves) {
         const Body& b = wd.bodies[size_t(slot)];
         if (b.x.x > keepOut[0] && b.x.x < keepOut[2] && b.x.z > keepOut[1] && b.x.z < keepOut[3]) return;
@@ -398,6 +390,14 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             box = any ? unite(box, Aabb{c - e, c + e}) : Aabb{c - e, c + e};
             any = true;
         }
+        const int id = wd.bodyId(slot);
+        eachHollow(id, [&](const Hold& o) {
+            const Mat3 R = toMat3(o.at.q);
+            const Vec3 half = (o.hull->bounds.hi - o.hull->bounds.lo) * 0.5f, e = vabs(R.cx) * half.x + vabs(R.cy) * half.y + vabs(R.cz) * half.z;
+            box = any ? unite(box, Aabb{o.at.p - e, o.at.p + e}) : Aabb{o.at.p - e, o.at.p + e};
+            any = true;
+            bodyVolume += o.hull->volume;
+        });
         if (!any || !(bodyVolume > 0) || !std::isfinite(b.x.x) || !std::isfinite(b.x.y) || !std::isfinite(b.x.z)) return;
         const float yc = float(b.x.y - desc.origin.y);
         if (!sea && (b.x.x + double(box.hi.x) < left() || b.x.x + double(box.lo.x) > left() + double(nx) * double(dx) || b.x.z + double(box.hi.z) < top() || b.x.z + double(box.lo.z) > top() + double(nz) * double(dx))) return;
@@ -448,6 +448,16 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
                     columns.push_back(c);
                 }
         }
+        eachHollow(id, [&](const Hold& o) {
+            const Vec3 up = invRotate(o.at.q, Vec3{0, 1, 0});
+            for (int j = 0; j < cz; ++j)
+                for (int i = 0; i < cx; ++i) {
+                    Column c;
+                    c.x = box.lo.x + (float(i) + 0.5f) * stepX;
+                    c.z = box.lo.z + (float(j) + 0.5f) * stepZ;
+                    if (chord(*o.hull, o.at, up, c.x, c.z, c.lo, c.hi) && c.lo <= ringHi + splashRoom) columns.push_back(c);
+                }
+        });
         if (columns.size() == first) return;
 
         // least squares y = y0 + a x + c z
@@ -584,6 +594,12 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             // off the centre of mass it also turns; the coupling terms are left out
             mi = mi + pointInertia((m.x + m.y + m.z) / 3.0f, sub.center);
         }
+        // an empty hollow floats like a solid part; the walls around it have the drag, the water in it is weight
+        eachHollow(f.id, [&](const Hold& o) {
+            const Submerged sub = submergedHull(viewOf(*o.hull), o.at, n, d);
+            volume += sub.volume;
+            moment += sub.center * sub.volume;
+        });
         // The plane is the water around; under the body the surface that includes the displaced volume counts:
         // it pushes back a body that dives faster than the water can leave, and it carries the waves away.
         float extraForce = 0;
@@ -670,6 +686,9 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             if (old && old->solved) {
                 outside += (b.v - old->v1) * (m / dt);
                 outsideTurn += mul(inertia, b.w - old->w1) * (1.0f / dt);
+            } else if (const Hold* held = lastOf(f.id)) {
+                outside += (b.v - held->v1) * (m / dt);
+                outsideTurn += mul(inertia, b.w - held->w1) * (1.0f / dt);
             }
             // carried water: what is new starts with the velocity of the water, the rest moves already
             const Sym3 kept = ma * oldShare, fresh = ma * (1 - oldShare);
@@ -680,6 +699,7 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             addSym(k, 3, inertia);
             addSym(k, 0, ma);
             addSym(k, 3, mi);
+            const bool loaded = vesselsOf(f.id, k);
             solveSix(k);
             const Vec3 v1{k.r[0], k.r[1], k.r[2]}, w1{k.r[3], k.r[4], k.r[5]};
             const Vec3 force = (v1 - b.v) * (m / dt) - weight - outside, torque = mul(inertia, w1 - b.w) * (1.0f / dt) - outsideTurn;
@@ -689,6 +709,9 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
                 f.v1 = v1 - guess * (dt / m);
                 f.w1 = w1 - mul(turnedDiagonal(b.R, {b.inertia.x > 0 ? 1 / b.inertia.x : 0.0f, b.inertia.y > 0 ? 1 / b.inertia.y : 0.0f, b.inertia.z > 0 ? 1 / b.inertia.z : 0.0f}), guessTurn) * dt;
                 f.solved = true;
+                Vec3 inside, insideTurn;       // of the water in its hollows
+                if (loaded) vesselsDone(f.id, v1, w1, dt, inside, insideTurn);
+                if (!vessels.empty()) foretell(f.id, f.v1, f.w1);
                 // slow at the turning point of a swing is not at rest
                 // Up and down a stiff raft has that much a hair from its place, and bobs there for minutes: 4 mm are no reason.
                 const Vec3 dv = v1 - b.v;
@@ -696,13 +719,13 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
                 if (dv.x * dv.x + dv.z * dv.z > 0.0025f * dt * dt || std::fabs(dv.y) > bob) b.sleepTime = 0;
                 b.force += force;
                 b.torque += torque;
-                hydro = force - lift;
+                hydro = force - inside - lift;
                 const float v6[6] = {v1.x, v1.y, v1.z, w1.x, w1.y, w1.z};
                 braked = drag.r[1];
                 for (int q = 0; q < 6; ++q) braked -= drag.a[1][q] * v6[q];
                 braked -= mul(fresh, v1 - water).y / dt;
-                f.out.force = force;
-                f.out.torque = torque;
+                f.out.force = force - inside;
+                f.out.torque = torque - insideTurn;
             }
         } else if (b.type == BodyType::Kinematic) {
             Vec3 pushBack{k.r[0], k.r[1], k.r[2]};

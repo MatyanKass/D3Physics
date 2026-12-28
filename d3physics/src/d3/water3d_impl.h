@@ -27,9 +27,13 @@ constexpr float kMetre = 1.0f / 1048576.0f;  // of one unit
 constexpr int32_t kWall = 1900 * 1048576;
 constexpr int kLevels = 8;
 constexpr size_t kSplashes = 16;              // cavities at a time
+// Limits of lists in one step. Constants, not capacity(): a library may round that up, and the bits would depend on it.
+constexpr size_t kEdges = 64, kFronts = 512, kBlows = 2048, kSleepers = 64;
 constexpr float kDry = 1e-4f;                // m: faces with less water above them are closed
 constexpr float kDeepest = 120.0f;           // cells
 constexpr float kAirUnits = 16777216.0f;     // per metre of air
+
+struct Six;
 
 struct WaterSurface::Data {
     WaterDesc desc;
@@ -198,8 +202,15 @@ struct WaterSurface::Data {
     std::vector<std::pair<int32_t, Vec3>> sleepers;     // bodies asleep that drops hit in this step
     void liveDrops(const WaterParams& p, const Ocean& ocean, World* world, float dt);
     void dropNeighbours(const WaterParams& p, float dt);
+    static constexpr int kNear = 64;                    // shapes near one chunk of drops; more: the chunk is halved
     struct NearShape { int32_t shape; bool moves, bounded, still; Vec3 lo, hi; DVec3 at; Quat q; };   // its box, larger by its motion and a drop, and its place
-    void moveDrop(SprayDrop& d, DropWork::Out& o, const WaterParams& p, const Ocean& ocean, const World* world, const NearShape* shapes, int count, float dt) const;
+    void moveDrop(SprayDrop& d, DropWork::Out& o, const WaterParams& p, const Ocean& ocean, const World* world, const NearShape* shapes, int count, int around, float dt) const;   // around: with those only in reach of its drawn size
+    int shapesNear(const World& world, const Aabb& box, bool outside, float dt, NearShape* out) const;   // -1: more than kNear
+    struct NearGap { int32_t q; float gap; Vec3 n; };   // work space for one drop, kNear of them
+    bool settleDrop(SprayDrop& d, const World& world, const NearShape* shapes, int count, NearGap* gaps, float dt) const;   // false: there is no way out
+    std::vector<int32_t> settling;                      // drops near solids
+    size_t settlingOf = 0;                              // of so many
+    std::vector<uint8_t> settled;                       // by drop, 0: there is no way out
     // where sheets begin (water3d_sheet.cpp)
     struct Front { SprayDrop piece; Vec3 wide, through; int i = 0, j = 0; float volume = 0, rise = 0; };
     struct Edge { int32_t body = -1; DVec3 at; Vec3 v, dv; uint64_t step = 0; int many = 0; float level = -1e9f, run = 0, ran = 0; Vec3 threw[8]; float gave[8] = {}; };   // a body or a wheel (-1) that threw a sheet, how fast it was and how far it has come (m)
@@ -246,6 +257,40 @@ struct WaterSurface::Data {
     void throwDrops(const DVec3& at, float spread, Vec3 mean, float jitter, int64_t units, int count, uint64_t seed, float tip);
     void addHull(const Visit& v, const World& world);
     void clearHulls();
+    // vessels (water3d_vessel.cpp)
+    static constexpr int kSpouts = 6;     // places along a rim where water passes
+    struct Hold {
+        std::shared_ptr<const Hull> hull; // the hollow, its centre at 0
+        Transform at;                     // from the centre of mass of the body, axes of the world
+        Vec3 swing;                       // 1/s, change of the normal
+        Vec3 leant{0, 1, 0};              // the normal seen from the hollow, last step
+        Vec3 v;                           // m/s, of the hollow in the last step
+        Vec3 drift;                       // m/s, of the centre of the water against the body
+        bool known = false;               // v and leant are of the last step
+        int64_t owed[4 * kSpouts + VesselDef::kLeaks] = {};   // units on their way over the rim and out of the leaks
+        // what it does to the body in this step, about the centre of mass
+        float mass = 0;                   // kg
+        Vec3 centre;                      // m, of the water
+        Sym3 inertia;                     // of a part of it, about that
+        Vec3 p, l;                        // N*s, N*m*s: momentum at the end of the step if the body gave none
+        Vec3 gotP, gotL;                  // from drops that fell in since
+        int64_t got = 0;
+        bool pulls = false, done = false;
+        Vec3 v1, w1;                      // as of Floater
+        bool solved = false;
+    };
+    std::vector<Vessel> vessels;
+    std::vector<Hold> holds;              // of the same number
+    void fillVessels(const WaterParams& p, World& world, float dt);
+    void loadVessels(const WaterParams& p, World& world, float dt);   // of bodies that coupleBodies() did not meet
+    bool dropInVessel(const SprayDrop& d, bool lands, float density);
+    void spill(const WaterParams& p, const DVec3& at, Vec3 along, Vec3 out, Vec3 v, float speed, float fall, int64_t units, float dt, uint64_t place);
+    int64_t emptyVessel(size_t k);        // takes everything out, also what is owed
+    // in the system of a body, by its id
+    bool vesselsOf(int body, Six& k) const;
+    void vesselsDone(int body, Vec3 v1, Vec3 w1, float dt, Vec3& force, Vec3& torque);
+    void foretell(int body, Vec3 v1, Vec3 w1);
+    const Hold* lastOf(int body) const;   // with v1 and w1 of the last step
     // breaking crests (water3d_crest.cpp)
     bool tooSteep(int tileX, int tileZ, float drop, float most, uint32_t* cells) const;
     void breakCrests(const WaterParams& p);
