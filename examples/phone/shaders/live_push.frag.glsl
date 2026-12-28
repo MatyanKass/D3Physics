@@ -9,10 +9,10 @@ void main(){
   vec3 v = field(uT0, x, n).xyz, at = x - v * dt * uP[8].w / dx; vec4 q = texelFetch(uT1, on(c, N), 0);
   v = beyond(at, n) || beyond(x, n) ? wind : field(uT0, at, n).xyz;
   float lift = q.w / uP[5].y - 1.0; v.y += dt * 9.81 * lift / (1.0 + 0.55 * max(lift, 0.0));
-  v.y -= dt * 9.81 * uP[7].w * q.z;   // dust weighs the gas down
+  v.y -= dt * 9.81 * uP[7].w * q.z; if (uP[7].w > 0.0) v *= exp(-dt * 2.4 * min(q.z * 2.0, 1.0));   // dust weighs the gas down, and what falls out of it takes its speed along
   if (uP[7].w > 0.0 && uP[8].z > 1.0 && q.z > 0.02) {   // jets of soil: the clods go their own way and take gas along, most of them slantwise, few straight up
     vec3 r = m * dx - uP[6].xyz; float d = max(length(r), dx); r /= d;
-    float j = textureLod(uNoise, r * 0.42 + uP[6].x, 0.0).r * 0.6 + textureLod(uNoise, r * 1.1 + uP[6].z, 0.0).g * 0.4;
+    float j = textureLod(uNoise, r * 0.75 + uP[6].x, 0.0).r * 0.6 + textureLod(uNoise, r * 1.9 + uP[6].z, 0.0).g * 0.4;
     v += dt * uP[8].z * r * (smoothstep(0.44, 0.62, j) - 0.25) * (1.0 - 0.6 * smoothstep(0.75, 1.0, r.y));
   }
   if (!beyond(x, n) && (lift > 0.06 || q.z > 0.01)) {

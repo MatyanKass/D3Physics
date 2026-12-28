@@ -20,6 +20,10 @@ void main(){                 // uT0: before; uT1: velocity; uT2: after the first
   }
   if (S.z > 0.0) r.x += max(S.x - r.x, 0.0) * min(S.z * dt, 1.0); else if (S.x > 0.0) r.x = max(r.x, S.x);   // skin that gives off so much a second; a pool that keeps its share
   if (S.x > 0.0 && S.y > 1.5) r.z = max(r.z, 0.7);   // thrown up petrol is alight and sooty from the first
+  if (uP[7].z < 0.0) {   // behind a body that rushes along the wake tears the flame: the longer it is on its way the more air is in it, in streaks
+    vec3 w = uP[1].xyz + (vec3(c) + 0.5) * uP[1].w; float k = textureLod(uNoise, w * 0.9, 0.0).r * 0.6 + textureLod(uNoise, w * 2.3, 0.0).b * 0.4;
+    r.xz *= exp(-dt * -uP[7].z * 2.2 * smoothstep(40.0, 420.0, r.y) * smoothstep(0.34, 0.60, k));
+  }
   float before = r.w, z = clamp(r.x, 0.0, 1.0), f = z / ZST, up = rise(z), lost = clamp(r.y, 0.0, up), T = uP[5].y + up - lost;
   float warm = clamp((T - 1150.0) / 350.0, 0.0, 1.0), make = uP[4].x * (0.12 + 1.1 * smoothstep(0.0, 0.5, r.z)) * warm * clamp((f - 1.05) * 3.0, 0.0, 1.0) * clamp((6.0 - f) / 3.0, 0.0, 1.0), burn = uP[4].y * warm * clamp((1.15 - f) * 3.0, 0.0, 1.0);
   // the first soot comes slowly and then grows on what there is: a flame on a wall is thin and faint at its foot

@@ -65,8 +65,10 @@ public:
 
     // Where the live boxes are, 8 floats each: corner, sizes, m; how much they show 0..1; spare. For the smoke beyond them.
     void space(float* out) const {
-        for (int i = 0; i < kBoxes; ++i) for (int k = 0; k < 8; ++k) { const Box& b = box_[i]; out[i * 8 + k] = !b.on || k == 7 ? 0 : k < 3 ? float(b.at[k]) * b.dx : k < 6 ? float(level_.n[k - 3]) * b.dx : b.show; }
+        for (int i = 0; i < kBoxes; ++i) for (int k = 0; k < 8; ++k) { const Box& b = box_[i]; out[i * 8 + k] = !b.on || k == 7 ? 0 : k < 3 ? float(b.at[k]) * b.dx - more(i, k) : k < 6 ? float(level_.n[k - 3]) * b.dx + 2 * more(i, k - 3) : b.show; }
     }
+
+    float more(int box, int k) const { const auto& b = box_[box]; return b.kind == 4 && k != 1 ? 0.35f * float(level_.n[k]) * b.dx : 0.0f; }   // the dust of a charge that has got out of the box is not shown twice
 
     // One picture later. now: s, evenly running; eye.
     void step(const FrameData& f, const LiveLevel& level, double now, float ex, float ey, float ez) {
@@ -92,7 +94,7 @@ public:
             v.look[0] = m.thick; v.look[1] = m.smoke; v.look[2] = b.ballBox ? (0.30f + 0.20f * smooth((b.ball - 0.3f) / 1.0f)) * m.gain : m.gain; v.look[3] = m.lean;
             v.air[0] = f.weather[4]; v.air[1] = m.hot; v.air[2] = float(std::fmod(now, 1000.0)); v.air[3] = 0.42f;
             v.go[0] = f.weather[0] * 0.5f; v.go[1] = 4.0f * std::sqrt(w / 0.035f); v.go[2] = f.weather[2] * 0.5f; v.go[3] = b.show * (b.kind == 4 ? 1 - 0.6f * smooth((b.ball - 0.4f) / 2.2f) - 0.4f * smooth((b.ball - 3) / 5.0f) : 1.0f);
-            const bool dust = b.kind == 4; const float soot[4] = {dust ? b.soil[0] : 0.10f, dust ? b.soil[1] : 0.096f, dust ? b.soil[2] : 0.093f, dust ? 1.45f + 1.3f * b.ball : b.ballBox ? 0.25f + 0.75f * smooth((b.ball - 0.1f) / 1.9f) : 0.0f}; std::copy(soot, soot + 4, v.tone);
+            const bool dust = b.kind == 4; const float pale = smooth((b.ball - 0.5f) / 2), soot[4] = {dust ? b.soil[0] * (1 + pale) : 0.10f, dust ? b.soil[1] * (1 + pale) : 0.096f, dust ? b.soil[2] * (1 + pale) : 0.093f, dust ? 1.15f + 1.2f * b.ball : b.ballBox ? 0.25f + 0.75f * smooth((b.ball - 0.1f) / 1.9f) : 0.0f}; std::copy(soot, soot + 4, v.tone);
             v.field = float(b.s); v.shade = float(b.l);
             v.radius = 0.5f * w * std::sqrt(v.n[0] * v.n[0] + v.n[1] * v.n[1] + v.n[2] * v.n[2]);
             v.far = std::sqrt((v.mid[0] - ex) * (v.mid[0] - ex) + (v.mid[1] - ey) * (v.mid[1] - ey) + (v.mid[2] - ez) * (v.mid[2] - ez)); v.box = float(i);
@@ -104,13 +106,13 @@ public:
 private:
     struct Mix { float made, burnt, cool, hot, thick, smoke, gain, lean; };   // soot 1/s, K/s, K; look
     static Mix mix(int kind) {
-        if (kind == 4) return {0, 0, 300, 1900, 3.0f, 11, 0.5f, 1.3f};
+        if (kind == 4) return {0, 0, 300, 1900, 3.0f, 8, 0.5f, 1.3f};
         if (kind == 2) return {24, 14, 2600, 1900, 3.0f, 13, 0.9f, 1.3f};
         if (kind == 1) return {14, 400, 2600, 1900, 3.0f, 2, 1.0f, 1.2f};
         return {24, 260, 3000, 1900, kSootHides, 12, 1.3f, 1.25f};
     }
     struct Box {
-        bool on = false, leave = false, fresh = true, ballBox = false; float soil[3] = {}; float show = 0, age = 0, ball = 9; int kind = 0, seen = 0, fires = 0; float beat = 0, key = -1, dx = 0.035f, old = 0 /*dx of the step before*/, out = 0, lead[2] = {0, 0}, fireAt[4][3] = {};
+        bool on = false, leave = false, fresh = true, ballBox = false; float soil[3] = {}, fast = 0 /*m/s, of its fire*/; float show = 0, age = 0, ball = 9; int kind = 0, seen = 0, fires = 0; float beat = 0, key = -1, dx = 0.035f, old = 0 /*dx of the step before*/, out = 0, lead[2] = {0, 0}, fireAt[4][3] = {};
         long at[3] = {0, 0, 0}, was[3] = {0, 0, 0}; float ground = 0;
         int s = S0, v = V0, p = P0, l = L0;   // which textures hold what is now
     } box_[kBoxes];
@@ -174,7 +176,7 @@ private:
             lo[0] = a; hi[0] = b; lo[1] = c; hi[1] = d; taken[k] = true; std::copy(o, o + 3, q.fireAt[q.fires++]);
         }
         // the box reaches farther to where the flames are blown
-        const float fast = std::fabs(p[8]) + std::fabs(p[10]), ease = q.seen ? std::min(0.06f + 0.02f * fast, 0.4f) : 1.0f;
+        const float fast = std::fabs(p[8]) + std::fabs(p[10]); q.fast = std::sqrt(p[8] * p[8] + p[10] * p[10]); const float ease = q.seen ? std::min(0.06f + 0.02f * fast, 0.4f) : 1.0f;
         for (int k = 0; k < 2; ++k) { const float rel = 0.55f * f.weather[k * 2] - p[8 + 2 * k], aim = std::clamp(rel * 0.10f, -0.32f, 0.32f) * wide; q.lead[k] += (aim - q.lead[k]) * ease; }
         q.ground = p[7];
         const float foot = p[1] - 0.5f * p[3] > q.ground + 0.25f * high ? p[1] - 0.9f * p[3] : (std::floor(q.ground / q.dx) - 1) * q.dx;   // its lowest cells lie in the ground
@@ -222,7 +224,7 @@ private:
         float P[36] = {float(n[0]), float(n[1]), float(n[2]), float(level_.cols), at[0], at[1], at[2], dx, 0, 0, 0, dt, f.weather[0], f.weather[1], f.weather[2], float(std::fmod(now, 1000.0)),
                        m.made, b.ballBox ? 45.0f : m.burnt, b.ballBox ? 1500 + 1700 * smooth((b.ball - 0.4f) / 1.0f) : m.cool, m.hot, b.ground, f.weather[4], float(solids), float(sources)};
         for (size_t i = 0; i + kFireFloats <= f.fires.size(); i += kFireFloats) if (f.fires[i + 4] > 2.5f && f.fires[i + 12] < 0.5f) { for (int k = 0; k < 3; ++k) P[24 + k] = f.fires[i + size_t(k)] - at[k]; P[24 + 1] -= 0.3f; }
-        P[35] = first && !b.fresh && b.old > 0 ? dx / b.old : 1.0f; P[30] = b.ballBox ? 45.0f : 0.0f; P[31] = b.kind == 4 ? 0.7f : 0.0f;
+        P[35] = first && !b.fresh && b.old > 0 ? dx / b.old : 1.0f; P[30] = b.ballBox ? 45.0f : -std::max(b.fast - 3, 0.0f); P[31] = b.kind == 4 ? 0.7f : 0.0f;
         if (first) for (int k = 0; k < 3; ++k) P[8 + k] = b.fresh ? 1e4f : P[35] == 1 ? float(b.at[k] - b.was[k]) : float(double(b.at[k]) * P[35] - double(b.was[k]));   // a new box begins with air: nothing of what the textures hold lies in it
         b.fresh = false;
         std::copy(b.at, b.at + 3, b.was); b.old = dx;

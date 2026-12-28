@@ -5,7 +5,7 @@
 precision highp sampler3D;
 uniform sampler3D uNoise;
 uniform vec4 uP[9];          // 0 cells x y z, slices in a row; 1 corner of the box m, edge of a cell m; 2 cells that the box has moved since the last step, s of the step;
-                             // 3 wind at 10 m, time s; 4 soot made, soot burnt 1/s, cooling K/s, heat of the flame K; 5 ground m, K of the air, solids, sources; 6 front of a blast: middle, radius m; 7 its thickness m, speed of the gas m/s, how fast gas may swell 1/s, 0: as a fire, how heavy its dust is; 8 of the pass, .w: edge of a cell now to that of the step before
+                             // 3 wind at 10 m, time s; 4 soot made, soot burnt 1/s, cooling K/s, heat of the flame K; 5 ground m, K of the air, solids, sources; 6 front of a blast: middle, radius m; 7 its thickness m, speed of the gas m/s, how fast gas may swell 1/s, 0: as a fire, under 0: how fast the fire itself moves m/s, how heavy its dust is; 8 of the pass, .w: edge of a cell now to that of the step before
 uniform sampler2D uT0, uT1, uT2, uT3;
 #define CELLS ivec3(uP[0].xyz)
 #define COLS int(uP[0].w)
