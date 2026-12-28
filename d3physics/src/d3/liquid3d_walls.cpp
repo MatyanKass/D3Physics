@@ -119,11 +119,14 @@ void Liquid::Data::findThin(World* world) {
     World::Data& wd = world->data();
     for (Swimmer& s : swimmers) {
         s.thin = false;
+        int filled = 0;   // with its hollows full a body has no thin walls
+        for (const Lid& l : lids) filled += l.body == s.id;
         for (int32_t i = wd.bodies[size_t(s.slot)].shape; i >= 0; i = wd.shapes[size_t(i)].next) {
             const Shape& sh = wd.shapes[size_t(i)];
             if (!isWall(sh)) continue;
             Thin t;
-            if (sh.c.type == ShapeType::Box) t = thinBox(sh.c.half);
+            if (filled) {}
+            else if (sh.c.type == ShapeType::Box) t = thinBox(sh.c.half);
             else if (sh.c.type == ShapeType::Hull && sh.hull->bounds.hi.x - sh.hull->bounds.lo.x > 0) {
                 // only a look when it can be thin at all
                 const Vec3 e = sh.hull->bounds.hi - sh.hull->bounds.lo;
@@ -140,6 +143,7 @@ void Liquid::Data::findThin(World* world) {
             s.thin = s.thin || t.on;
             thinOf.push_back(t);
         }
+        thinOf.resize(thinOf.size() + size_t(filled));
         sweeps = sweeps || s.thin;
     }
 }

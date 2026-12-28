@@ -246,9 +246,9 @@ struct VesselDef {
 struct Vessel {
     VesselDef def;
     bool alive = false;           // false: removed, or its body is gone; the number is given to the next one
-    // An open vessel whose body is in the box of a LiquidZone: the height field neither moves its water nor puts its weight
-    // on the body; `units` stand. Who moves it then takes them with takeVessel() and gives them back with giveVessel(), as
-    // much as is left, before it lets go. Enclosed vessels are never held. The zone does not do this yet.
+    // An open vessel whose body is in the box of a LiquidZone. Its water goes on as everywhere: weight, swash, over the rim
+    // and out of leaks. But what comes in over the rim is the liquid that gets there: to the liquid the vessel is solid up to
+    // its lowest rim, and takes what touches that until it is full. Enclosed vessels are never held.
     bool held = false;
     int64_t units = 0;            // water in it, in WaterSurface::unitVolume()
     float volume = 0, capacity = 0;  // m^3

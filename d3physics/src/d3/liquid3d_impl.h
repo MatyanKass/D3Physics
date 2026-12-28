@@ -94,6 +94,8 @@ struct Plate {
     int32_t swimmer = 0;
 };
 struct Thin { bool on = false; Vec3 n; float mid = 0, half = 0; };   // of a hull, in its own axes, metres
+// A hollow of a body whose water somebody else keeps (a Vessel): to the liquid it is solid, up to the rim.
+struct Lid { int32_t body = -1; Vec3 at; Quat turn; Vec3 half; std::shared_ptr<const Hull> hull; };   // in the principal axes, metres
 struct Swimmer {
     int32_t slot = -1, id = -1;
     Quat q;                         // principal axes
@@ -189,6 +191,7 @@ struct Liquid::Data {
     std::vector<liq::Touch> touches;
     std::vector<uint8_t> nearby;                  // cells where a particle must ask for walls: 1 ground, 2 bodies, 4 thin walls
     // Thin walls (liquid3d_walls.cpp). Empty, and without cost, while no body has any.
+    std::vector<liq::Lid> lids;                   // set by LiquidZone before every step
     bool sweeps = false;                          // some body has them: particles are swept along all bodies
     std::vector<liq::Thin> thinOf;                // per hull of the swimmers, in their order
     std::vector<liq::Plate> plates;               // at most 64

@@ -239,6 +239,21 @@ void Liquid::Data::pose(World* world) {
             lo = vmin(lo, u.lo); hi = vmax(hi, u.hi);
             hulls.push_back(u);
         }
+        for (const Lid& l : lids) {
+            if (l.body != s.id) continue;
+            Hull1 u;
+            u.type = l.hull ? ShapeType::Hull : ShapeType::Box;
+            u.p = s.x + rotate(s.q, l.at) * (1.0f / h);
+            u.R = toMat3(s.q * l.turn);
+            u.p0 = l.at * (1.0f / h);
+            u.R0 = toMat3(l.turn);
+            u.half = l.half * (1.0f / h);
+            if (l.hull) { const HullView v = viewOf(*l.hull); u.normals = v.normals; u.offsets = v.offsets; u.faces = v.faceCount; }
+            const Vec3 e = vabs(u.R.cx) * u.half.x + vabs(u.R.cy) * u.half.y + vabs(u.R.cz) * u.half.z;
+            u.lo = u.p - e; u.hi = u.p + e;
+            lo = vmin(lo, u.lo); hi = vmax(hi, u.hi);
+            hulls.push_back(u);
+        }
         s.hull1 = int32_t(hulls.size());
         for (int a = 0; a < 3; ++a) { s.reach1[a] = get(lo, a); s.reach1[a + 3] = get(hi, a); }
         const int size[3] = {sx, sy, sz};

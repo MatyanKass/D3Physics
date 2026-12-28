@@ -281,6 +281,7 @@ struct WaterSurface::Data {
     };
     std::vector<Vessel> vessels;
     std::vector<Hold> holds;              // of the same number
+    int64_t intoVessel(size_t vessel, Vec3 r, Vec3 velocity, int64_t units, float density);
     void fillVessels(const WaterParams& p, World& world, float dt);
     void loadVessels(const WaterParams& p, World& world, float dt);   // of bodies that coupleBodies() did not meet
     bool dropInVessel(const SprayDrop& d, bool lands, float density);
