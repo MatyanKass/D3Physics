@@ -122,7 +122,7 @@ void moreItems() {
     std::sort(theirs.begin(), theirs.end());
     size_t own = 0;
     while (own < ::items.size() && ::items[own] < 4) own += 14;
-    for (size_t i = 0; i < own; i += 14) if (!std::binary_search(theirs.begin(), theirs.end(), int(::items[i + 1]))) all.insert(all.end(), &::items[i], &::items[i] + 14);
+    for (size_t i = 0; i < own; i += 14) if (!std::binary_search(theirs.begin(), theirs.end(), std::bit_cast<int>(::items[i + 1]))) all.insert(all.end(), &::items[i], &::items[i] + 14);
     const std::vector<float> car(::items.begin() + std::ptrdiff_t(own), ::items.end());
     ::items.clear();
     for (const Rival& r : more.rivals) {
@@ -130,12 +130,12 @@ void moreItems() {
         const Vec3 at = d.w.position(r.car.body());
         const Quat q = d.w.rotation(r.car.body());
         const float kind = float((&r - more.rivals.data()) % 7);
-        ::item(5, float(&r - more.rivals.data()) + 1, at + rotate(q, def.chassis.offset), q, def.chassis.half, 20, kind);
-        if (def.chassis.cabinHalf.x > 0) ::item(6, float(&r - more.rivals.data()) + 1, at + rotate(q, def.chassis.cabinOffset), q, def.chassis.cabinHalf, 21, kind);
+        ::item(5, int(&r - more.rivals.data()) + 1, at + rotate(q, def.chassis.offset), q, def.chassis.half, 20, kind);
+        if (def.chassis.cabinHalf.x > 0) ::item(6, int(&r - more.rivals.data()) + 1, at + rotate(q, def.chassis.cabinOffset), q, def.chassis.cabinHalf, 21, kind);
         for (int i = 0; i < r.car.wheelCount(); ++i) {
             DVec3 p; Quat t; r.car.wheelPose(d.w, i, p, t);
             const WheelDef& w = def.wheels[size_t(i)];
-            ::item(4, float(&r - more.rivals.data()) + 1, toVec3(p), t, {w.width * 0.5f, w.radius, w.radius}, 22, 0);
+            ::item(4, int(&r - more.rivals.data()) + 1, toVec3(p), t, {w.width * 0.5f, w.radius, w.radius}, 22, 0);
         }
     }
     all.insert(all.end(), ::items.begin(), ::items.end()); all.insert(all.end(), car.begin(), car.end());
@@ -409,7 +409,7 @@ void Sim::doStep(double due) {
     ShapeView view;
     for (size_t i = 0; i + 13 < ::items.size(); i += 14) {
         const float* a = &::items[i];
-        Item it; it.kind = int(a[0]); it.shape = int(a[1]); it.birth = 0;
+        Item it; it.kind = int(a[0]); it.shape = std::bit_cast<int>(a[1]); it.birth = 0;
         std::memcpy(it.v, a + 2, sizeof it.v);
 #if D3_DEMO_MODELS
         if (library_ && (it.kind == 0 || it.kind == 3)) {

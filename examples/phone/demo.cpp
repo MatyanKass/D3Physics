@@ -1,6 +1,7 @@
 // D3 Physics in a web page: the simulation side. index.html draws what this file tells it.
 // Built by tools/build_demo.sh into one HTML file that works offline.
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <functional>
 #include <memory>
@@ -298,8 +299,10 @@ void build(int preset) {
     placeCar(d, preset, {0, 0.05f, -52}, {});
 }
 
-void item(float kind, float mesh, Vec3 p, Quat q, Vec3 s, float look, float seed) {
-    const float v[] = {kind, mesh, p.x, p.y, p.z, q.x, q.y, q.z, q.w, s.x, s.y, s.z, look, seed};
+// `mesh` is a shape for demo_hull() (kinds 0..3) or a car (4..6). It travels as the bits of a whole number, not as its value:
+// a shape number runs into millions and past 2^24 a float would round it. Readers take the bits (Uint32Array in the page).
+void item(float kind, int mesh, Vec3 p, Quat q, Vec3 s, float look, float seed) {
+    const float v[] = {kind, std::bit_cast<float>(mesh), p.x, p.y, p.z, q.x, q.y, q.z, q.w, s.x, s.y, s.z, look, seed};
     items.insert(items.end(), v, v + 14);
 }
 
@@ -371,10 +374,10 @@ EX(demo_items) const float* demo_items() {
             const Quat r = q * v.rotation;
             const float seed = float(uint32_t(s) * 2654435761u >> 24) / 255.0f, look = float(v.material);
             switch (v.type) {
-                case ShapeType::Box: item(0, float(s), p, r, v.half, look, seed); break;
-                case ShapeType::Sphere: item(1, float(s), p, r, {v.radius, v.radius, v.radius}, look, seed); break;
-                case ShapeType::Capsule: item(2, float(s), p, r, {v.radius, v.half.y, v.radius}, look, seed); break;
-                case ShapeType::Hull: item(3, float(s), p, r, {1, 1, 1}, look, seed); break;
+                case ShapeType::Box: item(0, s, p, r, v.half, look, seed); break;
+                case ShapeType::Sphere: item(1, s, p, r, {v.radius, v.radius, v.radius}, look, seed); break;
+                case ShapeType::Capsule: item(2, s, p, r, {v.radius, v.half.y, v.radius}, look, seed); break;
+                case ShapeType::Hull: item(3, s, p, r, {1, 1, 1}, look, seed); break;
                 default: break;
             }
         }
