@@ -25,7 +25,7 @@ float beads(vec2 s, float cell, float have, vec2 down, float most, float seed, o
     vec2 g = R * s / cell + seed * vec2(7.13, 3.71), id = floor(g);
     d = vec2(9.0);
     if (wetHash(id + seed) > have) return 0.0;
-    float big = wetHash(id.yx * 1.37 + seed + 11.0), rad = min((0.10 + 0.26 * big * big) * cell, most) / cell;   // few large ones, many small
+    float big = wetHash(id.yx * 1.37 + seed + 11.0), rad = min((0.075 + 0.30 * big * big * big) * cell, most) / cell;   // few large ones, many small
     vec2 c = vec2(0.5) + (vec2(wetHash(id * 1.71 + 3.1), wetHash(id * 2.33 + 1.9)) - 0.5) * (1.0 - 2.6 * rad);
     vec2 v = (fract(g) - c) * R;   // back to the axes of the face
     float a = wetHash(id * 3.3) * 6.28, squeeze = 0.18 * wetHash(id.yx + 5.0);   // none is quite round
@@ -135,9 +135,10 @@ Wet wetSurface(vec3 p, vec3 n0, vec3 outer, float sunlit, float porous) {
     have *= 0.45 + 1.1 * noise(s * 4.5 + float(f) * 7.0);   // they keep to patches, never an even spread
     if (have <= 0.0) return w;
     float most = clamp(0.0033 / sqrt(max(length(down), 0.05)), 0.0025, 0.0075);
+    most *= 0.40 + 0.95 * smoothstep(0.25, 0.75, noise(s * 3.1 + 2.7 * float(f)));   // in one place they have joined to large ones, in another they are fine
     float cells[3] = float[3](0.021, 0.0105, 0.0055), share[3] = float[3](0.8, 0.75, 0.75);
     for (int k = 0; k < 3; ++k) {
-        float see = 1.0 - smoothstep(0.35, 0.8, fw / cells[k]), h = min(1.0, have * share[k]);
+        float see = 1.0 - smoothstep(0.35, 0.8, fw / cells[k]), h = min(1.0, have * share[k] * (k == 2 ? smoothstep(0.0, 0.3, m.g) : 1.0));   // the fine ones dry first
         // too far to be seen one by one: what they do to the whole, a veil of sky and a shade deeper
         w.gloss = max(w.gloss, (1.0 - see) * h * 0.6); w.dark *= 1.0 - 0.06 * (1.0 - see) * h;
         if (see <= 0.0) continue;
