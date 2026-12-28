@@ -382,6 +382,9 @@ void Liquid::Data::solve(const LiquidParams& p, float dt) {
                 }
                 const F4 over = loadu(&fill[size_t(c)]) - one;
                 M4 crowd = (loadu(&room[size_t(c)]) > half1) & ((over > zero()) | (over < zero()));
+                // thin walls: a cell cut by a plate must give off what crowds in it too, or water ratchets into corners and
+                // stays there, many times denser than water is, and is missing from the surface
+                if (sweeps) crowd = crowd | ((loadu(&room[size_t(c)]) > splat(0.2f)) & (over > splat(0.5f)));
                 if (any(crowd)) {
                     const int far = reach4(bytes4(&dist[size_t(c)]), 0, band - 1);  // the grid's own water is never crowded
                     if (far != 15) {

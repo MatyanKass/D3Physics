@@ -203,8 +203,25 @@ static void zone() {
     CHECK(z.volumeUnits() == all, "%lld of %lld units", (long long)z.volumeUnits(), (long long)all);
 }
 
+// Water in an open box stays as dense on the floor as above it. The cells that a thin floor cuts give off what crowds in
+// them; without that the water ratchets into them and is missing from the surface.
+static void even() {
+    World w;
+    Liquid l = tank(0, 6);
+    BodyDef b; b.type = BodyType::Kinematic; b.position = {-1.0, 1.0, 0.02};
+    const int box = openBox(w, b, 100);
+    l.step(0.0001f, &w);
+    l.fill({-3, 0, -2}, {3, 2.5, 2}, [&](const DVec3& p) { const Vec3 q = invRotate(w.rotation(box), between(w.position(box), p)); return std::fabs(q.x) < kIn.x && std::fabs(q.z) < kIn.z && q.y > -kIn.y && q.y < 0.1f; });
+    for (int i = 0; i < 240; ++i) { l.step(kDt, &w); w.step(kDt); }
+    int low = 0;                                            // within 5 cm of the floor
+    for (int i = 0; i < l.count(); ++i) low += inHollow(w, box, l.position(i)) && l.position(i).y - w.position(box).y < double(-kIn.y + 0.05f);
+    const double layer = 4.0 * double(kIn.x * kIn.z) * 0.05 / double(l.particleVolume());
+    std::printf("even: %d particles in the lowest 5 cm, %.0f at the density of water\n", low, layer);
+    CHECK(low < 1.5 * layer, "%d particles in the lowest 5 cm, %.0f would be water", low, layer);
+}
+
 int main(int argc, char** argv) {
-    struct { const char* name; void (*run)(); } all[] = {{"floats", floats}, {"holds", holds}, {"fills", fillsAndEmpties}, {"drives", drives}, {"zone", zone}};
+    struct { const char* name; void (*run)(); } all[] = {{"floats", floats}, {"holds", holds}, {"fills", fillsAndEmpties}, {"drives", drives}, {"even", even}, {"zone", zone}};
     for (auto& t : all) if (argc < 2 || std::strcmp(argv[1], t.name) == 0) t.run();
     return finish("liquid3d_walls");
 }
