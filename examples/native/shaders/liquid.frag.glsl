@@ -5,7 +5,7 @@
 // The same water as pond.frag.glsl (colour, foam, sky, glitter) on a surface that may stand up and overturn: slope and the way
 // through the water come from the mesh instead of the height field.
 in vec3 vP, vN, vV; in float vThick; out vec4 o;
-uniform sampler2D uBehind; uniform highp sampler2D uDepth; uniform vec2 uLens; uniform vec3 uRise; uniform vec4 uHole;
+uniform sampler2D uBehind; uniform highp sampler2D uDepth; uniform vec2 uLens; uniform vec3 uRise; uniform vec4 uHole; uniform vec3 uVel;   // uVel: m/s of what the camera goes along with
 // What the picture shows at uv, as in pond.frag.glsl. x: m behind the water here; y: m below it
 vec2 room(vec2 uv){
   float z = uLens.y / (textureLod(uDepth, uv, 0.0).r * 2.0 - 1.0 + uLens.x); vec2 q = uv * 2.0 - 1.0;
@@ -43,7 +43,7 @@ void main(){
   float wisp = mix(texture(uRipple, pb / 1.7).b, texture(uRipple, pa / 1.7).b, uPhase.z), cloud = f.b * 150.0 / down * way / max(full, 1e-3); cloud *= smoothstep(0.0, 1.0, 0.35 * cloud + 2.6 * (wisp - 0.5) + 0.45 + 0.5 * (texture(uTile, pa / 5.1).a - 0.5)) * 1.3; float milk = cloud / (1.0 + cloud);
   c = mix(c, vec3(0.86, 0.95, 0.93) * lightIn * 0.62 * exp(-dye * min(thick, 0.5) * 0.9), milk * smoothstep(0.0, 0.03, thick));
   if (own > 0.5) { vec3 r = reflect(d, n); r.y = abs(r.y); c = caught(c, max(thick, 0.0), behind, lightIn, sky(r), clamp(-dot(d, n), 0.0, 1.0)); }
-  float white = (1.0 - rim) * smoothstep(0.16, 0.02, thick) * smoothstep(1.0, 4.0, speed);   // thin fast water is full of air
+  float white = (1.0 - rim) * smoothstep(0.16, 0.02, thick) * smoothstep(1.0, 4.0, min(speed, length(vV - uVel)));   // thin fast water is full of air; what clings to a moving car is not fast
   vec2 w = foamAt(vP.xz, go, clamp(f.a * (0.3 + 0.7 * flat_) + white, 0.0, 1.0), far); c = mix(c, foamLight(vP, n, w.y), w.x);
   float s = 0.02 + 0.98 * pow(1.0 - clamp(-dot(d, n), 0.0, 1.0), 5.0); vec3 r = reflect(d, n); r.y = abs(r.y);
   c = mix(c, sky(r), s * (1.0 - 0.65 * w.x) * (1.0 - own));

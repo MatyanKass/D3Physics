@@ -1071,7 +1071,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
             if (skinN_) {
                 const Program& l = P[LiquidP];
                 common(l, pv, sun, s); pondUse(l, s);
-                glUniform2f(l["uLens"], (kFar + kNear) / (kNear - kFar), 2 * kFar * kNear / (kNear - kFar)); glUniform1f(l["uBack"], (s.mix - 1) / 60);
+                glUniform2f(l["uLens"], (kFar + kNear) / (kNear - kFar), 2 * kFar * kNear / (kNear - kFar)); glUniform1f(l["uBack"], (s.mix - 1) / 60); glUniform3f(l["uVel"], s.glide.x, s.glide.y, s.glide.z);
                 glUniform3f(l["uRise"], f.y, side.y * t * aspect, up.y * t); glUniform4f(l["uHole"], hole[0], hole[1], hole[2], hole[3]);
                 glUniform4fv(l["uVes[0]"], kHollows * 5, ves); glUniform2i(l["uIn"], vesN, -1);
                 glDisable(GL_CULL_FACE);   // the back of an overturning wave
@@ -1114,6 +1114,8 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         const int dots = s.dots ? std::min(int(s.dots->size()), kMaxDots) : 0;
         if (dots) {
             glUseProgram(P[DotP].id); glUniformMatrix4fv(P[DotP]["uMat"], 1, GL_FALSE, pv.m); glUniform1f(P[DotP]["uH"], float(ht) / t);
+            const bool soft = s.waterLook > 0 && pond_.W && std::hypot(s.eye.x - kPondX, s.eye.z - kPondZ) < 160;   // then the depths were copied for the pond
+            bind(P[DotP], {{"uDepth", tgt_.below}}); glUniform2f(P[DotP]["uLens"], (kFar + kNear) / (kNear - kFar), soft ? 2 * kFar * kNear / (kNear - kFar) : 0);
             glBindVertexArray(dotVao_); glBindBuffer(GL_ARRAY_BUFFER, dotVb_); glBufferData(GL_ARRAY_BUFFER, dots * 32, s.dots->data(), GL_STREAM_DRAW);
             glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(GL_FALSE);
             glDrawArrays(GL_POINTS, 0, dots);

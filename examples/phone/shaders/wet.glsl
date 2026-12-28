@@ -120,7 +120,8 @@ Wet wetSurface(vec3 p, vec3 n0, vec3 outer, float sunlit, float porous) {
     if (film > 0.0) {   // never quite flat: ripples drawn out along the flow
         vec2 go = f == 2 || f == 3 ? vec2(1.0, 0.0) : vec2(0.0, 1.0), run = vec2(dot(s, vec2(-go.y, go.x)), dot(s, go));
         vec2 many = f == 2 ? vec2(22.0, 15.0) : vec2(70.0, 9.0), r = vec2(noise(run * many), noise(run * many + 31.0)) - 0.5;
-        r *= (f == 2 ? 0.05 : 0.12) * film * (1.0 - smoothstep(0.004, 0.012, fw));
+        if (f == 2) r += 1.3 * (vec2(noise(s * 61.0), noise(s * 57.0 + 13.0)) - 0.5);   // drops and dirt under it break up the mirror: no white bars on a ribbed floor
+        r *= (f == 2 ? 0.10 : 0.12) * film * (1.0 - smoothstep(0.004, 0.012, fw));
         w.n = normalize(w.n + T * r.x + B * r.y); w.lean = T * r.x + B * r.y;
     }
     if (trail > 0.0) lens(w, vec2(across * 0.8, 0.0) * (f == 2 || f == 3 ? mat2(0, 1, 1, 0) : mat2(1)), 0.6 * trail, n0, T, B, sunlit, view, 0.7);
