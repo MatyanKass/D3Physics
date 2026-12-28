@@ -1,5 +1,12 @@
 #include "sky.glsl"
-uniform sampler2DShadow uShadow; uniform mat4 uSunMat; uniform vec3 uEye; uniform vec4 uFire;
+uniform sampler2DShadow uShadow; uniform mat4 uSunMat; uniform vec3 uEye;
+// The fires: place and strength; colour and the square of the radius of what burns. Their light has no shadows.
+uniform vec4 uHotAt[4], uHotCol[4]; uniform int uHots;
+vec3 hotLight(vec3 p, vec3 n){
+  vec3 c = vec3(0.0);
+  for (int i = 0; i < uHots; i++) { vec3 t = uHotAt[i].xyz - p; float r = dot(t, t); c += uHotCol[i].rgb * uHotAt[i].w * max(dot(n, t) / sqrt(r + 0.01) * 0.9 + 0.1, 0.0) / (0.4 + r + uHotCol[i].a); }
+  return c;
+}
 float hash(vec2 p){ p = fract(p * vec2(123.34, 345.45)); p += dot(p, p + 34.345); return fract(p.x * p.y); }
 float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(hash(i), hash(i + vec2(1,0)), f.x), mix(hash(i + vec2(0,1)), hash(i + vec2(1,1)), f.x), f.y); }
 float shade(vec3 p, vec3 n){
@@ -15,7 +22,7 @@ vec3 lit(vec3 albedo, vec3 p, vec3 n, float gloss, float mirror){
   vec3 d = normalize(p - uEye); float nl = max(dot(n, SUN), 0.0), s = nl > 0.0 ? shade(p, n) : 0.0;
   vec3 amb = mix(vec3(0.16,0.15,0.13), vec3(0.34,0.42,0.54), n.y * 0.5 + 0.5);
   vec3 c = albedo * (amb + vec3(1.55,1.38,1.12) * nl * s);
-  vec3 tf = uFire.xyz - p; float rf = dot(tf, tf); c += albedo * vec3(1.0, 0.42, 0.13) * uFire.w * max(dot(n, tf) / sqrt(rf + 0.01), 0.0) / (0.4 + rf);
+  c += albedo * hotLight(p, n);
   vec3 r = reflect(d, n); float f = mirror + (1.0 - mirror) * pow(1.0 - max(dot(-d, n), 0.0), 5.0);
   c = mix(c, sky(r), f * gloss * step(-0.05, r.y));
   c += vec3(1.6,1.4,1.1) * gloss * s * pow(max(dot(r, SUN), 0.0), 60.0);

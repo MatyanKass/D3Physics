@@ -29,7 +29,7 @@ void main(){
   float open = clamp(vAo * 1.6 - 0.15, 0.0, 1.0);   // a corner that sees little sky does not mirror it either
   vec3 mirror = around(reflect(d, n), rough) * share(f0, rough, nv) * open + f0 * sun * glint(max(dot(n, h), 0.0), rough) * nl * 0.8;
   vec3 c = body * (amb + sun * nl);
-  vec3 tf = uFire.xyz - vP; float rf = dot(tf, tf); c += base * vec3(1.0, 0.42, 0.13) * uFire.w * max(dot(n, tf) / sqrt(rf + 0.01), 0.0) / (0.4 + rf);
+  c += base * hotLight(vP, n);
   c += mirror; float alpha = uBase.a;
   if (uSurf.z > 0.0) {
     float f = uSurf.z * (0.04 + 0.96 * pow(1.0 - max(dot(n0, -d), 0.0), 5.0)); vec3 r = reflect(d, n0);
