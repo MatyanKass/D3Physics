@@ -10,7 +10,7 @@ float passed(vec3 p, vec3 n, vec3 t, float r){
 }
 vec3 hotLight(vec3 p, vec3 n){
   vec3 c = vec3(0.0);
-  for (int i = 0; i < uHots; i++) { vec3 t = uHotAt[i].xyz - p; float r = dot(t, t); c += passed(p, n, t, r) * uHotCol[i].rgb * uHotAt[i].w * max(dot(n, t) / sqrt(r + 0.01) * 0.9 + 0.1, 0.0) / (0.4 + r * (1.0 + 0.06 * r / (1.0 + uHotCol[i].a)) + uHotCol[i].a); }
+  for (int i = 0; i < uHots; i++) { vec3 t = uHotAt[i].xyz - p; float r = dot(t, t); vec3 g = uHotCol[i].rgb * uHotAt[i].w * max(dot(n, t) / sqrt(r + 0.01) * 0.9 + 0.1, 0.0) / (0.4 + r * (1.0 + 0.06 * r / (1.0 + uHotCol[i].a)) + uHotCol[i].a); c += max(g.r, max(g.g, g.b)) > 0.004 ? g * passed(p, n, t, r) : g; }
   return c / (1.0 + 0.45 * max(c.r, max(c.g, c.b)));   // right beside the fire an eye does not see all of it
 }
 float hash(vec2 p){ p = fract(p * vec2(123.34, 345.45)); p += dot(p, p + 34.345); return fract(p.x * p.y); }
