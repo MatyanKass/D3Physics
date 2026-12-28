@@ -30,8 +30,8 @@ void main(){
   if (vEx > 0.5 && (k < 10.6 || k > 11.5)) c = mix(c, vec3(dot(c, vec3(0.33))), 0.3) * 1.15;
   vec3 wetAdd = vec3(0.0);
   if (k > 19.5) {   // the car
-    float sunlit = uWetN > 0 && dot(n, SUN) > 0.0 ? shade(vP, n) : 0.0;
-    Wet w = wetSurface(vP, n, sunlit, k > 21.5 ? 1.0 : 0.0);
+    float sunlit = uWetPos.w > 0.5 && dot(n, SUN) > 0.0 ? shade(vP, n) : 0.0;
+    Wet w = wetSurface(vP, n, n, sunlit, k > 21.5 ? 1.0 : 0.0);
     float shiny = k > 21.5 ? 0.35 : 1.0;   // rubber shines less
     c *= w.dark; n = w.n; gloss = mix(gloss, 1.0, w.gloss * shiny); mirror = mix(mirror, 0.13 * shiny, max(w.film, 0.7 * w.gloss));
     wetAdd = w.add + vec3(2.2, 2.0, 1.6) * shiny * shiny * w.film * sunlit * pow(max(dot(reflect(normalize(vP - uEye), n), SUN), 0.0), 500.0);

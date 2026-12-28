@@ -75,8 +75,8 @@ struct Frame {
     std::vector<float> cells;       // demo_vessel_cells(): 1024 floats each, the water of the open ones
     std::vector<uint8_t> wet;       // demo_wet(), empty: the ground is dry
     std::array<float, 3> wetAt{};
-    std::vector<uint8_t> carWet;    // demo_car_wet(): the maps of water on cars
-    std::vector<float> carWetAt;    // demo_car_wet_info()
+    std::vector<uint8_t> carWet;    // demo_car_wet(), empty: the car is dry
+    std::array<float, 16> carWetAt{};   // demo_car_wet_info()
     bool water = false;             // the two below are filled
     int waterN = 0;                 // cells along a side
     std::vector<float> flow;        // 4 a cell

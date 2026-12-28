@@ -156,16 +156,13 @@ let pond, cloth, carWetTex;
 // Water on the car: demo_car_wet() and demo_car_wet_info() in demo.cpp, shaders/wet.glsl. Nothing is uploaded while it is dry.
 function wetUse(pr) {
   if (!pr.u.uCarWet) return;
-  const map = ex.demo_car_wet(), at = ex.demo_car_wet_info(), n = F(at, 1)[0];
+  const map = ex.demo_car_wet(), at = map ? F(ex.demo_car_wet_info(), 16) : [0, 0, 0];
   gl.activeTexture(gl.TEXTURE7);
-  if (!carWetTex) carWetTex = tex(96, 32, gl.RG, gl.UNSIGNED_BYTE, gl.RG8, gl.LINEAR); else gl.bindTexture(gl.TEXTURE_2D, carWetTex);
-  gl.uniform1i(pr.u.uCarWet, 7); gl.uniform1i(pr.u.uWetN, n);
-  if (n) {
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 96, 8 * n, gl.RG, gl.UNSIGNED_BYTE, new Uint8Array(mem(), map, 2 * 96 * 8 * n)); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-    const v = F(at + 4, 17 * n), part = (from, len) => { const o = new Float32Array(len * n); for (let i = 0; i < n; i++) for (let k = 0; k < len; k++) o[i * len + k] = v[i * 17 + from + k]; return o; };
-    const pos = new Float32Array(4 * n); for (let i = 0; i < n; i++) pos.set([v[i * 17], v[i * 17 + 1], v[i * 17 + 2], 0], i * 4);
-    gl.uniform4fv(pr.u['uWetPos[0]'], pos); gl.uniform4fv(pr.u['uWetRot[0]'], part(3, 4));
-    gl.uniform3fv(pr.u['uWetMid[0]'], part(7, 3)); gl.uniform3fv(pr.u['uWetHalf[0]'], part(10, 3)); gl.uniform3fv(pr.u['uWetDown[0]'], part(13, 3));
+  if (!carWetTex) carWetTex = tex(96, 296, gl.RGBA, gl.UNSIGNED_BYTE, gl.RGBA8, gl.LINEAR); else gl.bindTexture(gl.TEXTURE_2D, carWetTex);
+  gl.uniform1i(pr.u.uCarWet, 7); gl.uniform4f(pr.u.uWetPos, at[0], at[1], at[2], map ? 1 : 0);
+  if (map) {
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 96, 296, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(mem(), map, 4 * 96 * 296));
+    gl.uniform4f(pr.u.uWetRot, at[3], at[4], at[5], at[6]); gl.uniform3f(pr.u.uWetMid, at[7], at[8], at[9]); gl.uniform3f(pr.u.uWetHalf, at[10], at[11], at[12]); gl.uniform3f(pr.u.uWetDown, at[13], at[14], at[15]);
   }
   gl.activeTexture(gl.TEXTURE0);
 }
@@ -280,7 +277,7 @@ function drops(pv, common, f, s, u, t, asp) {
   }
   gl.disable(gl.SCISSOR_TEST); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   common(P.streak); gl.uniform1f(P.streak.u.uPass, 1); gl.bindVertexArray(spray.vao); if (waterQ > 0) gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
-  const M = P.mote; common(M); gl.uniform3fv(M.u.uVel, cam.v || [0, 0, 0]); gl.uniform1f(M.u.uPx, h / (2 * t)); gl.uniform1i(M.u.uQ, waterQ); gl.drawArraysInstanced(gl.POINTS, 0, [5, 14, 32][waterQ], n);
+  const M = P.mote; common(M); bind(M, [['uBehind', tgt.air.back]]); gl.uniform2f(M.u.uDots, 1 / w, 1 / h); gl.uniform3fv(M.u.uVel, cam.v || [0, 0, 0]); gl.uniform1f(M.u.uPx, h / (2 * t)); gl.uniform1i(M.u.uQ, waterQ); gl.drawArraysInstanced(gl.POINTS, 0, [5, 14, 32][waterQ], n);
   gl.depthMask(true); gl.enable(gl.CULL_FACE); gl.disable(gl.BLEND);
 }
 const cam = { eye: [0, 5, -62], at: [0, 1, -52], yaw: 0, orbit: 0, lift: 0, mode: 0 };

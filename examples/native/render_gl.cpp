@@ -179,7 +179,7 @@ private:
     struct { int w = 0, h = 0; GLuint color = 0, copy = 0, depth = 0, below = 0, fb = 0, fb2 = 0; } tgt_;   // below: depths of what lies behind the water
     struct { int w = 0, h = 0; GLuint t = 0, back = 0, fb = 0, fb2 = 0; } air_;   // thickness of the water in the air, coarse
     GLuint dropVao_ = 0, dropVb_ = 0, skinVao_ = 0, skinVb_ = 0, skinIb_ = 0;
-    GLuint carWet_ = 0;
+    GLuint carWet_ = 0; const void* carWetIs_ = nullptr; double carWetAt_ = 0;   // of the frame that is in it
     void carWet(const Program& p, const Scene& s);   // water on the car, shaders/wet.glsl
     int skinN_ = 0; uint64_t skinStep_ = ~uint64_t(0);
     void skin(const Frame& f);
@@ -393,7 +393,7 @@ bool GlRenderer::make(Sim& sim, int shadowSize) {
     glBindVertexArray(hudVao_); glBindBuffer(GL_ARRAY_BUFFER, hudVb_);
     for (GLuint a = 0; a < 3; ++a) { glEnableVertexAttribArray(a); glVertexAttribPointer(a, 4, GL_FLOAT, GL_FALSE, 48, reinterpret_cast<void*>(size_t(a) * 16)); }
     atlas_ = texture(kAtlas, kAtlas, GL_R8, GL_RED, GL_UNSIGNED_BYTE, GL_LINEAR);
-    carWet_ = texture(96, 32, GL_RG8, GL_RG, GL_UNSIGNED_BYTE, GL_LINEAR);
+    carWet_ = texture(96, 296, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, GL_LINEAR);
 
     // the land; the pond draws its own bed
     const std::vector<float> land = sim.land();
@@ -460,7 +460,7 @@ void GlRenderer::drop(bool gone) {
         const GLuint va[] = {cloth_.vao, empty_, landVao_, dotVao_, hudVao_, pond_.bedVao, dropVao_, skinVao_}, b[] = {cloth_.vb, ib_, landVb_, landIb_, dotVb_, hudVb_, pond_.bedIb, dropVb_, skinVb_, skinIb_}, t[] = {shadowTex_, atlas_, pond_.tile, pond_.ripple, basin_, wet_, carWet_};
         glDeleteVertexArrays(8, va); glDeleteBuffers(10, b); glDeleteTextures(7, t); glDeleteFramebuffers(1, &shadowFb_);
     }
-    hulls_.clear(); tgt_ = {}; air_ = {}; skinStep_ = ~uint64_t(0); skinN_ = 0; pond_ = {}; basin_ = wet_ = carWet_ = 0; wetIs_ = -1; atlasVersion_ = -1; getQuery_ = nullptr; fence_[0] = fence_[1] = nullptr; gpu_ = {}; open_ = -1; ring_ = 0;
+    hulls_.clear(); tgt_ = {}; air_ = {}; skinStep_ = ~uint64_t(0); skinN_ = 0; pond_ = {}; basin_ = wet_ = carWet_ = 0; carWetIs_ = nullptr; wetIs_ = -1; atlasVersion_ = -1; getQuery_ = nullptr; fence_[0] = fence_[1] = nullptr; gpu_ = {}; open_ = -1; ring_ = 0;
     for (bool& a : asked_) a = false;
 }
 
@@ -729,30 +729,24 @@ void GlRenderer::common(const Program& p, const M4& pv, const M4& sun, const Sce
 }
 // Uploads nothing while the car is dry. The place of the box follows the drawn body between the steps.
 void GlRenderer::carWet(const Program& p, const Scene& s) {
-    if (p["uCarWet"] < 0) return;
     const Frame& f = *s.now;
-    const int n = f.carWetAt.empty() ? 0 : int(f.carWetAt[0]);
-    glUniform1i(p["uCarWet"], 7); glUniform1i(p["uWetN"], n);
+    if (p["uCarWet"] < 0) return;
     glActiveTexture(GLenum(GL_TEXTURE0 + 7)); glBindTexture(GL_TEXTURE_2D, carWet_);
-    if (n) {
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 1); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 96, 8 * n, GL_RG, GL_UNSIGNED_BYTE, f.carWet.data()); glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        float pos[16] = {}, rot[16] = {}, mid[12] = {}, half[12] = {}, down[12] = {};
-        for (int i = 0; i < n && i < 4; ++i) {
-            const float* a = f.carWetAt.data() + 1 + 17 * i;
-            std::copy(a, a + 3, pos + 4 * i); std::copy(a + 3, a + 7, rot + 4 * i);
-            std::copy(a + 7, a + 10, mid + 3 * i); std::copy(a + 10, a + 13, half + 3 * i); std::copy(a + 13, a + 16, down + 3 * i);
+    glUniform1i(p["uCarWet"], 7);
+    if (p["uBehind"] >= 0) { glActiveTexture(GLenum(GL_TEXTURE0 + 6)); glBindTexture(GL_TEXTURE_2D, tgt_.copy); glUniform1i(p["uBehind"], 6); glActiveTexture(GLenum(GL_TEXTURE0 + 7)); }
+    if (f.carWet.empty()) { glUniform4f(p["uWetPos"], 0, 0, 0, 0); glActiveTexture(GL_TEXTURE0); return; }
+    if (carWetIs_ != &f || carWetAt_ != f.time) { carWetIs_ = &f; carWetAt_ = f.time; glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 96, 296, GL_RGBA, GL_UNSIGNED_BYTE, f.carWet.data()); }
+    const float* a = f.carWetAt.data();
+    V3 at{a[0], a[1], a[2]}; Q4 q{a[3], a[4], a[5], a[6]};
+    if (s.before && s.before->era == f.era && s.mix < 1 && !s.before->cars.empty() && !f.cars.empty()) {
+        const float* b0 = s.before->cars[0].body; const float* b1 = f.cars[0].body;
+        if (len(V3{b1[0], b1[1], b1[2]} - V3{b0[0], b0[1], b0[2]}) < 3) {
+            at = lerp({b0[0], b0[1], b0[2]}, {b1[0], b1[1], b1[2]}, s.mix);
+            q = nlerp({b0[3], b0[4], b0[5], b0[6]}, {b1[3], b1[4], b1[5], b1[6]}, s.mix);
         }
-        if (s.before && s.before->era == f.era && s.mix < 1 && !s.before->cars.empty() && !f.cars.empty()) {   // the player's car
-            const float* b0 = s.before->cars[0].body; const float* b1 = f.cars[0].body;
-            if (len(V3{b1[0], b1[1], b1[2]} - V3{b0[0], b0[1], b0[2]}) < 3) {
-                const V3 at = lerp({b0[0], b0[1], b0[2]}, {b1[0], b1[1], b1[2]}, s.mix);
-                const Q4 q = nlerp({b0[3], b0[4], b0[5], b0[6]}, {b1[3], b1[4], b1[5], b1[6]}, s.mix);
-                pos[0] = at.x; pos[1] = at.y; pos[2] = at.z; rot[0] = q.x; rot[1] = q.y; rot[2] = q.z; rot[3] = q.w;
-            }
-        }
-        glUniform4fv(p["uWetPos[0]"], n, pos); glUniform4fv(p["uWetRot[0]"], n, rot);
-        glUniform3fv(p["uWetMid[0]"], n, mid); glUniform3fv(p["uWetHalf[0]"], n, half); glUniform3fv(p["uWetDown[0]"], n, down);
     }
+    glUniform4f(p["uWetPos"], at.x, at.y, at.z, 1); glUniform4f(p["uWetRot"], q.x, q.y, q.z, q.w);
+    glUniform3f(p["uWetMid"], a[7], a[8], a[9]); glUniform3f(p["uWetHalf"], a[10], a[11], a[12]); glUniform3f(p["uWetDown"], a[13], a[14], a[15]);
     glActiveTexture(GL_TEXTURE0);
 }
 void GlRenderer::copy(bool depth) {
@@ -899,8 +893,12 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
             }
         }
         if (models) {
+            const bool lens = !s.now->carWet.empty();   // drops on the panes show what is behind them, bent
+            if (lens) copy(false);
             common(P[MeshP], pv, sun, s); carWet(P[MeshP], s);
+            glUniformMatrix4fv(P[MeshP]["uView"], 1, GL_FALSE, pv.m);
             glEnable(GL_BLEND); glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(GL_FALSE);
+            if (lens) { glCullFace(GL_FRONT); meshes(1, MeshP); glCullFace(GL_BACK); }   // seen from the cab too
             meshes(1, MeshP);
             glDepthMask(GL_TRUE); glDisable(GL_BLEND);
         }
@@ -1028,6 +1026,7 @@ void GlRenderer::spray(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 sid
     if (s.waterLook > 0) { fly(P[StreakP], near, 1); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n); }
     const Program& mote = P[MoteP];
     common(mote, pv, sun, s);
+    bind(mote, {{"uBehind", air_.back}}); glUniform2f(mote["uDots"], 1 / float(w), 1 / float(h));
     const int each[] = {5, 14, 32};
     glUniform3f(mote["uVel"], s.glide.x, s.glide.y, s.glide.z); glUniform1f(mote["uPx"], near); glUniform1i(mote["uQ"], s.waterLook);
     glDrawArraysInstanced(GL_POINTS, 0, each[std::clamp(s.waterLook, 0, 2)], n);

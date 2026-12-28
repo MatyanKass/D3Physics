@@ -33,6 +33,7 @@ struct Options {
     std::vector<Command> commands;
     struct Press { int step, key, down; };   // --key: Key of app.h, held from that step on (down 1) or let go (0)
     std::vector<Press> keys;
+    int thenStep = -1; Command then{Command::Place, {}};   // put the car elsewhere later
 };
 
 void save(const std::string& file, int w, int h) {
@@ -92,7 +93,7 @@ int pictures(const Options& o) {
             app.frame(win, seconds());
             std::printf("%d frames in %.1f s\n", n, seconds() - from);
         } else {
-            for (int i = 0; i < o.steps; ++i) { for (const auto& k : o.keys) if (k.step == i) app.key(Key(k.key), k.down != 0); app.advance(1); if (i + 40 >= o.steps) app.frame(win, seconds()); }   // the water needs a few pictures to carry its patterns
+            for (int i = 0; i < o.steps; ++i) { for (const auto& k : o.keys) if (k.step == i) app.key(Key(k.key), k.down != 0); if (i == o.thenStep) app.sim().send(o.then); app.advance(1); if (i + 40 >= o.steps) app.frame(win, seconds()); }   // the water needs a few pictures to carry its patterns
             app.frame(win, seconds());
         }
         glFinish();
@@ -188,6 +189,7 @@ int main(int argc, char** argv) {
         else if (a == "--crates") o.commands.push_back({Command::Crates, {50}});
         else if (a == "--coarse") o.commands.push_back({Command::Pond, {0.25f}});
         else if (a == "--place") { Command c{Command::Place, {}}; std::sscanf(next(), "%f,%f,%f,%f,%f", &c.a[0], &c.a[1], &c.a[2], &c.a[3], &c.a[4]); o.commands.push_back(c); }
+        else if (a == "--then") std::sscanf(next(), "%d,%f,%f,%f,%f,%f", &o.thenStep, &o.then.a[0], &o.then.a[1], &o.then.a[2], &o.then.a[3], &o.then.a[4]);   // --place at that step
         else if (a == "--key") { Options::Press k{}; if (std::sscanf(next(), "%d,%d,%d", &k.step, &k.key, &k.down) == 3 && k.key >= 0 && k.key <= int(Key::Back)) o.keys.push_back(k); }
         else if (a == "--eye") { o.fixed = true; std::sscanf(next(), "%f,%f,%f", &o.eye.x, &o.eye.y, &o.eye.z); }
         else if (a == "--fill") o.commands.push_back({Command::Fill, {float(std::atof(next()))}});

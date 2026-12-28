@@ -22,8 +22,9 @@ void main(){ // x: m of water that scatters (counted as droplets of 1.8 mm), y: 
     t *= mix(1.0, 1.8 * smoothstep(0.42, 0.60, texture(uTile, vS * vec2(3.4, 1.7) + 0.61).r + 0.30 * s - 0.20 * fB.z), clamp(0.45 + 1.2 * fB.z, 0.0, 1.0)); // as it tears it turns to grain, never a smooth patch
     t *= 1.0 - (uQ > 0 ? 0.8 : 0.2) * smoothstep(0.15, 0.55, fB.z) * (1.0 - smoothstep(0.002, 0.012, fA.x)); // torn and thin: it is single drops now (mote.vert), little is left here
     white = clamp(0.04 + 1.1 * fB.z * fB.z + 0.4 * fA.y + 0.35 * fB.z * solid, 0.0, 1.0);
-    white = clamp(white + 0.45 * smoothstep(0.42, 0.72, texture(uTile, vS * vec2(6.0, 1.1) + 0.21).r), 0.0, 1.0); // white threads and ridges along the flight in the glass
+    white = clamp(white + 0.45 * smoothstep(0.42, 0.72, texture(uTile, vS * vec2(6.0, 1.1) + 0.21).r), 0.0, 1.0) * (1.0 + 0.7 * fA.w); // white threads and ridges along the flight in the glass; fewer where it only runs out
   } else { // droplets too many to draw: grain, and a ragged edge
+    if (fA.w > 0.5) t *= 0.22 + 0.78 * fA.y;   // slow clear water hides little: it is the single drops of mote.vert
     vec4 n = texture(uTile, vS * 1.3); float full = smoothstep(0.004, 0.02, fA.x), fine = grain(vM * 0.9 + 0.29, vM * 2.3 + 0.41); // drops and the holes between them, never wool
     t *= smoothstep(0.43, 0.60, fine + (0.30 - 0.22 * fB.z) * s + 0.06 * full - 0.05 * fB.z) * 1.9 * smoothstep(0.10, 0.55, sqrt(s) + 2.2 * (n.a - 0.5) + 1.2 * (fine - 0.5)) * 0.75;
     t *= 1.0 - (uQ > 0 ? 0.65 : 0.15) * smoothstep(0.3, 1.0, fB.z) * (1.0 - smoothstep(0.002, 0.012, fA.x)); // come apart and thin: single drops now (mote.vert)

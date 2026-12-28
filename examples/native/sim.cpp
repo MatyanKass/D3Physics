@@ -448,7 +448,7 @@ void Sim::doStep(double due) {
     if (const uint8_t* a = demo_wet()) { f.wet.assign(a, a + kWetN * kWetN); std::copy(demo_wet_at(), demo_wet_at() + 3, f.wetAt.begin()); } else f.wet.clear();
     { const float* a = demo_vessels(); f.vessels.assign(a, a + size_t(demo_vessel_count()) * 20);
       const float* c = demo_vessel_cells(); f.cells.assign(c, c + cellsOut.size()); }
-    { const uint8_t* m = demo_car_wet(); const float* a = demo_car_wet_info(); f.carWetAt.assign(a, a + 1 + int(a[0]) * 17); f.carWet.assign(m, m + 2 * 96 * 8 * int(a[0])); }
+    if (const uint8_t* m = demo_car_wet()) { f.carWet.assign(m, m + kCarWet); std::copy(demo_car_wet_info(), demo_car_wet_info() + 16, f.carWetAt.begin()); } else f.carWet.clear();
     if (water) {
         if (fields) {
             constexpr double kLife = 2.4;   // s a pattern is carried before it starts anew

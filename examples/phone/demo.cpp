@@ -71,6 +71,7 @@ struct Demo {
     double tide = 0;         // s, of the wave maker
     Vehicle car;
     Wetness wet;             // water on the car, for the picture
+    bool wetFits = false;    // its map lies on this car
     std::vector<int> hollows;   // vessels of the car
     std::vector<Ragdoll> dolls;
     std::vector<uint8_t> down;
@@ -80,7 +81,6 @@ struct Demo {
 std::unique_ptr<Demo> demo;
 uint64_t demoSteps = 0;
 std::vector<float> items, hullOut, info(32), terrain, sparks;
-const float* wetInfo = nullptr;
 
 // The program around this file may have shapes that fit its drawings better (examples/native/fit.h). Empty in the browser.
 struct Fit {
@@ -135,15 +135,8 @@ void placeCar(Demo& d, int preset, Vec3 at, Quat turn) {
     def.surfaces = surfaces;
     d.car = body >= 0 ? Vehicle(d.w, def, body) : Vehicle(d.w, def, at, turn);
     d.preset = preset;
+    d.wetFits = false;
     fillCar(d);
-}
-
-// The box of the car's two shapes, in the body frame: where its wetness map lies.
-WetDef wetBox(const Demo& d) {
-    const ChassisDef& c = d.car.def.chassis;
-    Vec3 lo = c.offset - c.half, hi = c.offset + c.half;
-    if (c.cabinHalf.x > 0) { lo = vmin(lo, c.cabinOffset - c.cabinHalf); hi = vmax(hi, c.cabinOffset + c.cabinHalf); }
-    return {d.car.body(), (lo + hi) * 0.5f, (hi - lo) * 0.5f};
 }
 
 // The water over the terrain and the fixed stones. A device that cannot keep up gets larger cells.
@@ -409,9 +402,12 @@ EX(demo_step) void demo_step() {
     }
     d.sim.step(kDt);
     if (d.sim.has(Part::Water)) {
-        const WetDef box = wetBox(d);
-        if (!d.wet.size()) d.wet.add(box);
-        else if (d.wet.body(0).def.body != box.body || d.wet.body(0).def.half.z != box.half.z) d.wet.rebind(0, box);
+        if (!d.wetFits) {
+            const WetDef box = Wetness::around(d.w, d.car.body());
+            if (!d.wet.size()) d.wet.add(box); else d.wet.rebind(0, box);
+            d.wet.fit(0, d.w);
+            d.wetFits = true;
+        }
         d.wet.step(kDt, d.w, &d.sim.water());
     }
     for (const EnvEvent& e : d.sim.air().events()) if (e.kind == EnvEvent::BodyBurnedOut && d.w.alive(e.body)) {
@@ -717,7 +713,7 @@ EX(demo_sheet) void demo_sheet(float x, float y, float z, float wide, float ahea
     }
 }
 // Drops in the air: 20 floats each: place, radius of a ball of its water; velocity, crowd (0 alone, 1 in a blob; of a piece half its length in its sheet); white by air,
-// a number of its own 0..1, age in s, kind (0 drop, 1 mist, 2 .. 3 piece of a sheet, whole .. torn, 4 a ring on the water); of a piece the half edges and
+// a number of its own 0..1, age in s, kind (0 drop, 1 mist, 2 .. 3 piece of a sheet, whole .. torn, 4 a ring on the water, 5 a splash on the ground); of a piece the half edges and
 // where it is in its sheet: wide, s; long, t (m). Of a cloud of droplets: its radius, theirs (else 0). info[27] = how many.
 // The ground that drops have wetted, for pictures: cells of 0.2 m around the car, x and z modulo kWetN. In 1/256 of a full
 // wetting of 0.2 mm; more than that runs on to the cells beside it. All of it dries within about a minute.
@@ -774,12 +770,32 @@ void wetten(const WaterSurface& w) {
 EX(demo_wet) const uint8_t* demo_wet() { return wetGround.any ? wetGround.out.data() : nullptr; }   // as of the last demo_drops(); null: all dry
 EX(demo_wet_at) const float* demo_wet_at() { return wetGround.at; }                                   // x and z of its middle; changes with it
 
+// Where drops have just hit the ground, for pictures: a crown of droplets for a sixth of a second.
+struct Crown { float x, y, z, size; uint64_t step; };
+std::vector<Crown> crowns;
+uint64_t crownStep = 0;
+// How much of a drop is still to be seen beside the ground: what has come down is a wet mark, and nothing lies or slides there.
+float landing(const SprayDrop& q, const WaterSurface& w, bool fresh) {
+    if (q.span > 0 || q.mist) return 1;
+    const float x = float(q.position.x), z = float(q.position.z), ground = groundAt(x, z).height, high = float(q.position.y) - ground - std::min(q.radius, 0.02f);
+    if (high > 0.10f || high < -0.3f) return 1;
+    if (fresh && q.velocity.y < -0.6f && high + q.velocity.y * kDt < 0.01f && high > -0.03f && crowns.size() < 256)
+        crowns.push_back({x, ground, z, std::min(0.03f, det::cbrt(float(double(q.units) * w.unitVolume())) * std::sqrt(-q.velocity.y)), demoSteps});
+    if (high > 0.02f || q.velocity.y < -0.4f) return 1;
+    return 0;
+}
+
 EX(demo_drops) const float* demo_drops() {
     static std::vector<float> out;
     out.clear();
     const WaterSurface& w = demo->sim.water();
     wetten(w);
+    const bool fresh = crownStep != demoSteps;
+    crownStep = demoSteps;
+    crowns.erase(std::remove_if(crowns.begin(), crowns.end(), [](const Crown& c) { return demoSteps - c.step > 10 || demoSteps < c.step; }), crowns.end());
     for (const SprayDrop& q : w.drops()) {
+        const float seen = landing(q, w, fresh);
+        if (seen <= 0) continue;
         const float still = q.span > 0 ? 1.0f : std::max(0.0f, 1 - q.held / 0.35f) * (q.fine > 0 && q.face > 0 && q.wall.y > 0.5f ? clampf(q.gap / 0.10f, 0.15f, 1.0f) : 1.0f);   // what lies on a floor or a roof is a wet film, no foam
         // what splashes about on ground that is wet already is lost to the eye in the film
         float low = 1;
@@ -787,46 +803,52 @@ EX(demo_drops) const float* demo_drops() {
             const float x = float(q.position.x), z = float(q.position.z);
             if (wetGround.out[size_t((int(std::floor(x / kWetCell)) & (kWetN - 1)) + kWetN * (int(std::floor(z / kWetCell)) & (kWetN - 1)))] > 150) low = clampf((float(q.position.y) - groundAt(x, z).height) / 0.12f, 0.35f, 1);
         }
-        const float r = low * still * det::cbrt(float(double(q.units) * w.unitVolume() * 0.2387324146));
+        const float r = low * still * seen * det::cbrt(float(double(q.units) * w.unitVolume() * 0.2387324146));
         const float v[] = {float(q.position.x), float(q.position.y), float(q.position.z), r, q.velocity.x, q.velocity.y, q.velocity.z, q.span > 0 ? q.grain[2] : q.crowd, q.air, float(uint32_t(q.units) * 2654435761u >> 16) / 65535.0f, q.age, q.mist ? 1.0f : q.span > 0 ? 2.0f + std::min(1.0f, q.torn) : 0.0f,
-            q.span > 0 ? q.wide.x : q.fine > 0 || q.mist ? q.spread * still : 0.0f, q.span > 0 ? q.wide.y : q.fine, q.wide.z, q.grain[0], q.along.x, q.along.y, q.along.z, q.grain[1], q.wall.x, q.wall.z, q.wall.y < 0 ? -1 - q.gap : 1 + q.gap, q.face};   // the wall next to it: face 0, none
+            q.span > 0 ? q.wide.x : q.fine > 0 || q.mist ? q.spread * still * seen : 0.0f, q.span > 0 ? q.wide.y : q.fine, q.wide.z, q.grain[0], q.along.x, q.along.y, q.along.z, q.grain[1], q.wall.x, q.wall.z, q.wall.y < 0 ? -1 - q.gap : 1 + q.gap, q.face};   // the wall next to it: face 0, none
         out.insert(out.end(), v, v + 24);
     }
     for (const DropRing& q : w.rings()) {
         const float v[24] = {float(q.position.x), float(q.position.y), float(q.position.z), q.size, 0, 0, 0, 0, 0, 0, q.age, 4};
         out.insert(out.end(), v, v + 24);
     }
+    for (const Crown& c : crowns) {
+        const float v[24] = {c.x, c.y, c.z, c.size, 0, 0, 0, 0, 0, det::sin(c.x * 91.0f + c.z * 57.0f) * 0.5f + 0.5f, float(demoSteps - c.step) * kDt, 5};
+        out.insert(out.end(), v, v + 24);
+    }
     info[27] = float(out.size() / 24);
     return out.data();
 }
-// The water on the cars, for the picture. demo_car_wet(): 2 bytes a cell (film, drops), 96 x 8 cells for each car (six
-// faces of 16 x 8 side by side). demo_car_wet_info(): cars with any, then 17 floats each: place and turn of the body,
-// middle and half size of the box in its frame, where "down" is for the water on it (body frame, wind included), 0.
+// The water on the car, for the picture (shaders/wet.glsl). demo_car_wet(): 96 x 296 cells of 4 bytes: film, drops and how far
+// the car lies below the face of its box (255: all through it), for six faces of 16 x 8 side by side; then the trails, 48 rows a face; null while it is dry. demo_car_wet_info(): 16 floats:
+// place and turn of the body, middle and half size of the box in its frame, and where water on it is pulled to there, wind
+// included, in g.
+constexpr int kCarWet = 96 * 296 * 4;
 EX(demo_car_wet) const uint8_t* demo_car_wet() {
-    static uint8_t out[2 * 96 * 8 * 4], film[kWetCells], beads[kWetCells];
-    static float at[1 + 17 * 4];
+    static uint8_t out[kCarWet], film[kWetCells], beads[kWetCells];
     const Wetness& w = demo->wet;
-    int cars = 0;
-    for (int i = 0; i < w.size() && cars < 4; ++i) {
-        const WetBody& b = w.body(i);
-        if (!b.used || !b.wet || !demo->w.alive(b.def.body)) continue;
-        w.copy(i, film, beads);
-        for (int c = 0; c < kWetCells; ++c) {
-            const int f = c / (kWetU * kWetV), k = c % (kWetU * kWetV), o = 2 * ((cars * kWetV + k / kWetU) * 96 + f * kWetU + k % kWetU);
-            out[o] = film[c]; out[o + 1] = beads[c];
-        }
-        const Vec3 p = demo->w.position(b.def.body), g = b.pull * (1.0f / 9.81f) + b.air * (length(b.air) / 324.0f);
-        const Vec3 down = normalize(g);
-        const Quat q = demo->w.rotation(b.def.body);
-        const float v[] = {p.x, p.y, p.z, q.x, q.y, q.z, q.w, b.def.centre.x, b.def.centre.y, b.def.centre.z, b.def.half.x, b.def.half.y, b.def.half.z, down.x, down.y, down.z, 0};
-        std::copy(v, v + 17, at + 1 + 17 * cars);
-        ++cars;
+    if (!w.size() || !w.body(0).wet) return nullptr;
+    w.copy(0, film, beads);
+    for (int c = 0; c < kWetCells; ++c) {
+        const int f = c / (kWetU * kWetV), k = c % (kWetU * kWetV), o = 4 * (k / kWetU * 96 + f * kWetU + k % kWetU);
+        const WetBody& b = w.body(0);
+        const Vec3 deep = b.spot[c] - b.def.centre;
+        const int a = f / 2;
+        const float in = a == 0 ? std::fabs(deep.x) / b.def.half.x : a == 1 ? std::fabs(deep.y - (f & 1 ? -1 : 1) * b.def.half.y) / b.def.half.y : std::fabs(deep.z) / b.def.half.z;
+        out[o] = film[c]; out[o + 1] = beads[c]; out[o + 2] = uint8_t(std::min(255.0f, 127.5f * (a == 1 ? in : 1 - in)));
     }
-    at[0] = float(cars);
-    wetInfo = at;
+    std::copy(w.trail(0), w.trail(0) + kWetTrailBytes, out + 4 * 96 * 8);
     return out;
 }
-EX(demo_car_wet_info) const float* demo_car_wet_info() { return wetInfo; }
+EX(demo_car_wet_info) const float* demo_car_wet_info() {
+    static float at[16];
+    const WetBody& b = demo->wet.body(0);
+    const Vec3 p = demo->w.position(b.def.body), down = b.pull * (1.0f / 9.81f) + b.air * (length(b.air) / 324.0f);
+    const Quat q = demo->w.rotation(b.def.body);
+    const float v[] = {p.x, p.y, p.z, q.x, q.y, q.z, q.w, b.def.centre.x, b.def.centre.y, b.def.centre.z, b.def.half.x, b.def.half.y, b.def.half.z, down.x, down.y, down.z};
+    std::copy(v, v + 16, at);
+    return at;
+}
 // Flames and smoke: 6 floats each: place, flame 0..1, darkness 0..1, size. The first one is the light of the
 // strongest fire: place, W, 0, 0. info[25] = how many, with it.
 EX(demo_fire) const float* demo_fire() {
