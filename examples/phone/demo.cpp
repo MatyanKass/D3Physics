@@ -306,17 +306,17 @@ void addBoat(Demo& d, Vec3 at, float turn) {
     d.sim.water().addVessel(v);
 }
 
-// Things for the wind: empty barrels, sheets of plywood 12 mm thick, paper, cardboard boxes. A breeze leaves them, a gale does not.
+// Things for the wind: empty barrels, sheets of thin plywood, paper, cardboard boxes. A breeze leaves them, a gale does not.
 void lightThings(Demo& d, const std::shared_ptr<const Hull>& barrel) {
     const auto keep = [&](int b) { d.light.push_back({b, d.w.position(b)}); };
     for (int i = 0; i < 4; ++i) {   // 8 kg, of plastic; two of them lie
-        BodyDef b; b.position = {-9.0 - 1.1 * (i / 2), i > 1 ? 0.31 : 0.45, -39.5 + 1.3 * i}; b.density = 32; b.material = kMetal;
+        BodyDef b; b.position = {-11.5 - 1.1 * (i / 2), i > 1 ? 0.31 : 0.45, -28.0 + 1.3 * i}; b.density = 32; b.material = kMetal;
         if (i > 1) b.rotation = axisAngle({1, 0, 0}, 1.5707963f);
         keep(d.w.addHull(b, barrel));
     }
-    for (int i = 0; i < 4; ++i) keep(add(d, BodyType::Dynamic, {-8.5f - 1.6f * float(i % 2), 0.007f, -33.5f + 1.1f * float(i / 2)}, {0.6f, 0.006f, 0.4f}, kBox, 550, 0.2f * float(i)));
-    for (int i = 0; i < 2; ++i) keep(add(d, BodyType::Dynamic, {-7.0f - 0.8f * float(i), 0.006f, -30.5f + 0.4f * float(i)}, {0.21f, 0.005f, 0.15f}, kConcrete, 8, 0.7f * float(i)));   // 5 g, thicker than paper is: thinner ones slip into rising ground
-    for (int i = 0; i < 3; ++i) keep(add(d, BodyType::Dynamic, {-10.5f + 0.1f * float(i), 0.16f + 0.31f * float(i / 2), -30.5f + 0.7f * float(i % 2)}, {0.2f, 0.15f, 0.15f}, kBox, 14, 0.3f * float(i)));   // empty cardboard boxes, 0.5 kg
+    for (int i = 0; i < 4; ++i) keep(add(d, BodyType::Dynamic, {-8.0f - 1.6f * float(i % 2), 0.007f, -27.0f + 1.1f * float(i / 2)}, {0.6f, 0.006f, 0.4f}, kBox, 200, 0.2f * float(i)));   // 2.4 kg/m^2, as plywood of 4 mm; thicker than that for the contacts
+    for (int i = 0; i < 2; ++i) keep(add(d, BodyType::Dynamic, {-6.0f - 0.8f * float(i), 0.006f, -24.5f + 0.4f * float(i)}, {0.21f, 0.005f, 0.15f}, kConcrete, 8, 0.7f * float(i)));   // 5 g, thicker than paper is: thinner ones slip into rising ground
+    for (int i = 0; i < 3; ++i) keep(add(d, BodyType::Dynamic, {-9.5f + 0.1f * float(i), 0.16f + 0.31f * float(i / 2), -23.5f + 0.7f * float(i % 2)}, {0.2f, 0.15f, 0.15f}, kBox, 14, 0.3f * float(i)));   // empty cardboard boxes, 0.5 kg
 }
 
 void build(int preset) {
