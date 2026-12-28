@@ -300,7 +300,7 @@ static void determinism() {
     std::printf("air hash 0x%016" PRIx64 "\n", one);
     CHECK(scene(1, 1, true) == scene(3, 1, false), "the flow feels the air");
     CHECK(scene(2, 0.3f, true) == scene(1, 0.3f, false), "the flow feels the air at low quality");
-    CHECK(one == 0xddc5aa1a0d3e4761ULL, "golden hash changed: 0x%016" PRIx64, one);
+    CHECK(one == 0x1ec71edda81b5b19ULL, "golden hash changed: 0x%016" PRIx64, one);
 }
 
 static void nonsense() {

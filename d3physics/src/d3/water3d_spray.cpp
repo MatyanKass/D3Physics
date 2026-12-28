@@ -340,7 +340,7 @@ void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterPar
             // to the wall, then along it for the rest of the step
             d.position = moved(d.position, way * soonest);
             way = (left + under) * (dt * (1 - soonest));
-            leant = true; wall = normal; slow = length(left); ground = normal.y > 0.7f && !(b.invMass > 0) && lengthSq(b.v) < 1e-6f;
+            leant = true; wall = normal; slow = length(left); ground = normal.y > 0.98f && !(b.invMass > 0) && lengthSq(b.v) < 1e-6f;
             (void)relative;
             if (round == 0 && lengthSq(way) > 0) {
                 // one more wall may stand there: seen from here
@@ -389,7 +389,7 @@ void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterPar
     if (d.mist) d.spread = maxf(d.spread, kMistWide) + kMistGrows * dt;
     d.age += dt;
     // ---- resting: on a flat roof it would stay for ever; it runs off somehow
-    if (leant && ground) d.held += dt;                      // on standing ground it is a film after a quarter of a second
+    if (leant && ground) d.held += dt;                      // on standing level ground it is a film after a quarter of a second
     else if (leant && slow < 0.2f + 0.5f * p.gravity * dt) d.held += dt; else if (leant) d.held = maxf(0, d.held - 0.5f * dt);
     if (d.held > (ground || (stony && wall.y > 0.7f) ? 0.25f : 1.5f)) { o.end = kLands; return; }
     if (!finite(d.velocity) || (d.mist && d.age > kMistLife)) { o.end = kLands; return; }
