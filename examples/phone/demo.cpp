@@ -993,9 +993,9 @@ static void gatherLive(d3fire::FrameData& f) {
     };
     for (size_t i = 0; i < demo->wood.size(); ++i) if (const Wood& c = demo->wood[i]; c.lit > 0 && c.power > 0 && w.alive(c.body)) fire(w.position(c.body), 0.8f, 0, c.power / 87000, float(100 + i), w.linearVelocity(c.body));
     for (size_t i = 0; i + 12 <= f.flames.size(); i += 12) if (const float* p = &f.flames[i]; p[11] > 0.5f) fire({p[0], p[1], p[2]}, p[3], p[11], p[11] > 1.5f ? 1.0f : p[4] / 60000, 1000 + 4096 * p[10], {});
-    for (size_t i = 0; i + 8 <= f.booms.size(); i += 8) if (const float* p = &f.booms[i]; p[7] <= 0 && p[5] > 0 && p[3] < 8) {   // balls of petrol, by the cube root of the fuel
+    for (size_t i = 0; i + 8 <= f.booms.size(); i += 8) if (const float* p = &f.booms[i]; p[7] <= 0 && p[5] > 0 && p[3] < 8) {   // balls of petrol, as wide as Roberts (1982) found them: 5.8 M^(1/3) m
         const size_t at = f.fires.size();
-        fire({p[0], p[1] + 0.3f, p[2]}, 6.0f * det::cbrt(p[5] / 3), 3, 1 - p[3] / 10, 5000 + 977 * p[6], {});
+        fire({p[0], p[1] + 0.3f, p[2]}, 5.8f * det::cbrt(p[5]), 3, 1 - p[3] / 10, 5000 + 977 * p[6], {});
         if (f.fires.size() > at) { f.fires[at + 12] = p[3]; f.fires[at + 13] = p[6]; }
     }
     for (const Wood& c : demo->wood) if (c.lit > 0) for (int k = 0; k < count; ++k) if (found[size_t(k)] == c.body) burns[size_t(k)] = clampf(c.power / 87000, 0.0f, 1.0f);
@@ -1080,6 +1080,17 @@ EX(demo_puffs) const float* demo_puffs() {
     }
     f.embers.clear(); f.scorch.clear(); f.booms.clear();
     b.after.write(f);
+    // The front of a blast is seen for a moment only, and its cloud not at all in dry air. HotShock tells how much of the light one crossing
+    // of the cloud takes; the picture needs that by the metre. Drops large enough to be seen need some thousandths of a second to
+    // grow and a lot of vapour, so a small charge leaves none (how much, by eye).
+    for (size_t i = 0; i + d3fire::kShockFloats <= f.shocks.size(); i += d3fire::kShockFloats) {
+        float* q = &f.shocks[i]; float kg = 0;
+        for (size_t k = 0; k + 8 <= f.booms.size(); k += 8) if (const float* m = &f.booms[k]; std::fabs(m[0] - q[0]) + std::fabs(m[2] - q[2]) < 0.5f && std::fabs(m[3] - q[5]) < 0.1f) kg = m[4];
+        const float damp = clampf((f.weather[3] - 0.70f) / 0.20f, 0.0f, 1.0f), big = clampf((det::cbrt(kg) - 0.7f) / 1.3f, 0.0f, 1.0f), age = q[5] / 0.09f;
+        q[10] = -det::log(1 - 0.98f * clampf(q[10], 0.0f, 1.0f)) / std::max(q[9] - q[8], 0.2f) * damp * big * det::exp(-age * age);
+        q[7] *= det::exp(-age * age * 0.5f);
+        if (q[7] < 0.003f) q[7] = 0;
+    }
     gatherLive(f);
     b.clock.step(f, kDt, f.clock);
     b.seen.reserve(size_t((d3fire::kPuffs + 200) * d3fire::kPuffFloats)); b.seen.clear();

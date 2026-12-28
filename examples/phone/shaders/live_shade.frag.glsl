@@ -9,5 +9,5 @@ void main(){
   for (int i = 0; i < 6; i++) { a += thick(p + SUN * h, F) * s; b += thick(p + vec3(0.35 * sin(float(i) * 2.4), 1.0, 0.35 * cos(float(i) * 2.4)) * h, F) * s; h += s; s *= 1.45; }
   float r = 3.0; for (int i = 0; i < 10; i++) { float z = 1.0 - (float(i) + 0.5) * 0.2, w = float(i) * 2.39996, l = sqrt(1.0 - z * z); g += glow(p + vec3(l * cos(w), z, l * sin(w)) * r, F); r += 1.1; }
   o = vec4(exp(-a * k), exp(-b * k * 0.7), g * 0.1, 0.0);
-  o = mix(o, field(uT1, p * 0.5 + uP[2].xyz * 0.5, n), 0.6);
+  o = mix(o, field(uT1, p * 0.5 * uP[8].w + uP[2].xyz * 0.5, n), 0.6);
 }

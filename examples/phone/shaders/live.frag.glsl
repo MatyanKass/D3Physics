@@ -6,7 +6,7 @@ uniform vec4 uBoxAt, uBoxN;   // corner m, edge of a cell m; cells along the sid
 uniform vec4 uLook;           // how much full soot hides where it glows, where it is cold, 1/m; light of it to a metre; the mixture in which most of it glows, 1: just enough air
 uniform vec4 uAirK;           // K of the air, heat of the flame K; time s; how finely it is stepped, cells
 uniform vec4 uGo;             // m/s, how the fine shapes drift
-uniform vec4 uTone;           // colour of what is cold
+uniform vec4 uTone;           // colour of what is cold; 1: a ball of petrol, whose cells are coarse
 uniform sampler2D uField, uShade;
 const float ZST = 0.065;
 // what is seen of a cell is its hottest sheet, so rich gas looks hotter than its mean
@@ -32,6 +32,11 @@ void main(){
     float fine = smoothstep(3.0, 9.0, dx / (uPix * t));   // so near that a cell is many dots wide: folds of the sheet that are smaller still
     if (fine > 0.0) at += fine * 2.4 * (mix(textureLod(uNoise, n0 * vec3(2.7) + 0.13, 0.0).brg, textureLod(uNoise, n1 * vec3(2.7) + 0.61, 0.0).brg, w) - 0.5);
     vec4 m = 0.5 * (field(uField, at - axis * blur, uBoxN.xyz) + field(uField, at + axis * blur, uBoxN.xyz));   // as long as a camera's shutter is open
+    if (uTone.w > 0.0 && m.z > 0.002) {   // the rim of the cloud is smeared over a few cells: billows, seen as knobs with narrow folds between them, give it back its edge
+      float b0 = mix(textureLod(uNoise, pa / dx * 0.10 + bend * 0.25, 0.0).g, textureLod(uNoise, pb / dx * 0.10 + bend * 0.25 + 0.37, 0.0).g, w), b1 = mix(textureLod(uNoise, pa / dx * 0.27, 0.0).g, textureLod(uNoise, pb / dx * 0.27 + 0.61, 0.0).g, w);
+      float knob = clamp((b0 * 0.6 + b1 * 0.4 - 0.53) * 2.4 + 0.5, 0.0, 1.0);
+      m.z *= mix(1.0, smoothstep(0.0, 0.25, m.z * mix(3.5, 7.0, smoothstep(1300.0, 900.0, m.w)) - (1.0 - knob) * 0.8), uTone.w); m.y += 500.0 * (0.45 - knob);
+    }
     thin += (1.0 - uAirK.x / max(a.w, uAirK.x)) * ds * trans;
     float side = min(min(min(q.x, uBoxN.x - q.x), min(q.z, uBoxN.z - q.z)), uBoxN.y - q.y), edge = smoothstep(0.0, 0.15 * uBoxN.x, side + min(side, 6.0) * 4.0 * bend.x) * uGo.w;   // what leaves the box thins out in shreds, not at a wall
     // Where soot has only begun, at the foot, or has nearly burnt away, at the tips, the flame is faint.
