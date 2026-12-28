@@ -206,6 +206,8 @@ struct VehicleInput {
     float pitch = 0, roll = 0, yaw = 0; // -1..1, in the air: nose down, right side down, nose right
     int gear = 1;                       // manual box: -1, 0 (neutral), 1..gears
     float clutch = 0;                   // 0..1, 1 = pedal pressed
+    float afloat = 0;                   // 0..1, share of the car under water (WaterSurface::bodyWater): from 0.2 on the arcade help in the air only keeps it level
+    float wading[kMaxWheels] = {};      // N*m, each wheel: what the water holds it back with (WaterSurface::addWheel)
 };
 
 // For graphics and sound, after update().

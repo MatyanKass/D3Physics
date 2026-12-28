@@ -558,6 +558,7 @@ EX(demo_input) void demo_input(float throttle, float brake, float steer, float h
 EX(demo_step) void demo_step() {
     ++demoSteps;
     Demo& d = *demo;
+    d.car.input.afloat = d.sim.has(Part::Water) ? d.sim.water().bodyWater(d.car.body()).submerged : 0.0f;
     d.car.update(d.w, kDt);
     for (size_t i = 0; i < d.dolls.size(); ++i) {
         Ragdoll& g = d.dolls[i];
@@ -577,13 +578,17 @@ EX(demo_step) void demo_step() {
         const float t = float(d.tide), p = 1500 * det::sin(1.9f * t) * (0.75f + 0.25f * det::sin(0.37f * t));
         for (int i = -2; i <= 2; ++i) d.sim.water().pressure(double(kPondX + 10.5f - 0.25f * float(i * i)), double(kPondZ + 3.6f * float(i)), 2.6f, p);
     }
+    std::fill(std::begin(d.car.input.wading), std::end(d.car.input.wading), 0.0f);
     if (d.sim.has(Part::Water)) for (int i = 0; i < d.car.wheelCount(); ++i) {
         const WheelDef& def = d.car.def.wheels[size_t(i)];
         DVec3 hub; Quat turn;
         d.car.wheelPose(d.w, i, hub, turn);
         const Vec3 arm = toVec3(hub) - toVec3(d.w.position(d.car.body())), v = d.w.linearVelocity(d.car.body()) + cross(d.w.angularVelocity(d.car.body()), arm);
-        const Vec3 f = d.sim.water().addWheel(hub, rotate(turn, {1, 0, 0}), def.radius, def.width, d.car.wheel(i).spin, v, kDt);
+        float twist = 0;
+        const Vec3 f = d.sim.water().addWheel(hub, rotate(turn, {1, 0, 0}), def.radius, def.width, d.car.wheel(i).spin, v, kDt, &twist);
         if (lengthSq(f) > 0) d.w.applyForce(d.car.body(), f, hub);
+        if (twist != 0) d.w.applyTorque(d.car.body(), rotate(turn, {twist, 0, 0}));
+        d.car.input.wading[i] = twist * d.car.wheel(i).spin < 0 ? std::fabs(twist) : 0.0f;
     }
     d.sim.step(kDt);
     d.cloths.step(d.sim.soft(), d.w, kDt, weather.wet);

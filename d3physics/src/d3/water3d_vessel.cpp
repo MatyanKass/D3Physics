@@ -643,6 +643,19 @@ void WaterSurface::Data::fillOpen(const WaterParams& p, World& world, float dt, 
     constexpr int kN = Swash::kN;
     const int64_t most = int64_t(double(v.capacity) / unit);
 
+    // Under the lake with its whole rim the pull along its floor is carried by the water around: what presses on its top grows
+    // with the depth just so. Else the water would run to the low end of a car that has gone down, and heave it up on end there.
+    if (v.units > 0 && R.cy.y > 0.2f) {
+        float deepest = 1;
+        for (int c = 0; c < 4 && deepest > 0; ++c) {
+            const Vec3 at1 = o.at.p + mul(R, Vec3{c & 1 ? e.x : -e.x, e.y, c & 2 ? e.z : -e.z});
+            float y = 0;
+            deepest = levelAt(b.x.x + double(at1.x), b.x.z + double(at1.z), y) ? minf(deepest, y - yc - at1.y) : 0;
+        }
+        const float left = 1 - clampf(deepest * 10, 0, 1);   // from 10 cm on nothing of it is left
+        down.x *= left; down.z *= left;
+    }
+
     // ---- it swashes
     Vec3 drift;
     const bool liquid = inTub(k);

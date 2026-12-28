@@ -96,10 +96,11 @@ std::vector<VesselDef> fitHollows(int preset) {
             VesselDef v; v.enclosed = true;
             // Nearly as long and wide as the shell, so that below the waterline it holds what the shell displaces, and as high as
             // 0.94 of the shell's volume makes it: the rest is sheet metal, seats and engine.
-            const float x = 0.95f * half.x, z = 0.95f * half.z, high = minf(0.94f * h->volume / (4 * x * z), 1.9f * half.y), low = at.y - half.y + 0.02f;
-            v.centre = {at.x, low + 0.5f * high, at.z}; v.half = {x, 0.5f * high, z};
+            // And about its middle, or what a wedge displaces and what is in it would turn the car over between them, forever.
+            const float x = 0.95f * half.x, z = 0.95f * half.z - std::fabs(h->centroid.z - at.z), high = minf(0.94f * h->volume / (4 * x * z), 1.9f * half.y), low = at.y - half.y + 0.02f;
+            v.centre = {at.x, clampf(h->centroid.y, low + 0.5f * high, at.y + half.y - 0.5f * high), h->centroid.z}; v.half = {x, 0.5f * high, z};
             if (preset == kLorry && k == 0) { int n = 0; v.baffled = 0.15f; door(v, n, 1.10f, 1.20f, 2.42f, 0.82f, 1.56f, false); }
-            else open(v, 0.012f);
+            else open(v, preset == kBuggy ? 0.06f : 0.012f);   // the nose of a buggy is a cowl over an open frame: it goes under as fast as it is pushed
             out.push_back(v);
         }
     } else if (const auto low = hullOf(0), high = hullOf(1); low && high) {
@@ -147,6 +148,11 @@ std::vector<VesselDef> fitHollows(int preset) {
         v.gaps[0] = {{-0.53f, 0.505f, -1.47f}, {0.53f, 0.505f, -1.47f}, 0.005f, {0, -1, -0.35f}};      // the seams of the floor: behind and along both sides
         for (int i = 0; i < 2; ++i) v.gaps[1 + i] = {{i ? 0.615f : -0.615f, 0.505f, -1.35f}, {i ? 0.615f : -0.615f, 0.505f, 0.45f}, 0.0025f, {i ? 0.35f : -0.35f, -1, 0}};
         out.push_back(v);
+        // Its floor and sides are sheet too, the cage is tubes and the wing a skin, but their collision shapes are solid and 5 to 17 cm
+        // thick: as wood they would hold a third of the car up, most of it at the tail. They fill like the floor of the pickup's bed.
+        const Vec3 at[6] = {{0, 0.475f, -0.455f}, {-0.58f, 0.68f, -0.455f}, {0.58f, 0.68f, -0.455f}, {0, 1.575f, -1.6f}, {-0.545f, 1.22f, -0.2f}, {0.545f, 1.22f, -0.2f}},
+            half[6] = {{0.585f, 0.023f, 0.98f}, {0.028f, 0.172f, 0.98f}, {0.028f, 0.172f, 0.98f}, {0.78f, 0.052f, 0.165f}, {0.045f, 0.33f, 0.38f}, {0.045f, 0.33f, 0.38f}};
+        for (int i = 0; i < 6; ++i) { VesselDef f; f.enclosed = true; f.centre = at[i]; f.half = half[i]; open(f, 0.012f); out.push_back(f); }
     }
     return out;
 }

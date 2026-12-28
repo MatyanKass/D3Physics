@@ -98,6 +98,7 @@ struct WaterSurface::Data {
         bool found = false;       // in this step
         bool solved = false;
         Vec3 v1, w1;              // velocities after the step if nothing but water, gravity and applied forces acts
+        Vec3 kick, kickTurn;      // what contacts and joints did in the step before, N and N*m
         float level = 0, slopeX = 0, slopeZ = 0;
         float share = 0;          // submerged share of the volume
         Vec3 blurred;             // slope, height, slope of the blurred part of the pressure under it

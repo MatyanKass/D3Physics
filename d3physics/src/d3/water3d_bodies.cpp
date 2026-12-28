@@ -736,6 +736,11 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
                 outside += (b.v - held->v1) * (m / dt);
                 outsideTurn += mul(inertia, b.w - held->w1) * (1.0f / dt);
             }
+            // Not when it turned round since: contacts that answer to what this very guess did take it to and fro, each time
+            // stronger where the carried water weighs more than the body.
+            f.kick = outside - b.force; f.kickTurn = outsideTurn - b.torque;
+            if (old && dot(f.kick, old->kick) < 0) outside = b.force;
+            if (old && dot(f.kickTurn, old->kickTurn) < 0) outsideTurn = b.torque;
             // carried water: what is new starts with the velocity of the water, the rest moves already
             const Sym3 kept = ma * oldShare, fresh = ma * (1 - oldShare);
             for (int q = 0; q < 6; ++q) { k.r[q] = drag.r[q] * dt; for (int o = 0; o < 6; ++o) k.a[q][o] = drag.a[q][o] * dt; }
@@ -1031,23 +1036,36 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
     }
 }
 
-Vec3 WaterSurface::addWheel(const DVec3& hub, Vec3 axle, float radius, float width, float spin, Vec3 v, float dt) {
+Vec3 WaterSurface::addWheel(const DVec3& hub, Vec3 axle, float radius, float width, float spin, Vec3 v, float dt, float* torque) {
+    if (torque) *torque = 0;
     Data& d = *d_;
     if (!(radius > 0 && radius < 100 && width > 0 && width < 100 && dt > 0 && dt < 1) || !std::isfinite(spin) || !finite(v) || !finite(axle)) return {};
     if (!std::isfinite(hub.x) || !std::isfinite(hub.y) || !std::isfinite(hub.z)) return {};
     int i, j;
     float y;
     if (!d.cellOf(hub.x, hub.z, i, j) || d.h[d.at(i, j)] <= 0 || !d.levelAt(hub.x, hub.z, y)) return {};
+    const float rho = maxf(params.density, 1.0f), g = maxf(params.gravity, 0.1f);
+    // The tyre is full of air and floats, on a rim that lets the water through: 0.6 of the cylinder with a rim of 0.63 of its
+    // radius. How much of it is under water goes with the depth as 3 t^2 - 2 t^3, a little off a disc (0.5 +- 0.05).
+    const float upright = std::sqrt(maxf(0.0f, 1 - axle.y * axle.y)), half = radius * upright + 0.5f * width * std::fabs(axle.y);
+    const float t = clampf((y - float(hub.y - d.desc.origin.y) + half) / (2 * half), 0, 1);
+    const float rises = -0.5f * rho * 0.8f * (2 * radius * width * upright + 3.14159265f * radius * radius * std::fabs(axle.y)) * t * std::fabs(v.y) * v.y;   // and up and down it is a plate
+    const Vec3 lift{0, rho * g * 0.6f * 3.14159265f * radius * radius * width * t * t * (3 - 2 * t) + (std::isfinite(rises) ? clampf(rises, -1e5f, 1e5f) : 0.0f), 0};
     const Vec3 ahead0{-axle.z, 0, axle.x};   // axle x up, level
-    if (!(lengthSq(ahead0) > 0.04f)) return {};   // it lies on its side
+    if (!(lengthSq(ahead0) > 0.04f)) return lift;   // it lies on its side
     const Vec3 ahead = normalize(ahead0), side = normalize(Vec3{axle.x, 0, axle.z});
     const float low = float(hub.y - d.desc.origin.y) - radius, sink = minf(y - maxf(low, float(d.b[d.at(i, j)]) * kMetre), 2 * radius);
-    if (!(sink > 0.005f)) return {};
-    const float rho = maxf(params.density, 1.0f), g = maxf(params.gravity, 0.1f), chord = 2 * std::sqrt(maxf(0.0f, minf(sink, radius) * (2 * radius - minf(sink, radius))));
+    if (!(sink > 0.005f)) return lift;
+    const float chord = 2 * std::sqrt(maxf(0.0f, minf(sink, radius) * (2 * radius - minf(sink, radius))));
     const Vec3 rel = v - d.currentAt(hub.x, hub.z);
     const float along = clampf(dot(rel, ahead), -60, 60), across = clampf(dot(rel, side), -60, 60), tread = clampf(spin * radius, -100, 100), slip = along - tread;
-    // through the water like a plate of its own outline; the tread drags along what it slides over
-    const float fa = -0.5f * rho * (0.8f * width * sink * std::fabs(along) * along + 0.15f * width * chord * std::fabs(slip) * slip);
+    // Through the water like a plate of its own outline. The tread drags along what it slides over: friction over the wetted arc,
+    // whose horizontal part is its chord. Under water the arc closes and only the arch over the wheel, which keeps the upper half
+    // out of the stream, leaves a push. 0.02: between a rough drum (0.01) and paddles; chosen, not measured.
+    const float bite = sink <= radius ? chord : maxf(2 * std::sqrt(maxf(0.0f, sink * (2 * radius - sink))), 0.5f * radius);
+    const float pull = -0.5f * rho * 0.02f * width * bite * std::fabs(slip) * slip;
+    const float fa = -0.5f * rho * 0.8f * width * sink * std::fabs(along) * along + pull;
+    if (torque) *torque = -pull * radius;
     const float fs = -0.5f * rho * 0.7f * chord * sink * std::fabs(across) * across;
     const Vec3 force = ahead * fa + side * fs;
     const float reach = maxf(radius, d.dx), top = maxf(std::fabs(along) + std::fabs(across), std::fabs(slip));
@@ -1056,13 +1074,13 @@ Vec3 WaterSurface::addWheel(const DVec3& hub, Vec3 axle, float radius, float wid
     if (lengthSq(dv) > most * most) dv = normalize(dv) * most;
     push(hub.x, hub.z, reach, dv);
     const float fast = maxf(top, std::fabs(tread));
-    if (fast < 0.8f) return force;
+    if (fast < 0.8f) return force + lift;
     const float power = std::fabs(fa * along) + std::fabs(fs * across) + 0.075f * rho * width * chord * slip * slip * std::fabs(slip);
     d.giveAirAround(hub.x, hub.z, reach, 0.1f * params.airShare * power * minf(1.0f, (fast - 0.8f) * 1.25f) * dt / (rho * g * 0.3f));
     const bool sheets = params.livingSpray && params.splashes;
     if (sheets) d.wheelSheets(params, hub, ahead, side, radius, width, sink, y, along, v, std::fabs(fa * along), dt);
     const int count = std::min(sheets ? 1 : int(1 + 5 * clampf(params.quality, 0, 1)), d.desc.maxDrops - int(d.drops.size()));
-    if (!params.splashes || fast < 1.5f || count <= 0 || (sheets && std::fabs(tread) <= maxf(1.5f, 0.5f * std::fabs(along)))) return force;
+    if (!params.splashes || fast < 1.5f || count <= 0 || (sheets && std::fabs(tread) <= maxf(1.5f, 0.5f * std::fabs(along)))) return force + lift;
     // a film of 1.5 mm goes round with the tread and leaves behind; the wheel ploughs 2 % of its way through the water aside
     const float volume = (0.0015f * width * std::fabs(tread) + (sheets ? 0.0f : 0.02f) * width * sink * std::fabs(along)) * dt;
     int64_t got = d.takeAround(hub.x, hub.z, reach, int64_t(double(minf(volume, float(count) * 1.2e-4f)) / d.unitVolume()));
@@ -1090,7 +1108,7 @@ Vec3 WaterSurface::addWheel(const DVec3& hub, Vec3 axle, float radius, float wid
         d.drops.push_back(s);
     }
     if (got > 0) d.inflow -= got - d.give(i, j, got);
-    return force;
+    return force + lift;
 }
 
 WaterSurface::BodyWater WaterSurface::bodyWater(int body) const {

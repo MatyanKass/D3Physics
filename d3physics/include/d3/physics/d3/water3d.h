@@ -347,9 +347,11 @@ public:
     void pressure(double x, double z, float radius, float pascal);          // on the surface, during the next step: wind gusts, blasts, hovercraft
     // A wheel for the next dt seconds, for vehicles whose wheels are no bodies: it stirs the water, throws drops from its
     // tread and to both sides, and tears in air (params.air). hub, velocity: of its middle; axle: unit, to the left when it
-    // rolls ahead; spin: rad/s, ahead positive. Returns the force of the water on it, N, at the hub. It displaces nothing:
-    // the few litres of a tyre are left out. Coefficients of drag and spray are tuned by eye.
-    Vec3 addWheel(const DVec3& hub, Vec3 axle, float radius, float width, float spin, Vec3 velocity, float dt);
+    // rolls ahead; spin: rad/s, ahead positive. Returns the force of the water on it, N, at the hub, with
+    // the lift of the air in its tyre (0.6 of its cylinder); the level does not rise by it. Coefficients of drag and spray are tuned by eye. torque: N*m about the axle, ahead
+    // positive, by which the water turns the wheel. The car gets it too, and the engine has to work against it
+    // (VehicleInput::wading): without that a spinning wheel would push for nothing.
+    Vec3 addWheel(const DVec3& hub, Vec3 axle, float radius, float width, float spin, Vec3 velocity, float dt, float* torque = nullptr);
     void clear();                                                           // no water, no motion
 
     // Moves the grid so that its middle is near the point (whole tiles only, origin.y stays). What leaves

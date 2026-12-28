@@ -336,7 +336,8 @@ void Vehicle::prepare(const World& w, float dt) {
     used_.throttle = clean(input.throttle, 0, 1); used_.brake = clean(input.brake, 0, 1); used_.steer = clean(input.steer, -1, 1);
     used_.handbrake = clean(input.handbrake, 0, 1); used_.nitro = clean(input.nitro, 0, 1); used_.clutch = clean(input.clutch, 0, 1);
     used_.pitch = clean(input.pitch, -1, 1); used_.roll = clean(input.roll, -1, 1); used_.yaw = clean(input.yaw, -1, 1);
-    used_.gear = input.gear;
+    used_.gear = input.gear; used_.afloat = clean(input.afloat, 0, 1);
+    for (int i = 0; i < kMaxWheels; ++i) used_.wading[i] = clean(input.wading[i], 0, 1e5f);
 
     const Quat q = userRotation(*b);
     c_.x = b->x;
@@ -531,16 +532,19 @@ void Vehicle::drive(float dt) {
             T += yawAxis * clampf(unit(as.drift) * 6 * yawI * (target - yaw), -most * unit(as.drift), most * unit(as.drift));
         }
     }
+    // No wheel on the ground is no jump when it floats: there the gas must not turn the car over its nose. It is kept level, as in
+    // the air, and against the wheels: turning in the water at full gas, they turn the car the other way round.
+    const float dry = 1 - unit(5 * used_.afloat);
     if (!anyNear) {
-        const float ctl = maxf(as.airControl, 0.0f), level = maxf(as.airLevel, 0.0f);
+        const float ctl = maxf(as.airControl, 0.0f) * dry, level = maxf(as.airLevel, 0.0f);
         const Vec3 ask = (left * used_.pitch + fwd * used_.roll - up * used_.yaw) * (3.0f * ctl) + cross(up, sky) * (2.0f * level * (1 - maxf(std::fabs(used_.pitch), std::fabs(used_.roll)) * minf(ctl, 1.0f)));
         const float k = 4 * minf(ctl * maxf(maxf(std::fabs(used_.pitch), std::fabs(used_.roll)), std::fabs(used_.yaw)) + level, 2.0f);
         if (k > 0) {
             Vec3 a = (ask - c_.w) * k;
             const Sym3 I = inverse(c_.invI);
-            T += mul(I, a);
+            T += mul(I, a) * (1 + 3 * unit(used_.afloat));   // the water in it and around it turns with it
         }
-        F += c_.g * (c_.mass * maxf(as.airGravity, 0.0f));
+        F += c_.g * (c_.mass * maxf(as.airGravity, 0.0f) * dry);
     }
     // on its side or roof, slow, for a while: roll back
     const float tilt = dot(up, sky);
@@ -777,6 +781,7 @@ void Vehicle::drive(float dt) {
                 }
                 stop += (wd.tyre.rolling + contact_[i].rolling) * N[i] * r;
             }
+            stop += used_.wading[i];
             const float next = spin_[i] + h * torque / iw;
             om[u] += next * iw;
             I[u] += iw;
