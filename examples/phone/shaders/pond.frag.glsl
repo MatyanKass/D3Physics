@@ -19,7 +19,7 @@ void main(){
     f = texture(uFill, q); m = texture(uWave, q); go = texture(uGo, q); crest = vP.y - uGrid.w; depth = crest - f.g; if (depth < 0.0005 || hollow(vP)) discard;
   } else {   // water in a vessel: its patterns go along with it, what lies in it is no thing in the pond
     int k = uIn.y * 5; vec3 l, n0 = uVes[k + 3].xyz; if (!inside(uIn.y, vP, l)) discard;
-    float foamy = uVes[k + 4].y; if (foamy < 0.0) { foamy = -1.0 - foamy; cab = 1.0; } f = vec4(0.0, 0.0, 0.0015 * foamy, 0.3 * foamy); m = vec4(-n0.xz / max(n0.y, 0.2), vP.y, 0.25 + 1.5 * foamy);
+    float foamy = uVes[k + 4].y; if (foamy < 0.0) { foamy = -1.0 - foamy; cab = 1.0; } f = vec4(0.0, 0.0, 0.0003 * foamy, 0.3 * foamy); m = vec4(-n0.xz / max(n0.y, 0.2), vP.y, 0.25 + 1.5 * foamy);
     place = l.xz; depth = l.y + uVes[k + 2].y;
     if (cab > 0.5) { float up = depth / (2.0 * uVes[k + 2].y); vec2 w = uVes[k + 2].xz * mix(vec2(uVes[k].w, uVes[k + 2].w), vec2(1.0), up) - abs(l.xz); side = smoothstep(0.0, 0.07, min(w.x, w.y)); }   // no hard end where no wall is drawn drowned = 0.0; if (depth < 0.0005) discard;
   }

@@ -134,19 +134,30 @@ void Liquid::Data::mesh(LiquidMesh& out) {
                         const Vec3 flow{mixed(vel[0].data(), at0.x - normal.x * 0.5f, at0.y - 0.5f - normal.y * 0.5f, at0.z - 0.5f - normal.z * 0.5f),
                                         mixed(vel[1].data(), at0.x - 0.5f - normal.x * 0.5f, at0.y - normal.y * 0.5f, at0.z - 0.5f - normal.z * 0.5f),
                                         mixed(vel[2].data(), at0.x - 0.5f - normal.x * 0.5f, at0.y - 0.5f - normal.y * 0.5f, at0.z - normal.z * 0.5f)};
-                        // how much water a look straight into the surface goes through, at most 16 cells
-                        float thick = 0;
-                        for (float s = 0.75f; s < 16.0f; s += 1.0f) {
+                        // How much water a look straight into the surface goes through, at most 16 cells: the sum of the shares
+                        // on the way, so that a sheet thinner than a cell has the thickness of its water and not that of the cell.
+                        const auto share = [&](float s) {
+                            const Vec3 y = at0 - normal * s - Vec3{0.5f, 0.5f, 0.5f};
+                            if (!(y.x > 0 && y.y > 0 && y.z > 0 && y.x < float(sx - 2) && y.y < float(sy - 2) && y.z < float(sz - 2))) return 0.0f;
+                            return mixed(fieldTmp.data(), y.x, y.y, y.z);
+                        };
+                        float thick = 0.5f * (share(-0.75f) + share(-0.25f));
+                        for (float s = 0.25f; s < 2.0f; s += 0.5f) thick += 0.5f * share(s);
+                        for (float s = 2.5f; s < 16.0f; s += 1.0f) {
                             const Vec3 y = at0 - normal * s;
                             const int a = int(y.x), b2 = int(y.y), c2 = int(y.z);
                             if (a < 1 || b2 < 1 || c2 < 1 || a > sx - 2 || b2 > sy - 2 || c2 > sz - 2) break;
                             const size_t cc = size_t(at(a, b2, c2));
-                            if (f[cc] <= 0 || room[cc] < 0.25f) break;
-                            thick = s + 0.25f;
+                            if (fieldTmp[cc] < 0.12f || room[cc] < 0.25f) break;
+                            thick += fieldTmp[cc];
                         }
+                        // where it ends in a wall or in the side of the box it has to stay
+                        bool held = i + q <= kPad || k <= kPad || i + q >= kPad + nx - 2 || k >= kPad + nz - 2;
+                        for (int o = 0; o < 8 && !held; ++o) held = room[size_t(c + q + (o & 1) + (o & 2 ? sx : 0) + (o & 4 ? sxy : 0))] < 0.99f;
+                        thick = maxf(thick, 0.02f);
                         index[i + q] = made++;
                         const float row[LiquidMesh::kFloats] = {(at0.x - float(kPad)) * h, (at0.y - float(kPad)) * h, (at0.z - float(kPad)) * h,
-                                                                normal.x, normal.y, normal.z, flow.x, flow.y, flow.z, maxf(thick, 0.25f) * h};
+                                                                normal.x, normal.y, normal.z, flow.x, flow.y, flow.z, (held ? -thick : thick) * h};
                         v.insert(v.end(), row, row + LiquidMesh::kFloats);
                     }
                 }
@@ -194,23 +205,45 @@ void Liquid::Data::mesh(LiquidMesh& out) {
         std::copy(layerIndex[size_t(k)].begin(), layerIndex[size_t(k)].end(), out.indices.begin() + ptrdiff_t(ni));
         nv += layerVerts[size_t(k)].size(); ni += layerIndex[size_t(k)].size();
     }
+    // The noise of the particles is as large as the cells: every vertex goes half of the way to the middle of its
+    // neighbours, and its thickness with it. Those marked by a thickness below 0 stay.
     // Normals of the triangles around, by area: the slope of the field ripples with the place of the surface in its cell.
     // The quads of a layer touch the vertices of two: first the even layers, then the odd ones.
     float* V = out.vertices.data();
     constexpr int F = LiquidMesh::kFloats;
     firstIndex.assign(size_t(sz) + 1, 0);
     for (int k = k0; k <= k1; ++k) firstIndex[size_t(k) + 1] = firstIndex[size_t(k)] + int64_t(layerIndex[size_t(k)].size());
+    eased.assign(out.vertices.size() / size_t(F) * 5, 0.0f);
+    const auto eachTriangle = [&](auto&& f, const char* name) {
+        for (int colour = 0; colour < 2; ++colour)
+            jobs->chunks((k1 - k0 + 2 - colour) / 2, 1, [&](int, int q, int, int) {
+                const int k = k0 + 2 * q + colour;
+                for (int64_t t = firstIndex[size_t(k)]; t < firstIndex[size_t(k) + 1]; t += 3) f(&out.indices[size_t(t)]);
+            }, name);
+    };
+    eachTriangle([&](const uint32_t* i) {
+        const float *a = V + size_t(i[0]) * F, *b = V + size_t(i[1]) * F, *c = V + size_t(i[2]) * F;
+        const float sum[5] = {a[0] + b[0] + c[0], a[1] + b[1] + c[1], a[2] + b[2] + c[2], std::fabs(a[9]) + std::fabs(b[9]) + std::fabs(c[9]), 3.0f};
+        for (int o = 0; o < 3; ++o) for (int m = 0; m < 5; ++m) eased[size_t(i[o]) * 5 + size_t(m)] += sum[m];
+    }, "liquid mesh.ease 1");
     turned.assign(out.vertices.size() / size_t(F), Vec3{});
-    for (int colour = 0; colour < 2; ++colour)
-        jobs->chunks((k1 - k0 + 2 - colour) / 2, 1, [&](int, int q, int, int) {
-            const int k = k0 + 2 * q + colour;
-            for (int64_t t = firstIndex[size_t(k)]; t < firstIndex[size_t(k) + 1]; t += 3) {
-                const uint32_t* i = &out.indices[size_t(t)];
-                const float *a = V + size_t(i[0]) * F, *b = V + size_t(i[1]) * F, *c = V + size_t(i[2]) * F;
-                const Vec3 n = cross(Vec3{b[0] - a[0], b[1] - a[1], b[2] - a[2]}, Vec3{c[0] - a[0], c[1] - a[1], c[2] - a[2]});
-                for (int o = 0; o < 3; ++o) turned[i[o]] += n;
-            }
-        }, "liquid mesh.mesh 3");
+    jobs->range(int(turned.size()), 4096, [&](int b, int e, int) {
+        for (int v = b; v < e; ++v) {
+            const float* m = &eased[size_t(v) * 5];
+            float* p = V + size_t(v) * F;
+            const bool held = p[9] < 0;
+            p[9] = std::fabs(p[9]);
+            if (!(m[4] > 0)) continue;
+            const float one = 1.0f / m[4];
+            p[9] = 0.4f * p[9] + 0.6f * m[3] * one;
+            if (!held) for (int a = 0; a < 3; ++a) p[a] = 0.4f * p[a] + 0.6f * m[a] * one;
+        }
+    }, "liquid mesh.ease 2");
+    eachTriangle([&](const uint32_t* i) {
+        const float *a = V + size_t(i[0]) * F, *b = V + size_t(i[1]) * F, *c = V + size_t(i[2]) * F;
+        const Vec3 n = cross(Vec3{b[0] - a[0], b[1] - a[1], b[2] - a[2]}, Vec3{c[0] - a[0], c[1] - a[1], c[2] - a[2]});
+        for (int o = 0; o < 3; ++o) turned[i[o]] += n;
+    }, "liquid mesh.mesh 3");
     jobs->range(int(turned.size()), 4096, [&](int b, int e, int) {
         for (int v = b; v < e; ++v) {
             const float len = length(turned[size_t(v)]);

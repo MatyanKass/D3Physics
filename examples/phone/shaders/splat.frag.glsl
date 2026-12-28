@@ -15,22 +15,25 @@ void main(){ // x: m of water that scatters (counted as droplets of 1.8 mm), y: 
   float white = 1.0;
   if (fB.y > 0.5) { // a sheet: glassy, wrinkled along its flight; then holes that eat it up, and what is left between them is torn water
     float whole = t, thick = smoothstep(0.012, 0.05, fA.x) * step(1.5, fB.y); // centimetres of water pour as one body, whatever its age
-    vec4 n = texture(uTile, vS * vec2(1.9, 0.7)); float solid = n.r;
-    if (uQ > 0) { vec4 m = texture(uTile, vS * vec2(4.3, 1.9) + 0.37); solid = 0.42 * n.r + 0.38 * m.r + 0.2 * n.a; }
+    vec4 n = texture(uTile, vS * vec2(3.4, 0.9)); float solid = n.r;
+    if (uQ > 0) { vec4 m = texture(uTile, vS * vec2(8.7, 2.3) + 0.37); solid = 0.42 * n.r + 0.38 * m.r + 0.2 * n.a; }
     float torn = max(smoothstep(0.15, 0.55, fB.z), 1.0 - smoothstep(0.002, 0.012, fA.x)); // grown past what its water covers: grain, not a net with holes
-    if (torn > 0.0) solid = mix(solid, grain(vM * 0.9, vM * 2.3 + 0.13), torn);
-    float gone = mix(-0.25, 0.60, fB.z) + 0.9 * (1.0 - smoothstep(0.0, 0.45, s)); /* its rim is eaten first, unless the next piece lies over it */ t *= smoothstep(gone, gone + 0.14, solid) * (0.35 + 1.7 * solid);
-    t *= mix(1.0, 1.8 * smoothstep(0.42, 0.60, texture(uTile, vS * vec2(3.4, 1.7) + 0.61).r + 0.30 * s - 0.20 * fB.z), clamp(0.45 + 1.2 * fB.z, 0.0, 1.0)); // as it tears it turns to grain, never a smooth patch
+    if (torn > 0.0) solid = mix(solid, grain(vM * vec2(1.1, 2.0), vM * vec2(2.3, 6.1) + 0.13), torn);
+    float gone = mix(-0.25, 0.60, fB.z) + 0.9 * (1.0 - smoothstep(0.0, 0.45, s)); /* its rim is eaten first, unless the next piece lies over it */ t *= smoothstep(gone, gone + 0.24, solid) * (0.35 + 1.7 * solid);
+    t *= mix(1.0, 1.8 * smoothstep(0.40, 0.68, texture(uTile, vS * vec2(7.3, 2.1) + 0.61).r + 0.30 * s - 0.20 * fB.z), clamp(0.45 + 1.2 * fB.z, 0.0, 1.0)); // as it tears it turns to grain, never a smooth patch
     t *= 1.0 - (uQ > 0 ? 0.8 : 0.2) * smoothstep(0.15, 0.55, fB.z) * (1.0 - smoothstep(0.002, 0.012, fA.x)); // torn and thin: it is single drops now (mote.vert), little is left here
-    whole *= smoothstep(0.10, 0.42, s + 0.9 * (texture(uTile, vS * vec2(5.0, 0.6) + 0.13).r - 0.5)) * (0.45 + 1.1 * solid); // ragged and ribbed along the fall, never a smooth disc
-    t = mix(t, whole, thick); t *= 1.0 + 0.6 * fA.w * (1.0 - thick); // what only runs down is clear, no scraps
+    float strand = 0.6 * texture(uTile, vS * vec2(5.0, 0.45) + 0.13).r + 0.4 * texture(uTile, vS * vec2(13.0, 0.9) + 0.57).r;   // the fall draws a lip of water out into strands, a finger apart
+    whole *= smoothstep(0.52, 0.86, 0.55 * s + strand * (1.0 - 0.25 * s) - 0.25 * fB.z) * smoothstep(0.0, 0.35, s) * (0.25 + 1.5 * strand);
+    white = mix(white, 0.10 + 0.8 * fB.z * smoothstep(0.35, 0.7, strand), thick); t = mix(t, whole, thick); t *= 1.0 + 0.6 * fA.w * (1.0 - thick); // what only runs down is clear, no scraps
     white = clamp(0.04 + 1.1 * fB.z * fB.z + 0.4 * fA.y + 0.35 * fB.z * solid, 0.0, 1.0);
     white = clamp(white + 0.45 * smoothstep(0.42, 0.72, texture(uTile, vS * vec2(6.0, 1.1) + 0.21).r), 0.0, 1.0) * (1.0 + 0.7 * fA.w); // white threads and ridges along the flight in the glass; fewer where it only runs out
   } else { // droplets too many to draw: grain, and a ragged edge
     if (fA.w > 0.5) t *= 0.22 + 0.78 * fA.y;   // slow clear water hides little: it is the single drops of mote.vert
-    vec4 n = texture(uTile, vS * 1.3); float full = smoothstep(0.004, 0.02, fA.x), fine = grain(vM * 0.9 + 0.29, vM * 2.3 + 0.41); // drops and the holes between them, never wool
+    vec4 n = texture(uTile, vS * 1.3); float full = smoothstep(0.004, 0.02, fA.x), fine = grain(vM * vec2(1.0, 1.7) + 0.29, vM * vec2(1.5, 4.6) + 0.41); // drops and the holes between them, drawn out along the flight, never wool
     t *= smoothstep(0.43, 0.60, fine + (0.30 - 0.22 * fB.z) * s + 0.06 * full - 0.05 * fB.z) * 1.9 * smoothstep(0.10, 0.55, sqrt(s) + 2.2 * (n.a - 0.5) + 1.2 * (fine - 0.5)) * 0.75;
     t *= 1.0 - (uQ > 0 ? 0.65 : 0.15) * smoothstep(0.3, 1.0, fB.z) * (1.0 - smoothstep(0.002, 0.012, fA.x)); // come apart and thin: single drops now (mote.vert)
   }
-  o = vec4(t * white, t * (1.0 - white), 0.0, 0.0) * uGain; o.a = 1.0 / max(here, 1.0);
+  float air = white * 0.0016 * (1.0 - exp(-t / 0.0016));   // the air is in its skin: a thicker sheet is not whiter
+  if (fB.y < 0.5) air = 0.004 * (1.0 - exp(-t / 0.004));
+  o = vec4(air, fB.y < 0.5 ? 0.0 : t - air, 0.0, 0.0) * uGain; o.a = 1.0 / max(here, 1.0);
 }

@@ -269,6 +269,7 @@ struct Liquid::Data {
     std::vector<int32_t> vertexOf, layerFirst;
     std::vector<int64_t> firstIndex;
     std::vector<Vec3> turned;
+    std::vector<float> eased;
     std::vector<std::vector<float>> layerVerts;
     std::vector<std::vector<uint32_t>> layerIndex;
     void drawnField();

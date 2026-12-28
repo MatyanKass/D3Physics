@@ -1075,8 +1075,9 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
                 glUniform3f(l["uRise"], f.y, side.y * t * aspect, up.y * t); glUniform4f(l["uHole"], hole[0], hole[1], hole[2], hole[3]);
                 glUniform4fv(l["uVes[0]"], kHollows * 5, ves); glUniform2i(l["uIn"], vesN, -1);
                 glDisable(GL_CULL_FACE);   // the back of an overturning wave
+                glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);   // sheets of it in the air
                 glBindVertexArray(skinVao_); glDrawElements(GL_TRIANGLES, skinN_, GL_UNSIGNED_INT, nullptr);
-                glEnable(GL_CULL_FACE);
+                glDisable(GL_BLEND); glEnable(GL_CULL_FACE);
             }
         }
         if (float open[kBasins * 20]; const int openN = basins(s, open)) {   // water in open vessels, after the pond so that it lies over what is seen in it
