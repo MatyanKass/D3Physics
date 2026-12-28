@@ -15,7 +15,7 @@
 
 namespace d3fire {
 
-// Records in FrameData::fires, 16 floats: where it burns, how wide (m); what (0 wood, 1 gas, 2 petrol on the ground, 3 a ball of petrol going up; a charge stays a film); spare: s since it went off, a number of its own; 0..1 how
+// Records in FrameData::fires, 16 floats: where it burns, how wide (m); what (0 wood, 1 gas, 2 petrol on the ground, 3 a ball of petrol going up, 4 a charge); of a blast: 11 how light the dust is 0..1, 12 s since it went off, a number of its own; 0..1 how
 // fiercely; a number of its own; ground below it (m); how it moves (m/s); spare.
 constexpr int kFireFloats = 16, kFires = 12;
 // In FrameData::solids, 20 floats, as uList in live_solid.frag.glsl, but in the world: middle, kind; half size, how much it
@@ -91,8 +91,8 @@ public:
             const Mix m = mix(b.kind);
             v.look[0] = m.thick; v.look[1] = m.smoke; v.look[2] = b.ballBox ? (0.30f + 0.20f * smooth((b.ball - 0.3f) / 1.0f)) * m.gain : m.gain; v.look[3] = m.lean;
             v.air[0] = f.weather[4]; v.air[1] = m.hot; v.air[2] = float(std::fmod(now, 1000.0)); v.air[3] = 0.42f;
-            v.go[0] = f.weather[0] * 0.5f; v.go[1] = 4.0f * std::sqrt(w / 0.035f); v.go[2] = f.weather[2] * 0.5f; v.go[3] = b.show;
-            const float soot[4] = {0.10f, 0.096f, 0.093f, b.ballBox ? 0.25f + 0.75f * smooth((b.ball - 0.1f) / 1.9f) : 0.0f}; std::copy(soot, soot + 4, v.tone);
+            v.go[0] = f.weather[0] * 0.5f; v.go[1] = 4.0f * std::sqrt(w / 0.035f); v.go[2] = f.weather[2] * 0.5f; v.go[3] = b.show * (b.kind == 4 ? 1 - 0.6f * smooth((b.ball - 0.4f) / 2.2f) - 0.4f * smooth((b.ball - 3) / 5.0f) : 1.0f);
+            const bool dust = b.kind == 4; const float soot[4] = {dust ? b.soil[0] : 0.10f, dust ? b.soil[1] : 0.096f, dust ? b.soil[2] : 0.093f, dust ? 1.45f + 1.3f * b.ball : b.ballBox ? 0.25f + 0.75f * smooth((b.ball - 0.1f) / 1.9f) : 0.0f}; std::copy(soot, soot + 4, v.tone);
             v.field = float(b.s); v.shade = float(b.l);
             v.radius = 0.5f * w * std::sqrt(v.n[0] * v.n[0] + v.n[1] * v.n[1] + v.n[2] * v.n[2]);
             v.far = std::sqrt((v.mid[0] - ex) * (v.mid[0] - ex) + (v.mid[1] - ey) * (v.mid[1] - ey) + (v.mid[2] - ez) * (v.mid[2] - ez)); v.box = float(i);
@@ -104,21 +104,22 @@ public:
 private:
     struct Mix { float made, burnt, cool, hot, thick, smoke, gain, lean; };   // soot 1/s, K/s, K; look
     static Mix mix(int kind) {
+        if (kind == 4) return {0, 0, 300, 1900, 3.0f, 11, 0.5f, 1.3f};
         if (kind == 2) return {24, 14, 2600, 1900, 3.0f, 13, 0.9f, 1.3f};
         if (kind == 1) return {14, 400, 2600, 1900, 3.0f, 2, 1.0f, 1.2f};
         return {24, 260, 3000, 1900, kSootHides, 12, 1.3f, 1.25f};
     }
     struct Box {
-        bool on = false, leave = false, fresh = true, ballBox = false; float show = 0, age = 0, ball = 9; int kind = 0, seen = 0, fires = 0; float beat = 0, key = -1, dx = 0.035f, old = 0 /*dx of the step before*/, out = 0, lead[2] = {0, 0}, fireAt[4][3] = {};
+        bool on = false, leave = false, fresh = true, ballBox = false; float soil[3] = {}; float show = 0, age = 0, ball = 9; int kind = 0, seen = 0, fires = 0; float beat = 0, key = -1, dx = 0.035f, old = 0 /*dx of the step before*/, out = 0, lead[2] = {0, 0}, fireAt[4][3] = {};
         long at[3] = {0, 0, 0}, was[3] = {0, 0, 0}; float ground = 0;
         int s = S0, v = V0, p = P0, l = L0;   // which textures hold what is now
     } box_[kBoxes];
     LiveLevel level_{};
     double last_ = -1;
 
-    static float widthOf(const float* p) { return p[4] > 2.5f ? p[3] * (p[12] < 4 ? 1.45f + 0.95f * smooth(p[12] / 2.4f) : 2.4f - 1.2f * smooth((p[12] - 4) / 4)) : p[4] > 1.5f ? 1.75f * p[3] : std::max(2.25f, 2.6f * p[3]); }   // m, of the box that this fire wants
+    static float widthOf(const float* p) { return p[4] > 3.5f ? p[3] * (1.7f + 1.5f * smooth(p[12] / 2.2f)) : p[4] > 2.5f ? p[3] * (p[12] < 4 ? 1.45f + 0.95f * smooth(p[12] / 2.4f) : 2.4f - 1.2f * smooth((p[12] - 4) / 4)) : p[4] > 1.5f ? 1.75f * p[3] : std::max(2.25f, 2.6f * p[3]); }   // m, of the box that this fire wants
     static float smooth(float t) { t = std::clamp(t, 0.0f, 1.0f); return t * t * (3 - 2 * t); }
-    static int kindOf(const float* p) { return p[4] > 1.5f ? 2 : int(p[4]); }
+    static int kindOf(const float* p) { return p[4] > 3.5f ? 4 : p[4] > 1.5f ? 2 : int(p[4]); }
     void choose(const FrameData& f, float ex, float ey, float ez) {
         const int n = std::min(int(f.fires.size() / kFireFloats), kFires);
         bool taken[kFires] = {};
@@ -146,7 +147,7 @@ private:
             if (best < 0) break;
             Box& q = box_[b]; q = Box{}; q.on = true; q.key = at(best)[6]; q.kind = kindOf(at(best)); if (at(best)[4] > 2.5f) q.show = 1;   // a blast is there at once
             q.dx = q.old = widthOf(at(best)) / float(level_.n[0]);
-            put(q, f, best, taken); std::copy(q.at, q.at + 3, q.was);
+            resize(q, at(best)); put(q, f, best, taken); std::copy(q.at, q.at + 3, q.was);
         }
     }
     bool held(float key, int but) const { for (int b = 0; b < kBoxes; ++b) if (b != but && box_[b].on && box_[b].key == key) return true; return false; }
@@ -154,6 +155,10 @@ private:
     void resize(Box& q, const float* p) {
         if (p[4] > 2.5f) q.ballBox = true;
         if (!q.ballBox) return;
+        if (p[4] > 3.5f) {   // the dust has the colour of the ground, darker by the smoke of the charge
+            const float dark[3] = {0.105f, 0.099f, 0.092f}, mid[3] = {0.19f, 0.157f, 0.122f}, pale[3] = {0.46f, 0.38f, 0.27f}, t = 2 * p[11];
+            for (int k = 0; k < 3; ++k) q.soil[k] = t < 1 ? dark[k] + (mid[k] - dark[k]) * t : mid[k] + (pale[k] - mid[k]) * (t - 1);
+        }
         const float to = std::clamp(widthOf(p) / float(level_.n[0]), q.dx * 0.99f, q.dx * 1.03f);
         for (int k = 0; k < 3; ++k) q.at[k] = std::lround(double(q.at[k]) * q.dx / to + (k == 1 ? 0.0 : 0.5 * level_.n[k] * (double(q.dx) / to - 1)));
         q.dx = to;
@@ -191,11 +196,17 @@ private:
                 if (in) near[m++] = {s[7] > 0 ? d - 100 : std::sqrt(d) - r, i};
             }
             std::sort(near, near + m);
-            for (; solids < std::min(m, kBoxSolids); ++solids) { float* to = l + solids * kSolidFloats; std::memcpy(to, &f.solids[size_t(near[solids].second * kSolidFloats)], kSolidFloats * 4); for (int k = 0; k < 3; ++k) to[k] -= at[k]; }
+            for (; solids < std::min(m, kBoxSolids); ++solids) { float* to = l + solids * kSolidFloats; std::memcpy(to, &f.solids[size_t(near[solids].second * kSolidFloats)], kSolidFloats * 4); for (int k = 0; k < 3; ++k) to[k] -= at[k]; if (b.kind == 4) to[7] = 0; }
         }
         for (size_t i = 0; i + kFireFloats <= f.fires.size() && sources < kSources; i += kFireFloats) {
             const float* p = &f.fires[i]; if (p[4] < 0.5f) continue;   // wood gives off fuel from its skin
             float* to = l + solids * kSolidFloats + sources * 8; if (to + 8 > l + kListFloats) break;
+            if (p[4] > 3.5f) {   // a charge: hot gas full of dust, for some hundredths of a second
+                if (p[12] > 0.07f || b.kind != 4) continue;
+                const float r = 0.31f * p[3], v[8] = {p[0] - at[0], p[1] - 0.2f - at[1], p[2] - at[2], std::max(r * (0.55f + 9 * p[12]), 2 * dx), 2.0f, 0.009f, 60.0f * (1 - 9 * p[12]), p[13]};
+                b.ball = p[12]; std::copy(v, v + 8, to); ++sources; continue;
+            }
+            if (b.kind == 4) continue;
             if (p[4] > 2.5f) {   // the first moments of a blast
                 if (p[12] > 0.10f) continue;
                 const float r = 0.335f * p[3]; b.ball = p[12];
@@ -210,8 +221,8 @@ private:
         const Mix m = mix(b.kind);
         float P[36] = {float(n[0]), float(n[1]), float(n[2]), float(level_.cols), at[0], at[1], at[2], dx, 0, 0, 0, dt, f.weather[0], f.weather[1], f.weather[2], float(std::fmod(now, 1000.0)),
                        m.made, b.ballBox ? 45.0f : m.burnt, b.ballBox ? 1500 + 1700 * smooth((b.ball - 0.4f) / 1.0f) : m.cool, m.hot, b.ground, f.weather[4], float(solids), float(sources)};
-        for (size_t i = 0; i + kFireFloats <= f.fires.size(); i += kFireFloats) if (f.fires[i + 4] > 2.5f && f.fires[i + 12] < 0.1f) { for (int k = 0; k < 3; ++k) P[24 + k] = f.fires[i + size_t(k)] - at[k]; P[24 + 1] -= 0.3f; }
-        P[35] = first && !b.fresh && b.old > 0 ? dx / b.old : 1.0f; P[30] = b.ballBox ? 45.0f : 0.0f;
+        for (size_t i = 0; i + kFireFloats <= f.fires.size(); i += kFireFloats) if (f.fires[i + 4] > 2.5f && f.fires[i + 12] < 0.5f) { for (int k = 0; k < 3; ++k) P[24 + k] = f.fires[i + size_t(k)] - at[k]; P[24 + 1] -= 0.3f; }
+        P[35] = first && !b.fresh && b.old > 0 ? dx / b.old : 1.0f; P[30] = b.ballBox ? 45.0f : 0.0f; P[31] = b.kind == 4 ? 0.7f : 0.0f;
         if (first) for (int k = 0; k < 3; ++k) P[8 + k] = b.fresh ? 1e4f : P[35] == 1 ? float(b.at[k] - b.was[k]) : float(double(b.at[k]) * P[35] - double(b.was[k]));   // a new box begins with air: nothing of what the textures hold lies in it
         b.fresh = false;
         std::copy(b.at, b.at + 3, b.was); b.old = dx;
@@ -225,6 +236,7 @@ private:
         // a fire as wide as D puffs at 1.5/sqrt(D) Hz (Cetegen and Ahmed, Combust. Flame 93, 1993); the wind breaks that up
         { float D = 0.9f; for (size_t i = 0; i + kFireFloats <= f.fires.size(); i += kFireFloats) if (f.fires[i + 6] == b.key) D = std::max(f.fires[i + 3], 0.3f);
           b.beat += dt * 1.5f / std::sqrt(D); const float w = std::sqrt(f.weather[0] * f.weather[0] + f.weather[2] * f.weather[2]); P[34] = 1 + 0.45f * std::sin(6.2831853f * b.beat) / (1 + 0.3f * w); }
+        if (b.kind == 4) P[34] = 420 * std::exp(-b.ball / 0.09f);   // m/s2, how the clods drag the gas along
         auto pass = [&](int prog, int dst, std::initializer_list<int> tex, float own = 0, int dst2 = -1, int divide = 1, float own2 = 0) {
             LivePass q{}; int wh[2]; size(level_, dst, wh);
             q.prog = float(prog); q.box = float(which); q.dst = float(dst); q.dst2 = float(dst2); q.w = float(wh[0]); q.h = float(wh[1]);
@@ -239,7 +251,7 @@ private:
         pass(CarryPass, S1, {s, v});
         pass(BurnPass, s2, {s, v, S1, Solid}, 0, Grow);
         pass(CurlPass, Curl, {v});
-        pass(PushPass, v2, {v, s2, Curl, Solid}, 0.7f, -1, 1, 18.0f * std::sqrt(dx / 0.035f));
+        pass(PushPass, v2, {v, s2, Curl, Solid}, 0.7f, -1, 1, 18.0f * std::sqrt(dx / 0.035f) * (b.kind == 4 ? 1 + 3 * std::exp(-b.ball / 0.25f) : 1.0f));
         int p = b.p == P0 ? P1 : P0; pass(DivPass, p, {v2, Grow, Solid, b.p});
         auto relax = [&](int& t, int a, int c, int times, int divide) { for (int i = 0; i < times; ++i) { const int to = t == a ? c : a; pass(RelaxPass, to, {t}, i & 1 ? 0.56f : 1.39f, -1, divide); t = to; } };
         relax(p, P0, P1, 2, 1);

@@ -998,6 +998,11 @@ static void gatherLive(d3fire::FrameData& f) {
         fire({p[0], p[1] + 0.3f, p[2]}, 5.8f * det::cbrt(p[5]), 3, 1 - p[3] / 10, 5000 + 977 * p[6], {});
         if (f.fires.size() > at) { f.fires[at + 12] = p[3]; f.fires[at + 13] = p[6]; }
     }
+    for (size_t i = 0; i + 8 <= f.booms.size(); i += 8) if (const float* p = &f.booms[i]; p[7] == 0 && !(p[5] > 0) && p[3] < 9) {   // a charge: its smoke and the dust that it throws up
+        const size_t at = f.fires.size();
+        fire({p[0], p[1] + 0.3f, p[2]}, 4.6f * det::cbrt(p[4]), 4, 1, 5000 + 977 * p[6], {});
+        if (f.fires.size() > at) { f.fires[at + 11] = soilHere(nullptr, p[0], p[2]).shade; f.fires[at + 12] = p[3]; f.fires[at + 13] = p[6]; }
+    }
     for (const Wood& c : demo->wood) if (c.lit > 0) for (int k = 0; k < count; ++k) if (found[size_t(k)] == c.body) burns[size_t(k)] = clampf(c.power / 87000, 0.0f, 1.0f);
     for (int k = 0; k < count; ++k) {
         const int b = found[size_t(k)]; const Quat turn = w.rotation(b); const Vec3 at = w.position(b), spin = w.angularVelocity(b);
