@@ -43,6 +43,9 @@ private:
     Seat seats_[kFlames];
 };
 
+// The film of a ball of petrol gives way to the cloud of HotGas (0 .. 1), that has risen as high by then; age, s.
+inline float ballGone(float age) { const float t = std::clamp((age - 5.0f) / 1.8f, 0.0f, 1.0f); return t * t * (3 - 2 * t); }
+
 // The cards as seen from `eye`, the farthest first. films: by FilmKind, null where there is none.
 inline int cards(const FrameData& f, const d3film::Film* const* films, float ex, float ey, float ez, float back, Card* out, int most) {
     int n = 0;
@@ -108,11 +111,11 @@ inline int cards(const FrameData& f, const d3film::Film* const* films, float ex,
         const float dx = ex - b[0], dy = ey - b[1] - 3 * size, dz = ez - b[2], flat = std::max(std::sqrt(dx * dx + dz * dz), 0.5f), tx = dx / flat, tz = dz / flat;
         const float at = d3::det::pow(std::clamp((age - 0.03f) / end, 0.0f, 1.0f), 1 / 1.7f) * float(q->n - 1);
         const int k = std::min(int(at), q->n - 2);
-        const float late = std::max(0.0f, age - end), grown = 1 + 0.10f * late, high = q->high * size * grown;
+        const float grown = q->wide0 + (1 - q->wide0) * std::clamp(age / end, 0.0f, 1.0f), high = q->high * size * grown;
         // the wind takes along what floats; the foot, that still burns, stays behind for a while
         const float t = b[3], tx_ = f.weather[0] * 0.7f * t, tz_ = f.weather[2] * 0.7f * t, away = std::sqrt(tx_ * tx_ + tz_ * tz_), reach = 0.9f * high, tie = away > reach ? 1 - reach / away : 0;
         Card c{};
-        const float foot[4] = {b[0] + tx_ * tie, b[1] + 0.8f * late, b[2] + tz_ * tie, std::clamp((8 - b[3]) / 3.5f, 0.0f, 1.0f)}; std::copy(foot, foot + 4, c.foot);
+        const float foot[4] = {b[0] + tx_ * tie, b[1], b[2] + tz_ * tie, 1 - ballGone(age)}; std::copy(foot, foot + 4, c.foot);
         const float turn = std::fmod(b[6] * 13, 1.0f) > 0.5f ? -1.0f : 1.0f;
         const float axis[4] = {tz * turn, 0, -tx * turn, q->wide * size * grown}; std::copy(axis, axis + 4, c.axis);
         const float up[4] = {tx_ * (1 - tie), high, tz_ * (1 - tie), q->foot / q->wide}; std::copy(up, up + 4, c.up);

@@ -791,8 +791,8 @@ EX(demo_puffs) const float* demo_puffs() {
     b.seen.reserve(size_t(d3fire::kPuffs * d3fire::kPuffFloats)); b.seen.clear();
     for (size_t i = 0; i < f.puffs.size(); i += size_t(d3fire::kPuffFloats)) {
         HotPuff q; std::memcpy(&q, &f.puffs[i], sizeof q);
-        if (q.petrol > 0) continue;
-        if (q.kind == 1) { const float t = std::min(1.0f, q.age / 0.55f); q.extinction *= t * t * (3 - 2 * t); }   // smoke grows out of the tips of the film
+        if (q.petrol > 0) { const float there = d3fire::ballGone(q.age); if (there <= 0) continue; q.extinction *= there; }
+        else if (q.kind == 1) { const float t = std::min(1.0f, q.age / 0.55f); q.extinction *= t * t * (3 - 2 * t); }   // smoke grows out of the tips of the film
         const float* v = &q.x; b.seen.insert(b.seen.end(), v, v + d3fire::kPuffFloats);
     }
     const int n = b.volumes.build(reinterpret_cast<const HotPuff*>(b.seen.data()), int(b.seen.size()) / d3fire::kPuffFloats, HotParams{}.sun, firePuffs <= 160 ? 24 : firePuffs <= 600 ? 40 : 56, kDt);

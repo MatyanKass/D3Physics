@@ -22,6 +22,7 @@ struct Film {
     float light, size;          // code 255 of light: linear radiance; width of the fire that was computed, m
     float tall, lean;           // how high the flame stands on the average, m; how far it leans, m a metre of height
     float loop;                 // 1: the last frame goes on into the first
+    float wide0;                // of a ball: how wide the first picture is over the last (wide, high); it grows evenly with time
     int32_t bytes;              // packed
 };
 constexpr float kSpread = 60;   // light = (exp2(code / 255 * log2(1 + kSpread)) - 1) / kSpread * Film::light

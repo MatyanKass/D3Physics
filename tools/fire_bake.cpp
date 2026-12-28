@@ -38,10 +38,13 @@ struct Set {
     float wind; float at;         // m/s at 10 m; where the bed lies, share of the grid
     Law law; Look look; float curl;
     int w = 128, h = 256, n = 64; float rate = 24, before = 1.6f;   // the film: dots, frames, frames a second, s until it starts
+    float wideAt0 = 0, wideAtEnd = 0; // m, of the picture of a ball
     float ball = 0;               // kg of petrol thrown about at once; 0: a standing fire. The film then lasts `rate` s.
 };
 // When a frame of a film that does not go round is taken, s: close together at first.
 float when(const Set& s, int i) { return s.rate * std::pow(float(i) / float(s.n - 1), 1.7f) + 0.03f; }
+// The picture of the ball grows with it: how wide it is, m, when that frame is taken.
+float window(const Set& s, float t) { return s.ball > 0 ? s.wideAt0 + (s.wideAtEnd - s.wideAt0) * t / s.rate : float(s.nx) * s.dx; }
 Set make(const std::string& n) {
     Set s{"pool", 176, 352, 176, 0.0085f, 0.62f, 0.62f, 0.013f, 0.6f, 0, 0.5f, {}, {}, 0.0f};
     s.look.thick = 9; s.look.smoke = 3; s.look.gain = 0.7f;
@@ -59,7 +62,7 @@ Set make(const std::string& n) {
     if (n == "gas") { s.name = "gas"; s.nx = 128; s.nz = 128; s.wide = s.deep = 0.45f; s.flux = 0.028f; s.patches = 0.9f; s.law.sootMake = 22; s.law.sootBurn = 300; s.ny = 256; s.h = 256; }
     if (n == "ball") {
         s.name = "ball"; s.nx = 288; s.ny = 352; s.nz = 288; s.dx = 0.049f; s.ball = 2.8f; s.curl = 0.9f; s.wide = s.deep = 4.6f; s.patches = 1; s.flux = 0.035f;
-        s.look.thick = 26; s.look.lean = 0.5f; s.look.smoke = 11; s.look.gain = 0.24f; s.w = 256; s.h = 320; s.rate = 5; s.law.sootBurn = 9; s.law.cool = 2300;
+        s.look.thick = 26; s.look.lean = 0.5f; s.look.smoke = 15; s.look.gain = 0.24f; s.w = 256; s.h = 320; s.rate = 7; s.wideAt0 = 10.5f; s.wideAtEnd = 25; s.law.sootBurn = 9; s.law.cool = 2300;
     }
     return s;
 }
@@ -69,6 +72,9 @@ struct Run {
     explicit Run(const Set& q) : s(q), g(q.nx, q.ny, q.nz, q.dx) {
         g.law = s.law; g.windTop = s.wind; g.curl = s.curl; g.start();
         if (s.ball > 0) throwFuel();
+        makeBed();
+    }
+    void makeBed() {
         bed.resize(size_t(s.nx) * size_t(s.nz));
         for (int k = 0; k < s.nz; ++k) for (int i = 0; i < s.nx; ++i) {
             const float x = (float(i) + 0.5f - float(s.nx) * s.at) * s.dx, z = (float(k) + 0.5f - float(s.nz) * 0.5f) * s.dx;
@@ -76,6 +82,20 @@ struct Run {
             const float p = 0.6f * noise(x * 6 / s.wide + 40, z * 6 / s.wide + 40, 0, 7) + 0.4f * noise(x * 14 / s.wide + 40, z * 14 / s.wide + 40, 0, 8);
             bed[size_t(i + s.nx * k)] = std::clamp((1 - r) * 8, 0.0f, 1.0f) * (1 - s.patches + s.patches * std::clamp((p - 0.42f) * 9, 0.0f, 1.0f) * 2);
         }
+    }
+    // The cloud outgrows its box: it goes on in one of cells twice as large. Fluxes and shares are kept.
+    void widen(int nx, int ny, int nz) {
+        Grid n(nx, ny, nz, 2 * s.dx); n.law = g.law; n.windTop = g.windTop; n.curl = g.curl; n.start(); n.time = g.time;
+        const int ox = (nx - s.nx / 2) / 2, oz = (nz - s.nz / 2) / 2;
+        #pragma omp parallel for
+        for (int k = 0; k < s.nz / 2; ++k) for (int j = 0; j < s.ny / 2; ++j) for (int i = 0; i < s.nx / 2; ++i) {
+            V8 m{}; for (int q = 0; q < 8; ++q) m += g.a[g.at(2 * i + (q & 1), 2 * j + (q >> 1 & 1), 2 * k + (q >> 2))];
+            for (int c = 0; c < 8; ++c) m[c] *= 0.125f;
+            n.a[n.at(i + ox, j, k + oz)] = m;
+        }
+        g = std::move(n); s.nx = nx; s.ny = ny; s.nz = nz; s.dx *= 2;
+        g.faces(); for (float& d : g.div) d = 0;
+        g.project(6, 0.01f); makeBed();
     }
     // Petrol as a charge under it has just thrown it: a torn half ball of mist in air, still cold, that flies outwards. The
     // charge has spent its first metres already; how thick the mist is differs from place to place on all scales.
@@ -141,10 +161,10 @@ struct Run {
 // ---- films
 
 std::vector<Dot> frameOf(const Run& r, int fine) {
-    const Set& s = r.s; const float dot = float(s.nx) * s.dx / float(s.w);
+    const Set& s = r.s; const float wide = window(s, float(r.g.time)), dot = wide / float(s.w);
     if (s.ball <= 0) return picture(r.g, s.look, 0, 0, 0, dot, s.w, s.h, fine);
     const auto l = r.sun();
-    return picture(r.g, s.look, 0, 0, 0, dot, s.w, s.h, fine, &l);
+    return picture(r.g, s.look, 0, 0.5f * (float(s.nx) * s.dx - wide), 0, dot, s.w, s.h, fine, &l);
 }
 int film(const Set& s, const std::string& dir) {
     Run r(s); std::vector<std::vector<Dot>> f;
@@ -152,6 +172,7 @@ int film(const Set& s, const std::string& dir) {
     for (int i = 0; i < all; ++i) {
         const double at = s.ball > 0 ? double(when(s, i)) : double(s.before) + double(i) / double(s.rate);
         while (r.g.time < at - 1e-6) r.step(std::min(r.dt(s.ball > 0 ? 1 / 60.0f : 1 / 120.0f), float(at - r.g.time) + 1e-6f), 2);
+        if (s.ball > 0 && r.g.dx == s.dx && at > 1.25) r.widen(256, 320, 256);
         f.push_back(frameOf(r, 2));
         if (i % 8 == 0) { std::printf("%s: frame %d of %d, %.0f s of work\n", s.name, i, all, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()); std::fflush(stdout); }
     }
@@ -191,7 +212,7 @@ bool packOne(const Set& s, const std::string& dir, std::vector<uint8_t>& out) {
     }
     // a camera leaves its shutter open for 1/50 s: what moves is drawn out along its way
     for (auto& p : g) {
-        const std::vector<Dot> sharp = p; const float dot = float(s.nx) * s.dx / float(w);
+        const std::vector<Dot> sharp = p; const float dot = window(s, ball ? when(s, int(&p - &g[0])) : 0) / float(w);
         #pragma omp parallel for
         for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
             const size_t o = size_t(x + w * y); float u = 0, v = 0, m = 0;
@@ -208,12 +229,22 @@ bool packOne(const Set& s, const std::string& dir, std::vector<uint8_t>& out) {
     }
     float top = 0; for (const auto& p : g) for (const Dot& d : p) top = std::max(top, lum(d));
     float mx = 0, my = 0;
-    const float dot = float(s.nx) * s.dx / float(w);
+    const float dot = (ball ? s.wideAtEnd : float(s.nx) * s.dx) / float(w);
+    // how fast what is at a dot of that frame runs through the picture, dots a second, while the picture itself grows
+    auto drift = [&](int i, float x, float y, float u, float v) {
+        if (!ball) return std::array<float, 2>{u / dot, v / dot};
+        const float W = window(s, when(s, i)), grow = (s.wideAtEnd - s.wideAt0) / s.rate / W;
+        return std::array<float, 2>{u * float(w) / W - (x - 0.5f * float(w)) * grow, v * float(w) / W - y * grow};
+    };
     auto gap = [&](int i) { return ball ? (i + 1 < s.n ? when(s, i + 1) - when(s, i) : when(s, i) - when(s, i - 1)) : 1 / s.rate; };
-    for (int i = 0; i < s.n; ++i) for (const Dot& d : g[size_t(i)]) if (d.w > 0.02f) { mx = std::max(mx, std::fabs(d.u / d.w) * gap(i) / (dot * float(w))); my = std::max(my, std::fabs(d.v / d.w) * gap(i) / (dot * float(h))); }
+    for (int i = 0; i < s.n; ++i) for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+        const Dot& d = g[size_t(i)][size_t(x + w * y)]; if (d.w <= 0.02f) continue;
+        const auto q = drift(i, float(x) + 0.5f, float(y) + 0.5f, d.u / d.w, d.v / d.w);
+        mx = std::max(mx, std::fabs(q[0]) * gap(i) / float(w)); my = std::max(my, std::fabs(q[1]) * gap(i) / float(h));
+    }
     d3film::Film head{}; std::strncpy(head.name, s.name, 7);
     head.w = w; head.h = h; head.n = s.n; head.fine = ball ? 2 : 1; head.coarse = ball ? 7 : 4;
-    head.wide = float(w) * dot; head.high = float(h) * dot; head.foot = float(s.nx) * s.dx * s.at; head.rate = s.rate; head.moveX = mx; head.moveY = my; head.light = top; head.size = s.wide; head.loop = ball ? 0.0f : 1.0f;
+    head.wide = float(w) * dot; head.high = float(h) * dot; head.foot = ball ? 0.5f * s.wideAtEnd : float(s.nx) * s.dx * s.at; head.wide0 = ball ? s.wideAt0 / s.wideAtEnd : 1; head.rate = s.rate; head.moveX = mx; head.moveY = my; head.light = top; head.size = s.wide; head.loop = ball ? 0.0f : 1.0f;
     {   // the height that 95 % of the light stays under, and the slope of its middle
         std::vector<double> row(size_t(h), 0); double all = 0, sy = 0, sx = 0, syy = 0, sxy = 0;
         for (const auto& p : g) for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) { const double l = std::min(1.0, double(lum(p[size_t(x + w * y)]) / top) * 20), Y = (y + 0.5) * double(dot), X = (x + 0.5) * double(dot) - double(head.foot); row[size_t(y)] += l; all += l; sy += l * Y; sx += l * X; syy += l * Y * Y; sxy += l * X * Y; }
@@ -235,7 +266,7 @@ bool packOne(const Set& s, const std::string& dir, std::vector<uint8_t>& out) {
             const size_t o = size_t(x + W * y); const float rel = d.r > 1e-6f ? d.g / d.r : 0;
             c[0][o] = float(std::lower_bound(warm.begin(), warm.end(), rel) - warm.begin()); k[0][o] = std::min(1.0f, lum(d) / top * 300);
             k[1][o] = std::min(1.0f, d.w * 50);
-            if (d.w > 1e-6f) { c[1][o] = 128 + 127 * d.u / d.w * gap(i) / (dot * float(w)) / mx; c[2][o] = 128 + 127 * d.v / d.w * gap(i) / (dot * float(h)) / my; }
+            if (d.w > 1e-6f) { const auto q = drift(i, float(2 * x + 1), float(2 * y + 1), d.u / d.w, d.v / d.w); c[1][o] = 128 + 127 * q[0] * gap(i) / float(w) / mx; c[2][o] = 128 + 127 * q[1] * gap(i) / float(h) / my; }
             const float op = 1 - d.through; c[3][o] = 255 * op;
             for (int m = 0; m < 4; ++m) c[4 + m][o] = op > 1e-4f ? 255 * std::min(1.0f, d.sun[m] / op) : 255;
         }
