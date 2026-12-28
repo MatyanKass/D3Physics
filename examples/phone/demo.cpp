@@ -795,6 +795,11 @@ EX(demo_puffs) const float* demo_puffs() {
         float* q = &f.glows[i]; const float t = float(std::fmod(b.now, 1000.0)) + 3.7f * float(i / 8), r = std::min(q[3], 0.6f);
         q[0] += r * (0.30f * det::sin(t * 6.1f) + 0.15f * det::sin(t * 13.7f)); q[2] += r * (0.30f * det::sin(t * 7.3f + 1) + 0.15f * det::sin(t * 11.9f));
         q[4] *= std::clamp((q[5] - 950) / 400, 0.0f, 1.0f);   // colder than that nearly all of it is heat, not light
+        // explosive without petrol flashes for some hundredths of a second, then its cloud is black
+        for (size_t k = 0; k + 8 <= f.booms.size(); k += 8) if (const float* m = &f.booms[k]; !(m[5] > 0)) {
+            const float x = m[0] - q[0], y = m[1] - q[1], z = m[2] - q[2];
+            if (x * x + y * y + z * z < 16 && m[3] < 2) q[4] *= det::exp(-std::max(0.0f, m[3] - 0.03f) / 0.025f);
+        }
         q[4] *= 1 + 0.12f * det::sin(t * 9.7f) + 0.08f * det::sin(t * 17.3f);
     }
     if (const size_t lights = f.glows.size()) {

@@ -106,10 +106,10 @@ inline int cards(const FrameData& f, const d3film::Film* const* films, float ex,
         const d3film::Film* q = films[petrol ? BallFilm : ChargeFilm];
         if (!q || b[7] != 0) continue;   // in water or in the soil
         // sizes go with the cube root of the fuel (A. F. Roberts 1982), times of what rises by its own heat with the root of the size
-        const float size = petrol ? d3::det::cbrt(b[5] / 2.8f) : d3::det::cbrt(b[4]), life = (b[3] + back) / std::sqrt(size), end = q->rate;
+        const float size = petrol ? d3::det::cbrt(b[5] / 2.8f) : 1.3f * d3::det::cbrt(b[4]), life = (b[3] + back) / std::sqrt(size) + (petrol ? 0.0f : 0.12f), end = q->rate;
         // Before its top comes to the ceiling of the calculation the film runs slower and slower, and the picture as a whole
         // grows from its foot at the pace the cloud had
-        const float easy = petrol ? 3.0f : 3.4f, soft = 0.9f, late = std::max(0.0f, life - easy), age = std::min(life, easy) + soft * (1 - d3::det::exp(-late / soft)), missed = life - age;
+        const float easy = petrol ? 3.0f : 1.8f, soft = 0.9f, late = std::max(0.0f, life - easy), age = std::min(life, easy) + soft * (1 - d3::det::exp(-late / soft)), missed = life - age;
         const float dx = ex - b[0], dy = ey - b[1] - 3 * size, dz = ez - b[2], flat = std::max(std::sqrt(dx * dx + dz * dz), 0.5f), tx = dx / flat, tz = dz / flat;
         const float at = d3::det::pow(std::clamp((age - 0.03f) / end, 0.0f, 1.0f), 1 / 1.7f) * float(q->n - 1);
         const int k = std::min(int(at), q->n - 2);
