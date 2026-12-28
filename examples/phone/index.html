@@ -615,33 +615,57 @@ function smokeOut() { const d = dots.data; let i = 0; const all = smoke.slice(-5
 const rnd = s => (Math.random() * 2 - 1) * s;
 function effects() {
   const p = ex.demo_sparks(), n = F(ex.demo_info(), 32)[31], a = F(p, n * 7).slice();
-  let loud = 0;
   for (let i = 0; i < n; i++) {
     const o = i * 7, at = [a[o], a[o + 1], a[o + 2]], k = a[o + 6];
-    if (k < 0) { loud = Math.max(loud, -k); continue; }
-    if (k > 1.5) { loud = Math.max(loud, k); for (let j = 0; j < (k > 30 ? 0 : Math.min(5, k / 2)); j++) puff(V.add(at, [rnd(.4), rnd(.3), rnd(.4)]), [rnd(2), Math.random() * 2.2, rnd(2)], 0.7, 0.8 + Math.random(), [.70, .66, .60], 0.4); }
+    if (k < 0) continue;
+    if (k > 1.5) { for (let j = 0; j < (k > 30 ? 0 : Math.min(5, k / 2)); j++) puff(V.add(at, [rnd(.4), rnd(.3), rnd(.4)]), [rnd(2), Math.random() * 2.2, rnd(2)], 0.7, 0.8 + Math.random(), [.70, .66, .60], 0.4); }
     else if (i % 2) puff(at, [a[o + 3] * .4, a[o + 4] * .4 + .3, a[o + 5] * .4], 0.35, 0.8, [.72, .68, .62], 0.4);
   }
   const b = ex.demo_buffer(), m = ex.demo_skids(b), s = F(b, 64);
   for (let i = 0; i < m; i++) puff([s[4 * i] + rnd(.1), s[4 * i + 1] + .15, s[4 * i + 2] + rnd(.1)], [rnd(.4), .5, rnd(.4)], 0.8, 0.9, [.82, .82, .80], 0.25 * s[4 * i + 3]);
-  if (loud > 1) sound.bang(loud);
 }
 
 // ---------------------------------------------------------------- sound
+// The same synthesis as in the native program (examples/native/sound_mix.h), a small module of its own on the audio thread.
+const SOUND = '@SOUND@';
+const VOICE = `(bytes, rate) => {
+  const m = new WebAssembly.Module(bytes), im = {};
+  for (const i of WebAssembly.Module.imports(m)) (im[i.module] ??= {})[i.name] = () => 0;
+  const x = new WebAssembly.Instance(m, im).exports; if (x._initialize) x._initialize(); x.sound_open(rate);
+  const put = (d, to) => new Uint8Array(x.memory.buffer).set(new Uint8Array(d), to);
+  let v = new Float32Array(x.memory.buffer);
+  return {
+    hear(d) { put(d.scene, x.sound_scene()); if (d.count) put(d.events, x.sound_events()); put(d.ears, x.sound_ears()); x.sound_hear(d.count); },
+    render(l, r) { const p = x.sound_render(l.length) >> 2; if (v.buffer !== x.memory.buffer) v = new Float32Array(x.memory.buffer); for (let i = 0; i < l.length; i++) { l[i] = v[p + 2 * i]; r[i] = v[p + 2 * i + 1]; } }
+  };
+}`;
 const sound = {
-  ctx: null, on: false, last: 0,
-  toggle() {
-    if (!this.ctx) {
-      const c = this.ctx = new (window.AudioContext || window.webkitAudioContext)(); this.out = c.createGain(); this.out.connect(c.destination);
-      const low = c.createBiquadFilter(); low.type = 'lowpass'; low.frequency.value = 700; this.low = low; this.eg = c.createGain(); this.eg.gain.value = 0; low.connect(this.eg); this.eg.connect(this.out);
-      this.osc = [1, 0.5, 2.01].map((m, i) => { const o = c.createOscillator(); o.type = i === 1 ? 'square' : 'sawtooth'; const g = c.createGain(); g.gain.value = [.5, .35, .15][i]; o.connect(g); g.connect(low); o.start(); return [o, m]; });
-      const len = c.sampleRate, buf = c.createBuffer(1, len, len), d = buf.getChannelData(0); for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1; this.noise = buf;
-      const sk = c.createBufferSource(); sk.buffer = buf; sk.loop = true; const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1100; bp.Q.value = 3; this.sg = c.createGain(); this.sg.gain.value = 0; sk.connect(bp); bp.connect(this.sg); this.sg.connect(this.out); sk.start();
+  ctx: null, on: false, hear: null, fed: 0,
+  async open() {
+    const c = this.ctx = new (window.AudioContext || window.webkitAudioContext)(); this.out = c.createGain(); this.out.connect(c.destination); c.resume();
+    const bytes = await new Response(new Blob([Uint8Array.from(atob(SOUND), q => q.charCodeAt(0))]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    try {
+      const code = `const voice = ${VOICE}; registerProcessor('d3', class extends AudioWorkletProcessor { constructor(o) { super(); this.v = voice(o.processorOptions.bytes, sampleRate); this.port.onmessage = e => this.v.hear(e.data); } process(_, [o]) { this.v.render(o[0], o[1] || o[0]); return true; } });`;
+      await c.audioWorklet.addModule('data:text/javascript,' + encodeURIComponent(code));   // a blob: is refused to a page opened from a file
+      const n = new AudioWorkletNode(c, 'd3', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { bytes } }); n.connect(this.out); this.hear = d => n.port.postMessage(d);
+    } catch (e) {   // no audio thread here: between the pictures then
+      const v = (0, eval)(VOICE)(bytes, c.sampleRate), n = this.node = c.createScriptProcessor(2048, 0, 2);
+      n.onaudioprocess = e => v.render(e.outputBuffer.getChannelData(0), e.outputBuffer.getChannelData(1)); n.connect(this.out); this.hear = d => v.hear(d);
     }
-    this.on = !this.on; this.ctx.resume(); this.out.gain.value = this.on ? .5 : 0; $('bSound').classList.toggle('on', this.on);
   },
-  engine(rpm, load, skid) { if (!this.on) return; const t = this.ctx.currentTime; for (const [o, m] of this.osc) o.frequency.setTargetAtTime(Math.max(20, rpm / 60 * 2 * m), t, .03); this.eg.gain.setTargetAtTime(.10 + .16 * load, t, .05); this.low.frequency.setTargetAtTime(350 + 1500 * load + rpm * .1, t, .05); this.sg.gain.setTargetAtTime(skid > .3 ? .12 * skid : 0, t, .05); },
-  bang(k) { if (!this.on) return; const c = this.ctx, t = c.currentTime; if (t - this.last < .03) return; this.last = t; const s = c.createBufferSource(); s.buffer = this.noise; const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = k > 30 ? 110 + 5 * (k - 30) : 400 + 2600 * Math.random(); const g = c.createGain(), v = Math.min(.9, k > 30 ? .18 * Math.sqrt(k - 30) : .06 * Math.sqrt(k)), d = k > 30 ? 1.6 : .18; g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(.001, t + d); s.connect(f); f.connect(g); g.connect(this.out); s.start(t, Math.random() * .3, d); }
+  toggle() {
+    this.on = !this.on; if (!this.ctx) this.open();
+    if (this.on) this.ctx.resume(); else setTimeout(() => { if (!this.on) this.ctx.suspend(); }, 100);
+    this.out.gain.setTargetAtTime(this.on ? 1 : 0, this.ctx.currentTime, .02); $('bSound').classList.toggle('on', this.on);
+  },
+  step() { if (this.on && this.hear) this.at = ex.demo_sound(); },   // after every step: the blows of the next one take the place of these
+  tell() {
+    if (!this.on || !this.hear || !this.at) return;
+    const scene = ex.memory.buffer.slice(this.at, this.at + ex.demo_sound_size(0)), count = Math.min(64, ex.demo_sound_count()), e = ex.demo_sound_events(), f = V.norm(V.sub(cam.at, cam.eye)), inside = cam.mode === 2 ? 1 : 0;
+    new Float32Array(scene, 4, 1)[0] = slow ? .25 : 1;
+    const under = cam.eye[1] < -.3 && Math.max(Math.abs(cam.eye[0] - PONDX), Math.abs(cam.eye[2] - PONDZ)) < 16 ? (inside ? .6 : 1) : 0;
+    this.hear({ scene, count, events: ex.memory.buffer.slice(e, e + count * ex.demo_sound_size(1)), ears: new Float32Array([...cam.eye, ...f, inside, under]).buffer });
+  }
 };
 
 // ---------------------------------------------------------------- hands
@@ -729,12 +753,12 @@ function frame(now) {
   let steps; const each = slow ? 4 : 1;
   if (!slow && dt > .0145 && dt < .0190) { steps = 1; debt = 0; } else { debt = Math.min(debt + dt * 60 / each, 4); steps = Math.floor(debt); debt -= steps; }
   control(dt);
-  const a = performance.now(); for (let k = 0; k < steps; k++) ex.demo_step(); simTime += steps / 60; const b = performance.now();
+  const a = performance.now(); for (let k = 0; k < steps; k++) { ex.demo_step(); sound.step(); } simTime += steps / 60; const b = performance.now();
   if (steps) { phys += ((b - a) / steps - phys) * .08; F(ex.demo_ms(), parts.length).forEach((v, k) => parts[k] += (v - parts[k]) * .08); effects(); }
   fires(steps); smokeStep(dt / each);
-  const i = F(ex.demo_info(), 32).slice(); follow(i, dt); sound.engine(i[11], i[13], i[14]);
+  const i = F(ex.demo_info(), 32).slice(); follow(i, dt); if (steps) sound.tell();
   const felt = ex.demo_feel ? F(ex.demo_feel(cam.eye[0], cam.eye[1], cam.eye[2]), 4) : null, at0 = cam.at, eye0 = cam.eye;
-  if (felt) { cam.eye = V.add(eye0, [felt[0], felt[1], felt[2]]); cam.at = V.add(at0, [felt[0], felt[1], felt[2]]); if (felt[3] > 0) sound.bang(felt[3]); }
+  if (felt) { cam.eye = V.add(eye0, [felt[0], felt[1], felt[2]]); cam.at = V.add(at0, [felt[0], felt[1], felt[2]]); }
   draw(); cam.eye = eye0; cam.at = at0;
   ease(dt, i[28]);
   if (now - shown > 200) {

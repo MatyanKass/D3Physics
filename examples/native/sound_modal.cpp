@@ -119,7 +119,7 @@ void Voice::drive(float force, float corner, float bump, float wobble) {
 void Voice::render(float* L, float* R, float* echo, float echoes) {
     if (wait_ >= kBlock) { wait_ -= kBlock; return; }
     const int from = wait_; wait_ = 0;
-    float peak = 0;
+    float peak = 0; const int rows = (n_ + 3) & ~3;
     const float ease1 = 1.0f / 256, step = kPi / len_, area = 2 / len_;
     for (int t = from; t < kBlock; ++t) {
         float x = 0;
@@ -134,8 +134,9 @@ void Voice::render(float* L, float* R, float* echo, float echoes) {
             const float s = rough2_.run(rough_.run(w)) * press_ * uneven;
             x += 0.05f * s; noise += 0.30f * s;
         }
-        float y = 0;
-        for (int k = 0; k < kModes; ++k) { const float v = a1_[k] * y1_[k] + a2_[k] * y2_[k] + b_[k] * x; y2_[k] = y1_[k]; y1_[k] = v; y += v; }
+        float y, sum[4] = {};
+        for (int g = 0; g < rows; g += 4) for (int k = g; k < g + 4; ++k) { const float v = a1_[k] * y1_[k] + a2_[k] * y2_[k] + b_[k] * x; y2_[k] = y1_[k]; y1_[k] = v; sum[k - g] += v; }
+        y = sum[0] + sum[1] + sum[2] + sum[3];
         y = air_.run((y + noise) * gain_);
         peak = std::max(peak, std::fabs(y));
         gl_ += (toL_ - gl_) * ease1; gr_ += (toR_ - gr_) * ease1;

@@ -239,5 +239,6 @@ EX(demo_sound) const d3sound::Scene* demo_sound() {
     soundRubs(d, s);
     return &s;
 }
+EX(demo_sound_size) int demo_sound_size(int what) { return what ? int(sizeof(d3sound::Event)) : int(sizeof(d3sound::Scene)); }
 EX(demo_sound_count) int demo_sound_count() { return int(teller.events.size()); }
 EX(demo_sound_events) const d3sound::Event* demo_sound_events() { static std::vector<d3sound::Event> out; out.swap(teller.events); teller.events.clear(); return out.data(); }

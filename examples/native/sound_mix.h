@@ -31,7 +31,7 @@ public:
     unsigned mute = 0;                 // bits of Part: for tests
     int voices() const;
 private:
-    static constexpr int kVoices = 20, kBursts = 14, kBooms = 3, kWashes = 6, kHills = 6, kTail = 4;
+    static constexpr int kVoices = 16, kBursts = 14, kBooms = 3, kWashes = 6, kHills = 6, kTail = 4;
     struct Tyres {
         Biquad road, tread, rumble, soft, spray, shush, wash; float v = 0, hard = 0, sand = 0, turf = 0, wet = 0, cry[2] = {}, plough = 0, wade = 0, at[2] = {}, bend[2] = {}, walk[2] = {};
     };
