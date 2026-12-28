@@ -30,6 +30,7 @@ struct Look {
     float thick = 30;     // 1/m of full soot in the flame
     float smoke = 30;     // 1/m of full soot that is cold
     float gain = 1;
+    float bare = 0;       // cells over the ground that do not show: the vapour that is given there burns in a flat sheet
     float lean = 0.75f;   // share of the fuel that the air can burn, from which on there is soot that glows
 };
 struct Dot { float r, g, b, through, u, v, w, sun[4]; };   // light, what gets through, velocity as seen times w, w; light on smoke from left, right, above, the eye
@@ -80,7 +81,7 @@ inline std::vector<Dot> picture(const Grid& g, const Look& look, int side, float
                     if (v[SOOT] < 0.002f) continue;
                     const float phi = v[MIX] / g.law.zst, T = g.law.air + std::max(0.0f, g.law.rise(std::clamp(v[MIX], 0.0f, 1.0f)) - v[LOSS]);
                     const float hot = std::clamp((T - 1080) / 250, 0.0f, 1.0f), edge = std::clamp((phi - look.lean) / 0.5f, 0.0f, 1.0f);
-                    const float foot = std::clamp(py / 5, 0.0f, 1.0f);   // no soot yet where the fuel has just left the ground
+                    const float foot = std::clamp((py - look.bare) / (5 + look.bare), 0.0f, 1.0f);   // no soot yet where the fuel has just left the ground
                     const float k = foot * foot * v[SOOT] * (look.thick * hot * edge * edge * (3 - 2 * edge) + look.smoke * (1 - hot)) * step * g.dx, cut = 1 - std::exp(-k);
                     const auto& c = body(T);
                     const float e = t * cut * look.gain;

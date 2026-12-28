@@ -962,6 +962,22 @@ EX(demo_car_wet_info) const float* demo_car_wet_info() {
 // called first, once a step. demo_fire_counts() says how many of each: puffs, flames, glows, shocks, embers, scorches,
 // booms, boxes. demo_matter(i), demo_light(i): the cells of box i.
 static d3fire::FrameData blazeOut;
+// The smoke of a sheet of petrol is in its film up to the edge of that; from there on it is parcels, that come in over the
+// whole width of the plume. False: the parcel is drawn.
+static bool smokeInFilm(const d3fire::FrameData& f, HotPuff& q) {
+    for (size_t i = 0; i + 12 <= f.flames.size(); i += 12) {
+        const float* p = &f.flames[i]; if (p[11] < 1.5f) continue;
+        const float wind = std::sqrt(p[8] * p[8] + p[9] * p[9]), x = q.x - p[0], y = q.y - p[1], z = q.z - p[2], along = (x * p[8] + z * p[9]) / std::max(wind, 0.1f), D = p[3];
+        if (std::fabs(x) + std::fabs(z) > 1.2f * D + std::max(along, 0.0f) * 1.8f + 0.6f * y) continue;
+        const d3fire::Reach r = d3fire::petrolReach(D, p[5], wind);
+        const float out = std::max(y / r.high, along / r.along), in = clampf((out - 0.62f) / 0.3f, 0.0f, 1.0f);
+        if (in <= 0) return true;
+        const float a = 6.2831853f * std::fmod(q.seed * 91, 1.0f), far = 0.34f * D * std::sqrt(std::fmod(q.seed * 57, 1.0f));
+        q.extinction *= in; q.x += far * det::cos(a); q.z += far * det::sin(a); q.radius = std::max(q.radius, 0.2f * D);
+        return false;
+    }
+    return false;
+}
 EX(demo_puffs) const float* demo_puffs() {
     d3fire::FrameData& f = blazeOut;
     Blaze& b = demo->blaze;
@@ -1004,6 +1020,7 @@ EX(demo_puffs) const float* demo_puffs() {
     for (size_t i = 0; i < f.puffs.size(); i += size_t(d3fire::kPuffFloats)) {
         HotPuff q; std::memcpy(&q, &f.puffs[i], sizeof q);
         if (q.petrol > 0) continue;   // a film shows it (fire_cards.h)
+        if (q.kind == 1 && smokeInFilm(f, q)) continue;
         else if (q.kind == 1) {
             // Smoke of a fire. It grows out of the tips of the film; it left them in gusts, a little to this side and to that,
             // so the column swells and winds; and what has lost its heat and hangs still comes apart.

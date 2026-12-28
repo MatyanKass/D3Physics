@@ -65,8 +65,8 @@ Set make(const std::string& n) {
         s.name = "carpet"; s.nx = 256; s.ny = 160; s.nz = 160; s.dx = 0.008f; s.wide = s.deep = 1.5f; s.flux = 0.005f; s.patches = 1; s.w = 192; s.h = 112; s.before = 1.2f;
     }
     if (n == "petrol" || n == "petrol4" || n == "petrol8") {   // a wide sheet of petrol with the smoke that comes off all of it
-        s.name = "petrol"; s.nx = 224; s.ny = 288; s.nz = 160; s.dx = 0.04f; s.wide = s.deep = 4.2f; s.flux = 0.17f; s.patches = 0.55f; s.lit = true; s.gust = 1.1f; s.curl = 0.5f;
-        s.look.thick = 26; s.look.lean = 0.5f; s.look.smoke = 15; s.look.gain = 0.24f; s.law.sootBurn = 9; s.law.cool = 2300; s.w = 224; s.h = 288; s.rate = 14; s.before = 3.2f;
+        s.name = "petrol"; s.nx = 224; s.ny = 288; s.nz = 160; s.dx = 0.04f; s.wide = 6; s.deep = 3.6f; s.flux = 0.082f; s.patches = 0.8f; s.lit = true; s.gust = 1.6f; s.curl = 0.5f;
+        s.look.thick = 26; s.look.bare = 2; s.look.lean = 0.5f; s.look.smoke = 15; s.look.gain = 0.17f; s.law.sootBurn = 9; s.law.cool = 2600; s.w = 224; s.h = 288; s.rate = 14; s.before = 3.2f;
         if (n != "petrol") { s.nx = 320; s.ny = 192; s.at = 0.22f; s.w = 320; s.h = 192; s.wind = 4; s.gust = 1.4f; s.before = 2.6f; s.name = "petrol4"; }
         if (n == "petrol8") { s.wind = 8; s.gust = 2.4f; s.rate = 18; s.name = "petrol8"; }
     }
