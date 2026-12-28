@@ -43,13 +43,13 @@ private:
     const EngineDef* d_;
     int preset_ = -1;
     Rng rng_;
-    float rpm_ = 0, load_ = 0, gas_ = 0, turn_ = 0, wander_ = 0, wild_ = 0, boost_ = 0, valve_ = 0, air_ = 0, brakes_ = 0, whineAt_ = 0, whistleAt_ = 0, clunk_ = 0;
-    int fire_ = 0, gear_ = 1; bool shifted_ = false;
+    float rpm_ = 0, load_ = 0, gas_ = 0, turn_ = 0, wander_ = 0, wild_ = 0, boost_ = 0, valve_ = 0, air_ = 0, brakes_ = 0, whineAt_ = 0, whistleAt_ = 0, clunk_ = 0, clatter_ = 0, spit_ = 0;
+    int fire_ = 0, pilot_ = 0, gear_ = 1; bool shifted_ = false;
     int open_ = 0, in_ = 0;
     float own_[12] = {};                   // no two cylinders are the same
     struct Bank { float a = 0, b = 0, c = 0, d = 0, flow = 0, e = 0, last = 0; Line pipe, box; Pole soft, wall; } bank_[2];
     float i1_ = 0, i2_ = 0;
-    Biquad muffle_, throat_[2], block_[3], hiss_, blowOff_, clang_, breath_;
+    Biquad muffle_, throat_[2], block_[3], hiss_, blowOff_, clang_, breath_, rattle_[2];
     Pole mouth_, edge_, dull_;
 };
 

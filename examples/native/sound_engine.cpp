@@ -33,14 +33,15 @@ Engine::Engine() : d_(&kEngines[0]) { for (Bank& b : bank_) { b.pipe.make(11); b
 void Engine::start(int preset) {
     d_ = &engineOf(preset); preset_ = preset;
     rng_.s = 77 + uint32_t(preset + 2) * 7919u;
-    rpm_ = load_ = gas_ = turn_ = wander_ = wild_ = boost_ = valve_ = air_ = brakes_ = clunk_ = i1_ = i2_ = 0;
-    fire_ = open_ = in_ = 0; gear_ = 1; shifted_ = false;
+    rpm_ = load_ = gas_ = turn_ = wander_ = wild_ = boost_ = valve_ = air_ = brakes_ = clunk_ = clatter_ = spit_ = i1_ = i2_ = 0;
+    fire_ = pilot_ = open_ = in_ = 0; gear_ = 1; shifted_ = false;
     for (float& v : own_) v = rng_.white();
     for (Bank& b : bank_) { b.a = b.b = b.c = b.d = b.flow = b.e = b.last = 0; b.pipe.clear(); b.box.clear(); b.soft.y = b.wall.y = 0; }
     for (int i = 0; i < 3; ++i) { block_[i].band(d_->block[i], 4.0f + float(i)); block_[i].clear(); }
     for (int i = 0; i < 2; ++i) { throat_[i].band(d_->throat[i], 2.2f); throat_[i].clear(); }
     muffle_.low(d_->muffle, 0.8f); muffle_.clear();
     hiss_.high(2200); hiss_.clear(); blowOff_.clear(); clang_.band(d_->muffle > 1200 ? 340.0f : 190.0f, 3); clang_.clear();
+    rattle_[0].band(1700, 0.8f); rattle_[1].band(2800, 1.5f); for (Biquad& q : rattle_) q.clear();
     breath_.band(1500, 0.6f); breath_.clear();
     mouth_.hz(130); mouth_.y = 0; edge_.hz(650); edge_.y = 0; dull_.hz(20000); dull_.y = 0;
 }
@@ -62,7 +63,9 @@ void Engine::render(const EngineIn& in, float* tail, float* front) {
     clang_.band(d.muffle > 1200 ? 340.0f : 190.0f, 3);
     dull_.hz(mix(20000, 260, in.sunk));   // the mouth under water: only the low part comes through
     const float idling = 1 - ramp(1.05f, 2.2f, rpm_ / in.idle);
-    wander_ += (rng_.white() * 0.018f * idling - wander_) * ease(0.12f);
+    // no engine keeps its speed to the last digit, and its cylinders change: nothing comes back the same
+    for (float& v : own_) v = 0.999f * v + 0.03f * rng_.white();
+    wander_ += (rng_.white() * (0.70f * idling + 0.10f) - wander_) * ease(0.25f);   // about 2 % at idle, 0.3 % under load
 
     const float dt = 1 / kRate, soft = 1 - std::exp(-dt / 0.022f), pull = 1 - std::exp(-dt / 0.03f), target = std::max(in.rpm, 0.6f * in.idle);
     // widths of the pulses: the gas rushes out in its own time, the piston pushes the rest in the time of its stroke
@@ -86,10 +89,13 @@ void Engine::render(const EngineIn& in, float* tail, float* front) {
         float knock = 0;
         // compare in the order of the cycle; each pointer walks round once in 720 degrees
         auto due = [&](int k, float late) { return turn_ >= d.fires[k % n] + late + 720 * float(k / n); };
+        // the nozzles: a small shot 14 degrees early, then the main one
+        if (d.knock > 0.5f) while (due(pilot_, -14)) { ++pilot_; spit_ += 0.5f + 0.3f * rng_.unit(); }
         while (due(fire_, 0)) {
             const int k = fire_++ % n;
             // a diesel knocks hard even when it has nothing to do: its fuel burns at once
             const float hard = d.knock > 0.5f ? 0.55f + 0.45f * load_ : 0.25f + 0.75f * load_;
+            if (d.knock > 0.5f) { clatter_ += hard * (0.75f + 0.25f * own_[k] + 0.35f * rng_.white()); spit_ += 0.6f; }
             knock += d.knock * hard * (1 + 0.18f * own_[k] + (0.25f + 0.5f * idling) * rng_.white());
         }
         while (due(open_, 140)) {
@@ -100,7 +106,7 @@ void Engine::render(const EngineIn& in, float* tail, float* front) {
             if (d.pops > 0 && load_ < 0.08f && high > 0.5f && rng_.unit() < d.pops * high) { const float bang = rng_.between(1.2f, 3.0f); b.a += bang * na; b.e = bang; }
         }
         while (due(in_, 430)) { ++in_; i1_ += (0.12f + 0.88f * load_) * ni; }
-        if (turn_ >= 720 && fire_ >= n && open_ >= n && in_ >= n) { turn_ -= 720; fire_ -= n; open_ -= n; in_ -= n; }
+        if (turn_ >= 720 && fire_ >= n && (d.knock <= 0.5f || pilot_ >= n) && open_ >= n && in_ >= n) { turn_ -= 720; fire_ -= n; if (d.knock > 0.5f) pilot_ -= n; open_ -= n; in_ -= n; }
 
         // pulses: critically damped, t e^(-t/T)
         float out = 0, puff = 0, met[2] = {};
@@ -135,6 +141,10 @@ void Engine::render(const EngineIn& in, float* tail, float* front) {
         float f = d.suck * wide * (throat_[0].run(i2_ + 0.10f * w * i2_) + 0.7f * throat_[1].run(i2_ + 0.25f * w * i2_)) * 1.3f;
         const float hit = knock * (d.knock > 0.5f ? 14.0f : 8.0f) + 0.004f * w * (0.4f + high);
         f += 0.8f * block_[0].run(hit) + 0.7f * block_[1].run(hit) + 0.5f * block_[2].run(hit);
+        if (d.knock > 0.5f) {   // the hard rise of the pressure shakes the block at 1 to 4 kHz, needles and valves tick above it
+            f += 22.0f * rattle_[0].run(w * clatter_) + 8.0f * rattle_[1].run(w * (0.5f * clatter_ + spit_));
+            clatter_ -= clatter_ * dt / 0.0022f; spit_ -= spit_ * dt / 0.0007f;
+        }
         if (sing > 1e-5f) { whistleAt_ += singHz * dt; if (whistleAt_ >= 1) whistleAt_ -= 1; f += sing * (std::sin(2 * kPi * whistleAt_) + 0.35f * w); }
         whineAt_ += whineHz * dt; if (whineAt_ >= 1) whineAt_ -= std::floor(whineAt_);
         f += whine * std::sin(2 * kPi * whineAt_);

@@ -60,6 +60,8 @@ private:
     V ear_, was_, ahead_{0, 0, 1}, right_{-1, 0, 0};
     float inside_ = 0, under_ = 0, air_ = 0, deaf_ = 0, ring_ = 0, ringAt_ = 0, gust_ = 0.5f, gustAim_ = 0.5f, humid_ = 0.5f;
     float l_[kBlock + kLate] = {}, r_[kBlock + kLate] = {}, nl_[kBlock + kLate] = {}, nr_[kBlock + kLate] = {}, echo_[kBlock] = {};   // outside; in the cab, and what is heard straight in it
+    float bl_[kBlock + kLate] = {}, br_[kBlock + kLate] = {}, duck_ = 1, duckHold_ = 0, duckTo_ = 1;   // blasts go past what they press down
+    float blow_[4][kBlock + kLate] = {}, blowG_ = 1, blowE_ = 0;   // all that is struck and rubbed: outside, in the cab
     Rng rng_;
     CarVoice car_[d3sound::kCars];
     Voice voice_[kVoices], rub_[d3sound::kRubs];

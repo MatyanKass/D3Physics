@@ -95,7 +95,7 @@ void Mixer::take(const Scene& s, const Ears& e) {
         // the ground is a row of small bumps: the faster over it, the higher the sound; what rolls feels only the long ones
         const bool rolls = r.slide < 0.35f * r.roll, soft = r.on == kTurf || r.on == kSand;
         const float v = rolls ? r.roll : r.slide, wide = std::max({r.size[0], r.size[1], r.size[2]});
-        const float force = (rolls ? 0.32f : 1.0f) * (soft ? 0.35f : 1.0f) * 0.010f * std::pow(r.force * v, 0.42f) * clamp(v * 1.5f, 0, 1);
+        const float force = (rolls ? 0.32f : 1.0f) * (soft ? 0.35f : 1.0f) * std::min(0.45f, 0.010f * std::pow(r.force * v, 0.42f)) * clamp(v * 1.5f, 0, 1);
         rub_[k].drive(force, rolls ? 90 + 55 * v : (soft ? 250.0f : 420.0f) + (soft ? 60.0f : 420.0f) * v, rolls ? 0.75f : 0.25f, rolls ? v / (2 * kPi * std::max(0.05f, wide)) * 2 : 3 + v * 2);
     }
     for (int i = 0; i < kRubs; ++i) if (!had[i]) rub_[i].drive(0, 400, 0, 0);
@@ -110,11 +110,11 @@ void Mixer::strike(int matter, const float* half, float mass, float energy, V at
     if (mute >> kBlows & 1) return;
     const Pan p = panOf(at);
     // a hundred times the energy is heard as three or four times as loud, not ten: the ear and the speaker have less room than the world
-    static constexpr float level[] = {0.5f, 0.5f, 0.4f, 1.1f, 1.2f, 0.42f, 0.62f, 1.2f, 1.0f, 0.9f, 1.3f, 0.3f, 1.2f, 0.75f, 0.4f, 0.4f};
+    static constexpr float level[] = {0.5f, 0.5f, 0.4f, 1.1f, 1.2f, 0.42f, 0.85f, 1.2f, 1.0f, 0.9f, 1.3f, 0.3f, 1.2f, 0.75f, 0.4f, 0.4f};
     // many at once: each a little softer, or a wall that falls would be one roar
-    float& crowd = recent_[matter & 15]; const float room = 1 / std::sqrt(1 + 0.6f * crowd + 0.09f * crowd * crowd); crowd += 1;
+    float& crowd = recent_[matter & 15]; const float room = 1 / std::sqrt(1 + 0.8f * crowd + 0.35f * crowd * crowd); crowd += 1;
     // the same blow shakes a heavy body less: shards against a car are taps, a wall is a crash
-    const float gain = 0.62f * room * share * level[matter & 15] * std::min(6.0f, std::pow(energy / std::max(1.0f, mass / 100), 0.36f));
+    const float gain = 0.42f * room * share * level[matter & 15] * std::min(4.0f, std::pow(energy / std::max(1.0f, mass / 100), 0.36f));
     const float loud = gain * p.l;
     if (loud < 0.0012f) return;
     Voice* v = freeVoice(loud);
@@ -143,8 +143,9 @@ void Mixer::event(const Event& e) {
     const bool mine = e.mine > 0;
     switch (e.kind) {
         case Event::Hit: {
-            const float crowd = recent_[e.a & 15], room = 1 / std::sqrt(1 + 0.6f * crowd + 0.09f * crowd * crowd);
+            const float crowd = recent_[e.a & 15], room = 1 / std::sqrt(1 + 0.8f * crowd + 0.35f * crowd * crowd);
             strike(e.a, e.size, e.mass, e.energy, at, mine, 1);
+            if (mute >> kBlows & 1) break;
             if (e.a == kCarBody && e.energy > 250) {   // sheets fold
                 burst(kCrumple, at, clamp(0.10f + 0.00002f * e.energy, 0.1f, 0.5f), 160, 0.22f * room * std::min(5.0f, std::pow(e.energy / 250, 0.4f)), 1, 0.5f);
                 if (e.energy > 6000) burst(kShards, at, 0.6f, 40, 0.10f * room, 0.03f, 1);
@@ -176,19 +177,20 @@ void Mixer::event(const Event& e) {
         }
         case Event::Splash: {
             if (mute >> kWater & 1) break;
-            const float k = std::min(6.0f, std::pow(e.energy / 50, 0.33f));
-            wash(at, 1.3f * k, clamp(1500 / k, 420, 1700), clamp(0.28f * k, 0.25f, 1.3f), false);
-            burst(kBubbles, at, clamp(0.35f * k, 0.3f, 1.4f), 90, 0.42f * k, clamp(0.004f * k, 0.003f, 0.02f), 1.2f * k);
+            float& crowd = recent_[kWater & 15];
+            const float k = std::min(3.0f, std::pow(e.energy / 50, 0.33f)), soft = 1 / (1 + crowd); crowd += 1;
+            wash(at, 1.0f * k * soft, clamp(1500 / k, 420, 1700), clamp(0.28f * k, 0.25f, 1.3f), false);
+            burst(kBubbles, at, clamp(0.35f * k, 0.3f, 1.4f), 90, 0.36f * k * soft, clamp(0.004f * k, 0.003f, 0.02f), 1.2f * k);
             // the hollow that shuts behind it
             Pan p = panOf(at); const float R = clamp(0.012f * k, 0.01f, 0.045f);
-            for (float q : {1.0f, 0.8f}) if (float(rng_.unit()) < 0.8f) tick(bubbleHz(R * q), 9 + 2.0f / (10 * R), 0.6f * k, p, 0.5f);
+            for (float q : {1.0f, 0.8f}) if (float(rng_.unit()) < 0.8f) tick(bubbleHz(R * q), 9 + 2.0f / (10 * R), 0.5f * k * soft, p, 0.5f);
             break;
         }
         case Event::Landing: {
             if (mute >> kTyres & 1) break;
             const float k = std::min(2.2f, std::pow(e.speed, 0.8f) * 0.45f) * clamp(std::pow(e.mass / 1500, 0.2f), 0.7f, 1.6f);
-            const Pan p = panOf(at, 3);
-            for (int i = 0; i < 4; ++i) tick(rng_.between(42, 62) * (1 + 0.55f * float(i)), 16 + 5 * float(i), 0.9f * k / (1 + float(i)), p);
+            const Pan p = panOf(at, 3); const float seat = 0.7f - 0.45f * inside_;   // the seat takes it
+            for (int i = 0; i < 4; ++i) tick(rng_.between(42, 62) * (1 + 0.55f * float(i)), 16 + 5 * float(i), seat * k / (1 + float(i)), p);
             if (e.speed > 2.5f) burst(kCrumple, at, 0.09f, 90, 0.07f * k, 1, 0.5f);
             break;
         }
@@ -203,10 +205,10 @@ void Mixer::event(const Event& e) {
             // M. A. Sadovsky 1952: kPa, and the time of overpressure, s: 1.35 ms * W^(1/6) * sqrt(R)
             b->peak = 84 / z + 270 / (z * z) + 700 / (z * z * z);
             b->time = 1.35e-3f * std::pow(W, 1 / 6.0f) * std::sqrt(R);
-            // the ear stands 40 dB more than the speaker has: pressed together, 1 kPa stays just under full
-            b->gain = 0.95f * std::pow(b->peak, 0.57f) * (petrol ? 0.6f : 1.0f) * (wet ? 0.55f : buried ? 0.75f : 1.0f);
+            // the ear stands 40 dB more than the speaker has: pressed together, 1 kPa comes near full, more goes into the limiter
+            b->gain = 1.35f * std::pow(b->peak, 0.75f) * (petrol ? 0.6f : 1.0f) * (wet ? 0.55f : buried ? 0.75f : 1.0f);
             b->rise = wet || buried ? 700.0f : petrol ? 1400.0f : 20000.0f;
-            b->rumble = (petrol ? 1.7f : 1.15f) * std::pow(b->peak, 0.50f); b->life = petrol ? 1.5f : 0.75f; b->hz = petrol ? 190.0f : 240.0f;
+            b->rumble = (petrol ? 2.2f : 1.5f) * std::pow(b->peak, 0.73f); b->life = petrol ? 1.5f : 0.75f; b->hz = petrol ? 190.0f : 240.0f;
             b->pan = panOf(at); b->ear[0].set(b->pan.angleL); b->ear[1].set(b->pan.angleR);
             b->air.hz(std::min(b->rise, b->pan.corner)); b->body2.hz(std::min(4000.0f, b->pan.corner));
             if (wet) { wash(at, 2.2f, 520, 2.0f, false); burst(kBubbles, at, 2.6f, 110, 0.35f, 0.012f, 4); }
@@ -304,6 +306,11 @@ void Mixer::booms() {
     constexpr float dt = 1 / kRate;
     for (Boom& b : boom_) {
         if (!b.on) continue;
+        // when the front is here, all the rest steps back: by 14 dB for one that hurts, not at all for a far thud
+        if (b.t >= -dt * kBlock && b.t < dt * kBlock) {
+            const float deep = clamp(std::log2(std::max(b.peak, 0.01f) / 0.35f) / 3.4f, 0, 1);
+            duckTo_ = std::min(duckHold_ > 0 ? duckTo_ : 1.0f, 1 - 0.8f * deep); duckHold_ = std::max(duckHold_, 0.15f + 0.35f * deep);
+        }
         b.body.low(mix(70, b.hz, std::exp(-std::max(b.t, 0.0f) / (0.5f * b.life))), 0.8f);
         for (int t = 0; t < kBlock; ++t, b.t += dt) {
             float x = 0, y = 0;
@@ -316,7 +323,7 @@ void Mixer::booms() {
             const float s = b.air.run(x) + n;
             // a small speaker has no 30 Hz: the overtones of the bent wave let the ear add it
             const float z = 0.75f * bend(1.4f * s) + 0.35f * s;
-            l_[t + b.pan.dl] += b.ear[0].run(z); r_[t + b.pan.dr] += b.ear[1].run(z); echo_[t] += 60 * z;
+            bl_[t + b.pan.dl] += b.ear[0].run(z); br_[t + b.pan.dr] += b.ear[1].run(z); echo_[t] += 60 * z;
         }
         if (b.t > 7 * b.life + 0.5f) b.on = false;
     }
@@ -332,7 +339,7 @@ void Mixer::tyres(CarVoice& c, const Car& s, float* out) {
     const float hard = clamp(q.hard, 0, 1.6f), loose = clamp(q.sand + q.turf, 0, 1.6f), wet = clamp(q.wet, 0, 1);
     // about 35 dB for ten times the speed; the horn of tread and road has its peak near 1 kHz (U. Sandberg, Euronoise 2003)
     const float speed = std::pow(q.v / 25, 1.75f), slow = clamp(q.v / 25, 0, 2);
-    const float road = 0.62f * hard * speed, tread = 0.20f * hard * speed * (1 + 1.5f * heavy), low = 0.95f * (hard + 1.3f * loose) * std::pow(slow, 1.4f), soft = 1.1f * loose * std::pow(slow, 1.1f), spray = 0.50f * wet * hard * slow * slow, shush = 0.35f * std::min(3.0f, std::sqrt(q.plough)), wash = 0.42f * std::min(2.2f, std::pow(q.wade, 0.6f));
+    const float road = 0.62f * hard * speed, tread = 0.20f * hard * speed * (1 + 1.5f * heavy), low = 0.95f * (hard + 1.3f * loose) * std::pow(slow, 1.4f), soft = 0.8f * loose * std::pow(slow, 1.1f), spray = 0.50f * wet * hard * slow * slow, shush = 0.35f * std::min(3.0f, std::sqrt(q.plough)), wash = 0.12f * std::min(2.2f, std::pow(q.wade, 0.6f));
     q.road.band(mix(980, 760, heavy), 0.75f); q.tread.band(clamp(q.v / (heavy > 0 ? 0.045f : 0.030f), 60, 3000), 5); q.rumble.band(85, 0.8f);
     q.soft.band(q.sand > q.turf ? 620.0f : 260.0f, 0.55f); q.spray.high(3000); q.shush.band(900, 0.5f); q.wash.band(mix(620, 1100, clamp(q.v / 12, 0, 1)), 0.45f);
     // rubber sticks and slips: a cry of some hundred Hz to 1.2 kHz, two axles that never agree
@@ -389,20 +396,20 @@ void Mixer::cars() {
         auto level = [&](V v, float gain, float reach) { return gain / std::max(far(v), reach); };
         // the mouth sounds mostly away from the car
         const float behind = 0.72f + 0.28f * clamp(dot(back, nose) / std::max(far(back), 0.3f), -1, 1);
-        c.tail.render(tail, turned(back), level(back, 0.215f * mix(behind, 1, cab), 2), corner, l_, r_);
-        c.front.render(front, turned(hood), level(hood, mix(0.27f, 0.12f, cab), 2), corner, cab > 0.5f ? nl_ : l_, cab > 0.5f ? nr_ : r_);
-        c.road.render(road, turned(eye), level(eye, 2.2f, 2.5f), corner, l_, r_);
-        if (cab > 0.5f) for (int t = 0; t < kBlock; ++t) { const float x = 0.016f * tail[t] + 0.05f * road[t]; nl_[t] += x; nr_[t] += x; }
+        c.tail.render(tail, turned(back), level(back, mix(0.105f * behind, 0.026f, cab), 2), corner, l_, r_);
+        c.front.render(front, turned(hood), level(hood, mix(0.13f, 0.022f, cab), 2), corner, cab > 0.5f ? nl_ : l_, cab > 0.5f ? nr_ : r_);
+        c.road.render(road, turned(eye), level(eye, mix(1.45f, 0.65f, cab), 2.5f), corner, l_, r_);
+        if (cab > 0.5f) for (int t = 0; t < kBlock; ++t) { const float x = 0.006f * tail[t] + 0.018f * road[t]; nl_[t] += x; nr_[t] += x; }
         if (i > 0) continue;
         // ---- only the player's
         const Pan p = panOf(at, 2);
         if (!noTyres && s.jolt > 0.9f && rng_.unit() < 0.0025f * s.jolt) { const float g = 0.16f * std::min(4.0f, s.jolt); tick(rng_.between(70, 130), 45, 2.0f * g, p); tick(rng_.between(300, 700), 130, 0.6f * g, p); }
         if (mute >> kWater & 1) continue;
         constexpr float dt = kBlock / kRate;
-        if (s.wade > 0.02f) for (int n = rng_.count(dt * std::min(140.0f, 50 * std::pow(s.wade, 0.7f))); n > 0; --n) bubble(0.0012f + 0.010f * std::pow(rng_.unit(), 2.5f), 0.40f, p);
+        if (s.wade > 0.02f) for (int n = rng_.count(dt * std::min(140.0f, 50 * std::pow(s.wade, 0.7f))); n > 0; --n) bubble(0.0012f + 0.010f * std::pow(rng_.unit(), 2.5f), 0.16f, p);
         if (s.sunk > 0.05f) {   // the exhaust blows big bubbles
             const Pan q = panOf({at.x - nose.x * half, at.y, at.z - nose.z * half}, 2);
-            for (int n = rng_.count(dt * s.sunk * (9 + 26 * clamp(s.rpm / s.most, 0, 1))); n > 0; --n) bubble(rng_.between(0.009f, 0.038f), 0.8f * s.sunk, q);
+            for (int n = rng_.count(dt * s.sunk * (9 + 26 * clamp(s.rpm / s.most, 0, 1))); n > 0; --n) bubble(rng_.between(0.009f, 0.038f), 0.32f * s.sunk, q);
         }
         if (s.drips > 0 && s.wade <= 0) for (int n = rng_.count(dt * 9 * s.drips); n > 0; --n) bubble(rng_.between(0.0009f, 0.0024f), 0.12f, p);
         const float drops = s.drops + 260 * s_.rain;
@@ -417,7 +424,7 @@ void Mixer::wind() {
     if (rng_.unit() < 0.004f) gustAim_ = rng_.unit();
     gust_ += (gustAim_ - gust_) * ease(0.7f);
     // pressure goes with the square of the speed; what the ears hear in a wind grows even a little faster
-    const float v = air_ * (0.75f + 0.5f * gust_), aim = quiet ? 0 : 0.34f * std::pow(v / 30, 2.2f), blow = far(vec(s_.wind)), leaves = quiet ? 0 : 0.010f * square(blow / 5) * (0.4f + 1.2f * gust_) + 0.0012f;
+    const float v = air_ * (0.75f + 0.5f * gust_), aim = quiet ? 0 : 0.18f * std::pow(v / 30, 2.2f), blow = far(vec(s_.wind)), leaves = quiet ? 0 : 0.010f * std::min(14.0f, square(blow / 5)) * (0.4f + 1.2f * gust_) + 0.0012f;
     const float g0 = windG_, h0 = leafG_;
     windG_ += (aim - windG_) * ease(0.08f); leafG_ += (leaves - leafG_) * ease(0.3f);
     for (int e = 0; e < 2; ++e) {
@@ -438,10 +445,10 @@ void Mixer::water() {
     // small waves run up the beach: a wash that swells and falls, and bubbles
     if (rng_.unit() < 0.003f) swellAim_ = square(rng_.unit());
     swell_ += (swellAim_ - swell_) * ease(0.5f);
-    const float live = std::min(3.0f, std::sqrt(s_.waves / 0.02f));
+    const float live = std::min(1.3f, std::sqrt(s_.waves / 0.02f));
     const float g0 = pondG_, h0 = sprayG_, d0 = deepG_;
     pondG_ += (0.9f * live * (0.35f + swell_) - pondG_) * ease(0.15f);
-    sprayG_ += (std::min(2.6f, 0.30f * std::sqrt(s_.falling / 20)) - sprayG_) * ease(0.05f);
+    sprayG_ += (std::min(0.5f, 0.06f * std::sqrt(s_.falling / 20)) - sprayG_) * ease(0.05f);
     deepG_ += (0.25f * under_ - deepG_) * ease(0.1f);
     const float pl = pondL_, pr = pondR_, sl = sprayL_, sr = sprayR_, k = ease(0.1f), sh = 0.35f;
     auto lean = [&](const Pan& a, bool right) { return (right ? a.r : a.l) * (1 + sh * std::cos(right ? a.angleR : a.angleL)); };
@@ -451,7 +458,7 @@ void Mixer::water() {
         l_[t] += a * mix(pl, pondL_, u) + b * mix(sl, sprayL_, u) + c; r_[t] += a * mix(pr, pondR_, u) + b * mix(sr, sprayR_, u) + c;
     }
     for (int n = rng_.count(dt * std::min(45.0f, 16 * live * (0.3f + swell_))); n > 0; --n) bubble(0.0015f + 0.007f * square(rng_.unit()), 0.9f, p);
-    for (int n = rng_.count(dt * std::min(160.0f, 2.2f * s_.falling)); n > 0; --n) bubble(rng_.between(0.0006f, 0.0032f), 0.30f, q);
+    for (int n = rng_.count(dt * std::min(160.0f, 2.2f * s_.falling)); n > 0; --n) bubble(rng_.between(0.0006f, 0.0032f), 0.10f, q);
 }
 
 void Mixer::fires() {
@@ -471,7 +478,7 @@ void Mixer::fires() {
         const Pan p = panOf(f.at, 1.5f);
         f.roar.low(clamp(330 / std::sqrt(f.wide) * (0.7f + 0.5f * f.flick), 90, 700), 0.7f);
         f.soft.hz(p.corner);
-        const float g = 1.0f * std::pow(P, 0.55f) * (1 + 0.03f * blow), h = 0.055f * std::pow(P, 0.5f) * (f.gas == 1 ? 1.8f : 1.0f);
+        const float g = 0.8f * std::pow(P, 0.55f) * (1 + 0.03f * blow), h = 0.055f * std::pow(P, 0.5f) * (f.gas == 1 ? 1.8f : 1.0f);
         const float gl = p.l * (1 + 0.12f * std::cos(p.angleL)), gr = p.r * (1 + 0.12f * std::cos(p.angleR));
         if (f.gl == 0) { f.gl = gl; f.gr = gr; }
         for (int t = 0; t < kBlock; ++t) {
@@ -482,7 +489,7 @@ void Mixer::fires() {
         // wood: steam and gas burst its cells; many small ones, few loud
         const float wood = f.gas == 0 ? 1.0f : f.gas == 1 ? 0.0f : 0.12f;
         for (int n = rng_.count(dt * wood * std::min(26.0f, 13 * std::sqrt(P)) * (0.5f + 0.7f * f.flick)); n > 0; --n) {
-            const float c = 0.19f * std::min(9.0f, std::pow(rng_.unit() + 0.004f, -0.62f)), hz = rng_.between(900, 5200);
+            const float c = 0.14f * std::min(9.0f, std::pow(rng_.unit() + 0.004f, -0.62f)), hz = rng_.between(900, 5200);
             tick(hz, rng_.between(500, 1500), c, p); tick(hz * rng_.between(1.3f, 2.4f), rng_.between(700, 2200), 0.8f * c, p);
             if (c > 0.4f) { tick(rng_.between(260, 620), 130, 0.8f * c, p); burst(kSplinters, f.at, 0.09f, 50, 0.10f * c, 0.3f, 0); }
         }
@@ -538,25 +545,39 @@ void Mixer::block(float* L, float* R) {
     inside_ += (e_.inside - inside_) * ease(0.05f); under_ += (e_.under - under_) * ease(0.04f);
 
     cars(); wind(); water(); fires(); washes(); bursts(); booms();
-    for (Voice& v : voice_) if (v.on) { const bool in = v.near && inside_ > 0.5f; v.render(in ? nl_ : l_, in ? nr_ : r_, echo_, 0.35f); }
-    if (!(mute >> kBlows & 1)) for (Voice& v : rub_) if (v.on) { const bool in = v.near && inside_ > 0.5f; v.render(in ? nl_ : l_, in ? nr_ : r_, echo_, 0.2f); }
+    for (Voice& v : voice_) if (v.on) { const bool in = v.near && inside_ > 0.5f; v.render(blow_[in ? 2 : 0], blow_[in ? 3 : 1], echo_, 0.35f); }
+    if (!(mute >> kBlows & 1)) for (Voice& v : rub_) if (v.on) { const bool in = v.near && inside_ > 0.5f; v.render(blow_[in ? 2 : 0], blow_[in ? 3 : 1], echo_, 0.2f); }
+    {   // a heap that falls is a hundred blows, but it must stay under a blast: together they are held to one loudness
+        float top = 0, sum = 0; for (auto& b : blow_) for (int t = 0; t < kBlock; ++t) { top = std::max(top, std::fabs(b[t])); sum += b[t] * b[t]; }
+        blowE_ += (sum / kBlock - blowE_) * ease(0.06f);   // the first knock passes, what goes on is held
+        const float most = std::min(1.0f, 0.16f / std::sqrt(blowE_ + 1e-9f)), g0 = blowG_, g1 = std::min(most, 0.9f / std::max(top, 0.9f));
+        blowG_ += (g1 - blowG_) * (g1 < blowG_ ? 0.5f : ease(0.15f));
+        float* to[4] = {l_, r_, nl_, nr_};
+        for (int i = 0; i < 4; ++i) {
+            for (int t = 0; t < kBlock; ++t) to[i][t] += blow_[i][t] * (g0 + (blowG_ - g0) * float(t + 1) / kBlock);
+            std::memmove(blow_[i], blow_[i] + kBlock, sizeof(float) * kLate); std::memset(blow_[i] + kLate, 0, sizeof(float) * kBlock);
+        }
+    }
     pings_.render(l_, r_); cabPings_.render(nl_, nr_);
     echo();
 
     // the walls of the cab, the water over the head, the ear after a blast
     if (ring_ > 0) { deaf_ = std::max(deaf_, ring_); }
     const float corner = 20000 * std::pow(900.0f / 20000, inside_), sea = 20000 * std::pow(420.0f / 20000, under_), dull = 20000 * std::pow(1500.0f / 20000, std::min(1.0f, deaf_));
+    const float duck0 = duck_;
+    if (duckHold_ > 0) { duckHold_ -= kBlock / kRate; duck_ += (duckTo_ - duck_) * 0.6f; } else duck_ += (1 - duck_) * ease(0.28f);
     float out[2][kBlock], peak = 0;
     for (int e = 0; e < 2; ++e) {
-        float* x = e ? r_ : l_; float* y = e ? nr_ : nl_;
+        float* x = e ? r_ : l_; float* y = e ? nr_ : nl_; float* z = e ? br_ : bl_;
         cabF_[e].low(corner, 0.6f); seaF_[e].low(sea, 0.7f); deafF_[e].low(dull, 0.6f);
-        const float g = 1 - 0.42f * inside_, boom = 0.5f * inside_, duck = 1 - 0.45f * std::min(1.0f, deaf_), wet = 1 - 0.35f * under_;
+        const float g = 1 - 0.42f * inside_, boom = 0.3f * inside_, duck = 1 - 0.45f * std::min(1.0f, deaf_), wet = 1 - 0.35f * under_;
         for (int t = 0; t < kBlock; ++t) {
-            const float o = cabF_[e].run(x[t]), v = (o * g + boom * hum_[e].run(o) + y[t]) * wet;
+            const float back = duck0 + (duck_ - duck0) * float(t + 1) / kBlock, o = cabF_[e].run(x[t] * back + z[t]), v = (o * g + boom * hum_[e].run(o) + y[t] * back) * wet;
             out[e][t] = cut_[e].run(deafF_[e].run(seaF_[e].run(v)) * duck) * 0.80f;
         }
         std::memmove(x, x + kBlock, sizeof(float) * kLate); std::memset(x + kLate, 0, sizeof(float) * kBlock);
         std::memmove(y, y + kBlock, sizeof(float) * kLate); std::memset(y + kLate, 0, sizeof(float) * kBlock);
+        std::memmove(z, z + kBlock, sizeof(float) * kLate); std::memset(z + kLate, 0, sizeof(float) * kBlock);
     }
     if (deaf_ > 1e-3f) {
         const float g = 0.012f * std::min(1.0f, deaf_);

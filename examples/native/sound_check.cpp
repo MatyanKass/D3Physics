@@ -64,6 +64,12 @@ static double loudness(const Wave& w) {
     const double abs = std::pow(10, (-70 + 0.691) / 10);
     return -0.691 + 10 * std::log10(mean(0.1 * mean(abs) > abs ? 0.1 * mean(abs) : abs));
 }
+// The loudest 0.4 s, LUFS ("momentary" of ITU-R BS.1770 / EBU R 128): what the ear remembers of a crash or a blast.
+static double momentary(const Wave& w, int rate = 48000) {
+    const size_t n = 2 * size_t(0.4 * rate), step = 2 * size_t(0.05 * rate); double most = -99;
+    for (size_t i = 0; i + n <= w.size(); i += step) most = std::max(most, loudness(Wave(w.begin() + std::ptrdiff_t(i), w.begin() + std::ptrdiff_t(i + n))));
+    return most;
+}
 // Clicks: a jump in the slope that stands far above its surroundings of 3 ms, in the quiet of both sides.
 static int clicks(const Wave& w, bool say = false) {
     int n = 0;
@@ -163,6 +169,8 @@ static std::vector<Piece> pieces() {
     static const struct { const char* name; int preset; } engines[] = {{"engine_pickup_v8", 7}, {"engine_coupe_turbo6", 0}, {"engine_lorry_diesel", 8}, {"engine_buggy_boxer", 9}};
     for (const auto& q : engines) { p.push_back({q.name, [q](int r) { return engineRun(r, q.preset, false); }}); }
     p.push_back({"engine_pickup_cab", [](int r) { return engineRun(r, 7, true); }});
+    static const struct { const char* name; int preset; bool cab; } idles[] = {{"idle_pickup", 7, false}, {"idle_lorry", 8, false}, {"idle_cab", 7, true}};
+    for (const auto& q : idles) p.push_back({q.name, [q](int r) { Stage st(r); st.e.inside = q.cab; if (q.cab) st.e.at[2] = 6; const float idle = st.car(q.preset, 0, 0).idle; st.car(q.preset, idle, 0.03f); st.run(13); return st.out; }});
     auto rolling = [](float hard, float sand, float turf, float wet) { return [=](int r) { Stage st(r); st.synth.mixer().mute = 1u << Mixer::kEngines | 1u << Mixer::kWind; st.run(4, [&](double t) { d3sound::Car& c = st.car(0, 2000, 0.2f); c.hard = hard; c.sand = sand; c.turf = turf; c.wet = wet; c.speed = float(5 + 7 * t); }); return st.out; }; };
     p.push_back({"tyres_asphalt", rolling(1, 0, 0, 0)}); p.push_back({"tyres_wet", rolling(1, 0, 0, 1)}); p.push_back({"tyres_sand", rolling(0, 1, 0, 0)}); p.push_back({"tyres_grass", rolling(0, 0, 1, 0)});
     p.push_back({"tyres_squeal", [](int r) { Stage st(r); st.synth.mixer().mute = 1u << Mixer::kEngines | 1u << Mixer::kWind; st.run(3, [&](double t) { d3sound::Car& c = st.car(0, 2000, 0.2f); c.speed = 16 - 4 * float(t); c.squeal = t > 0.3 && t < 2.3 ? 4 + 2 * float(std::sin(5 * t)) : 0; }); return st.out; }});
@@ -194,6 +202,7 @@ static std::vector<Piece> pieces() {
         p.push_back({names[preset], [preset, still](int r) { Drive d(r, 0); d.sim.send({Command::Car, {float(preset)}}); d.sim.send({Command::Place, {-40, 0.1f, 50, 1.5708f, 0}}); d.run(1.2, still); d.run(7.5, [](double t) { Input in; in.gas = t < 5 ? 1.0f : 0.0f; in.steer = t > 3.5 && t < 5 ? 0.5f : 0; in.brake = t > 5.6 ? 1.0f : 0.0f; return in; }); return d.st.out; }});
     }
     p.push_back({"drive_cab", [still](int r) { Drive d(r, 1); d.sim.send({Command::Car, {7}}); d.run(1, still); d.run(6, [](double) { Input in; in.gas = 0.9f; in.steer = 0.15f; return in; }); return d.st.out; }});
+    p.push_back({"drive_same_outside", [still](int r) { Drive d(r, 0); d.sim.send({Command::Car, {7}}); d.run(1, still); d.run(6, [](double) { Input in; in.gas = 0.9f; in.steer = 0.15f; return in; }); return d.st.out; }});
     p.push_back({"drive_pond", [still](int r) { Drive d(r, 0); d.sim.send({Command::Car, {7}}); d.sim.send({Command::Place, {30, 0.1f, -66, 0, 11}}); d.run(9, [](double) { Input in; in.gas = 0.7f; return in; }); return d.st.out; }});
     p.push_back({"drive_crates", [](int r) { Drive d(r, 0); d.sim.send({Command::Car, {7}}); d.sim.send({Command::Place, {-27, 0.1f, 10, 0, 16}}); d.run(5, [](double t) { Input in; in.gas = t < 1.6 ? 1.0f : 0.0f; in.brake = t > 2.5 ? 1.0f : 0; return in; }); return d.st.out; }});
     p.push_back({"drive_drums", [](int r) { Drive d(r, 0); d.sim.send({Command::Car, {7}}); d.sim.send({Command::Place, {31, 0.1f, -1, 3.1416f, 14}}); d.run(5, [](double t) { Input in; in.gas = t < 1.0 ? 0.6f : 0.0f; in.brake = t > 1.4 ? 1.0f : 0; return in; }); return d.st.out; }});
@@ -284,6 +293,46 @@ static double cost(bool print) {
     if (print) std::printf("10 ms of sound: everything at once %.3f ms (median), 99%% %.3f, worst %.3f; one car, a fire and the pond %.3f ms\n", ms[250], ms[495], ms.back(), usual);
     return ms[250];
 }
+// Does a steady sound come back? Three seconds of it against every place 0.5 to 11 s later: 1 is a loop. Three, for a tone is like itself for a while.
+static float comesBack(const Wave& w) {
+    std::vector<float> x; for (size_t i = 0; i + 12 <= w.size(); i += 12) { float s = 0; for (size_t k = 0; k < 12; k += 2) s += w[i + k]; x.push_back(s / 6); }   // 8 kHz
+    const size_t n = 24000, from = 8000; float most = 0;
+    double e0 = 0; for (size_t i = 0; i < n; ++i) e0 += double(x[from + i] * x[from + i]);
+    for (size_t lag = 4000; from + lag + n <= x.size() && lag <= 88000; ++lag) {
+        float s = 0, e = 0; for (size_t i = 0; i < n; ++i) { const float b = x[from + lag + i]; s += x[from + i] * b; e += b * b; }
+        most = std::max(most, s / float(std::sqrt(e0 * double(e) + 1e-20)));
+    }
+    return most;
+}
+static void repeats() {
+    {   // the measure itself: the same ten seconds with a loop of 5 s in them
+        Stage st; st.s.fire[0] = {{0, 0.5f, 3}, 90000, 0.7f, 0}; st.run(15); Wave w = st.out;
+        for (size_t i = 2 * 48000 * 6; i < w.size(); ++i) w[i] = w[i - 2 * 48000 * 5];
+        const float c = comesBack(w); check(c > 0.95f, "a loop of 5 s is found", double(c), 1);
+    }
+    auto noLoop = [](const char* name, const std::function<void(Stage&)>& set) { Stage st; set(st); st.run(15); const float c = comesBack(st.out); check(c < 0.6f, name, double(c), 0); };
+    noLoop("the camp fire does not come back within 11 s", [](Stage& st) { st.s.fire[0] = {{0, 0.5f, 3}, 90000, 0.7f, 0}; });
+    noLoop("the pond does not", [](Stage& st) { st.s.waves = 0.03f; st.s.pond[2] = 10; });
+    noLoop("the wind does not", [](Stage& st) { st.s.wind[0] = 12; });
+    noLoop("the tyres do not", [](Stage& st) { st.synth.mixer().mute = 1u << Mixer::kEngines; d3sound::Car& c = st.car(0, 2000, 0.2f); c.hard = 1; c.speed = 20; });
+    noLoop("the pickup at idle does not", [](Stage& st) { st.car(7, st.car(7, 0, 0).idle, 0.03f); });
+    noLoop("the lorry at idle does not", [](Stage& st) { st.car(8, st.car(8, 0, 0).idle, 0.03f); });
+    noLoop("the pickup at 3000 rpm does not", [](Stage& st) { st.car(7, 3000, 0.7f); });
+}
+// What the ear expects of the loudest 0.4 s of each.
+static void balance() {
+    auto of = [](const char* name) { for (const Piece& p : pieces()) if (!std::strcmp(p.name, name)) return momentary(p.make(48000)); return 99.0; };
+    const double blast = of("blast_20m"), scene = of("scene_blast"), crates = of("drive_crates"), glass = of("drive_glass"), drums = of("drive_drums"), drive = of("drive_pickup"), pond = of("drive_pond"), cab = of("drive_cab"), idle = of("idle_pickup"), idleCab = of("idle_cab");
+    for (double v : {crates, glass, drums, drive, pond, cab, of("drive_coupe"), of("wind")}) check(std::min(blast, scene) > v + 4, "a blast at 20 m is the loudest by 4 LU", v, std::min(blast, scene));
+    for (double v : {crates, glass, drums}) check(v > drive + 2.5, "a crash stands over the engine", v, drive);
+    // over the whole drive: its loudest moment is a knock, which is felt inside too
+    double whole[2]; int k = 0; for (const char* name : {"drive_cab", "drive_same_outside"}) for (const Piece& p : pieces()) if (!std::strcmp(p.name, name)) whole[k++] = loudness(p.make(48000));
+    check(whole[0] < whole[1] - 2, "the same drive is softer in the cab", whole[0], whole[1]);
+    check(of("engine_pickup_cab") < of("engine_pickup_v8") - 2, "and the engine alone too", of("engine_pickup_cab"), of("engine_pickup_v8"));
+    check(pond < drive + 1, "wading is no louder than driving", pond, drive);
+    check(idle < drive - 10 && idleCab < idle, "idle is quiet, in the cab more", idle, drive);
+}
+
 static void threads() {   // for TSan: one tells, one renders, one more opens and shuts
     Synth s(48000); std::atomic<bool> end{false}; float top = 0;
     std::thread play([&] { std::vector<float> b(960); while (!end) { s.render(b.data(), 480, 2); for (float v : b) top = std::max(top, std::fabs(v)); std::this_thread::yield(); } });
@@ -294,7 +343,7 @@ static void threads() {   // for TSan: one tells, one renders, one more opens an
 
 static void report(const char* name, const Wave& w) {
     const float p = peakOf(w); const int c = clicks(w, true); const double l = loudness(w);
-    std::printf("%-22s %5.1f s  peak %.3f  %6.1f LUFS  clicks %d%s\n", name, double(w.size()) / 96000, double(p), l, c, p < 0.004f ? "  SILENT" : p > 0.95f ? "  TOO LOUD" : "");
+    std::printf("%-22s %5.1f s  peak %.3f  %6.1f LUFS  loudest 0.4 s %6.1f  clicks %d%s\n", name, double(w.size()) / 96000, double(p), l, momentary(w), c, p < 0.004f ? "  SILENT" : p > 0.95f ? "  TOO LOUD" : "");
     bad += p < 0.004f || p > 0.95f;
 }
 
@@ -307,9 +356,9 @@ int main(int argc, char** argv) {
     if (what == "tour" && argc > 2) {
         // name, from and to within the piece, s
         static const struct { const char* name; double from, to; } list[] = {
-            {"engine_pickup_v8", 0.6, 5.0}, {"engine_coupe_turbo6", 1.2, 7.6}, {"engine_lorry_diesel", 0.6, 4.4}, {"engine_buggy_boxer", 1.2, 4.4}, {"engine_pickup_cab", 1.4, 3.6}, {"passing_by", 1.2, 4.0},
-            {"tyres_asphalt", 2.2, 3.4}, {"tyres_sand", 2, 3.2}, {"tyres_squeal", 0.2, 2.0}, {"pond", 0.5, 2.7}, {"splash", 0, 2.6}, {"under_water", 1, 2.6}, {"hit_crate", 0, 2.4}, {"hit_drum", 0, 2.9}, {"glass_breaks", 0, 1.5}, {"wood_breaks", 0, 0.7}, {"roll_drum", 0.2, 1.8},
-            {"camp_fire", 1, 4}, {"drive_crates", 0.2, 3.4}, {"blast_20m", 0, 4.6}, {"blast_150m", 0.2, 3.4}, {"petrol_20m", 0, 3.4}};
+            {"idle_pickup", 1, 2.6}, {"engine_pickup_v8", 1.6, 5.0}, {"engine_pickup_cab", 1.6, 4.0}, {"engine_coupe_turbo6", 1.6, 5.6}, {"idle_lorry", 1, 3.4}, {"engine_lorry_diesel", 1.6, 5.4}, {"engine_buggy_boxer", 1.6, 4.2}, {"passing_by", 1.2, 4.0},
+            {"tyres_asphalt", 2.6, 3.6}, {"tyres_sand", 2.4, 3.4}, {"tyres_squeal", 0.2, 1.8}, {"pond", 0.5, 2.5}, {"splash", 0.8, 2.6}, {"drive_pond", 2.6, 5.4}, {"under_water", 1, 2.4}, {"hit_crate", 0.9, 2.4}, {"hit_drum", 0.9, 2.7},
+            {"glass_breaks", 0, 1.4}, {"drive_glass", 0, 2.6}, {"drive_crates", 0, 2.8}, {"camp_fire", 1, 3.6}, {"drive_pickup", 3.4, 5.4}, {"scene_blast", 0.1, 4.6}, {"blast_150m", 0.2, 3.4}, {"petrol_20m", 0, 3.0}};
         Wave all; const std::vector<Piece> ps = pieces(); const int rate = 44100;
         for (const auto& q : list) for (const Piece& p : ps) if (!std::strcmp(p.name, q.name)) {
             const Wave w = p.make(rate); const size_t a = 2 * size_t(q.from * rate), b = std::min(w.size(), 2 * size_t(q.to * rate)), fade = size_t(0.03 * rate);
@@ -326,7 +375,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (what == "threads") { threads(); return bad != 0; }
-    formulas(); behaviour(); limits(); threads();
+    formulas(); behaviour(); limits(); repeats(); balance(); threads();
     std::printf(bad ? "%d BAD\n" : "all hold\n", bad);
     return bad != 0;
 }
