@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "d3/core/jobs.h"
+#include "../phone/fire_event.h"
 #include "pace.h"
 
 namespace models { struct Library; }
@@ -61,6 +62,7 @@ struct Frame {
     int pondEra = 0;          // changes when the pond is made anew: fetch bed() again
     double due = 0;           // s, the moment this step stands for
     double time = 0;          // s of physics since the start
+    d3fire::FrameData fx;     // fire and explosions
     float each = 1 / 60.0f;   // s of real time between steps
     std::array<float, 32> info{};
     std::vector<Item> items;
@@ -97,7 +99,7 @@ struct Events {            // since the last look
 struct Input { float gas = 0, brake = 0, steer = 0, hand = 0, nitro = 0; };
 
 struct Command {
-    enum Kind { World, Car, Upright, Reset, Ball, Blast, Crates, Slow, Pond, Place, Quality, Volume } kind;   // Volume: real liquid around the car, 0 off, 1 a box of 5 m, 2 one of 7.5 m
+    enum Kind { World, Car, Upright, Reset, Ball, Blast, Crates, Slow, Pond, Place, Quality, Volume, Fire } kind;   // Volume: real liquid around the car, 0 off, 1 a box of 5 m, 2 one of 7.5 m
     float a[6] = {};
 };
 
