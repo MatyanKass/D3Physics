@@ -18,6 +18,7 @@
 #include "d3/physics/d3/vehicle.h"
 #include "d3/physics/d3/wet3d.h"
 #include "d3/physics/d3/world.h"
+#include "cloths.h"
 #include "fire_cards.h"
 #include "fire_haze.h"
 #include "live_fire.h"
@@ -131,13 +132,14 @@ struct Demo {
     Simulation sim;
     World& w = sim.world;
     Fracture* f = nullptr;
-    std::vector<int> cloths;
+    d3cloth::Sheets cloths;
     Blaze blaze{sim.world};
     double tide = 0;         // s, of the wave maker
     Vehicle car;
     Wetness wet;             // water on the car, for the picture
     bool wetFits = false;    // its map lies on this car
     std::vector<int> hollows;   // vessels of the car
+    std::vector<int> cargo; int cargoSheet = -1;   // on the car's deck, and the tarpaulin over it
     std::vector<Ragdoll> dolls;
     std::vector<uint8_t> down;
     int preset = 0;
@@ -207,7 +209,27 @@ void fillCar(Demo& d) {
     liquidBed(d);
 }
 
+// Crates on the deck of the pickup and the lorry (their numbers in fit.h), under a tarpaulin.
+void loadCar(Demo& d, Quat turn) {
+    // The bed of the pickup stays empty: it carries water out of the pond. Crates under a sheet ride on the lorry.
+    const bool lorry = d.preset == 8;
+    if (!lorry) return;
+    const float half = lorry ? 0.40f : 0.30f, floor = lorry ? 1.105f : 0.665f;
+    const Vec3 deck{0, floor + half + 0.01f, lorry ? -1.025f : -1.71f};
+    const int along = lorry ? 4 : 2;
+    const int car = d.car.body(); const DVec3 at = d.w.position(car);
+    for (int i = 0; i < 2 * along; ++i) {
+        const Vec3 p = deck + Vec3{(float(i & 1) - 0.5f) * (2 * half + 0.02f), 0, (float(i / 2) - 0.5f * float(along - 1)) * (2 * half + 0.02f)};
+        BodyDef b; b.position = d3cloth::plus(at, rotate(turn, p)); b.rotation = turn; b.density = 100; b.material = kBox; b.friction = 0.6f;
+        d.cargo.push_back(d.w.addBox(b, {half, half, half}));
+    }
+    const Vec3 over = lorry ? Vec3{1.09f, half, 1.89f} : Vec3{0.86f, half, 0.84f};
+    d.cargoSheet = d.cloths.cover(d.sim.soft(), car, at, turn, deck, over, lorry ? 0.55f : 0.35f, lorry ? 0.16f : 0.26f, lorry ? 0.17f : 0.13f, lorry ? 1.0f : 0.0f, 700).id;
+}
 void placeCar(Demo& d, int preset, Vec3 at, Quat turn) {
+    if (d.cargoSheet >= 0) { d.cloths.remove(d.sim.soft(), d.cargoSheet); d.cargoSheet = -1; }
+    for (int b : d.cargo) if (d.w.alive(b)) d.w.destroyBody(b);
+    d.cargo.clear();
     if (d.car.body() >= 0) d.w.destroyBody(d.car.body());
     VehicleDef def = vehiclePreset(VehiclePreset(std::min(preset, 6)));
     BodyDef where; where.position = at; where.rotation = turn;
@@ -219,6 +241,7 @@ void placeCar(Demo& d, int preset, Vec3 at, Quat turn) {
     d.preset = preset;
     d.wetFits = false;
     fillCar(d);
+    if (body >= 0) loadCar(d, turn);
 }
 
 // The water over the terrain and the fixed stones. A device that cannot keep up gets larger cells.
@@ -419,20 +442,22 @@ void build(int preset) {
         SoftWorld& soft = d.sim.soft();
         soft.params.wind = {3.5f, 0, 1.5f};
         add(d, BodyType::Static, {-6, 2.2f, -40}, {0.05f, 2.2f, 0.05f}, kMetal, 1000);
-        ClothDef c; c.density = 0.15f; c.stretch = 6000; c.collide = false;
-        const int flag = soft.addCloth(c, {-4.8, 3.6, -40}, {}, 17, 11, 2.3f, 1.4f);
-        const SoftView v = soft.view(flag);
-        float left = 1e9f;
-        for (int i = 0; i < v.vertices; ++i) left = std::min(left, v.x[i]);
-        for (int i = 0; i < v.vertices; ++i) if (v.x[i] < left + 0.01f) soft.pin(flag, i);
+        soft.params.gusts = 0.18f;
+        ClothDef c = clothOf(Fabric::Nylon); c.collide = false; c.allowSleep = false;
+        const int flag = d.cloths.add(soft, d3cloth::kFlag, c, {-4.80, 3.6, -40}, {}, 25, 16, 2.3f, 1.4f).id;
+        for (int r = 0; r < 16; ++r) soft.pin(flag, r * 25);
         for (int sx : {-1, 1}) add(d, BodyType::Static, {3.2f * float(sx), 1.7f, 18}, {0.1f, 1.7f, 0.1f}, kMetal, 1000);
-        ClothDef b; b.density = 0.3f; b.stretch = 15000; b.tearForce = 2500; b.thickness = 0.03f;
-        const int banner = soft.addCloth(b, {0, 2.1, 18}, {}, 25, 11, 6, 2.4f);
-        const SoftView u = soft.view(banner);
-        float top = -1e9f;
-        for (int i = 0; i < u.vertices; ++i) top = std::max(top, u.y[i]);
-        for (int i = 0; i < u.vertices; i += 3) if (u.y[i] > top - 0.01f) soft.pin(banner, i);
-        d.cloths = {flag, banner};
+        // held by ties that give way before the cloth does: whoever drives through takes it along
+        ClothDef b = clothOf(Fabric::Tarpaulin); b.tearForce = 4500; b.thickness = 0.03f; b.allowSleep = false;
+        d3cloth::Sheet& banner = d.cloths.add(soft, d3cloth::kBanner, b, {0, 1.55, 18}, {}, 33, 13, 6, 2.2f);
+        banner.holds = 0.06f;
+        for (int r = 0; r < 13; r += 4) for (int x : {0, 32}) { soft.pin(banner.id, r * 33 + x); soft.setPinStrength(banner.id, r * 33 + x, 900); }
+    }
+    // stores in the yard, covered against the rain
+    {
+        const Vec3 c{5.5f, 0, -33};
+        for (int i = 0; i < 4; ++i) add(d, BodyType::Dynamic, c + Vec3{(float(i & 1) - 0.5f) * 0.82f, 0.4f, (float(i / 2) - 0.5f) * 0.82f}, {0.4f, 0.4f, 0.4f}, kBox, 200);
+        d.cloths.cover(d.sim.soft(), -1, {c.x, 0, c.z}, {}, {0, 0.4f, 0}, {0.83f, 0.4f, 0.83f}, 0.68f, 0.10f, 0.18f, 1, 700);
     }
     // dummies
     for (int i = 0; i < 4; ++i) {
@@ -538,7 +563,9 @@ EX(demo_step) void demo_step() {
         if (lengthSq(f) > 0) d.w.applyForce(d.car.body(), f, hub);
     }
     d.sim.step(kDt);
+    d.cloths.step(d.sim.soft(), d.w, kDt, weather.wet);
     feedFires(d);
+    for (const Wood& i : d.wood) if (i.power > 1000 && d.w.alive(i.body)) d.cloths.heat(d.sim.soft(), d.w.position(i.body), i.power, Vec3{det::cos(weather.from), 0, det::sin(weather.from)} * weather.speed, kDt);
     d.blaze.step(d.sim.air());
     if (d.sim.has(Part::Water)) {
         if (!d.wetFits) {
@@ -839,7 +866,10 @@ EX(demo_fields) const float* demo_fields(float dt, float keepA, float keepB, flo
 EX(demo_pond) void demo_pond(float cell) { makePond(*demo, std::clamp(cell, 0.125f, 0.5f)); }
 EX(demo_place) void demo_place(float x, float y, float z, float turn, float speed) {   // for pictures: the car there, under way
     placeCar(*demo, demo->preset, {x, y, z}, axisAngle({0, 1, 0}, turn));
-    demo->w.setLinearVelocity(demo->car.body(), rotate(axisAngle({0, 1, 0}, turn), {0, 0, speed}));
+    const Vec3 v = rotate(axisAngle({0, 1, 0}, turn), {0, 0, speed});
+    demo->w.setLinearVelocity(demo->car.body(), v);
+    for (int b : demo->cargo) demo->w.setLinearVelocity(b, v);
+    if (demo->cargoSheet >= 0) demo->sim.soft().setVelocity(demo->cargoSheet, v);
 }
 EX(demo_prop) void demo_prop(float kind, float x, float y, float z, float vx, float vz) {   // for pictures: 0 a crate on fire; 1 a block that moves on its way whatever comes; 2 the last of the burning crates gets a push, m/s; 3 a block that stands
     Demo& d = *demo; const int k = int(kind);
@@ -1024,10 +1054,15 @@ static void gatherLive(d3fire::FrameData& f) {
     };
     for (size_t i = 0; i < demo->wood.size(); ++i) if (const Wood& c = demo->wood[i]; c.lit > 0 && c.power > 0 && w.alive(c.body)) fire(w.position(c.body), 0.8f, 0, c.power / 87000, float(100 + i), w.linearVelocity(c.body));
     for (size_t i = 0; i + 12 <= f.flames.size(); i += 12) if (const float* p = &f.flames[i]; p[11] > 0.5f) fire({p[0], p[1], p[2]}, p[3], p[11], p[11] > 1.5f ? 1.0f : p[4] / 60000, 1000 + 4096 * p[10], {});
-    for (size_t i = 0; i + 8 <= f.booms.size(); i += 8) if (const float* p = &f.booms[i]; p[7] <= 0 && p[5] > 0 && p[3] < 8) {   // balls of petrol, by the cube root of the fuel
+    for (size_t i = 0; i + 8 <= f.booms.size(); i += 8) if (const float* p = &f.booms[i]; p[7] <= 0 && p[5] > 0 && p[3] < 8) {   // balls of petrol, as wide as Roberts (1982) found them: 5.8 M^(1/3) m
         const size_t at = f.fires.size();
-        fire({p[0], p[1] + 0.3f, p[2]}, 6.0f * det::cbrt(p[5] / 3), 3, 1 - p[3] / 10, 5000 + 977 * p[6], {});
+        fire({p[0], p[1] + 0.3f, p[2]}, 5.8f * det::cbrt(p[5]), 3, 1 - p[3] / 10, 5000 + 977 * p[6], {});
         if (f.fires.size() > at) { f.fires[at + 12] = p[3]; f.fires[at + 13] = p[6]; }
+    }
+    for (size_t i = 0; i + 8 <= f.booms.size(); i += 8) if (const float* p = &f.booms[i]; p[7] == 0 && !(p[5] > 0) && p[3] < 9) {   // a charge: its smoke and the dust that it throws up
+        const size_t at = f.fires.size();
+        fire({p[0], p[1] + 0.3f, p[2]}, 4.6f * det::cbrt(p[4]), 4, 1, 5000 + 977 * p[6], {});
+        if (f.fires.size() > at) { f.fires[at + 11] = soilHere(nullptr, p[0], p[2]).shade; f.fires[at + 12] = p[3]; f.fires[at + 13] = p[6]; }
     }
     for (const Wood& c : demo->wood) if (c.lit > 0) for (int k = 0; k < count; ++k) if (found[size_t(k)] == c.body) burns[size_t(k)] = clampf(c.power / 87000, 0.0f, 1.0f);
     for (int k = 0; k < count; ++k) {
@@ -1111,6 +1146,17 @@ EX(demo_puffs) const float* demo_puffs() {
     }
     f.embers.clear(); f.scorch.clear(); f.booms.clear();
     b.after.write(f);
+    // The front of a blast is seen for a moment only, and its cloud not at all in dry air. HotShock tells how much of the light one crossing
+    // of the cloud takes; the picture needs that by the metre. Drops large enough to be seen need some thousandths of a second to
+    // grow and a lot of vapour, so a small charge leaves none (how much, by eye).
+    for (size_t i = 0; i + d3fire::kShockFloats <= f.shocks.size(); i += d3fire::kShockFloats) {
+        float* q = &f.shocks[i]; float kg = 0;
+        for (size_t k = 0; k + 8 <= f.booms.size(); k += 8) if (const float* m = &f.booms[k]; std::fabs(m[0] - q[0]) + std::fabs(m[2] - q[2]) < 0.5f && std::fabs(m[3] - q[5]) < 0.1f) kg = m[4];
+        const float damp = clampf((f.weather[3] - 0.70f) / 0.20f, 0.0f, 1.0f), big = clampf((det::cbrt(kg) - 0.9f) / 1.3f, 0.0f, 1.0f), age = q[5] / 0.09f;
+        q[10] = -det::log(1 - 0.98f * clampf(q[10], 0.0f, 1.0f)) / std::max(q[9] - q[8], 0.2f) * damp * big * det::exp(-age * age);
+        q[7] *= det::exp(-age * age * 0.5f);
+        if (q[7] < 0.003f) q[7] = 0;
+    }
     gatherLive(f);
     b.clock.step(f, kDt, f.clock);
     b.seen.reserve(size_t((d3fire::kPuffs + 200) * d3fire::kPuffFloats)); b.seen.clear();
@@ -1262,20 +1308,11 @@ EX(demo_hot_hash) uint32_t demo_hot_hash() {   // of the gas and of all that was
     }
     return uint32_t(h ^ (h >> 32));
 }
-// Triangles of the cloths: 7 floats per corner (place, normal, 0 or 1: a pattern of squares). info[26] = corners.
+// The cloths, see cloths.h and shaders/cloth.vert.glsl. info[26]: how many floats.
 EX(demo_cloth) const float* demo_cloth() {
     static std::vector<float> out;
-    out.clear();
-    for (size_t k = 0; k < demo->cloths.size(); ++k) {
-        const SoftView v = demo->sim.soft().view(demo->cloths[k]);
-        const float ox = float(v.origin.x), oy = float(v.origin.y), oz = float(v.origin.z);
-        for (int t = 0; t + 2 < v.indexCount; t += 3) for (int c = 0; c < 3; ++c) {
-            const int i = int(v.indices[t + c]), square = t / 6, across = k == 0 ? 16 : 24;
-            const float o[] = {ox + v.x[i], oy + v.y[i], oz + v.z[i], v.nx[i], v.ny[i], v.nz[i], float((square % across / 2 + square / across / 2) % 2)};
-            out.insert(out.end(), o, o + 7);
-        }
-    }
-    info[26] = float(out.size() / 7);
+    demo->cloths.show(demo->sim.soft(), out);
+    info[26] = float(out.size());
     return out.data();
 }
 // ms of the last step: one per Part (governor.h), then of the water: bodies, flow, spray.

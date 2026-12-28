@@ -6,7 +6,7 @@ uniform vec4 uBoxAt, uBoxN;   // corner m, edge of a cell m; cells along the sid
 uniform vec4 uLook;           // how much full soot hides where it glows, where it is cold, 1/m; light of it to a metre; the mixture in which most of it glows, 1: just enough air
 uniform vec4 uAirK;           // K of the air, heat of the flame K; time s; how finely it is stepped, cells
 uniform vec4 uGo;             // m/s, how the fine shapes drift
-uniform vec4 uTone;           // colour of what is cold
+uniform vec4 uTone;           // colour of what is cold; over 0: a ball of petrol, whose cells are coarse, and how much of its cold soot shows: at first what mixes with air at its rim is a skin far thinner than a cell, and burns; over 1: the dust of a charge, how firm its rim is
 uniform sampler2D uField, uShade;
 const float ZST = 0.065;
 // what is seen of a cell is its hottest sheet, so rich gas looks hotter than its mean
@@ -32,13 +32,30 @@ void main(){
     float fine = smoothstep(3.0, 9.0, dx / (uPix * t));   // so near that a cell is many dots wide: folds of the sheet that are smaller still
     if (fine > 0.0) at += fine * 2.4 * (mix(textureLod(uNoise, n0 * vec3(2.7) + 0.13, 0.0).brg, textureLod(uNoise, n1 * vec3(2.7) + 0.61, 0.0).brg, w) - 0.5);
     vec4 m = 0.5 * (field(uField, at - axis * blur, uBoxN.xyz) + field(uField, at + axis * blur, uBoxN.xyz));   // as long as a camera's shutter is open
+    float torn = 1.0, fold = 0.0;
+    if (uTone.w > 0.0 && m.z > 0.002) {   // the rim of the cloud is smeared over a few cells: billows, seen as knobs with narrow folds between them, give it back its edge
+      vec3 ka = pa / dx * 0.10 + bend * 0.25, kb = pb / dx * 0.10 + bend * 0.25 + 0.37;
+      float b0 = mix(textureLod(uNoise, ka, 0.0).g, textureLod(uNoise, kb, 0.0).g, w), b1 = mix(textureLod(uNoise, ka * 2.7, 0.0).g, textureLod(uNoise, kb * 2.7 + 0.61, 0.0).g, w), b2 = mix(textureLod(uNoise, ka * 6.3, 0.0).g, textureLod(uNoise, kb * 6.3 + 0.21, 0.0).g, w);
+      float knob = clamp((b0 * 0.50 + b1 * 0.33 + b2 * 0.17 - 0.53) * 2.6 + 0.5, 0.0, 1.0);
+      m.z *= smoothstep(0.0, 0.25, m.z * (uTone.w > 1.0 ? uTone.w : mix(2.6, 7.0, smoothstep(1300.0, 900.0, m.w))) - (1.0 - knob) * 0.95);
+float grain = (clamp((b0 * 0.55 + b1 * 0.30 + b2 * 0.15 - 0.53) * 2.8 + 0.5, 0.0, 1.0) - mix(0.66, 0.70, min(uTone.w, 1.0)));   // the ridges have met the cold air, the hollows look into the heat
+      if (uTone.w < 1.0) {   // a young ball of fuel: a few great billows with smaller ones on them; where two meet a fold goes deep, filled with soot that has cooled
+        float g0 = mix(textureLod(uNoise, ka * 0.26, 0.0).g, textureLod(uNoise, kb * 0.26, 0.0).g, w), g1 = mix(textureLod(uNoise, ka * 0.62 + 0.4, 0.0).b, textureLod(uNoise, kb * 0.62 + 0.7, 0.0).b, w);
+        float young = 1.0 - smoothstep(0.75, 1.0, uTone.w), big = smoothstep(0.0, 0.11, abs(g0 - 0.5)), mid = smoothstep(0.0, 0.10, abs(g1 - 0.5));
+        fold = young * (1.0 - big * mix(0.45, 1.0, mid));
+        m.z *= 1.0 - 0.75 * fold * smoothstep(1.0, 0.3, m.z);
+        grain = mix(grain, 0.5 * grain + 0.10 + 0.75 * fold - 0.5 * (g0 - 0.5), young);
+      }
+      m.y += 1000.0 * grain * smoothstep(0.0, 0.3, m.z);
+      torn = mix(smoothstep(0.44, 0.60, mix(textureLod(uNoise, ka * 0.42, 0.0).r, textureLod(uNoise, kb * 0.42, 0.0).r, w) * 0.7 + b0 * 0.3), 1.0, smoothstep(0.6, 1.0, uTone.w));   // soot comes to the skin in patches first
+    }
     thin += (1.0 - uAirK.x / max(a.w, uAirK.x)) * ds * trans;
     float side = min(min(min(q.x, uBoxN.x - q.x), min(q.z, uBoxN.z - q.z)), uBoxN.y - q.y), edge = smoothstep(0.0, 0.15 * uBoxN.x, side + min(side, 6.0) * 4.0 * bend.x) * uGo.w;   // what leaves the box thins out in shreds, not at a wall
     // Where soot has only begun, at the foot, or has nearly burnt away, at the tips, the flame is faint.
     // Soot glows in the sheet where fuel meets air (Burke and Schumann 1928); richer gas within it is dark and clear.
     float f = m.x / ZST, T = uAirK.x + max(0.0, rise(clamp(m.x, 0.0, 1.0)) - 0.7 * m.y), b = (f - uLook.w) / (f > uLook.w ? 0.66 : 0.36), sheet = m.z * smoothstep(0.0, 0.55, m.z) * exp(-b * b) * smoothstep(1480.0, 1780.0, T) * edge;   // scraps that cool go out
     float kf = sheet * uLook.x * mix(2.0, 1.0, smoothstep(1400.0, 1760.0, T)),
-      ks = m.z * uLook.y * smoothstep(1250.0, 900.0, T) * edge, k = kf + ks;
+      ks = m.z * uLook.y * (uTone.w > 0.0 ? smoothstep(1560.0, 1150.0, T) * max(min(uTone.w, 1.0) * torn, fold) : smoothstep(1250.0, 900.0, T)) * edge, k = kf + ks;
     if (sheet + ks > 0.001) {
       float cut = 1.0 - exp(-k * ds), mean = trans * (1.0 - 0.5 * cut); vec3 c = blackbody(T), hue = blackbody(0.55 * T + 760.0); c = hue * (c.r / max(hue.r, 1e-4));  c = vec3(c.r, c.g * mix(0.56, 0.62, day), c.b * 0.6);
       light += mean * sheet * ds * uLook.z * c;                 // light and opacity are set apart: how a camera sees a thin bright flame by day

@@ -217,7 +217,7 @@ public:
     float waited() const override { return waited_; }
 
 private:
-    enum { Thing, Land, Glass, Shadow, DotP, Sky, Last, Pond, Bed, Fill, Wave, Tile, Basin, HudP, SplatP, StreakP, MoteP, SprayP, NearP, LiquidP, TubP, MeshP, MeshS, MeshH, CloudP, FlameP, SparkP, HotUpP, HazeP, UnderP, DiveP, LiveP, FlowP, kPrograms = FlowP + d3fire::kLivePasses };
+    enum { Thing, Land, Glass, Shadow, DotP, Sky, Last, Pond, Bed, Fill, Wave, Tile, Basin, HudP, SplatP, StreakP, MoteP, SprayP, NearP, LiquidP, TubP, MeshP, MeshS, MeshH, CloudP, FlameP, SparkP, HotUpP, HazeP, UnderP, DiveP, ClothP, ClothS, LiveP, FlowP, kPrograms = FlowP + d3fire::kLivePasses };
     struct Batch { int kind, first, count; };                      // of instances in ib_
     struct Loose { const HullPiece* piece; float v[12]; };
 
@@ -245,7 +245,8 @@ private:
     void sort(const Scene& s);
     void cloth(const Scene& s);
     void things(const std::vector<Batch>& batches, const std::vector<Loose>& loose, const Program& p, const Frustum& see);
-    void drawCloth(const Program& p);
+    void drawCloth(const Program& p, int look);
+    struct SheetGl { int first, nx, ny; float w, h, kind, color; } sheet_[16] = {}; int sheetN_ = 0, clothRows_ = 0; GLuint clothTex_ = 0; Mesh patch_[2];
     void common(const Program& p, const M4& pv, const M4& sun, const Scene& s);
     void copy(bool depth);
     void hud(const Hud& h, int w, int ht);
@@ -296,7 +297,6 @@ private:
     std::vector<std::pair<const Item*, const Item*>> order_[2][7];
     uint64_t tick_ = 0;
     GLuint ib_ = 0, landVao_ = 0, landVb_ = 0, landIb_ = 0, empty_ = 0, shadowFb_ = 0, shadowTex_ = 0, dotVao_ = 0, dotVb_ = 0, hudVao_ = 0, hudVb_ = 0, atlas_ = 0;
-    Mesh cloth_;
     int landN_ = 0, shadowSize_ = 1024, atlasVersion_ = -1;
     struct { int w = 0, h = 0; GLuint color = 0, copy = 0, depth = 0, below = 0, fb = 0, fb2 = 0; } tgt_;   // below: depths of what lies behind the water
     struct { int w = 0, h = 0; GLuint t = 0, back = 0, fb = 0, fb2 = 0; } air_;   // thickness of the water in the air, coarse
@@ -444,7 +444,7 @@ bool GlRenderer::make(Sim& sim, int shadowSize) {
     for (GLint i = 0; i < n; ++i) { ext += ' '; ext += reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, GLuint(i))); }
     ext += ' ';
     auto has = [&](const char* e) { return ext.find(std::string(" ") + e + " ") != std::string::npos; };
-    if (!program(Thing, "thing.vert", "thing.frag") || !program(Land, "land.vert", "land.frag") || !program(Glass, "thing.vert", "glass.frag")
+    if (!program(Thing, "thing.vert", "thing.frag") || !program(Land, "land.vert", "land.frag") || !program(Glass, "thing.vert", "glass.frag") || !program(ClothP, "cloth.vert", "cloth.frag") || !program(ClothS, "cloth.vert", "none.frag")
         || !program(Shadow, "thing.vert", "none.frag") || !program(DotP, "dot.vert", "dot.frag") || !program(Sky, "full.vert", "sky.frag")
         || !program(Last, "full.vert", "last.frag") || !program(Pond, "pond.vert", "pond.frag") || !program(Basin, "basin.vert", "basin.frag") || !program(UnderP, "under.vert", "under.frag") || !program(DiveP, "full.vert", "dive.frag") || !program(Bed, "bed.vert", "bed.frag")
         || !program(Fill, "full.vert", "fill.frag") || !program(Wave, "full.vert", "wave.frag") || !program(Tile, "full.vert", "tile.frag")
@@ -494,7 +494,6 @@ bool GlRenderer::make(Sim& sim, int shadowSize) {
         glBindVertexArray(geo_[k].vao);
         for (GLuint a = 3; a < 7; ++a) { glEnableVertexAttribArray(a); glVertexAttribDivisor(a, 1); }
     }
-    cloth_ = mesh({}, GL_STREAM_DRAW);
     glGenVertexArrays(1, &empty_);
 
     shadowTex_ = texture(shadowSize, shadowSize, GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, GL_LINEAR);
@@ -591,9 +590,10 @@ void GlRenderer::drop(bool gone) {
         for (Program& p : P) glDeleteProgram(p.id);
         for (Mesh& m : geo_) { glDeleteVertexArrays(1, &m.vao); glDeleteBuffers(1, &m.vb); }
         for (auto& h : hulls_) { glDeleteVertexArrays(1, &h.second.vao); glDeleteBuffers(1, &h.second.vb); }
-        const GLuint va[] = {cloth_.vao, empty_, landVao_, dotVao_, hudVao_, pond_.bedVao, dropVao_, skinVao_, tubVao_}, b[] = {cloth_.vb, ib_, landVb_, landIb_, dotVb_, hudVb_, pond_.bedIb, dropVb_, skinVb_, skinIb_, tubVb_, tubIb_}, t[] = {shadowTex_, atlas_, pond_.tile, pond_.ripple, basin_, wet_, carWet_};
-        glDeleteVertexArrays(8, va); glDeleteBuffers(10, b); glDeleteTextures(7, t); glDeleteFramebuffers(1, &shadowFb_);
+        const GLuint va[] = {patch_[0].vao, patch_[1].vao, empty_, landVao_, dotVao_, hudVao_, pond_.bedVao, dropVao_, skinVao_, tubVao_}, b[] = {patch_[0].vb, patch_[1].vb, ib_, landVb_, landIb_, dotVb_, hudVb_, pond_.bedIb, dropVb_, skinVb_, skinIb_, tubVb_, tubIb_}, t[] = {shadowTex_, atlas_, pond_.tile, pond_.ripple, basin_, wet_, carWet_, clothTex_};
+        glDeleteVertexArrays(10, va); glDeleteBuffers(13, b); glDeleteTextures(8, t); glDeleteFramebuffers(1, &shadowFb_);
     }
+    patch_[0] = patch_[1] = {}; clothTex_ = 0; clothRows_ = sheetN_ = 0;
     hulls_.clear(); tgt_ = {}; air_ = {}; hot_ = {}; cardField_ = {}; haze_ = {}; thin_ = {}; live_.forget(); solid_ = {}; skinStep_ = ~uint64_t(0); skinN_ = 0; pond_ = {}; basin_ = wet_ = carWet_ = 0; carWetIs_ = nullptr; wetIs_ = -1; atlasVersion_ = -1; getQuery_ = nullptr; fence_[0] = fence_[1] = nullptr; gpu_ = {}; open_ = -1; ring_ = 0;
     for (bool& a : asked_) a = false;
 }
@@ -868,28 +868,58 @@ void GlRenderer::sort(const Scene& s) {
     glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(inst_.size() * 4), inst_.data(), GL_STREAM_DRAW);
 }
 
+// The sheets of cloth: their points go into a picture that cloth.vert reads, see cloths.h for the order.
 void GlRenderer::cloth(const Scene& s) {
     const std::vector<float>& b = s.now->cloth;
-    const std::vector<float>* use = &b;
-    if (s.before && s.before->era == s.now->era && s.before->cloth.size() == b.size() && s.mix < 1) {
-        clothV_.resize(b.size());
-        for (size_t i = 0; i < b.size(); ++i) clothV_[i] = lerp(s.before->cloth[i], b[i], s.mix);
-        for (size_t i = 6; i < b.size(); i += 7) clothV_[i] = b[i];
-        use = &clothV_;
+    sheetN_ = 0;
+    if (b.empty()) return;
+    constexpr int kWide = 256;
+    clothV_.resize((b.size() + kWide * 4 - 1) / (kWide * 4) * (kWide * 4));
+    std::copy(b.begin(), b.end(), clothV_.begin());
+    const std::vector<float>* a = s.before && s.before->era == s.now->era && s.before->cloth.size() == b.size() && s.mix < 1 ? &s.before->cloth : nullptr;
+    for (size_t i = 0; i + 16 <= b.size() && sheetN_ < 16; ++sheetN_) {
+        const float* h = &b[i];
+        const size_t first = i + 16, n = size_t(h[6]);
+        sheet_[sheetN_] = {int(first / 4), int(h[0]), int(h[1]), h[2], h[3], h[4], h[5]};
+        if (a && (*a)[i] == h[0]) for (size_t k = first; k < first + n; k += 4) for (size_t j = 0; j < 3; ++j) clothV_[k + j] = lerp((*a)[k + j], b[k + j], s.mix);
+        i = first + n;
     }
-    cloth_.n = int(use->size() / 7);
-    glBindBuffer(GL_ARRAY_BUFFER, cloth_.vb);
-    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(use->size() * 4), use->data(), GL_STREAM_DRAW);
+    const int rows = int(clothV_.size() / (kWide * 4));
+    glActiveTexture(GL_TEXTURE1);
+    if (rows > clothRows_) { if (clothTex_) glDeleteTextures(1, &clothTex_); clothTex_ = texture(kWide, rows, GL_RGBA32F, GL_RGBA, GL_FLOAT, GL_NEAREST); clothRows_ = rows; }
+    glBindTexture(GL_TEXTURE_2D, clothTex_);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kWide, rows, GL_RGBA, GL_FLOAT, clothV_.data());
 }
 
 void one(const float* v) {   // the instance of a single thing
     glVertexAttrib3fv(3, v); glVertexAttrib4fv(4, v + 3); glVertexAttrib3fv(5, v + 7); glVertexAttrib2fv(6, v + 10);
 }
-void GlRenderer::drawCloth(const Program& p) {
-    if (!cloth_.n) return;
-    static const float v[12] = {0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 11, 0};
-    glDisable(GL_CULL_FACE); glUniform1f(p["uCap"], 0);
-    glBindVertexArray(cloth_.vao); one(v); glDrawArrays(GL_TRIANGLES, 0, cloth_.n);
+// look 0: half as many corners and none of the fine work
+void GlRenderer::drawCloth(const Program& p, int look) {
+    if (!sheetN_) return;
+    const int fine = look > 0 ? 1 : 0;
+    Mesh& m = patch_[fine];
+    if (!m.vao) {
+        const int k = fine ? 3 : 1;   // squares along a quarter of the cell
+        Verts v;
+        for (int q = 0; q < 4; ++q) for (int y = 0; y < k; ++y) for (int x = 0; x < k; ++x) for (int c : {0, 1, 2, 2, 1, 3}) {
+            const float sx = q & 1 ? 1.0f : -1.0f, sy = q & 2 ? 1.0f : -1.0f;
+            v.insert(v.end(), {float((q & 1) * k + x + (c & 1)) / float(2 * k), float((q >> 1) * k + y + (c >> 1)) / float(2 * k), sx, sy});
+        }
+        glGenVertexArrays(1, &m.vao); glGenBuffers(1, &m.vb); glBindVertexArray(m.vao); glBindBuffer(GL_ARRAY_BUFFER, m.vb);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(v.size() * 4), v.data(), GL_STATIC_DRAW);
+        glEnableVertexAttribArray(0); glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 16, nullptr);
+        m.n = int(v.size() / 4);
+    }
+    glDisable(GL_CULL_FACE);
+    bind(p, {{"uCloth", clothTex_}});
+    glUniform1f(p["uFine"], look > 0 ? 1.0f : 0.0f);
+    glBindVertexArray(m.vao);
+    for (int i = 0; i < sheetN_; ++i) {
+        const SheetGl& q = sheet_[i];
+        glUniform4f(p["uSheet"], float(q.first), float(q.nx), float(q.ny), 0); glUniform2f(p["uSize"], q.w, q.h); glUniform2f(p["uKind"], q.kind, q.color);
+        glDrawArraysInstanced(GL_TRIANGLES, 0, m.n, (q.nx - 1) * (q.ny - 1));
+    }
     glEnable(GL_CULL_FACE);
 }
 void GlRenderer::things(const std::vector<Batch>& batches, const std::vector<Loose>& loose, const Program& p, const Frustum& see) {
@@ -1033,14 +1063,14 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         glBindFramebuffer(GL_FRAMEBUFFER, shadowFb_); glViewport(0, 0, shadowSize_, shadowSize_); glClear(GL_DEPTH_BUFFER_BIT);
         glUseProgram(P[Shadow].id); glUniformMatrix4fv(P[Shadow]["uMat"], 1, GL_FALSE, sun.m);
         glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(1.5f, 2);
-        things(bag_, bagHulls_, P[Shadow], light); drawCloth(P[Shadow]);
+        things(bag_, bagHulls_, P[Shadow], light); glUseProgram(P[ClothS].id); glUniformMatrix4fv(P[ClothS]["uMat"], 1, GL_FALSE, sun.m); drawCloth(P[ClothS], 0);
         if (models) for (int which : {MeshS, MeshH}) { glUseProgram(P[which].id); glUniformMatrix4fv(P[which]["uMat"], 1, GL_FALSE, sun.m); meshes(which == MeshS ? 2 : 3, which); }
         glDisable(GL_POLYGON_OFFSET_FILL);
         lights(s);
         section(2);
         glBindFramebuffer(GL_FRAMEBUFFER, tgt_.fb); glViewport(0, 0, w, ht); glClear(GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT);
         glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, shadowTex_);
-        common(P[Thing], pv, sun, s); carWet(P[Thing], s); things(bag_, bagHulls_, P[Thing], see); drawCloth(P[Thing]);
+        common(P[Thing], pv, sun, s); carWet(P[Thing], s); things(bag_, bagHulls_, P[Thing], see); common(P[ClothP], pv, sun, s); drawCloth(P[ClothP], s.waterLook);
         if (models) { common(P[MeshP], pv, sun, s); carWet(P[MeshP], s); meshes(0, MeshP); }
         common(P[Land], pv, sun, s);
         if (!s.now->wet.empty()) {

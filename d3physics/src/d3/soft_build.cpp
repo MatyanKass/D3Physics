@@ -182,6 +182,7 @@ void commonCloth(Object& o, const ClothDef& d) {
     o.gauge = d.pressure;
     o.density = d.density;
     o.perStretch = inverse(d.stretch);
+    o.perArea = d.density;
 }
 
 }  // namespace
@@ -302,6 +303,9 @@ void buildSheet(Object& o, const ClothDef& wanted, int nx, int ny, float width, 
     o.shown = o.tris;
     trianglesAround(o);
     buildCoarse(o, d);
+    o.flutter = clampf(d.flutter, 0, 1);
+    o.wide = minf(width, height);
+    buildAir(o);
 }
 
 void buildCoarse(Object& o, const ClothDef& d) {
@@ -780,6 +784,7 @@ void breakEdges(Object& o, float dt, int most) {
     }
     dropTorn(o);
     cutCoarse(o);
+    buildAir(o);
 }
 
 }  // namespace d3::phys::dim3::soft

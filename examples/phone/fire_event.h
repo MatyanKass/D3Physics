@@ -138,10 +138,11 @@ public:
         for (int i = 0; i < booms_; ++i) {
             const Boom& b = boom_[i];
             if (b.spare <= 0 && b.age < 2.4f) {
-                if (b.fuelKg > 0) ember({b.x, b.y + 0.2f, b.z, b.age, 14, std::clamp(90 * b.fuelKg, 40.0f, 300.0f), b.seed, 1.8f});
+                if (b.fuelKg > 0) ember({b.x, b.y + 0.2f, b.z, b.age, 24, std::clamp(45 * b.fuelKg, 30.0f, 200.0f), b.seed, 1.8f});
                 else ember({b.x, b.y + 0.1f, b.z, b.age, 55, std::clamp(70 * b.chargeKg, 30.0f, 200.0f), b.seed, 0.45f});
             }
-            if (soil_[i] > 0.02f && b.age < 4) ember({b.x, b.y, b.z, b.age, 26, std::clamp(450 * soil_[i] * std::sqrt(b.chargeKg), 20.0f, 600.0f), std::fmod(b.seed + 0.37f, 1.0f), -3.0f});
+            if (soil_[i] > 0.02f && !(b.fuelKg > 0) && b.age < 4) ember({b.x, b.y, b.z, b.age, 26, std::clamp(450 * soil_[i] * std::sqrt(b.chargeKg), 20.0f, 600.0f), std::fmod(b.seed + 0.37f, 1.0f), -3.0f});
+            if (b.spare == 0 && !(b.fuelKg > 0) && b.age < 1.2f) ember({b.x, b.y + 0.1f, b.z, b.age, 85, std::clamp(44 * std::sqrt(b.chargeKg), 14.0f, 60.0f), std::fmod(b.seed + 0.71f, 1.0f), -1.0f});   // jets of dust, spark.vert.glsl
             f.booms.insert(f.booms.end(), &b.x, &b.x + 8);
         }
         for (size_t i = 0; i + 12 <= f.flames.size(); i += 12) {

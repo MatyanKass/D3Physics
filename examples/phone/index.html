@@ -139,7 +139,7 @@ let shadow, dots, spray;
 const MAXDROPS = 4200;
 const MAXDOTS = 1500, SH = Math.min(screen.width, screen.height) < 700 ? 1024 : 2048, SHR = 30;
 function setup() {
-  P = { thing: prog('thing.vert', 'thing.frag'), land: prog('land.vert', 'land.frag'), basin: prog('basin.vert', 'basin.frag'), glass: prog('thing.vert', 'glass.frag'), shadow: prog('thing.vert', 'none.frag'), dot: prog('dot.vert', 'dot.frag'), sky: prog('full.vert', 'sky.frag'), last: prog('full.vert', 'last.frag'), pond: prog('pond.vert', 'pond.frag'), bed: prog('bed.vert', 'bed.frag'), under: prog('under.vert', 'under.frag'), dive: prog('full.vert', 'dive.frag'), fill: prog('full.vert', 'fill.frag'), wave: prog('full.vert', 'wave.frag'), tile: prog('full.vert', 'tile.frag'), splat: prog('spray.vert', 'splat.frag'), streak: prog('spray.vert', 'streak.frag'), mote: prog('mote.vert', 'mote.frag'), spray: prog('full.vert', 'spray.frag'), near: prog('full.vert', 'near.frag') };
+  P = { thing: prog('thing.vert', 'thing.frag'), land: prog('land.vert', 'land.frag'), basin: prog('basin.vert', 'basin.frag'), glass: prog('thing.vert', 'glass.frag'), shadow: prog('thing.vert', 'none.frag'), cloth: prog('cloth.vert', 'cloth.frag'), clothS: prog('cloth.vert', 'none.frag'), dot: prog('dot.vert', 'dot.frag'), sky: prog('full.vert', 'sky.frag'), last: prog('full.vert', 'last.frag'), pond: prog('pond.vert', 'pond.frag'), bed: prog('bed.vert', 'bed.frag'), under: prog('under.vert', 'under.frag'), dive: prog('full.vert', 'dive.frag'), fill: prog('full.vert', 'fill.frag'), wave: prog('full.vert', 'wave.frag'), tile: prog('full.vert', 'tile.frag'), splat: prog('spray.vert', 'splat.frag'), streak: prog('spray.vert', 'streak.frag'), mote: prog('mote.vert', 'mote.frag'), spray: prog('full.vert', 'spray.frag'), near: prog('full.vert', 'near.frag') };
   { const vao = gl.createVertexArray(), b = gl.createBuffer(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, MAXDROPS * 96, gl.DYNAMIC_DRAW); for (let k = 0; k < 6; k++) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, 4, gl.FLOAT, false, 96, k * 16); gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null); spray = { vao, b, n: 0 }; }
   geo = [mesh(cube()), mesh(ball()), mesh(ball(true)), null, mesh(wheel()), mesh(cube(0.32)), mesh(cube(0.4, true))];
   const st = tex(SH, SH, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.DEPTH_COMPONENT24, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
@@ -154,7 +154,7 @@ function setup() {
   [[0, 3, 0], [1, 3, 12], [2, 2, 24]].forEach(([l, n, o]) => { gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, n, gl.FLOAT, false, 32, o); }); gl.bindVertexArray(null);
   geo.land = { vao: lv, n: k };
   pondSetup(); hotSetup();
-  cloth = mesh([]); put(cloth, [[0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 11, 0]]);
+  cloth = { sheets: [], patch: [patch(1), patch(3)] };
   gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE);
 }
 let pond, cloth, carWetTex;
@@ -254,10 +254,28 @@ function dive(common, ves, f, s, u) {
   gl.disable(gl.DEPTH_TEST); gl.depthMask(false); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.depthMask(true); gl.enable(gl.DEPTH_TEST);
 }
 let simTime = 0, waterQ = 2; const NEAR = .15, FAR = 900;
-function waves() {
-  const p = ex.demo_cloth(), n = F(ex.demo_info(), 32)[26]; cloth.n = n; gl.bindBuffer(gl.ARRAY_BUFFER, cloth.vb); gl.bufferData(gl.ARRAY_BUFFER, F(p, n * 7), gl.STREAM_DRAW);
+// The sheets of cloth: their points go into a picture that cloth.vert reads, see cloths.h for the order.
+function patch(k) { // of one cell; k squares along a quarter of it
+  const v = []; for (let q = 0; q < 4; q++) for (let y = 0; y < k; y++) for (let x = 0; x < k; x++) for (const c of [0, 1, 2, 2, 1, 3]) v.push(((q & 1) * k + x + (c & 1)) / (2 * k), ((q >> 1) * k + y + (c >> 1)) / (2 * k), q & 1 ? 1 : -1, q & 2 ? 1 : -1);
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(v), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 16, 0); gl.bindVertexArray(null); return { vao, n: v.length / 4 };
 }
-function cloths(pr) { if (!cloth.n) return; gl.disable(gl.CULL_FACE); gl.uniform1f(pr.u.uCap, 0); gl.bindVertexArray(cloth.vao); gl.drawArraysInstanced(gl.TRIANGLES, 0, cloth.n, 1); gl.enable(gl.CULL_FACE); }
+function waves() {
+  const p = ex.demo_cloth(), n = F(ex.demo_info(), 32)[26], v = F(p, n), rows = Math.ceil(n / 1024); cloth.sheets = [];
+  if (!n) return;
+  for (let i = 0; i + 16 <= n; i += 16 + v[i + 6]) cloth.sheets.push([(i + 16) / 4, ...v.subarray(i, i + 6)]);
+  if (!cloth.data || cloth.data.length !== rows * 1024) cloth.data = new Float32Array(rows * 1024);
+  cloth.data.set(v); gl.activeTexture(gl.TEXTURE1);
+  if (cloth.rows !== rows) { if (cloth.tex) gl.deleteTexture(cloth.tex); cloth.tex = tex(256, rows, gl.RGBA, gl.FLOAT, gl.RGBA32F, gl.NEAREST); cloth.rows = rows; }
+  gl.bindTexture(gl.TEXTURE_2D, cloth.tex); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, rows, gl.RGBA, gl.FLOAT, cloth.data);
+}
+function cloths(pr, look) { // look 0: fewer corners and none of the fine work
+  if (!cloth.sheets.length) return;
+  const m = cloth.patch[look > 0 ? 1 : 0]; gl.disable(gl.CULL_FACE); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, cloth.tex); gl.uniform1i(pr.u.uCloth, 1);
+  if (pr.u.uFine) gl.uniform1f(pr.u.uFine, look > 0 ? 1 : 0); gl.bindVertexArray(m.vao);
+  for (const [first, nx, ny, w, h, kind, color] of cloth.sheets) { gl.uniform4f(pr.u.uSheet, first, nx, ny, 0); gl.uniform2f(pr.u.uSize, w, h); if (pr.u.uKind) gl.uniform2f(pr.u.uKind, kind, color); gl.drawArraysInstanced(gl.TRIANGLES, 0, m.n, (nx - 1) * (ny - 1)); }
+  gl.enable(gl.CULL_FACE);
+}
 function size() {
   const dpr = Math.min(devicePixelRatio || 1, 1.6) * quality, w = Math.max(2, Math.round(innerWidth * dpr)), h = Math.max(2, Math.round(innerHeight * dpr));
   if (tgt && tgt.w === w && tgt.h === h) return;
@@ -633,11 +651,11 @@ function draw() {
   glows();
   const view = look(cam.eye, cam.at), pv = mul4(persp(fov, asp, NEAR, FAR), view), f = V.norm(V.sub(cam.at, cam.eye)), s = V.norm(V.cross(f, [0, 1, 0])), u = V.cross(s, f), t = Math.tan(fov / 2);
   const mid = V.add(cam.at, V.mul([f[0], 0, f[2]], 12)), step = 2 * SHR / SH * 8, c = mid.map(x => Math.round(x / step) * step), sun = mul4(ortho(SHR, 1, 140), look(V.add(c, V.mul(SUN, 70)), c));
-  gl.bindFramebuffer(gl.FRAMEBUFFER, shadow.fb); gl.viewport(0, 0, SH, SH); gl.clear(gl.DEPTH_BUFFER_BIT); gl.useProgram(P.shadow.p); gl.uniformMatrix4fv(P.shadow.u.uMat, false, sun); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 2); things(bag, P.shadow, true); cloths(P.shadow); gl.disable(gl.POLYGON_OFFSET_FILL);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, shadow.fb); gl.viewport(0, 0, SH, SH); gl.clear(gl.DEPTH_BUFFER_BIT); gl.useProgram(P.shadow.p); gl.uniformMatrix4fv(P.shadow.u.uMat, false, sun); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 2); things(bag, P.shadow, true); gl.useProgram(P.clothS.p); gl.uniformMatrix4fv(P.clothS.u.uMat, false, sun); cloths(P.clothS, 0); gl.disable(gl.POLYGON_OFFSET_FILL);
   gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); gl.viewport(0, 0, w, h); gl.clear(gl.DEPTH_BUFFER_BIT | gl.COLOR_BUFFER_BIT);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, shadow.tex);
   const common = pr => { gl.useProgram(pr.p); gl.uniformMatrix4fv(pr.u.uMat, false, pv); gl.uniformMatrix4fv(pr.u.uSunMat, false, sun); gl.uniform3fv(pr.u.uEye, cam.eye); gl.uniform1i(pr.u.uShadow, 0); if (pr.u.uTime) gl.uniform1f(pr.u.uTime, simTime % 1000); glowUse(pr); airUse(pr); };
-  common(P.thing); wetUse(P.thing); things(bag, P.thing); cloths(P.thing);
+  common(P.thing); wetUse(P.thing); things(bag, P.thing); common(P.cloth); cloths(P.cloth, waterQ);
   common(P.land); { const n = fx ? Math.min(fx.scorch.length / 4, 8) : 0; gl.uniform1i(P.land.u.uScorches, n); if (n) gl.uniform4fv(P.land.u['uScorch[0]'], fx.scorch.subarray(0, n * 4)); }
   { const a = ex.demo_wet(), at = F(ex.demo_wet_at(), 3);
     if (a) {

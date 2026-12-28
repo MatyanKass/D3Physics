@@ -11,6 +11,6 @@ void main(){
     else { vec4 s = texelFetch(uT2, on(k, N), 0); if (s.a > 0.5) face = s[a]; else { face = 0.5 * (face + texelFetch(uT0, on(k, N), 0)[a]); open += float(1 << i); } }
     r += face * float(e[a]);
   }
-  vec3 x = vec3(c) + 0.5 + uP[2].xyz;
+  vec3 x = (vec3(c) + 0.5) * uP[8].w + uP[2].xyz;
   o = vec4(beyond(x, uP[0].xyz) ? 0.0 : cellOf(uT3, ivec3(x), N).x, r - texelFetch(uT1, on(c, N), 0).x * uP[1].w, open, 0.0);
 }

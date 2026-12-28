@@ -119,7 +119,32 @@ static void the_guard_finds_what_the_card_can_do() {
     app::LiveGuard h; for (int k = 0; k < 600; ++k) YES(h.next(9, false, 0.016f, 2) == 2);   // what is not seen is not judged
 }
 
+// The box of a blast changes its size as it goes: what lay in a cell must be looked for at the same place of the world. And a
+// picture that comes late still gets the first moments of the blast.
+static void the_box_of_a_blast_grows_in_place() {
+    for (const float what : {3.0f, 4.0f}) {
+        LiveFire a; FrameData f; double t = 5; float at[4] = {}, first = 0, most = 0; int fed = 0;
+        for (int k = 0; k < 180; ++k) {
+            const float age = 0.4f + float(k) / 60; f = FrameData{}; put(f, 2, 0.4f, -3, what, 5000, 0, age);
+            for (size_t i = 0; i < f.fires.size(); i += size_t(kFireFloats)) { f.fires[i + 3] = 8; f.fires[i + 12] = age; }
+            a.step(f, liveLevel(2), t += 1 / 60.0, 20, 2, 0); YES(!a.passes.empty()); if (a.passes.empty()) return;
+            const float* P = a.passes[0].p; if (k == 0) first = P[7];
+            most = std::max(most, P[7]);
+            if (P[23] > 0) ++fed;
+            if (k > 0) for (int e = 0; e < 3; ++e) for (float c : {0.5f, 40.5f}) {   // middle of a cell now, and by the way the shaders go back to the step before
+                const float now = P[4 + e] + c * P[7], was = at[e] + (c * P[35] + P[8 + e]) * at[3];
+                CHECK(std::fabs(now - was) < 2e-3f, "blast %g, picture %d, axis %d: %g m, was %g m", double(what), k, e, double(now), double(was));
+            }
+            for (int e = 0; e < 4; ++e) at[e] = P[4 + e];
+        }
+        YES(most > 1.3f * first); YES(fed >= 3 && fed < 12);
+    }
+    LiveFire late; FrameData f; put(f, 2, 0.4f, -3, 4, 5000); f.fires[3] = 8; f.fires[12] = 3;   // long over: no box for it
+    late.step(f, liveLevel(2), 1, 20, 2, 0); YES(late.passes.empty());
+}
+
 int main() {
+    the_box_of_a_blast_grows_in_place();
     new_cells_wait_for_the_films();
     the_guard_finds_what_the_card_can_do();
     no_pass_reads_what_it_writes();
