@@ -30,7 +30,7 @@ void main(){
   }
   vec4 c0 = uMat * vec4(q0, 1.0), c1 = uMat * vec4(q1, 1.0); if (c0.w < 0.3 || c1.w < 0.3) return;
   float x = t / life, hot = (burst ? 1750.0 : 1500.0) - 650.0 * x * (0.6 + 0.8 * b.y);
-  float wide = (0.006 + 0.016 * b.x * b.x) * uPx / c0.w, shown = max(wide, 0.7);
+  float wide = (0.003 + 0.008 * b.x * b.x) * uPx / c0.w, shown = max(wide, 0.7);
   int vid = gl_VertexID; vec2 q = vec2(float(vid & 1), float(vid >> 1));
   vec2 way = (c0.xy / c0.w - c1.xy / c1.w) * uRes; float len = length(way); vec2 d = len > 1e-3 ? way / len : vec2(1.0, 0.0), side = vec2(-d.y, d.x);
   vec4 c = q.x < 0.5 ? c1 : c0;

@@ -3,6 +3,7 @@
 #include "hotlib.glsl"
 in vec3 vW; flat in vec4 vP, vL, vB; flat in float vT; out vec4 o;
 uniform int uOct;                        // 1 .. 3
+uniform int uPlain;                      // 1: no noise, an even ball; for the test against exp(-extinction * chord)
 void main(){
   vec3 rd = normalize(vW - uEye), oc = uEye - vP.xyz; float r = vP.w, kind = vB.y;
   // dust lies flat: a ball squeezed to 0.55 of its height, lengths along the ray with it
@@ -21,14 +22,16 @@ void main(){
   float billow = uOct > 1 ? n.g * 0.6 + m.g * 0.4 : n.g;
   if (uOct > 2) billow = billow * 0.8 + 0.2 * texture(uNoise, at * 6.9 + m.b * 0.2).g;
   billow = (billow - 0.53) * 1.7 + 0.56;
+  if (uPlain == 1) billow = 0.56;
   // ragged skin: the radius goes out on a billow and in between two
   float edge = q + (0.56 - billow) * 0.95;
-  float body = smoothstep(1.02, 0.78, edge);
+  float body = kind > 1.5 ? smoothstep(1.12, 0.3, edge + (m.r - 0.5) * 0.8) : smoothstep(1.02, 0.78, edge);
   if (body <= 0.0) discard;
   float re = r * clamp(1.0 + (billow - 0.56) * 0.95, 0.5, 1.3), h = sqrt(max(re * re - d2, 0.0016 * r * r));
   float t0 = max((-b - h) / stretch, uLens.x), t1 = min((-b + h) / stretch, sceneFar(rd)), l = max(t1 - t0, 0.0);
   if (l <= 0.0) discard;
   float thick = max(0.15 + 2.3 * (n.r - 0.25) + (m.a - 0.5) * 0.7, 0.05);
+  if (uPlain == 1) thick = 1.0;
   float near = smoothstep(0.1 * r, 0.8 * r + 0.6, length(vP.xyz - uEye));
   float cover = (1.0 - exp(-vL.x * l * thick * body)) * vB.z * mix(0.25, 1.0, near);
   if (cover < 0.004) discard;

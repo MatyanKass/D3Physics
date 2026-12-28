@@ -283,7 +283,7 @@ private:
     bool fractions_ = false;
     std::string card_;
     // time on the card: a ring of queries, read when they are ready
-    static constexpr int kSections = 8, kRing = 5;
+    static constexpr int kSections = 7, kRing = 5;
     void (*genQueries_)(GLsizei, GLuint*) = nullptr;
     void (*beginQuery_)(GLenum, GLuint) = nullptr;
     void (*endQuery_)(GLenum) = nullptr;
@@ -792,9 +792,9 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
                 unsigned long long v[kSections] = {};
                 for (int k = 0; k < kSections; ++k) getQuery_(query_[ring_][k], kQueryResult, &v[k]);
                 if (!broken) {
-                    float* to[] = {&gpu_.water, &gpu_.shadow, &gpu_.solid, &gpu_.clear, &gpu_.spray, &gpu_.fire, &gpu_.spray, &gpu_.last};
-                    gpu_.all = 0; gpu_.known = true; gpu_.spray = 0;   // two parts of the frame count as spray, smoke and glass
-                    for (int k = 0; k < kSections; ++k) { const float ms = float(double(v[k]) * 1e-6); if (to[k] == &gpu_.spray) *to[k] += ms; else *to[k] = ms; gpu_.all += ms; }
+                    float* to[] = {&gpu_.water, &gpu_.shadow, &gpu_.solid, &gpu_.clear, &gpu_.spray, &gpu_.fire, &gpu_.last};
+                    gpu_.all = 0; gpu_.known = true;
+                    for (int k = 0; k < kSections; ++k) { *to[k] = float(double(v[k]) * 1e-6); gpu_.all += *to[k]; }
                 }
             }
         }
@@ -892,9 +892,6 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         }
         section(4);
         spray(s, pv, sun, f, side, up, t, aspect);
-        section(5);
-        fire(s, pv, sun, f, side, up, t, aspect);
-        section(6);
         const int dots = s.dots ? std::min(int(s.dots->size()), kMaxDots) : 0;
         if (dots) {
             glUseProgram(P[DotP].id); glUniformMatrix4fv(P[DotP]["uMat"], 1, GL_FALSE, pv.m); glUniform1f(P[DotP]["uH"], float(ht) / t);
@@ -903,14 +900,19 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
             glDrawArrays(GL_POINTS, 0, dots);
             glDepthMask(GL_TRUE); glDisable(GL_BLEND);
         }
+        const bool hot = s.fx && (!s.fx->puffs.empty() || !s.fx->flames.empty() || !s.fx->shocks.empty() || !s.fx->embers.empty());
         if (!clear_.empty() || !clearHulls_.empty()) {
+            if (hot) glDepthMask(GL_FALSE);   // fire is laid over glass too: the depths stay those of what is solid
             copy(false); common(P[Glass], pv, sun, s); glUniformMatrix4fv(P[Glass]["uView"], 1, GL_FALSE, pv.m);
             bind(P[Glass], {{"uBehind", tgt_.copy}}); glBindTexture(GL_TEXTURE_2D, shadowTex_);
             things(clear_, clearHulls_, P[Glass], see);
+            glDepthMask(GL_TRUE);
         }
+        section(5);
+        fire(s, pv, sun, f, side, up, t, aspect);
         const GLenum depth = GL_DEPTH_ATTACHMENT;   // a card that works in tiles need not write it out
         glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &depth);
-        section(7);
+        section(6);
         glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(0, 0, windowW, windowH);
         glClear(GL_COLOR_BUFFER_BIT);
         glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE);
@@ -1032,7 +1034,7 @@ void GlRenderer::hotMake() {
     glGenTextures(1, &noiseTex_);
     glBindTexture(GL_TEXTURE_3D, noiseTex_);
     glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, kNoise, kNoise, kNoise, 0, GL_RGBA, GL_UNSIGNED_BYTE, n.data());
-    for (GLenum k : {GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T, GL_TEXTURE_WRAP_R}) glTexParameteri(GL_TEXTURE_3D, k, GL_REPEAT);
+    for (GLenum k : {GLenum(GL_TEXTURE_WRAP_S), GLenum(GL_TEXTURE_WRAP_T), GLenum(GL_TEXTURE_WRAP_R)}) glTexParameteri(GL_TEXTURE_3D, k, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glBindTexture(GL_TEXTURE_3D, 0);
     glGenVertexArrays(1, &puffVao_); glGenBuffers(1, &puffVb_);
@@ -1056,8 +1058,10 @@ void GlRenderer::lights(const Scene& s) {
         const float* g = &s.fx->glows[size_t(i) * 8];
         const float power = std::max(g[4], 0.0f);
         float w = power <= 10500 ? power / 1500 : std::min(400.0f, 7 * std::sqrt(power / 10500));
+        const float big = std::clamp((w - 10) / 90, 0.0f, 1.0f);
+        w *= 0.3f + 0.7f * big * big * (3 - 2 * big);   // by day a small fire hardly lights what is around it
         if (w < 0.02f) continue;
-        if (w < 14) w *= 0.86f + 0.09f * std::sin(float(std::fmod(s.time, 1000.0)) * 23 + float(i)) + 0.05f * std::sin(float(std::fmod(s.time, 1000.0)) * 57);
+        if (w < 5) w *= 0.86f + 0.09f * std::sin(float(std::fmod(s.time, 1000.0)) * 23 + float(i)) + 0.05f * std::sin(float(std::fmod(s.time, 1000.0)) * 57);
         const int k = std::clamp(int((g[5] - kCold) / (kHotest - kCold) * (kBodies - 1) + 0.5f), 0, kBodies - 1);
         const float* c = &bb_[size_t(k) * 4];
         const float top = std::max({c[0], c[1], c[2], 1e-6f});

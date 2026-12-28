@@ -18,7 +18,7 @@ void main(){
   float ds = (t1 - t0) / float(uSteps), jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
   vec3 light = vec3(0.0); float trans = 1.0;
   for (int i = 0; i < uSteps; i++) {
-    vec3 p = uEye + rd * (t0 + (float(i) + 0.25 + 0.5 * jit) * ds) - uBase.xyz;
+    vec3 p = uEye + rd * (t0 + (float(i) + 0.38 + 0.24 * jit) * ds) - uBase.xyz;
     float z = max(p.y, 0.0), tau = 2.0 * sqrt(z) / 6.8, zr = z / H;
     p.xz -= uMove.xy * tau * 1.3;
     // the noise is of a gas that left the foot tau ago
@@ -35,8 +35,8 @@ void main(){
     if (body > 0.0) {
       // tongues: thin bright sheets where the noise folds
       float sheet = 1.0 - smoothstep(0.0, 0.34, abs(m.a - 0.5 + (n.g - 0.55) * 0.5));
-      float T = mix(1720.0, 1270.0, clamp(zr, 0.0, 1.0)) + (m.r - 0.5) * 420.0 + sheet * 90.0 + smoothstep(0.1, 0.6, f) * 70.0;
-      float e = body * (0.22 + 1.35 * sheet) * ds * (3.4 / max(D, 0.2));
+      float T = mix(1500.0, 1260.0, clamp(zr, 0.0, 1.0)) + (m.r - 0.5) * 620.0 + sheet * 140.0 + smoothstep(0.1, 0.6, f) * 40.0;
+      float e = body * (0.10 + 1.15 * sheet) * (0.25 + 1.5 * m.r * m.r) * ds * (1.6 / max(D, 0.2));
       vec3 glow = blackbody(T) * e * (1.0 - 0.35 * smoothstep(0.7, 1.3, zr));
       // blue at the foot of a gas flame, where there is no soot yet
       glow += uMove.w * vec3(0.05, 0.14, 0.55) * body * smoothstep(0.24, 0.03, zr) * smoothstep(0.55, 0.95, rr) * ds * (2.0 / max(D, 0.2));
