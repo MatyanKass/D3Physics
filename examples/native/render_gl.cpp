@@ -1056,7 +1056,8 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         bool indoors = false;   // the eye is in a room of its own: its panes come after the water
         float ves[kHollows * 20]; int vesN = 0; sealed_ = false;
         const V3 wide = side * (t * aspect), high = up * t;
-        if (pond_.W && std::hypot(s.eye.x - kPondX, s.eye.z - kPondZ) < 160) {
+        const bool pondSeen = pond_.W && std::hypot(s.eye.x - kPondX, s.eye.z - kPondZ) < 160;
+        if (pondSeen) {
             copy(s.waterLook > 0); common(P[Pond], pv, sun, s); pondUse(P[Pond], s);
             glUniform2f(P[Pond]["uLens"], (kFar + kNear) / (kNear - kFar), 2 * kFar * kNear / (kNear - kFar)); glUniform3f(P[Pond]["uRise"], f.y, side.y * t * aspect, up.y * t);
             const float* hole = skinN_ ? s.now->skins[0].hole : nullptr;
@@ -1082,7 +1083,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         }
         if (float open[kBasins * 20]; const int openN = basins(s, open)) {   // water in open vessels, after the pond so that it lies over what is seen in it
             const Program& b = P[Basin];
-            copy(s.waterLook > 0); common(b, pv, sun, s);
+            copy(s.waterLook > 0 && !pondSeen); common(b, pv, sun, s);   // where the pond is drawn uBelow stays without it, for the spray
             bind(b, {{"uBehind", tgt_.copy}, {"uDepth", tgt_.below}, {"uTile", pond_.tile}, {"uRipple", pond_.ripple}, {"uColumns", basin_}});
             glUniform4f(b["uPhase"], 0, 0, 1, 0); glUniform1f(b["uTime"], float(std::fmod(s.now->time - double((1 - s.mix) / 60), 1000.0))); glUniform1i(b["uQ"], s.waterLook);
             glUniform2f(b["uLens"], (kFar + kNear) / (kNear - kFar), 2 * kFar * kNear / (kNear - kFar));
@@ -1246,7 +1247,7 @@ void GlRenderer::spray(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 sid
     };
     const Program& splat = P[SplatP];
     fly(splat, nearA, 0); glUniform1f(splat["uGain"], gain); glUniform4f(splat["uLens"], kNear, kFar, 1 / float(aw), 1 / float(ah));
-    bind(splat, {{"uDepth", tgt_.depth}, {"uTile", pond_.tile}});
+    bind(splat, {{"uDepth", tgt_.depth}, {"uTile", pond_.tile}, {"uBelow", tgt_.below}});
     glBindVertexArray(dropVao_); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n);
     // its shadow and its mirror picture on the water: these need numbers below 0
     for (int pass = 2; fractions_ && pass < 2 + std::clamp(s.waterLook, 0, 2); ++pass) { glUniform1f(splat["uPass"], float(pass)); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n); }

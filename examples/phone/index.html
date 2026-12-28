@@ -293,7 +293,7 @@ function drops(pv, common, f, s, u, t, asp) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, A.fb2); gl.viewport(0, 0, A.w, A.h); gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST); gl.colorMask(false, false, false, true); gl.useProgram(P.near.p); gl.uniform4f(P.near.u.uLens, .15, 900, 0, 0); bind(P.near, [['uDepth', tgt.depth]]); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.colorMask(true, true, true, true); gl.enable(gl.BLEND); gl.enable(gl.SCISSOR_TEST);
     gl.bindFramebuffer(gl.FRAMEBUFFER, A.fb); gl.viewport(0, 0, A.w, A.h); spray.touched += cut(A.w, A.h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.disable(gl.DEPTH_TEST);
     gl.blendEquationSeparate(gl.FUNC_ADD, gl.MAX); gl.blendFunc(gl.ONE, gl.ONE);
-    const S = P.splat; common(S); gl.uniform3fv(S.u.uVel, cam.v || [0, 0, 0]); gl.uniform2f(S.u.uPx, A.h / (2 * t), h / (2 * t)); gl.uniform1f(S.u.uLevel, PONDY); gl.uniform1f(S.u.uGain, gain); gl.uniform1i(S.u.uQ, waterQ); gl.uniform4f(S.u.uLens, .15, 900, 1 / A.w, 1 / A.h); bind(S, [['uDepth', tgt.depth], ['uTile', pond.tile]]); gl.bindVertexArray(spray.vao);
+    const S = P.splat; common(S); gl.uniform3fv(S.u.uVel, cam.v || [0, 0, 0]); gl.uniform2f(S.u.uPx, A.h / (2 * t), h / (2 * t)); gl.uniform1f(S.u.uLevel, PONDY); gl.uniform1f(S.u.uGain, gain); gl.uniform1i(S.u.uQ, waterQ); gl.uniform4f(S.u.uLens, .15, 900, 1 / A.w, 1 / A.h); bind(S, [['uDepth', tgt.depth], ['uTile', pond.tile], ['uBelow', tgt.below]]); gl.bindVertexArray(spray.vao);
     for (const pass of canDraw ? [[0], [0, 2], [0, 2, 3]][waterQ] : [0]) { gl.uniform1f(S.u.uPass, pass); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); } /* itself, its shadow and its mirror picture on the water: these need numbers below 0 */
     gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); gl.viewport(0, 0, w, h); spray.touched += cut(w, h);
@@ -611,7 +611,7 @@ function draw() {
   const open = basins();
   if (open.length) {
     const b = P.basin;
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT | (waterQ > 0 ? gl.DEPTH_BUFFER_BIT : 0), gl.NEAREST);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT | (waterQ > 0 && !seePond ? gl.DEPTH_BUFFER_BIT : 0), gl.NEAREST);
     gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); common(b); bind(b, [['uBehind', tgt.copy], ['uDepth', tgt.below], ['uTile', pond.tile], ['uRipple', pond.ripple], ['uColumns', basin.tex]]);
     gl.uniform4f(b.u.uPhase, 0, 0, 1, 0); gl.uniform1f(b.u.uTime, simTime % 1000); gl.uniform1i(b.u.uQ, waterQ); gl.uniform2f(b.u.uLens, (FAR + NEAR) / (NEAR - FAR), 2 * FAR * NEAR / (NEAR - FAR)); gl.bindVertexArray(null);
     for (const o of open) { gl.uniform4fv(b.u['uB[0]'], o.b); gl.uniform4fv(b.u.uShut, o.shut); gl.drawArrays(gl.TRIANGLES, 0, 9600); }
