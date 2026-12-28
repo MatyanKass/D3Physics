@@ -116,6 +116,31 @@ void dries() {
     CHECK(m < n * 0.7, "the wind of driving does not dry faster: %d against %d steps", m, n);
 }
 
+// Evaporation against the balance of heat of a wet face, solved for its temperature by halving: what it takes from the sun and
+// the air goes into vapour, h (T - Ts) + R = h / 66 (e_s(Ts) - e). The formula is Penman's straight line through e_s.
+void evaporates() {
+    const auto full = [](double c) { return 610.94 * std::exp(17.625 * c / (c + 243.04)); };
+    const double air[][4] = {{20, 0.5, 2.5, 500}, {20, 0.5, 2.5, 0}, {20, 0.5, 20, 0}, {30, 0.3, 2.5, 500}, {5, 0.8, 1, 0}, {35, 0.2, 10, 700}};
+    for (const auto& a : air) {
+        const double h = 5.7 + 3.8 * a[2], e = a[1] * full(a[0]);
+        double lo = -20, hi = 90;
+        for (int i = 0; i < 60; ++i) { const double m = (lo + hi) / 2; if (a[3] + h * (a[0] - m) > h / 66 * (full(m) - e)) lo = m; else hi = m; }
+        const double want = h / 66 * (full(lo) - e) / 2.45e9, got = double(wetEvaporation(float(a[0] + 273.15), float(a[1]), float(a[2]), float(a[3])));
+        CHECK(std::fabs(got / want - 1) < 0.15, "%g C, %g humid, %g m/s, %g W/m2: %g m/s, the balance says %g", a[0], a[1], a[2], a[3], got, want);
+    }
+    CHECK(wetEvaporation(293.15f, 1, 5, 0) == 0, "it dries in fog");
+    // what a wet box loses in a minute is that rate times its faces
+    Rig r; r.wet.params.beading = 0; r.wet.rain(0, 0.00015f);
+    const auto was = r.wet.balance().gone;
+    for (int i = 0; i < 3600; ++i) r.wet.step(kDt, r.w, nullptr);
+    const Vec3 h = r.wet.body(0).def.half;
+    const double area[3] = {4.0 * double(h.y) * double(h.z), 4.0 * double(h.x) * double(h.z), 4.0 * double(h.x) * double(h.y)};
+    const double shade = double(wetEvaporation(293.15f, 0.5f, 2.5f, 0)), lit = double(wetEvaporation(293.15f, 0.5f, 2.5f, 500));
+    const double want = 60 * (shade * (2 * area[0] + 2 * area[2]) + lit * area[1]), got = double(r.wet.balance().gone - was) * kWetUnit;   // rain falls on no lower face
+    CHECK(got > 0.6 * want && got < 1.25 * want, "gone in a minute: %g l, by the rate %g l", got * 1000, want * 1000);
+    CHECK(r.sound(), "amount lost");
+}
+
 // dipped in a pond: water goes from the pond to the body and back by drops, the account to the unit
 void dipped() {
     World w;
@@ -258,7 +283,7 @@ int main() {
     runsDown();
     leans();
     windOnTop();
-    dries();
+    dries(); evaporates();
     dipped();
     thins();
     holds();

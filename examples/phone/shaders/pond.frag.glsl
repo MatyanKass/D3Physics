@@ -14,13 +14,14 @@ vec2 room(vec2 uv){
 // 1: light bent at the water can come from there
 float reached(vec2 r){ return smoothstep(0.0, 0.10, r.x) * smoothstep(-0.08, 0.0, r.y); }
 void main(){
-  vec2 q = (vP.xz - uGrid.xy) / uGrid.z, place = vP.xz; vec4 f, m, go = vec4(0.0); float depth, crest = 0.0, drowned = 1.0;
+  vec2 q = (vP.xz - uGrid.xy) / uGrid.z, place = vP.xz; vec4 f, m, go = vec4(0.0); float depth, crest = 0.0, drowned = 1.0, cab = 0.0, side = 1.0;
   if (uIn.y < 0) {
     f = texture(uFill, q); m = texture(uWave, q); go = texture(uGo, q); crest = vP.y - uGrid.w; depth = crest - f.g; if (depth < 0.0005 || hollow(vP)) discard;
   } else {   // water in a vessel: its patterns go along with it, what lies in it is no thing in the pond
     int k = uIn.y * 5; vec3 l, n0 = uVes[k + 3].xyz; if (!inside(uIn.y, vP, l)) discard;
-    float foamy = uVes[k + 4].y; if (foamy < 0.0) foamy = -1.0 - foamy; f = vec4(0.0, 0.0, 0.0015 * foamy, 0.3 * foamy); m = vec4(-n0.xz / max(n0.y, 0.2), vP.y, 0.25 + 1.5 * foamy);
-    place = l.xz; depth = l.y + uVes[k + 2].y; drowned = 0.0; if (depth < 0.0005) discard;
+    float foamy = uVes[k + 4].y; if (foamy < 0.0) { foamy = -1.0 - foamy; cab = 1.0; } f = vec4(0.0, 0.0, 0.0015 * foamy, 0.3 * foamy); m = vec4(-n0.xz / max(n0.y, 0.2), vP.y, 0.25 + 1.5 * foamy);
+    place = l.xz; depth = l.y + uVes[k + 2].y;
+    if (cab > 0.5) { float up = depth / (2.0 * uVes[k + 2].y); vec2 w = uVes[k + 2].xz * mix(vec2(uVes[k].w, uVes[k + 2].w), vec2(1.0), up) - abs(l.xz); side = smoothstep(0.0, 0.07, min(w.x, w.y)); }   // no hard end where no wall is drawn drowned = 0.0; if (depth < 0.0005) discard;
   }
   float far = length(vP - uEye), edge = smoothstep(0.0, 0.03, depth), speed = m.a; vec3 d = (vP - uEye) / far;
   // ripples smaller than a cell: carried by the water, higher in fast water, and a light wind over all
@@ -52,12 +53,19 @@ void main(){
   float dull = bed.a * (1.0 - exp(-6.0 * sunk)), lost = bed.a * 0.6 * (1.0 - exp(-1.5 * sunk)); bed.rgb = mix(bed.rgb, dot(bed.rgb, vec3(0.25, 0.6, 0.15)) * vec3(1.20, 1.0, 0.62), 0.85 * dull);
   bed.rgb = mix(bed.rgb, vec3(0.24, 0.20, 0.14) * lightIn, lost);
   vec3 c = bed.rgb * through + vec3(0.012, 0.085, 0.095) * (1.0 - through) * lightIn;
-  // a crest with the sun behind it glows green
-  c += vec3(0.02, 0.22, 0.14) * smoothstep(0.08, 0.35, depth) * smoothstep(1.6, 0.8, length(m.xy)) * smoothstep(0.02, 0.22, crest) * pow(max(dot(normalize(d.xz + 1e-5), normalize(SUN.xz)), 0.0), 3.0) * sun * (0.6 + 0.4 * smoothstep(0.02, 0.25, length(m.xy)));   // not 0 on the crest, where the slope is
+  // a crest with the sun behind it glows green, for an eye that looks through it and not down on it
+  c += vec3(0.02, 0.22, 0.14) * smoothstep(0.08, 0.35, depth) * smoothstep(1.6, 0.8, length(m.xy)) * smoothstep(0.02, 0.22, crest) * pow(max(dot(normalize(d.xz + 1e-5), normalize(SUN.xz)), 0.0), 3.0) * pow(1.0 - abs(d.y), 3.0) * 1.3 * sun * (0.6 + 0.4 * smoothstep(0.02, 0.25, length(m.xy)));   // not 0 on the crest, where the slope is
   // milk: bubbles of 1.5 mm scatter; 150 / m of what they scatter does not go on forwards
   float wisp = mix(texture(uRipple, pb / 1.7).b, texture(uRipple, pa / 1.7).b, uPhase.z), cloud = f.b * 150.0 / down * way / max(full, 1e-3); cloud *= smoothstep(0.0, 1.0, 0.35 * cloud + 2.6 * (wisp - 0.5) + 0.45 + 0.5 * (texture(uTile, pa / 5.1).a - 0.5)) * 1.3; float milk = cloud / (1.0 + cloud);
   c = mix(c, vec3(0.86, 0.95, 0.93) * lightIn * 0.62 * exp(-dye * min(depth, 0.5) * 0.9), milk * edge);
-  if (own > 0.5) { vec3 r = reflect(d, n); r.y = abs(r.y); c = caught(c, depth, behind, lightIn, sky(r), clamp(-dot(d, n), 0.0, 1.0)); }
+  if (own > 0.5) {
+    vec3 r = reflect(d, n), over = sky(vec3(r.x, abs(r.y), r.z));
+    if (cab > 0.5) {   // indoors it mirrors the dark dash and seats, and the windows only behind and beside them
+      vec3 l = unturn(uVes[uIn.y * 5 + 1], r); float up = abs(l.y) / max(length(l.xz), 0.05);
+      over = mix(vec3(0.030, 0.031, 0.034) * (lightIn + 0.3), over, 0.7 * smoothstep(0.45, 0.75, up) * smoothstep(1.7, 1.1, up) * smoothstep(0.5, -0.2, l.z / max(length(l.xz), 0.05))); lightIn *= 0.30;
+    }
+    c = caught(c, depth, behind, lightIn, over, clamp(-dot(d, n), 0.0, 1.0));
+  }
   // foam
   vec2 w = foamAt(place, go, f.a, far); vec3 nf = normalize(n + vec3(rip.x, 0.0, rip.y) * 0.5); c = mix(c, foamLight(vP, nf, w.y), w.x);
   // the sky over it all: at a flat angle it wins over the foam, too
@@ -69,5 +77,5 @@ void main(){
     vec3 t = uHotAt[i].xyz - vP; float d2 = dot(t, t), wide = (uHotCol[i].a + 0.02) / d2, spread = clamp(2.0 / wide, 6.0, 600.0);
     c += uHotCol[i].rgb * min(uHotAt[i].w, 60.0) * s / (0.4 + d2 + uHotCol[i].a) * (pow(max(dot(r, t / sqrt(d2)), 0.0), spread) * min(spread, 60.0) * 0.5 + 0.15) * edge;
   }
-  o = vec4(tone(mix(plain, c, touch)), 1.0);   // no hard line where it meets things
+  o = vec4(tone(mix(plain, c, touch * side)), 1.0);   // no hard line where it meets things
 }

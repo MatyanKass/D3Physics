@@ -139,7 +139,7 @@ let shadow, dots, spray;
 const MAXDROPS = 4200;
 const MAXDOTS = 1500, SH = Math.min(screen.width, screen.height) < 700 ? 1024 : 2048, SHR = 30;
 function setup() {
-  P = { thing: prog('thing.vert', 'thing.frag'), land: prog('land.vert', 'land.frag'), basin: prog('basin.vert', 'basin.frag'), glass: prog('thing.vert', 'glass.frag'), shadow: prog('thing.vert', 'none.frag'), dot: prog('dot.vert', 'dot.frag'), sky: prog('full.vert', 'sky.frag'), last: prog('full.vert', 'last.frag'), pond: prog('pond.vert', 'pond.frag'), bed: prog('bed.vert', 'bed.frag'), fill: prog('full.vert', 'fill.frag'), wave: prog('full.vert', 'wave.frag'), tile: prog('full.vert', 'tile.frag'), splat: prog('spray.vert', 'splat.frag'), streak: prog('spray.vert', 'streak.frag'), mote: prog('mote.vert', 'mote.frag'), spray: prog('full.vert', 'spray.frag'), near: prog('full.vert', 'near.frag') };
+  P = { thing: prog('thing.vert', 'thing.frag'), land: prog('land.vert', 'land.frag'), basin: prog('basin.vert', 'basin.frag'), glass: prog('thing.vert', 'glass.frag'), shadow: prog('thing.vert', 'none.frag'), dot: prog('dot.vert', 'dot.frag'), sky: prog('full.vert', 'sky.frag'), last: prog('full.vert', 'last.frag'), pond: prog('pond.vert', 'pond.frag'), bed: prog('bed.vert', 'bed.frag'), under: prog('under.vert', 'under.frag'), dive: prog('full.vert', 'dive.frag'), fill: prog('full.vert', 'fill.frag'), wave: prog('full.vert', 'wave.frag'), tile: prog('full.vert', 'tile.frag'), splat: prog('spray.vert', 'splat.frag'), streak: prog('spray.vert', 'streak.frag'), mote: prog('mote.vert', 'mote.frag'), spray: prog('full.vert', 'spray.frag'), near: prog('full.vert', 'near.frag') };
   { const vao = gl.createVertexArray(), b = gl.createBuffer(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, MAXDROPS * 96, gl.DYNAMIC_DRAW); for (let k = 0; k < 6; k++) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, 4, gl.FLOAT, false, 96, k * 16); gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null); spray = { vao, b, n: 0 }; }
   geo = [mesh(cube()), mesh(ball()), mesh(ball(true)), null, mesh(wheel()), mesh(cube(0.32)), mesh(cube(0.4, true))];
   const st = tex(SH, SH, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.DEPTH_COMPONENT24, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
@@ -233,6 +233,25 @@ function basins() {
 function pondUse(pr) {
   bind(pr, [['uBehind', tgt.copy], ['uDepth', tgt.below], ['uFill', pond.fill], ['uWave', pond.wave], ['uGo', pond.go[pond.turn]], ['uTile', pond.tile], ['uRipple', pond.ripple], ['uLook', pond.look]]);
   gl.uniform4f(pr.u.uGrid, PONDX - PONDS / 2, PONDZ - PONDS / 2, PONDS, PONDY); gl.uniform4f(pr.u.uPhase, 0, 0, pond.weight, 0); if (pr.u.uTime) gl.uniform1f(pr.u.uTime, simTime % 1000); if (pr.u.uQ) gl.uniform1i(pr.u.uQ, waterQ); if (pr.u.uLens) gl.uniform2f(pr.u.uLens, (FAR + NEAR) / (NEAR - FAR), 2 * FAR * NEAR / (NEAR - FAR));
+}
+// Is the eye below the level of the pond? The surface from below, and the water before the eye: under.frag.glsl, dive.frag.glsl.
+function dives() {
+  const x = (cam.eye[0] - PONDX) / PONDS + .5, z = (cam.eye[2] - PONDZ) / PONDS + .5, n = pond.W; if (!n || x <= 0 || x >= 1 || z <= 0 || z >= 1 || cam.eye[1] > PONDY + 1.5) return false;
+  const c = F(ex.demo_water(), n * n * 4).subarray(((z * n | 0) * n + (x * n | 0)) * 4); return cam.eye[1] < c[0] + .25 && c[1] > .02;
+}
+function indoors(ves) {
+  for (let k = 0; k < ves.n; k++) { const v = ves.data.subarray(k * 20, k * 20 + 20), l = turn([-v[4], -v[5], -v[6], v[7]], V.sub(cam.eye, [v[0], v[1], v[2]])); if (Math.abs(l[0]) < v[8] * Math.max(1, v[3]) && Math.abs(l[1]) < v[9] && Math.abs(l[2]) < v[10] * Math.max(1, v[11])) return true; }
+  return false;
+}
+function under(common, ves, f, s, u) {
+  const p = P.under; common(p); pondUse(p); gl.uniform3f(p.u.uRise, f[1], s[1], u[1]); gl.uniform4fv(p.u['uVes[0]'], ves.data); gl.uniform2i(p.u.uIn, ves.n, -1);
+  gl.cullFace(gl.FRONT); gl.bindVertexArray(pond.vao); gl.drawElements(gl.TRIANGLES, pond.n, gl.UNSIGNED_INT, 0); gl.cullFace(gl.BACK);
+}
+function dive(common, ves, f, s, u) {
+  const p = P.dive, { w, h } = tgt;
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST); gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb);
+  common(p); pondUse(p); gl.uniform3fv(p.u.uF, f); gl.uniform3fv(p.u.uS, s); gl.uniform3fv(p.u.uU, u); gl.uniform4fv(p.u['uVes[0]'], ves.data); gl.uniform2i(p.u.uIn, ves.n, -1);
+  gl.disable(gl.DEPTH_TEST); gl.depthMask(false); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.depthMask(true); gl.enable(gl.DEPTH_TEST);
 }
 let simTime = 0, waterQ = 2; const NEAR = .15, FAR = 900;
 function waves() {
@@ -580,12 +599,14 @@ function draw() {
   gl.bindVertexArray(geo.land.vao); gl.drawElements(gl.TRIANGLES, geo.land.n, gl.UNSIGNED_INT, 0);
   common(P.bed); pondUse(P.bed); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-1, -2); gl.bindVertexArray(pond.bed.vao); gl.drawElements(gl.TRIANGLES, pond.bed.n, gl.UNSIGNED_INT, 0); gl.disable(gl.POLYGON_OFFSET_FILL);
   gl.useProgram(P.sky.p); airUse(P.sky); gl.uniform3fv(P.sky.u.uF, f); gl.uniform3fv(P.sky.u.uS, V.mul(s, t * asp)); gl.uniform3fv(P.sky.u.uU, V.mul(u, t)); gl.depthFunc(gl.LEQUAL); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.depthFunc(gl.LESS);
+  const below = dives(), wide = V.mul(s, t * asp), high = V.mul(u, t); let rooms = null;
   const seePond = Math.hypot(cam.eye[0] - PONDX, cam.eye[2] - PONDZ) < 160;
   if (seePond) {
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT | (waterQ > 0 ? gl.DEPTH_BUFFER_BIT : 0), gl.NEAREST);
     gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); common(P.pond); pondUse(P.pond); gl.uniform3f(P.pond.u.uRise, f[1], s[1] * t * asp, u[1] * t); const ves = vessels();
     gl.uniform4fv(P.pond.u['uVes[0]'], ves.data); gl.uniform2i(P.pond.u.uIn, ves.n, -1); gl.bindVertexArray(pond.vao); gl.drawElements(gl.TRIANGLES, pond.n, gl.UNSIGNED_INT, 0);
     gl.bindVertexArray(null); for (const k of ves.wet) { gl.uniform2i(P.pond.u.uIn, ves.n, k); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+    rooms = ves; if (below) under(common, ves, f, wide, high);
   }
   const open = basins();
   if (open.length) {
@@ -595,14 +616,17 @@ function draw() {
     gl.uniform4f(b.u.uPhase, 0, 0, 1, 0); gl.uniform1f(b.u.uTime, simTime % 1000); gl.uniform1i(b.u.uQ, waterQ); gl.uniform2f(b.u.uLens, (FAR + NEAR) / (NEAR - FAR), 2 * FAR * NEAR / (NEAR - FAR)); gl.bindVertexArray(null);
     for (const o of open) { gl.uniform4fv(b.u['uB[0]'], o.b); gl.uniform4fv(b.u.uShut, o.shut); gl.drawArrays(gl.TRIANGLES, 0, 9600); }
   }
+  const inside = below && rooms && indoors(rooms);   // then its panes come after the water
+  if (inside) dive(common, rooms, f, wide, high);
   drops(pv, common, f, s, u, t, asp);
-  const n = smokeOut(); if (n) { gl.useProgram(P.dot.p); gl.uniformMatrix4fv(P.dot.u.uMat, false, pv); gl.uniform1f(P.dot.u.uH, h / t); gl.bindVertexArray(dots.vao); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.drawArrays(gl.POINTS, 0, n); gl.depthMask(true); gl.disable(gl.BLEND); }
+  const n = smokeOut(); if (n) { gl.useProgram(P.dot.p); gl.uniformMatrix4fv(P.dot.u.uMat, false, pv); gl.uniform1f(P.dot.u.uH, h / t); bind(P.dot, [['uDepth', tgt.below]]); gl.uniform2f(P.dot.u.uLens, (FAR + NEAR) / (NEAR - FAR), seePond && waterQ > 0 ? 2 * FAR * NEAR / (NEAR - FAR) : 0); gl.bindVertexArray(dots.vao); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.drawArrays(gl.POINTS, 0, n); gl.depthMask(true); gl.disable(gl.BLEND); }
   const burns = fx && (fx.puffs.length || fx.flames.length || fx.shocks.length || fx.embers.length);
   if (clear.some(l => l.length)) {
     if (burns) keepSolid();
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); common(P.glass); gl.uniformMatrix4fv(P.glass.u.uView, false, pv); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tgt.copy); gl.uniform1i(P.glass.u.uBehind, 1); things(clear, P.glass, true); gl.activeTexture(gl.TEXTURE0);
   }
+  if (below && rooms && !inside) dive(common, rooms, f, wide, high);
   hotPass(pv, f, s, u, t, asp);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h); gl.disable(gl.DEPTH_TEST); gl.useProgram(P.last.p); gl.bindTexture(gl.TEXTURE_2D, tgt.color); gl.uniform1i(P.last.u.uPic, 0); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.enable(gl.DEPTH_TEST);
 }
