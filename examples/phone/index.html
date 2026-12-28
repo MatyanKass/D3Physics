@@ -329,10 +329,10 @@ const glow = { at: new Float32Array(16), col: new Float32Array(16), n: 0 };
 function glows() {
   glow.n = 0; const g = fx ? fx.glows : [], n = Math.min(g.length / 8, FIRE[fireLook][3]);
   for (let i = 0; i < n; i++) {
-    const o = i * 8, power = Math.max(g[o + 4], 0); let w = power <= 10500 ? power / 1500 : Math.min(400, 7 * Math.sqrt(power / 10500)); const big = Math.max(0, Math.min(1, (w - 10) / 90)); w *= Math.max(fx.sky ? .55 * fx.sky[6] : 0, .3 + .7 * big * big * (3 - 2 * big));   // by day a small fire hardly lights what is around it
+    const o = i * 8, power = Math.max(g[o + 4], 0); let w = power <= 10500 ? power / 1500 : Math.min(400, 7 * Math.sqrt(power / 10500)); const big = Math.max(0, Math.min(1, (w - 10) / 90)); w *= Math.max(fx.sky ? .42 * fx.sky[6] : 0, .12 + .88 * big * big * (3 - 2 * big));   // by day a small fire hardly lights what is around it
     if (w < .02) continue;
     const k = Math.max(0, Math.min(255, Math.round((g[o + 5] - 700) / 1900 * 255))) * 4, top = Math.max(BB[k], BB[k + 1], BB[k + 2], 1e-6), a = glow.n * 4;
-    glow.at.set([g[o], g[o + 1], g[o + 2], w], a); glow.col.set([BB[k] / top, BB[k + 1] / top + .08, BB[k + 2] / top + .02, g[o + 3] * g[o + 3]], a); glow.n++;
+    glow.at.set([g[o], g[o + 1], g[o + 2], w], a); glow.col.set([BB[k] / top, BB[k + 1] / top + .16, BB[k + 2] / top + .05, g[o + 3] * g[o + 3]], a); glow.n++;
   }
 }
 // Dust in daylight: grey stone, brown earth, sand (HotSoil::shade 0, 0.5, 1); wet it is darker.
@@ -526,7 +526,7 @@ function draw() {
   gl.bindFramebuffer(gl.FRAMEBUFFER, shadow.fb); gl.viewport(0, 0, SH, SH); gl.clear(gl.DEPTH_BUFFER_BIT); gl.useProgram(P.shadow.p); gl.uniformMatrix4fv(P.shadow.u.uMat, false, sun); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 2); things(bag, P.shadow, true); cloths(P.shadow); gl.disable(gl.POLYGON_OFFSET_FILL);
   gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); gl.viewport(0, 0, w, h); gl.clear(gl.DEPTH_BUFFER_BIT | gl.COLOR_BUFFER_BIT);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, shadow.tex);
-  const common = pr => { gl.useProgram(pr.p); gl.uniformMatrix4fv(pr.u.uMat, false, pv); gl.uniformMatrix4fv(pr.u.uSunMat, false, sun); gl.uniform3fv(pr.u.uEye, cam.eye); gl.uniform1i(pr.u.uShadow, 0); glowUse(pr); airUse(pr); };
+  const common = pr => { gl.useProgram(pr.p); gl.uniformMatrix4fv(pr.u.uMat, false, pv); gl.uniformMatrix4fv(pr.u.uSunMat, false, sun); gl.uniform3fv(pr.u.uEye, cam.eye); gl.uniform1i(pr.u.uShadow, 0); if (pr.u.uTime) gl.uniform1f(pr.u.uTime, simTime % 1000); glowUse(pr); airUse(pr); };
   common(P.thing); things(bag, P.thing); cloths(P.thing);
   common(P.land); { const n = fx ? Math.min(fx.scorch.length / 4, 8) : 0; gl.uniform1i(P.land.u.uScorches, n); if (n) gl.uniform4fv(P.land.u['uScorch[0]'], fx.scorch.subarray(0, n * 4)); } gl.bindVertexArray(geo.land.vao); gl.drawElements(gl.TRIANGLES, geo.land.n, gl.UNSIGNED_INT, 0);
   common(P.bed); pondUse(P.bed); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-1, -2); gl.bindVertexArray(pond.bed.vao); gl.drawElements(gl.TRIANGLES, pond.bed.n, gl.UNSIGNED_INT, 0); gl.disable(gl.POLYGON_OFFSET_FILL);

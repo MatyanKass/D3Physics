@@ -5,7 +5,7 @@ uniform vec4 uHotAt[4], uHotCol[4]; uniform int uHots;
 vec3 hotLight(vec3 p, vec3 n){
   vec3 c = vec3(0.0);
   for (int i = 0; i < uHots; i++) { vec3 t = uHotAt[i].xyz - p; float r = dot(t, t); c += uHotCol[i].rgb * uHotAt[i].w * max(dot(n, t) / sqrt(r + 0.01) * 0.9 + 0.1, 0.0) / (0.4 + r + uHotCol[i].a); }
-  return c;
+  return c / (1.0 + 0.45 * max(c.r, max(c.g, c.b)));   // right beside the fire an eye does not see all of it
 }
 float hash(vec2 p){ p = fract(p * vec2(123.34, 345.45)); p += dot(p, p + 34.345); return fract(p.x * p.y); }
 float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(hash(i), hash(i + vec2(1,0)), f.x), mix(hash(i + vec2(0,1)), hash(i + vec2(1,1)), f.x), f.y); }

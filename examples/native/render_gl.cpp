@@ -804,6 +804,7 @@ void GlRenderer::common(const Program& p, const M4& pv, const M4& sun, const Sce
     glUseProgram(p.id);
     glUniformMatrix4fv(p["uMat"], 1, GL_FALSE, pv.m); glUniformMatrix4fv(p["uSunMat"], 1, GL_FALSE, sun.m);
     glUniform3f(p["uEye"], s.eye.x, s.eye.y, s.eye.z); glUniform1i(p["uShadow"], 0); lightsUse(p);
+    glUniform1f(p["uTime"], float(std::fmod(s.now->time - double((1 - s.mix) / 60), 1000.0)));
     air(p, s);
 }
 // The hour and the haze of the scene.
@@ -1161,7 +1162,7 @@ void GlRenderer::lights(const Scene& s) {
         const float power = std::max(g[4], 0.0f);
         float w = power <= 10500 ? power / 1500 : std::min(400.0f, 7 * std::sqrt(power / 10500));
         const float big = std::clamp((w - 10) / 90, 0.0f, 1.0f);
-        w *= std::max(0.55f * s.fx->weather[6], 0.3f + 0.7f * big * big * (3 - 2 * big));   // by day a small fire hardly lights what is around it
+        w *= std::max(0.42f * s.fx->weather[6], 0.12f + 0.88f * big * big * (3 - 2 * big));   // by day a small fire hardly lights what is around it
         if (w < 0.02f) continue;
         const int k = std::clamp(int((g[5] - kCold) / (kHotest - kCold) * (kBodies - 1) + 0.5f), 0, kBodies - 1);
         const float* c = &bb_[size_t(k) * 4];
@@ -1169,7 +1170,7 @@ void GlRenderer::lights(const Scene& s) {
         float* at = &glowAt_[glows_ * 4]; float* col = &glowCol_[glows_ * 4];
         at[0] = g[0]; at[1] = g[1]; at[2] = g[2]; at[3] = w;
         for (int j = 0; j < 3; ++j) col[j] = c[j] / top;
-        col[1] += 0.08f; col[2] += 0.02f;   // as an eye used to daylight sees it: less red than the table
+        col[1] += 0.16f; col[2] += 0.05f;   // as an eye used to daylight sees it: less red than the table
         col[3] = g[3] * g[3];
         ++glows_;
     }
