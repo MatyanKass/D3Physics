@@ -26,7 +26,7 @@ struct View2D {
     bool touch = true;                   // show the pads
 };
 
-enum class Key { Up, Down, Left, Right, Hand, Nitro, Car, Ball, Blast, Crates, Slow, Cam, Upright, Reset, Sound, Test, Worlds, Volume, Back };
+enum class Key { Up, Down, Left, Right, Hand, Nitro, Car, Ball, Blast, Crates, Slow, Cam, Upright, Reset, Sound, Test, Worlds, Volume, Charge, Weather, Back };
 
 class App {
 public:
@@ -54,15 +54,18 @@ public:
     void fix(V3 eye, V3 at) { fixed_ = true; eye_ = eye; at_ = at; }
     Sim& sim() { return sim_; }
     int waterLook = 2;
+    int fireLook = -1;                     // 0 weak .. 2 full, 3 for stills; -1: by the kind of device
     float forceScale = 0;                  // of the picture against the window; 0: chosen by speed
+    bool haze = true;                      // hot air bends light
     bool showHud = true;
     const bool plain;
     bool atOnce = false;                   // makeGl() waits for all textures: for pictures
     std::string error;
 
 private:
-    struct Puff { V3 p, v; float size, life, age; float rgb[3]; bool flame; float a; };
+    struct Puff { V3 p, v; float size, life, age; float rgb[3]; float a; };
     struct Rect { float x, y, w, h; bool has(float px, float py, float grow = 0) const { return px >= x - grow && px < x + w + grow && py >= y - grow && py < y + h + grow; } };
+    int charge_ = 0, sky_ = 0;   // which charge, which weather
     struct Button { const char* text; Key key; Rect at; bool on; };
     enum Role { Nothing, Camera, Used, Stick, Gas, Brake, Hand, Nitro, Press };
     struct Finger { int id; Role role; float x, y; int button; };
@@ -72,7 +75,7 @@ private:
     void control();
     void follow(const Sim::View& v, float mix, float dt);
     void effects(const Events& e);
-    void burn(const Frame& f, float dt);
+    void flames(const Frame* f);
     void puff(V3 p, V3 v, float size, float life, const float* rgb, float a);
     void smoke(float dt);
     void dots();
@@ -129,7 +132,9 @@ private:
     Synth synth_;
     std::unique_ptr<Speaker> speaker_;   // after what it plays
     double lastBang_ = 0;
-    float fire_[4] = {0, -99, 0, 0};
+    const d3fire::FrameData* fx_ = nullptr;   // fires and blasts of the frame that is drawn
+    d3fire::FeelState feel_;
+    int fireTop_ = 2, firePuffs_ = 0;
     uint32_t seed_ = 12345;
     uint64_t seenStep_ = 0;
     int seenEra_ = 0;

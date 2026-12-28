@@ -346,8 +346,25 @@ void Sim::obey() {
         case Command::Pond: demo_pond(c.a[0]); attach(); break;
         case Command::Place: demo_place(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4]); break;
         case Command::Volume: p_->volume = std::clamp(int(c.a[0]), 0, 2); if (!p_->live) volume(true); break;
+        case Command::Fire: demo_fire_quality(int(c.a[0])); break;
+        case Command::Kind_: demo_blast_kind(int(c.a[0])); break;
+        case Command::Weather: demo_weather(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4], c.a[5]); break;
         case Command::Fill: demo_fill(c.a[0]); break;
         case Command::Quality: p_->quality = int(c.a[0]); quality(); break;
+    }
+}
+
+// Fires and explosions of this step, copied: the renderer may keep a frame for a few steps.
+static void snapFire(d3fire::FrameData& f) {
+    demo_puffs();
+    const d3fire::FrameData& b = blazeOut;
+    f.puffs = b.puffs; f.flames = b.flames; f.glows = b.glows; f.shocks = b.shocks; f.embers = b.embers; f.scorch = b.scorch; f.booms = b.booms; f.boxes = b.boxes; f.clock = b.clock;
+    std::copy(b.weather, b.weather + 8, f.weather);
+    for (size_t i = 0; i < b.boxes.size() / size_t(d3fire::kBoxFloats); ++i) {
+        const float* q = &b.boxes[i * size_t(d3fire::kBoxFloats)];
+        const size_t n = size_t(q[4]) * size_t(q[5]) * size_t(q[6]) * 4;
+        f.matter[i].assign(demo_matter(int(i)), demo_matter(int(i)) + n);
+        f.light[i].assign(demo_light(int(i)), demo_light(int(i)) + n);
     }
 }
 
@@ -405,7 +422,7 @@ void Sim::doStep(double due) {
         const int rows = 32, slices = water ? (f.waterN + rows - 1) / rows : 0;
         p.jobs->chunks(slices + 3, 1, [&](int part, int, int, int) {
             if (part < slices) { if (flow) w.flowRows(f.flow.data(), part * rows, (part + 1) * rows); w.lookRows(f.look.data(), part * rows, (part + 1) * rows); }
-            else if (part == slices) { const float* fire = demo_fire(); f.fire.assign(fire, fire + size_t(info[25]) * 6); }
+            else if (part == slices) snapFire(f.fx);
             else if (part == slices + 1) { const float* cloth = demo_cloth(); f.cloth.assign(cloth, cloth + size_t(info[26]) * 7); }
             else { demo_items(); moreItems(); }
         }, "snapshot");

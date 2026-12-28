@@ -40,9 +40,9 @@ void Synth::render(float* out, int frames, int channels) {
         const float k = queue_[out_ % kQueue].strength.load(std::memory_order_relaxed), b = queue_[out_ % kQueue].bright.load(std::memory_order_relaxed);
         const bool big = k > 30;
         Bang& x = bangs_[nextBang_ = (nextBang_ + 1) % 8];
-        const float v = std::min(0.9f, 0.06f * std::sqrt(k) * (big ? 3.0f : 1.0f)), t = big ? 1.1f : 0.18f;
+        const float v = std::min(0.9f, big ? 0.18f * std::sqrt(k - 30) : 0.06f * std::sqrt(k)), t = big ? 1.6f : 0.18f;
         x = {}; x.gain = v; x.left = int(t * hz_); x.fall = std::pow(0.001f / v, 1 / (t * hz_)); x.at = uint32_t(b * 0.3f * hz_);
-        low(x.f, big ? 260 : 400 + 2600 * b, 1.12f);
+        low(x.f, big ? 110 + 5 * (k - 30) : 400 + 2600 * b, 1.12f);
     }
     const float rpm = rpm_, load = load_, skid = skid_;
     const float quick = 1 - std::exp(-1 / (0.03f * hz_)), calm = 1 - std::exp(-1 / (0.05f * hz_));

@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "blast_front.h"
 #include "env_grid.h"
 #include "world_impl.h"
 
@@ -49,7 +50,6 @@ bool inside(const Shape& s, const Body& b, const DVec3& p) {
         default: return false;
     }
 }
-float blastPressure(float W3, float R) { const float z = W3 / R; return 1e6f * z * (0.085f + z * (0.3f + 0.8f * z)); }  // W3: cube root of kg
 }  // namespace
 
 // ---------------------------------------------------------------- walls
@@ -436,13 +436,7 @@ void Environment::Data::moveBlasts(World* world, float dt) {
         Blast b = blasts[n];
         const float W3 = det::cbrt(b.mass), r0 = b.radius;
         if (b.time == 0) push(EnvEvent::Boom, b.p, blastPressure(W3, maxf(1, W3)), float(b.joules), 0);
-        // the front slows down fast near the charge: steps of a tenth of the radius
-        float left = dt;
-        for (int k = 0; k < 200 && left > 0; ++k) {
-            const float r = maxf(b.radius, 0.3f * W3 + 1e-3f), speed = sound * std::sqrt(1 + 0.857143f * blastPressure(W3, r) / ambientP), t = k < 199 ? minf(left, 0.1f * r / speed) : left;
-            b.radius += speed * t;
-            left = left - t > 1e-9f ? left - t : 0;
-        }
+        b.radius = advanceBlastFront(b.radius, W3, dt, ambientP, sound);
         b.time += dt;
         const float r1 = b.radius;
         if (world) {
@@ -452,7 +446,8 @@ void Environment::Data::moveBlasts(World* world, float dt) {
             const Vec3 c = toVec3(b.p), e{r1, r1, r1};
             auto see = [&](int i) {
                 const Shape& s = w.shapes[size_t(i)];
-                if (!s.sensor && s.c.type <= ShapeType::Hull && w.bodies[size_t(s.body)].type == BodyType::Dynamic) found.push_back(i);
+                // a shape that touches nothing (ballast) is not there for the blast either, as in World::explode
+                if (!s.sensor && s.filter.category && s.filter.mask && s.c.type <= ShapeType::Hull && w.bodies[size_t(s.body)].type == BodyType::Dynamic) found.push_back(i);
             };
             w.moving.query({c - e, c + e}, see);
             w.still.query({c - e, c + e}, see);
