@@ -126,9 +126,9 @@ void WaterSurface::Data::spill(const WaterParams& p, const DVec3& at1, Vec3 alon
     const float flight = dt * float(sheetStride(p.quality));   // s between two pieces of one place
     const bool sheet = lengthSq(along) > 0;
     const float thick = sheet ? float(double(units) * unitVolume()) / (2 * length(along) * maxf(speed, 0.3f) * flight) : 0;
-    if (p.livingSpray && fall > 0.12f && sheet && thick < kFilmSheet) {
+    if (p.livingSpray && fall > 0.12f && (!sheet || thick < kFilmSheet)) {   // and what a hole lets out: a thin jet
         const int64_t one = std::max<int64_t>(1, int64_t(double(kBead) / unitVolume()));
-        for (int k = 0; k < 2 && units >= one && int(drops.size()) < dropRoom(p.quality); ++k) {
+        for (int k = 0; k < 1 && units >= one && int(drops.size()) < dropRoom(p.quality); ++k) {
             SprayDrop d;
             d.units = int32_t(one); d.radius = det::cbrt(float(double(one) * unitVolume() * 0.2387324146));
             d.position = moved(at1, out * 0.07f + along * (2 * noise01(steps * 131 + 13, place * 3 + uint64_t(k)) - 1));
