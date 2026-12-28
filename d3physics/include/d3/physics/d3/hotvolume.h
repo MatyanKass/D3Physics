@@ -14,11 +14,11 @@ namespace d3::phys::dim3 {
 
 struct HotBox {  // 24 floats
     float x, y, z, cell;               // corner of the box; edge of a cell, m
-    float nx, ny, nz, parcels;         // cells along the sides
+    float nx, ny, nz, shade;           // cells along the sides; HotSoil::shade of its dust
     float cx, cy, cz, size;            // middle of the cloud and how far it reaches (root mean square), m
     float vx, vy, vz, age;             // its mean velocity; age of what is in it (by extinction), s
     float driftX, driftY, driftZ, hot; // how far the gas has moved through its own middle, m; hottest parcel, K
-    float soil, soot, mist, spare;     // shares of the extinction
+    float soil, soot, mist, thick;     // shares of the extinction; its typical extinction, 1/m
 };
 
 class HotVolumes {

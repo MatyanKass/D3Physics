@@ -28,7 +28,7 @@ struct HotVolumes::Data {
     std::vector<float> field;    // 7 a cell: soot, soil, droplets, sums for temperature, flame, age; all of the extinction
     std::vector<float> deep;     // two layers of optical depth, towards the sun and the sky
 
-    void fill(int n, const HotPuff* puffs, int count, Vec3 sun, int cells);
+    void fill(int n, const HotPuff* puffs, int count, Vec3 sun, int group);
 };
 
 HotVolumes::HotVolumes(int maxBoxes, int maxCells) : d_(new Data) {
@@ -120,14 +120,13 @@ int HotVolumes::build(const HotPuff* puffs, int count, Vec3 sun, int cells, floa
             (&o.x)[i] = std::floor(lo[i] / cell) * cell;
             (&o.nx)[i] = float(std::clamp((int(std::ceil((hi[i] - (&o.x)[i]) / cell)) + 1 + 3) / 4 * 4, 8, std::max(8, cells / 4 * 4)));
         }
-        o.parcels = float(g.count);
         // ---- its middle, size and drift
-        double w = 0, x = 0, y = 0, z = 0, xx = 0, vx = 0, vy = 0, vz = 0, age = 0, soil = 0, mist = 0;
+        double w = 0, x = 0, y = 0, z = 0, xx = 0, vx = 0, vy = 0, vz = 0, age = 0, soil = 0, mist = 0, shade = 0;
         for (int i = 0; i < count; ++i) if (d.group[size_t(i)] == k) {
             const HotPuff& p = puffs[i];
             const double m = double(p.extinction) * double(p.radius) * double(p.radius) * double(p.radius) * double(p.fade);
             w += m; x += m * double(p.x); y += m * double(p.y); z += m * double(p.z);
-            vx += m * double(p.vx); vy += m * double(p.vy); vz += m * double(p.vz); age += m * double(p.age); soil += m * double(p.soil); mist += m * double(p.mist);
+            vx += m * double(p.vx); vy += m * double(p.vy); vz += m * double(p.vz); age += m * double(p.age); soil += m * double(p.soil); mist += m * double(p.mist); shade += m * double(p.soil) * double(p.shade);
             o.hot = maxf(o.hot, p.temperature);
         }
         const double inv = 1 / std::max(w, 1e-30);
@@ -139,7 +138,7 @@ int HotVolumes::build(const HotPuff* puffs, int count, Vec3 sun, int cells, floa
         }
         o.cx = float(x); o.cy = float(y); o.cz = float(z); o.size = std::sqrt(float(xx * inv));
         o.vx = float(vx * inv); o.vy = float(vy * inv); o.vz = float(vz * inv); o.age = float(age * inv);
-        o.soil = float(soil * inv); o.mist = float(mist * inv); o.soot = 1 - o.soil - o.mist;
+        o.shade = soil > 1e-30 ? float(shade / soil) : 0.5f; o.soil = float(soil * inv); o.mist = float(mist * inv); o.soot = 1 - o.soil - o.mist;
         int last = -1;
         float near = 16;
         for (int i = 0; i < d.most; ++i) if (was[size_t(i)].used) { const float s = lengthSq(was[size_t(i)].middle - Vec3{o.cx, o.cy, o.cz}); if (s < near) { near = s; last = i; } }
@@ -155,7 +154,7 @@ int HotVolumes::build(const HotPuff* puffs, int count, Vec3 sun, int cells, floa
 }
 
 void HotVolumes::Data::fill(int n, const HotPuff* puffs, int count, Vec3 sun, int k) {
-    const HotBox& o = box[size_t(n)];
+    HotBox& o = box[size_t(n)];
     const int nx = int(o.nx), ny = int(o.ny), nz = int(o.nz);
     const size_t all = size_t(nx) * size_t(ny) * size_t(nz);
     std::fill(field.begin(), field.begin() + std::ptrdiff_t(all * 7), 0.0f);
@@ -189,6 +188,9 @@ void HotVolumes::Data::fill(int n, const HotPuff* puffs, int count, Vec3 sun, in
             }
         }
     }
+    double sum = 0, squares = 0;
+    for (size_t c = 0; c < all; ++c) { const double e = double(field[c * 7 + 6]); sum += e; squares += e * e; }
+    o.thick = float(squares / std::max(sum, 1e-30));
     // ---- light from above, layer by layer. The way through a layer is cell / sun.y long and moves sideways.
     const size_t layer = size_t(nx) * size_t(nz);
     float* sunNow = deep.data();

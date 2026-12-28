@@ -68,9 +68,9 @@ int blastKind = 0;                         // 0 a charge on the ground, 1 petrol
 HotSoil soilHere(void*, double x, double z) {
     const Ground g = groundAt(float(x), float(z));
     const float px = std::max(std::fabs(float(x) - kPondX), std::fabs(float(z) - kPondZ));
-    if (px < kPondHalf + 0.6f) return {1.0f, std::max(weather.wet, g.height < kPondLevel + 0.08f ? 1.0f : 0.0f)};
+    if (px < kPondHalf + 0.6f) return {1.0f, std::max(weather.wet, g.height < kPondLevel + 0.08f ? 1.0f : 0.0f), 0.9f};
     const bool hard = float(x * x + z * z) < 66 * 66 || std::fabs(g.side) < 8;
-    return {hard ? 0.10f : 0.75f, weather.wet};
+    return {hard ? 0.10f : 0.55f, weather.wet, hard ? 0.05f : 0.5f};
 }
 struct Blaze {
     HotGas gas;

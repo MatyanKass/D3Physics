@@ -13,8 +13,9 @@
 namespace d3::phys::dim3 {
 
 // Every record is floats only, without padding. World coordinates, m, s, K, W.
-// The ground where a blast lies. loose: 0 rock, asphalt .. 1 dry earth or sand; wet: 0 dry .. 1 soaked.
-struct HotSoil { float loose = 0.7f, wet = 0; };
+// The ground where a blast lies. loose: 0 rock, asphalt .. 1 dry earth or sand; wet: 0 dry .. 1 soaked. A charge that is
+// buried digs in earth, whatever lies on top. shade: colour of its dust, 0 grey stone .. 0.5 brown earth .. 1 sand.
+struct HotSoil { float loose = 0.7f, wet = 0, shade = 0.5f; };
 
 struct HotParams {
     int maxPuffs = 600, maxFlames = 8, maxBlasts = 4;
@@ -40,7 +41,7 @@ struct HotPuff {   // 20 floats
     float vx, vy, vz, temperature;      // m/s, K
     float extinction, flame, sunLight, age;  // 1/m inside; 0..1; 0..1; s
     float seed, kind, fade, stretch;    // 0..1; 0 fireball, 1 smoke, 2 dust; 0..1; length over width, along the velocity
-    float soil, mist, spare0, spare1;   // shares of the extinction that are soil and water droplets, the rest is soot
+    float soil, mist, shade, spare;     // shares of the extinction that are soil and water droplets, the rest is soot; HotSoil::shade
 };
 struct HotFlame {  // 12 floats
     float x, y, z, diameter;            // base, m

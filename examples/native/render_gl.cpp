@@ -1059,6 +1059,13 @@ static FlameBox flameBox(const float* p) {
     return {lx, lz, x, z, p[3] * 1.1f + std::fabs(x), p[3] * 1.1f + std::fabs(z), high};
 }
 
+// Dust in daylight: grey stone, brown earth, sand (HotSoil::shade 0, 0.5, 1); wet it is darker.
+static V3 dustColour(float shade, float wet) {
+    const V3 a{0.34f, 0.33f, 0.31f}, b{0.43f, 0.32f, 0.22f}, c{0.62f, 0.51f, 0.36f};
+    const float t = 2 * shade, damp = 1 - 0.55f * wet;
+    return (t < 1 ? a + (b - a) * t : b + (c - b) * (t - 1)) * damp;
+}
+
 void GlRenderer::hotMake() {
     bb_ = blackTable();
     bbTex_ = texture(kBodies, 1, GL_RGBA16F, GL_RGBA, GL_FLOAT, GL_LINEAR);
@@ -1237,9 +1244,9 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
                 glActiveTexture(GL_TEXTURE0);
                 const float vx = b[12] * back, vy = b[13] * back, vz = b[14] * back;
                 glUniform4f(q["uBoxAt"], b[0] + vx, b[1] + vy, b[2] + vz, b[3]); glUniform4f(q["uBoxN"], b[4], b[5], b[6], b[7]);
-                glUniform4f(q["uCloud"], b[8] + vx, b[9] + vy, b[10] + vz, b[11]); glUniform4f(q["uDrift"], b[16], b[17], b[18], b[15]);
-                const float damp = 1 - 0.55f * x.weather[5];   // wet soil is darker
-                glUniform4f(q["uSoil"], 0.52f * damp, 0.42f * damp, 0.31f * damp, b[23]);
+                glUniform4f(q["uCloud"], b[8] + vx, b[9] + vy, b[10] + vz, b[11]); glUniform4f(q["uDrift"], b[16], b[17], b[18], b[23]);
+                const V3 earth = dustColour(b[7], x.weather[5]);
+                glUniform4f(q["uSoil"], earth.x, earth.y, earth.z, 0);
                 glEnable(GL_CULL_FACE); glCullFace(GL_FRONT);
                 glBindVertexArray(empty_); glDrawArrays(GL_TRIANGLES, 0, 36);
                 glCullFace(GL_BACK); glDisable(GL_CULL_FACE);
@@ -1310,6 +1317,7 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
         const int each = std::min(600, L.sparks / embers);
         glUniformMatrix4fv(p["uMat"], 1, GL_FALSE, pv.m); glUniform3f(p["uEye"], s.eye.x, s.eye.y, s.eye.z);
         glUniform3f(p["uWind"], x.weather[0], x.weather[1], x.weather[2]); glUniform1f(p["uPx"], float(h) / (2 * t)); glUniform2f(p["uRes"], float(w) / 2, float(h) / 2);
+        { const V3 e = dustColour(clouds ? x.boxes[7] : 0.5f, x.weather[5]); glUniform3f(p["uSoil"], e.x, e.y, e.z); }
         glUniform1i(p["uEach"], each); glUniform1i(p["uBB"], 2);
         const int puffs = int(x.puffs.size() / size_t(d3fire::kPuffFloats));
         // the parcels that hide most, by what they take out of the light times how large they look
@@ -1336,7 +1344,7 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
         glBindVertexArray(sparkVao_); glBindBuffer(GL_ARRAY_BUFFER, sparkVb_); glBufferData(GL_ARRAY_BUFFER, embers * 32, x.embers.data(), GL_STREAM_DRAW);
         for (GLuint a = 0; a < 2; ++a) glVertexAttribDivisor(a, GLuint(each));
         if (!own) glEnable(GL_DEPTH_TEST);
-        glEnable(GL_BLEND); glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
+        glEnable(GL_BLEND); glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);   // sparks have no alpha and add
         glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, GLsizei(embers * each));
         glDisable(GL_BLEND);
     }

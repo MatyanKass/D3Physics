@@ -19,6 +19,13 @@ vec3 untoneExact(vec3 d){
   return (b + sqrt(b * b + 0.56 * y * a)) / (2.0 * a) / 0.7;
 }
 float viewZ(float d){ return 2.0 * uLens.x * uLens.y / (uLens.y + uLens.x - (2.0 * d - 1.0) * (uLens.y - uLens.x)); }
+// a coarse level of the field through a cubic B-spline, so that its squares are not seen
+vec3 soft(vec2 at, int level){
+  vec2 size = vec2(textureSize(uHot, level)), px = at * size - 0.5, base = floor(px), f = px - base, f2 = f * f, f3 = f2 * f;
+  vec2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0, w1 = (3.0 * f3 - 6.0 * f2 + 4.0) / 6.0, w3 = f3 / 6.0, g0 = w0 + w1, g1 = 1.0 - g0;
+  vec2 t0 = (base - 0.5 + w1 / g0) / size, t1 = (base + 1.5 + w3 / g1) / size; float l = float(level);
+  return g0.y * (g0.x * textureLod(uHot, t0, l).rgb + g1.x * textureLod(uHot, vec2(t1.x, t0.y), l).rgb) + g1.y * (g0.x * textureLod(uHot, vec2(t0.x, t1.y), l).rgb + g1.x * textureLod(uHot, t1, l).rgb);
+}
 void main(){
   vec2 at = gl_FragCoord.xy * uLens.zw, q = at * 2.0 - 1.0;
   float depth = texture(uDepth, at).r, z = viewZ(depth);
@@ -87,9 +94,8 @@ void main(){
   vec3 c = bg.rgb;
   if (ring > 0.0005) c = mix(c, c * 1.12 + 0.02, min(ring * 25.0, 0.5));   // the front catches the light: a faint rim
   if (fog > 0.0) c = mix(c, vec3(0.86, 0.88, 0.90), 1.0 - exp(-fog));
-  if (uGlare > 0.0) {   // three widths of the scattered light; a small jitter hides the squares of the coarse levels
-    vec2 j = (fract(vec2(dot(gl_FragCoord.xy, vec2(0.0671, 0.0058)), dot(gl_FragCoord.xy, vec2(0.0058, 0.0671))) * 52.98) - 0.5) / size;
-    hot.rgb += uGlare * (textureLod(uHot, at + j * 6.0, 3.0).rgb * 0.05 + textureLod(uHot, at + j * 14.0, 4.5).rgb * 0.05 + textureLod(uHot, at + j * 40.0, 6.0).rgb * 0.06);
+  if (uGlare > 0.0) {   // three widths of the scattered light
+    hot.rgb += uGlare * (soft(at, 2) * 0.05 + soft(at, 4) * 0.05 + soft(at, 6) * 0.06);
     hot.rgb += vec3(1.0, 0.93, 0.82) * flash * 5.0;
   }
   if (hot.a < 0.999 || dot(hot.rgb, vec3(1.0)) > 0.0005) c = tone(hot.rgb + hot.a * untoneExact(c));

@@ -36,7 +36,7 @@ namespace tuned {
 constexpr double kFuelHeat = 44e6;      // J/kg, hydrocarbon
 constexpr float kAirPerFuel = 15.0f;    // stoichiometric
 constexpr float kPremix = 2.0f;         // kg of air per kg of fuel the release has taken in when it lights
-constexpr float kSootYield = 0.06f;     // kg per kg of fuel
+constexpr float kSootYield = 0.025f;    // kg per kg of fuel; in a pool fire it is some 0.06, a fireball is better mixed
 constexpr float kSootAbove = 1300.0f;   // K: hotter soot burns away
 constexpr float kSootLife = 1.2f;       // s, then
 constexpr float kHottest = 1950.0f;     // K: dissociation keeps a flame below this
@@ -51,10 +51,10 @@ constexpr float kOldest = 60.0f;        // s: no parcel is kept longer
 // High explosive without fuel (ours unless a source is named)
 constexpr float kChargeHeat = 2.5e6f;   // J/kg left in the products as heat; the rest of 4.2e6 went into the front
 constexpr float kAfterburn = 0.23f;     // kg of kFuelHeat fuel per kg: TNT gives 10 MJ/kg more when its soot and CO find air
-constexpr float kChargeSoot = 0.09f;    // kg/kg
+constexpr float kChargeSoot = 0.016f;   // kg/kg: black at 0.1 s and see-through at 3 s, as C-4 is on film (TNT leaves several times as much)
 constexpr float kChargeWater = 0.25f;   // kg/kg
-constexpr float kChargeStir = 48.0f;    // m/s
-constexpr float kLetGo = 0.40f;         // s W^(1/3): then the cloud is torn apart by wind and lift of its own parts
+constexpr float kChargeStir = 75.0f;    // m/s
+constexpr float kLetGo = 0.30f;         // s W^(1/3), of a fireball 1.1 s M^(1/3): then the cloud is torn apart by wind and lift of its own parts
 constexpr float kFuelWater = 1.35f;     // kg of vapour per kg of petrol burnt (stoichiometric)
 constexpr float kFines = 22.0f;         // m^2 of shadow per kg of fine soil: 3 / (4 rho r), r = 13 um
 constexpr float kDroplets = 300.0f;     // m^2/kg: 3 / (2 rho r), r = 5 um
@@ -77,7 +77,7 @@ struct Parcel {
     float dv = 0;            // rate of rise in the wake that carries a stem parcel, m/s
     float soil = 0, load = 0;             // cross section of the fine soil in it, m^2; kg of soil that falls out again
     float water = 0;         // kg of vapour and droplets
-    float stretch = 1;
+    float stretch = 1, shade = 0.5f;
     int32_t owner = -1, type = kSmoke;
     float T = 0, V = 0, b = 0;            // derived
 };
@@ -85,6 +85,7 @@ struct Parcel {
 struct Blast {
     bool used = false;
     DVec3 p;                 // where it went off
+    float skirt = 1;         // share of the dust ring: a buried charge makes less of a front
     DVec3 c;                 // centre of the fireball
     Vec3 v;                  // its velocity
     float ground = 0, lift = 0, R = 1;    // m; 0 on the ground .. 1 free; radius the places are scaled with
@@ -197,6 +198,7 @@ struct HotGas::Data {
         a.fuel0 += b.fuel0;
         a.air += b.air;
         a.soot += b.soot;
+        if (a.soil + b.soil > 0) a.shade = (a.shade * a.soil + b.shade * b.soil) / (a.soil + b.soil);
         a.soil += b.soil;
         a.load += b.load;
         a.water += b.water;
@@ -306,19 +308,21 @@ void HotGas::Data::startBlast(const HotBlast& in) {
     s.lift = clampf((high - size) / (2 * size + 0.1f), 0.0f, 1.0f);
     if (s.lift == 0) s.c.y = double(s.ground);
 
-    s.ball = M > 0 || s.he ? std::max(8, int(tuned::kBallShare * (s.he ? 0.75f : 1.0f) * part)) : 0;
+    s.ball = M > 0 || s.he ? std::max(8, int(tuned::kBallShare * (s.he ? (in.depth > 0 ? 0.45f : 0.75f) : 1.0f) * part)) : 0;
     s.stem = M > 0 && s.lift < 1 ? std::max(4, int(tuned::kStemShare * part)) : 0;
-    const HotSoil soil = soilAt(in.position.x, in.position.z);
+    HotSoil soil = soilAt(in.position.x, in.position.z);
+    if (in.depth > 0) { soil.loose = maxf(soil.loose, 0.75f); soil.shade = maxf(soil.shade, 0.5f); }
     const float loose = clampf(soil.loose, 0.0f, 1.0f), wet = clampf(soil.wet, 0.0f, 1.0f), depth = clampf(in.depth / maxf(s.W3, 0.01f), 0.0f, 2.0f);
-    s.dust = charge > 0 && high < 2 + 2 * s.W3 && loose > 0.02f ? std::max(8, int(tuned::kDustShare * part)) : 0;
+    s.dust = charge > 0 && high < 2 + 2 * s.W3 && loose > 0.02f ? std::max(8, int(tuned::kDustShare * (1 - 0.35f * minf(depth, 2.0f)) * part)) : 0;
+    s.skirt = 1 - 0.4f * depth;
     // ---- soil out of the crater: jets, each a row of parcels that start together, the first the fastest
     if (charge > 0 && loose > 0.02f && high < 0.6f * s.W3) {
         const bool buried = in.depth > 0;
         // Dug out: some 60 kg of dry earth per kg on the ground, four times that at the best depth (craters of 0.45 and
         // 0.8 m per kg^(1/3)); a tenth of it is fine enough to hang in the air, less when wet.
-        const float dug = 60 * charge * loose * (1 + 3 * minf(depth, 1.0f)), fine = 0.10f * dustShare(wet);
+        const float dug = 60 * charge * loose * (1 + 3 * minf(depth, 1.0f)), fine = 0.10f * dustShare(wet) + 0.025f * wet;  // wet, it flies as mud
         s.jetSize = 7;
-        s.jets = std::max(3, int((buried ? 0.40f : 0.24f) * part) / s.jetSize);
+        s.jets = std::max(3, int((buried ? 0.52f : 0.26f) * part) / s.jetSize);
         for (int j = 0; j < s.jets; ++j) {
             auto rnd = [&](uint32_t w) { return random01(params.seed, s.number, 30000u + uint32_t(j), w); };
             // on the ground the soil leaves as a cone at 35 .. 70 degrees, from below it goes up as a plume
@@ -327,7 +331,7 @@ void HotGas::Data::startBlast(const HotBlast& in) {
             det::sincos(around, sa, ca);
             det::sincos(up, su, cu);
             const Vec3 dir{cu * ca, su, cu * sa};
-            const float tip = (buried ? 34.0f : 42.0f) * (0.45f + 0.85f * rnd(2) * rnd(3) + 0.25f * rnd(4)), share = dug / float(s.jets) * (0.4f + 1.2f * rnd(5));
+            const float tip = (buried ? 80.0f : 46.0f) * (0.45f + 0.85f * rnd(2) * rnd(3) + 0.25f * rnd(4)), share = dug / float(s.jets) * (0.4f + 1.2f * rnd(5));
             const float free = openAt(in.position, dir * (4 * s.W3));
             for (int i = 0; i < s.jetSize; ++i) {
                 const float along = (float(i) + 0.5f) / float(s.jetSize), fat = 1 - 0.55f * along;
@@ -339,10 +343,11 @@ void HotGas::Data::startBlast(const HotBlast& in) {
                 k.p = moved(DVec3{in.position.x, double(s.ground) + 0.05, in.position.z}, dir * reach);
                 k.v = dir * (tip * (0.12f + 0.88f * along) * (free < 1 ? 0.25f : 1.0f));
                 k.mass = double(rhoAir * 4.18879f * b0 * b0 * b0);
-                k.load = share / float(s.jetSize) * (1.5f - along) * 0.30f;
+                k.load = share / float(s.jetSize) * (1.5f - along) * (buried ? 0.9f : 0.45f);
                 k.soil = tuned::kFines * fine * share / float(s.jetSize) * (1.4f - 0.8f * along);
                 k.q = 0.10f * length(k.v);
                 k.stretch = 2.2f;
+                k.shade = soil.shade;
                 k.life = (5 + 9 * rnd(20)) * (1 - 0.35f * along);
                 k.seed = rnd(21 + uint32_t(i));
                 massIn += k.mass;
@@ -360,15 +365,16 @@ void HotGas::Data::startBlast(const HotBlast& in) {
         det::sincos(6.2831853f * rnd(0), sa, ca);
         const float y = s.lift >= 1 ? 2 * rnd(1) - 1 : 0.95f * rnd(1), flat = std::sqrt(maxf(0, 1 - y * y));
         lobe[j] = {flat * ca, y, flat * sa};
-        far[j] = (s.he ? 0.75f : 0.4f) * (0.4f + 0.6f * rnd(2));
+        far[j] = (s.he ? 0.75f : 1.1f) * (0.4f + 0.6f * rnd(2));
     }
     if (s.he) {
         s.q = tuned::kChargeStir;
         const int n = s.ball;
-        const double each = double(charge) / n, gas = each * 1.4, joules = each * double(tuned::kChargeHeat);
+        // what lies under earth gives most of its heat to it and finds no air to burn in
+        const float kept = 1 - 0.8f * minf(1.5f * depth, 1.0f);
+        const double each = double(charge) / n, gas = each * 1.4, joules = each * double(tuned::kChargeHeat * kept);
         s.R = det::cbrt(volumeOf(gas * n, temperatureOf(gas, joules, params.ambient), params.pressure) * 3 / (2 * kPiF * (1 + s.lift)));
-        fuelEnergy += double(charge) * (double(tuned::kChargeHeat) + double(tuned::kAfterburn) * tuned::kFuelHeat);
-        massIn += gas * n;
+                massIn += gas * n;
         for (int i = 0; i < n; ++i) {
             auto rnd = [&](uint32_t w) { return random01(params.seed, s.number, uint32_t(i), w); };
             float y = float(i) * 0.7548776662f + 0.1f * rnd(1), sa, ca;
@@ -386,14 +392,18 @@ void HotGas::Data::startBlast(const HotBlast& in) {
             k.type = kBall;
             k.xi = dir * r;
             k.p = moved(s.c, k.xi * s.R);
-            k.fuel0 = float(each) * tuned::kAfterburn;
+            // the parts are not alike: some rise fast, others stay low
+            const float warm = 0.3f + 1.4f * rnd(7) * (y < 0.4f && s.lift < 1 ? 0.6f : 1.13f);
+            k.fuel0 = float(each) * tuned::kAfterburn * kept * warm;
             k.fuel = double(k.fuel0);
             k.mass = gas;
-            k.heat = joules;
+            k.heat = joules * double(warm);
+            fuelEnergy += k.heat + k.fuel * tuned::kFuelHeat;
+            k.shade = soil.shade;
             k.soot = float(each) * tuned::kChargeSoot;
             k.water = float(each) * tuned::kChargeWater;
             // the lower parts carry soil with them
-            k.soil = tuned::kFines * dustShare(wet) * loose * 2.2f * float(each) * (y < 0.45f && s.lift < 1 ? 1.0f + 2 * rnd(4) : 0.15f);
+            k.soil = tuned::kFines * dustShare(wet) * loose * (2.2f + 12 * minf(depth, 1.0f)) * float(each) * (y < 0.45f && s.lift < 1 ? 1.0f + 2 * rnd(4) : 0.15f);
             k.q = s.q;
             k.flame = 1;
             k.seed = rnd(3);
@@ -425,8 +435,8 @@ void HotGas::Data::startBlast(const HotBlast& in) {
         k.owner = slot;
         k.type = kBall;
         k.xi = Vec3{across * cs, up, across * sn} * r;
-        float reach = 0.85f;
-        for (int j = 0; j < 7; ++j) { const float c = maxf(0, dot(k.xi, lobe[j])) / maxf(r, 1e-3f), c2 = c * c, c4 = c2 * c2; reach = maxf(reach, 0.85f + far[j] * c4 * c4); }
+        float reach = 0.72f;
+        for (int j = 0; j < 7; ++j) { const float c = maxf(0, dot(k.xi, lobe[j])) / maxf(r, 1e-3f), c2 = c * c, c4 = c2 * c2; reach = maxf(reach, 0.72f + far[j] * c4 * c4); }
         if (params.open) reach = minf(reach, maxf(0.05f, openAt(in.position, k.xi * (2.5f * s.R / maxf(r, 1e-3f))) * 2.5f));
         k.xi = k.xi * reach;
         k.p = moved(s.c, k.xi * s.R);
@@ -470,7 +480,7 @@ void HotGas::Data::stepBlasts(float dt, const Environment* air) {
             Parcel k;
             k.owner = slot;
             k.type = kDust;
-            const float b0 = 0.4f * s.W3 * (0.7f + 0.6f * rnd(3));
+            const float b0 = 0.4f * s.W3 * (0.45f + 1.1f * rnd(3));
             k.p = DVec3{s.p.x + double(cs * at), 0, s.p.z + double(sn * at)};
             k.p.y = double(groundAt(k.p.x, k.p.z) + 0.6f * b0);
             k.v = {cs * speed, speed * (0.05f + 0.2f * rnd(4)), sn * speed};
@@ -480,7 +490,8 @@ void HotGas::Data::stepBlasts(float dt, const Environment* air) {
             if (dusty < 0.02f || openAt(s.p, between(s.p, k.p) + Vec3{0, 0.2f, 0}) < 1) continue;
             k.mass = double(rhoAir * V);
             k.load = 3 * rhoAir * V * dusty;       // air loaded with up to three times its weight of soil
-            k.soil = s.W3 * s.W3 * (2.0f + 2.6f * rnd(5)) * dusty;
+            k.soil = s.W3 * s.W3 * (0.25f + 2.2f * rnd(5) * rnd(8)) * dusty * s.skirt;
+            k.shade = soil.shade;
             k.life = 3.5f + 6.0f * rnd(6);
             k.seed = rnd(7);
             massIn += k.mass;
@@ -493,11 +504,15 @@ void HotGas::Data::stepBlasts(float dt, const Environment* air) {
         for (const Parcel& k : parcels) if (k.owner == slot && k.type == kBall) { mass += k.mass; heat += k.heat; volume += k.V; ++members; }
         const float M3 = det::cbrt(s.fuelKg);
         // ---- the cloud of a charge is a body of its own only as long as it is stirred by the blast
-        if (members > 0 && s.age > tuned::kLetGo * (s.he ? s.W3 : 3.2f * M3)) {
+        if (members > 0 && s.age > (s.he ? tuned::kLetGo * s.W3 : 1.1f * M3)) {
             for (Parcel& k : parcels) if (k.owner == slot && k.type == kBall) {
                 const float r = random01(params.seed, s.number, uint32_t(k.seed * 65535.0f), 60);
                 k.owner = -1; k.type = kSmoke; k.q = maxf(s.q, 0.5f) * (0.6f + 0.8f * r); k.life = k.age + 7 + 14 * r;
                 k.dv = 0.8f * maxf(s.v.y, 0);
+                // q is the root mean square of the eddies' speed: now each parcel follows its own
+                const uint32_t i = uint32_t(k.seed * 65535.0f);
+                const Vec3 any{random01(params.seed, s.number, i, 61) - 0.5f, random01(params.seed, s.number, i, 62) - 0.5f, random01(params.seed, s.number, i, 63) - 0.5f};
+                k.v = k.v + any * (2 * minf(s.q, 6.0f));
             }
             members = 0;
         }
@@ -518,7 +533,7 @@ void HotGas::Data::stepBlasts(float dt, const Environment* air) {
             k.heat = joules;
             k.mass = joules / (kCp * (550 + 400 * double(rnd(2))));
             k.soot = float(share) * tuned::kSootYield;
-            { const HotSoil under = soilAt(k.p.x, k.p.z); k.soil = 14 * float(share) * kExtinctionPerSoot * 0.01f * clampf(under.loose, 0.0f, 1.0f) * dustShare(under.wet); }  // dirt from the crater
+            { const HotSoil under = soilAt(k.p.x, k.p.z); k.soil = 14 * float(share) * kExtinctionPerSoot * 0.01f * clampf(under.loose, 0.0f, 1.0f) * dustShare(under.wet); k.shade = under.shade; }  // dirt from the crater
             k.water = float(share) * tuned::kFuelWater;
             k.v = {0, maxf(s.v.y, 2.0f) * (0.5f + 0.6f * rnd(3)), 0};
             k.q = 1.0f;
@@ -617,7 +632,7 @@ void HotGas::Data::stepBlasts(float dt, const Environment* air) {
 
 // Parcels on their own: stem, chimney smoke, dust.
 void HotGas::Data::stepParcels(float dt, const Environment* air) {
-    const float fades = det::exp(-dt / 7.0f), falls = det::exp(-dt / 0.45f);  // the fine dust and the coarse soil fall out
+    const float fades = det::exp(-dt / 7.0f), falls = det::exp(-dt / 0.8f);  // the fine dust and the coarse soil fall out
     for (Parcel& k : parcels) {
         k.age += dt;
         if (k.type == kBall && k.owner >= 0) continue;
@@ -640,10 +655,10 @@ void HotGas::Data::stepParcels(float dt, const Environment* air) {
         // a ball that its blast has let go of: most of each parcel is still hidden behind the others
         const float open = k.type == kBall ? 0.25f : 1.0f;
         // the air itself is stirred, the more the faster and the nearer to the ground
-        const float rough = k.type == kBall ? 0.0f : 0.13f * length(u) + 0.10f, stir = maxf(k.q, 0.8f * rough);
+        const float rough = k.type == kBall ? 0.0f : 0.20f * length(u) + 0.15f, stir = maxf(k.q, 0.8f * rough);
         if (rough > 0) { const Vec3 e = eddies(k.p, rough) * minf(1.0f, k.age * 0.8f); carry = carry + e; w = w - e; }
         // a jet of soil is long and thin: it takes in air through its sides, at a third of its own speed
-        const float dm = entrained(rhoAir, k.T / params.ambient, open * 4 * kPiF * b0 * b0, length(w) * (k.type == kDust ? 0.35f : 1.0f), stir, kEntrain, dt);
+        const float dm = entrained(rhoAir, k.T / params.ambient, open * 4 * kPiF * b0 * b0, length(w) * (k.type == kDust ? 0.22f : 1.0f), stir, kEntrain, dt);
         k.mass += double(dm);
         massIn += double(dm);
         k.water += dm * vapour;
@@ -661,9 +676,7 @@ void HotGas::Data::stepParcels(float dt, const Environment* air) {
         k.load *= falls;
         if (k.stretch > 1) k.stretch = 1 + (k.stretch - 1) * det::exp(-dt / 0.35f);
         k.v = carry + w;
-        if (k.type == kDust) {
-            k.soil *= fades;
-        }
+        k.soil *= fades;
         DVec3 next = moved(k.p, k.v * dt);
         const float floor = groundAt(next.x, next.z) + (k.type == kDust ? 0.5f : 0.3f) * k.b;
         if (next.y < double(floor)) { next.y = double(floor); if (k.v.y < 0) k.v.y = 0; }
@@ -959,7 +972,8 @@ int HotGas::puffs(HotPuff* out, int max) const {
         const float fog = d.mist(k), all = kExtinctionPerSoot * k.soot + k.soil + fog;
         o.soil = all > 0 ? k.soil / all : 0;
         o.mist = all > 0 ? fog / all : 0;
-        o.spare0 = o.spare1 = 0;
+        o.shade = k.shade;
+        o.spare = 0;
     }
     return n;
 }
