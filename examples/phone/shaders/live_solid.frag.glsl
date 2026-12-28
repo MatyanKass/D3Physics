@@ -14,7 +14,7 @@ void main(){
     else if (a.w < 1.5) d = length(l) - max(h.x, 0.6 * dx);
     else { l.y -= clamp(l.y, -h.y, h.y); d = length(l) - max(h.x, 0.6 * dx); }
     if (d < 0.0) { o = vec4(v.xyz + cross(w.xyz, r), 1.0); return; }
-    if (h.w > 0.0 && d < 1.25 * dx) {   // vapour comes out of its skin
+    if (h.w > 0.0 && d < max(1.25 * dx, 0.044)) {   // vapour comes out of its skin and fills a layer of some centimetres
       float n = textureLod(uNoise, l * 0.8 + vec3(w.w * 7.0, t * 0.045, w.w * 3.0), 0.0).r * 0.62 + textureLod(uNoise, l * 1.1 + vec3(t * 0.08, w.w * 5.0, 0.0), 0.0).b * 0.38;
       float top = max(turn(q, step(max(abs(l.x) - h.x, abs(l.z) - h.z), abs(l.y) - h.y) * vec3(0.0, sign(l.y), 0.0)).y, 0.0);   // more from on top, where it lies in its own flame
       float lid = smoothstep(0.30, 0.55, n + 0.06 * h.w + 0.18);
@@ -24,8 +24,8 @@ void main(){
       float patch_ = textureLod(uNoise, r * vec3(1.5, 0.6, 1.5) + vec3(w.w * 7.0, t * 0.10, w.w * 3.0), 0.0).r * 0.65 + textureLod(uNoise, r * vec3(3.7, 1.6, 3.7) + vec3(w.w, t * 0.45, 0.0), 0.0).b * 0.35;
       float side = smoothstep(0.50, 0.62, patch_ + 0.05 * h.w) * smoothstep(0.80, 0.35, high);
       float fan = (0.3 + 0.7 * h.w) * (1.0 + 0.07 * min(length(v.xyz - uP[3].xyz * 0.7), 14.0));   // moving air fans the embers
-      o.xyz = vec3(v.w * mix(0.95, 1.0, top), mix(-0.97, 0.7, top), mix(side * 12.0, lid * 5.5, top) * uP[8].z * fan);
-      if (o.z < 0.02) o.xyz = vec3(0.0); else o.z *= 0.035 / dx;   // the layer that gives it off is as deep as a cell
+      o.xyz = vec3(v.w * mix(0.95, 1.0, top), mix(-0.97, 0.7, top), mix(side * 12.0, lid * 7.0, top) * uP[8].z * fan);
+      if (o.z < 0.02) o.xyz = vec3(0.0);
     }
   }
   for (int i = 0; i < nq; i++) {

@@ -992,7 +992,7 @@ void GlRenderer::section(int which) {   // -1 ends the last one
 
 void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
     auto flow = [&] {
-        if (liveCan_ && s.fx) live_.step(*s.fx, std::min(s.fireLook, s.liveLook), s.time, s.eye.x, s.eye.y, s.eye.z, &P[FlowP], noiseTex_, empty_);
+        if (liveCan_ && s.fx) live_.step(*s.fx, s.fireLook < 2 ? std::min(s.fireLook, s.liveLook) : s.liveLook, s.time, s.eye.x, s.eye.y, s.eye.z, &P[FlowP], noiseTex_, empty_);
         float space[16]; live_.fire.space(space); demo_live_space(space);
     };
     if (s.flowOnly) { flow(); return; }
@@ -1596,7 +1596,7 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
             }
         }
         // the films in a field of their own, that is finer: they cost a few reads a dot
-        const int kc = direct ? 1 : live.empty() ? L.card : std::max(L.card, level > 2 ? 1 : 2),   // marched flames are soft: half as fine will do, but for the best look
+        const int kc = direct ? 1 : live.empty() ? L.card : std::max(L.card, live[0].at[3] < 0.028f && live[0].tone[3] == 0 ? 1 : 2),   // flames of fine cells have edges as thin as a dot; for coarser ones and for blasts half as fine will do
                    cw = (w + kc - 1) / kc, ch = (h + kc - 1) / kc;
         bool ahead = true;   // the flames lie before the clouds
         if (films || !live.empty()) {

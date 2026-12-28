@@ -29,7 +29,7 @@ constexpr float kSootHides = 6.5f;
 // finer velocity, for the pressure is solved on n. What so coarse a velocity lacks is stirred in on the way (Kim and others, Wavelet turbulence, 2008).
 struct LiveLevel { int boxes, n[3], cols; };
 inline LiveLevel liveLevel(int look) {   // by the look of fire; none: films
-    const LiveLevel l[4] = {{0, {0, 0, 0}, 1}, {1, {32, 44, 32}, 8}, {2, {48, 72, 48}, 12}, {2, {64, 96, 64}, 16}};
+    const LiveLevel l[4] = {{0, {0, 0, 0}, 1}, {1, {28, 40, 28}, 7}, {2, {48, 72, 48}, 12}, {2, {56, 84, 56}, 14}};
     return l[std::clamp(look, 0, 3)];
 }
 
@@ -94,8 +94,8 @@ public:
             v.at[3] = w; v.n[3] = float(level_.cols);
             const Mix m = mix(b.kind);
             v.look[0] = m.thick; v.look[1] = m.smoke; v.look[2] = b.ballBox ? (0.30f + 0.20f * smooth((b.ball - 0.3f) / 1.0f)) * m.gain : m.gain; v.look[3] = m.lean;
-            v.air[0] = f.weather[4]; v.air[1] = m.hot; v.air[2] = float(std::fmod(now, 1000.0)); v.air[3] = 0.42f;
-            v.go[0] = f.weather[0] * 0.5f; v.go[1] = 4.0f * std::sqrt(w / 0.035f); v.go[2] = f.weather[2] * 0.5f; v.go[3] = b.show * (b.kind == 4 ? 1 - 0.6f * smooth((b.ball - 0.4f) / 2.2f) - 0.4f * smooth((b.ball - 3) / 5.0f) : 1.0f);
+            v.air[0] = f.weather[4]; v.air[1] = m.hot; v.air[2] = float(std::fmod(now, 1000.0)); v.air[3] = 0.84f;
+            v.go[0] = f.weather[0] * 0.5f; v.go[1] = 4.0f * std::sqrt(b.dx / 0.035f); v.go[2] = f.weather[2] * 0.5f; v.go[3] = b.show * (b.kind == 4 ? 1 - 0.6f * smooth((b.ball - 0.4f) / 2.2f) - 0.4f * smooth((b.ball - 3) / 5.0f) : 1.0f);
             const bool dust = b.kind == 4; const float pale = smooth((b.ball - 0.5f) / 2), soot[4] = {dust ? b.soil[0] * (1 + pale) : 0.10f, dust ? b.soil[1] * (1 + pale) : 0.096f, dust ? b.soil[2] * (1 + pale) : 0.093f, dust ? 1.15f + 1.2f * b.ball : b.ballBox ? 0.25f + 0.75f * smooth((b.ball - 0.1f) / 1.9f) : 0.0f}; std::copy(soot, soot + 4, v.tone);
             v.field = float(b.s); v.shade = float(b.l);
             v.radius = 0.5f * w * std::sqrt(v.n[0] * v.n[0] + v.n[1] * v.n[1] + v.n[2] * v.n[2]);

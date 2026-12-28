@@ -20,7 +20,7 @@ void main(){
     ivec3 k = ivec3(x); const ivec2 e = ivec2(1, 0); vec3 w = cellOf(uT2, k, N).xyz;
     vec3 g = vec3(cellOf(uT2, k + e.xyy, N).w - cellOf(uT2, k - e.xyy, N).w, cellOf(uT2, k + e.yxy, N).w - cellOf(uT2, k - e.yxy, N).w, cellOf(uT2, k + e.yyx, N).w - cellOf(uT2, k - e.yyx, N).w);
     v += uP[8].x * dt * dx * cross(g / sqrt(dot(g, g) + 1e-4), w);
-    small = min(length(w) * dx * 0.35, 1.6) * smoothstep(0.06, 0.5, lift + q.z);   // m/s, of eddies smaller than a cell
+    small = uP[7].z > 0.0 ? 0.0 : min(length(w) * dx * 0.35, 1.6) * smoothstep(0.06, 0.5, lift + q.z);   // m/s, of eddies smaller than a cell; a ball of petrol gets its billows in the picture
   }
   float stir = max(min(lift, 2.0), 0.8 * min(q.z, 1.0));   // dust and smoke that have cooled still roll
   if (stir > 0.05) {   // eddies about as large as a few cells, that so coarse a field does not make by itself: they ride up with the gas
