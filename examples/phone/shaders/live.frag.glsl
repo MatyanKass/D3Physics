@@ -29,7 +29,7 @@ void main(){
     vec4 m = field(uField, q + bend * vec3(2.6, 3.4, 2.6), uBoxN.xyz);
     thin += (1.0 - uAirK.x / max(a.w, uAirK.x)) * ds * trans;
     float side = min(min(min(q.x, uBoxN.x - q.x), min(q.z, uBoxN.z - q.z)), uBoxN.y - q.y), edge = smoothstep(0.0, 7.0, side);
-    float f = m.x / ZST, T = uAirK.x + max(0.0, rise(clamp(m.x, 0.0, 1.0)) - m.y), hot = clamp((T - 1120.0) / 330.0, 0.0, 1.0), e = smoothstep(uLook.w, uLook.w + 0.5, f);
+    float f = m.x / ZST, T = uAirK.x + max(0.0, rise(clamp(m.x, 0.0, 1.0)) - m.y), hot = clamp((T - 1200.0) / 400.0, 0.0, 1.0), e = smoothstep(uLook.w, uLook.w + 0.5, f);
     float kf = m.z * uLook.x * hot * e, ks = m.z * uLook.y * (1.0 - hot), k = (kf + ks) * edge;
     if (k > 0.002) {
       float cut = 1.0 - exp(-k * ds); vec3 c = blackbody(T) * uLook.z * hot * hot;

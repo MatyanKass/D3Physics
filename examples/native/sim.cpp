@@ -349,6 +349,7 @@ void Sim::obey() {
         case Command::Fire: demo_fire_quality(int(c.a[0])); break;
         case Command::Kind_: demo_blast_kind(int(c.a[0])); break;
         case Command::Weather: demo_weather(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4], c.a[5]); break;
+        case Command::Prop: demo_prop(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4], c.a[5]); attach(); break;
         case Command::Fill: demo_fill(c.a[0]); break;
         case Command::Quality: p_->quality = int(c.a[0]); quality(); break;
     }

@@ -40,6 +40,7 @@ public:
     void measure(int box, int t, float* out) {
         int s[2]; d3fire::LiveFire::size(made_, t, s); std::vector<float> a(size_t(s[0] * s[1] * 4));
         glBindFramebuffer(GL_FRAMEBUFFER, fb_[box][t]); glReadPixels(0, 0, s[0], s[1], GL_RGBA, GL_FLOAT, a.data()); glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (getenv("LIVEROWS") && t < 2) { std::vector<float> hi(size_t(made_.n[1]), 0.0f); for (int y = 0; y < s[1]; ++y) for (int x = 0; x < s[0]; ++x) { const float v = std::fabs(a[size_t((y * s[0] + x) * 4 + 1)]); float& h = hi[size_t(y % made_.n[1])]; if (v > h) h = v; } std::fprintf(stderr, "rows:"); for (size_t y = 0; y < hi.size(); y += 5) std::fprintf(stderr, " %.0f", double(hi[y])); std::fprintf(stderr, "\n"); }
         for (int k = 0; k < 4; ++k) { float lo = 1e30f, hi = -1e30f, bad = 0; double sum = 0; for (size_t i = size_t(k); i < a.size(); i += 4) { if (!std::isfinite(a[i])) { ++bad; continue; } lo = std::min(lo, a[i]); hi = std::max(hi, a[i]); sum += double(a[i]); } out[k * 4] = lo; out[k * 4 + 1] = hi; out[k * 4 + 2] = float(sum / double(a.size() / 4)); out[k * 4 + 3] = bad; }
     }
     GLuint texture(const d3fire::LiveView& v, bool shade) const { return tex_[int(v.box)][int(shade ? v.shade : v.field)]; }

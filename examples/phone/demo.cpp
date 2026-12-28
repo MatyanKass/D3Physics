@@ -805,6 +805,14 @@ EX(demo_place) void demo_place(float x, float y, float z, float turn, float spee
     placeCar(*demo, demo->preset, {x, y, z}, axisAngle({0, 1, 0}, turn));
     demo->w.setLinearVelocity(demo->car.body(), rotate(axisAngle({0, 1, 0}, turn), {0, 0, speed}));
 }
+EX(demo_prop) void demo_prop(float kind, float x, float y, float z, float vx, float vz) {   // for pictures: 0 a crate on fire; 1 a block that moves on its way whatever comes; 2 the last of the burning crates gets a push, m/s; 3 a block that stands
+    Demo& d = *demo; const int k = int(kind);
+    if (k == 0) {
+        const int b = add(d, BodyType::Dynamic, {x, y, z}, {0.35f, 0.35f, 0.35f}, kBox, 200, 0.3f);
+        EnvBody wood; wood.material = kEnvWood; wood.thickness = 0.01f; d.sim.air().bindBody(b, wood); d.wood.push_back({b, 60});
+    } else if (k == 2) { if (!d.wood.empty()) { d.w.setLinearVelocity(d.wood.back().body, {vx, 0, vz}); d.w.wake(d.wood.back().body); } }
+    else { const int b = add(d, k == 1 ? BodyType::Kinematic : BodyType::Static, {x, y, z}, {0.45f, 0.12f, 0.45f}, kMetal, 1000); if (k == 1) d.w.setLinearVelocity(b, {vx, 0, vz}); }
+}
 EX(demo_fill) void demo_fill(float cubic) {   // for pictures: so many m^3 into every open vessel
     WaterSurface& w = demo->sim.water();
     for (size_t k = 0; k < w.vessels().size(); ++k) if (w.vessels()[k].alive && !w.vessels()[k].def.enclosed) w.giveVessel(int(k), int64_t(double(cubic) / w.unitVolume()));

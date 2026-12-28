@@ -93,7 +93,7 @@ private:
     static Mix mix(int kind) {
         if (kind == 2) return {60, 9, 2600, 1900, 26, 15, 0.24f, 0.5f};
         if (kind == 1) return {22, 300, 2600, 1900, 9, 3, 0.7f, 0.75f};
-        return {60, 260, 2600, 1900, 20, 6, 0.24f, 0.6f};
+        return {60, 260, 2600, 1900, 48, 6, 0.13f, 0.6f};
     }
     struct Box {
         bool on = false; int kind = 0, seen = 0, fires = 0; float key = -1, dx = 0.035f, out = 0, lead[2] = {0, 0}, fireAt[4][3] = {};
@@ -139,12 +139,12 @@ private:
             lo[0] = a; hi[0] = b; lo[1] = c; hi[1] = d; taken[k] = true; std::copy(o, o + 3, q.fireAt[q.fires++]);
         }
         // the box reaches farther to where the flames are blown
-        const float ease = q.seen ? 0.06f : 1.0f;
-        for (int k = 0; k < 2; ++k) { const float rel = 0.55f * f.weather[k * 2] - p[8 + 2 * k], aim = std::clamp(rel * 0.10f, -0.26f, 0.26f) * wide; q.lead[k] += (aim - q.lead[k]) * ease; }
+        const float fast = std::fabs(p[8]) + std::fabs(p[10]), ease = q.seen ? std::min(0.06f + 0.02f * fast, 0.4f) : 1.0f;
+        for (int k = 0; k < 2; ++k) { const float rel = 0.55f * f.weather[k * 2] - p[8 + 2 * k], aim = std::clamp(rel * 0.10f, -0.32f, 0.32f) * wide; q.lead[k] += (aim - q.lead[k]) * ease; }
         q.ground = p[7];
-        const float foot = p[1] - 0.5f * p[3] > q.ground + 0.25f * high ? p[1] - 0.9f * p[3] : q.ground - 1.2f * q.dx;
+        const float foot = p[1] - 0.5f * p[3] > q.ground + 0.25f * high ? p[1] - 0.9f * p[3] : (std::floor(q.ground / q.dx) - 1) * q.dx;   // its lowest cells lie in the ground
         const float to[3] = {0.5f * (lo[0] + hi[0]) + q.lead[0] - 0.5f * wide, foot, 0.5f * (lo[1] + hi[1]) + q.lead[1] - 0.5f * wide};
-        for (int k = 0; k < 3; ++k) { const float c = to[k] / q.dx, stay = k == 1 ? 1.5f : 0.7f; if (std::fabs(c - float(q.at[k])) > stay) q.at[k] = std::lround(c); }
+        for (int k = 0; k < 3; ++k) { const float c = to[k] / q.dx, stay = k == 1 && foot > q.ground ? 1.5f : k == 1 ? 0.5f : 0.7f; if (std::fabs(c - float(q.at[k])) > stay) q.at[k] = std::lround(c); }
         ++q.seen;
     }
 
