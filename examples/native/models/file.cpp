@@ -9,7 +9,7 @@
 namespace models {
 
 namespace {
-constexpr uint32_t kMagic = 0x4F4D3344, kVersion = 2, kSlots = 4096, kLow = 1u << 23, kMaxPlain = 64u << 20;
+constexpr uint32_t kMagic = 0x4F4D3344, kVersion = kFileVersion, kSlots = 4096, kLow = 1u << 23, kMaxPlain = 64u << 20;
 // Kinds of byte: plain; a texture's four channels; a normal's three and the free number; then for each 16 bit field (x, y, z, ao, u, v, index)
 // the high byte and the low byte, apart for steps below 256 and above.
 enum Kind { kPlain, kTexel, kNormal = 5, kField = 9, kFields = 7, kKinds = kField + kFields * 3 };
