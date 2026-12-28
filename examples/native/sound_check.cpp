@@ -97,7 +97,7 @@ struct Stage {
     d3sound::Ears e{{0, 1.5f, 0}, {0, 0, 1}, 0, 0};
     std::vector<Event> events;
     Wave out;
-    explicit Stage(int hz = 48000) : rate(hz), synth(float(hz)) { s.pace = 1; for (d3sound::Car& c : s.car) c.preset = -1; s.level = -100; }
+    explicit Stage(int hz = 48000) : rate(hz), synth(float(hz)) { s.pace = 1; for (d3sound::Car& c : s.car) c.preset = -1; s.level = -100; if (const char* m = std::getenv("D3_ONLY")) synth.mixer().mute = ~unsigned(std::atoi(m)); }
     void step() {
         synth.hear(s, events.data(), int(events.size()), e); events.clear();
         const size_t n = size_t(rate / 60), from = out.size();
@@ -309,7 +309,7 @@ int main(int argc, char** argv) {
         static const struct { const char* name; double from, to; } list[] = {
             {"engine_pickup_v8", 0.6, 5.0}, {"engine_coupe_turbo6", 1.2, 7.6}, {"engine_lorry_diesel", 0.6, 4.4}, {"engine_buggy_boxer", 1.2, 4.4}, {"engine_pickup_cab", 1.4, 3.6}, {"passing_by", 1.2, 4.0},
             {"tyres_asphalt", 2.2, 3.4}, {"tyres_sand", 2, 3.2}, {"tyres_squeal", 0.2, 2.0}, {"pond", 0.5, 2.7}, {"splash", 0, 2.6}, {"under_water", 1, 2.6}, {"hit_crate", 0, 2.4}, {"hit_drum", 0, 2.9}, {"glass_breaks", 0, 1.5}, {"wood_breaks", 0, 0.7}, {"roll_drum", 0.2, 1.8},
-            {"camp_fire", 1, 4}, {"drive_crates", 0.2, 3.4}, {"blast_20m", 0, 4.6}, {"blast_150m", 0.2, 3.4}, {"petrol_20m", 0, 3.6}};
+            {"camp_fire", 1, 4}, {"drive_crates", 0.2, 3.4}, {"blast_20m", 0, 4.6}, {"blast_150m", 0.2, 3.4}, {"petrol_20m", 0, 3.4}};
         Wave all; const std::vector<Piece> ps = pieces(); const int rate = 44100;
         for (const auto& q : list) for (const Piece& p : ps) if (!std::strcmp(p.name, q.name)) {
             const Wave w = p.make(rate); const size_t a = 2 * size_t(q.from * rate), b = std::min(w.size(), 2 * size_t(q.to * rate)), fade = size_t(0.03 * rate);

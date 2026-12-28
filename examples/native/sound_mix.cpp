@@ -95,7 +95,7 @@ void Mixer::take(const Scene& s, const Ears& e) {
         // the ground is a row of small bumps: the faster over it, the higher the sound; what rolls feels only the long ones
         const bool rolls = r.slide < 0.35f * r.roll, soft = r.on == kTurf || r.on == kSand;
         const float v = rolls ? r.roll : r.slide, wide = std::max({r.size[0], r.size[1], r.size[2]});
-        const float force = (rolls ? 0.32f : 1.0f) * (soft ? 0.35f : 1.0f) * 0.022f * std::pow(r.force * v, 0.42f) * clamp(v * 1.5f, 0, 1);
+        const float force = (rolls ? 0.32f : 1.0f) * (soft ? 0.35f : 1.0f) * 0.010f * std::pow(r.force * v, 0.42f) * clamp(v * 1.5f, 0, 1);
         rub_[k].drive(force, rolls ? 90 + 55 * v : (soft ? 250.0f : 420.0f) + (soft ? 60.0f : 420.0f) * v, rolls ? 0.75f : 0.25f, rolls ? v / (2 * kPi * std::max(0.05f, wide)) * 2 : 3 + v * 2);
     }
     for (int i = 0; i < kRubs; ++i) if (!had[i]) rub_[i].drive(0, 400, 0, 0);
@@ -110,10 +110,11 @@ void Mixer::strike(int matter, const float* half, float mass, float energy, V at
     if (mute >> kBlows & 1) return;
     const Pan p = panOf(at);
     // a hundred times the energy is heard as three or four times as loud, not ten: the ear and the speaker have less room than the world
-    static constexpr float level[] = {0.5f, 0.5f, 0.4f, 1.1f, 1.2f, 0.75f, 0.62f, 1.2f, 1.0f, 0.9f, 1.3f, 0.3f, 1.2f, 0.75f, 0.4f, 0.4f};
+    static constexpr float level[] = {0.5f, 0.5f, 0.4f, 1.1f, 1.2f, 0.42f, 0.62f, 1.2f, 1.0f, 0.9f, 1.3f, 0.3f, 1.2f, 0.75f, 0.4f, 0.4f};
     // many at once: each a little softer, or a wall that falls would be one roar
-    float& crowd = recent_[matter & 15]; const float room = 1 / std::sqrt(1 + 0.6f * crowd); crowd += 1;
-    const float gain = 0.75f * room * share * level[matter & 15] * std::min(6.0f, std::pow(energy, 0.36f));
+    float& crowd = recent_[matter & 15]; const float room = 1 / std::sqrt(1 + 0.6f * crowd + 0.09f * crowd * crowd); crowd += 1;
+    // the same blow shakes a heavy body less: shards against a car are taps, a wall is a crash
+    const float gain = 0.62f * room * share * level[matter & 15] * std::min(6.0f, std::pow(energy / std::max(1.0f, mass / 100), 0.36f));
     const float loud = gain * p.l;
     if (loud < 0.0012f) return;
     Voice* v = freeVoice(loud);
@@ -142,10 +143,11 @@ void Mixer::event(const Event& e) {
     const bool mine = e.mine > 0;
     switch (e.kind) {
         case Event::Hit: {
+            const float crowd = recent_[e.a & 15], room = 1 / std::sqrt(1 + 0.6f * crowd + 0.09f * crowd * crowd);
             strike(e.a, e.size, e.mass, e.energy, at, mine, 1);
             if (e.a == kCarBody && e.energy > 250) {   // sheets fold
-                burst(kCrumple, at, clamp(0.10f + 0.00002f * e.energy, 0.1f, 0.5f), 160, 0.22f * std::min(5.0f, std::pow(e.energy / 250, 0.4f)), 1, 0.5f);
-                if (e.energy > 6000) burst(kShards, at, 0.6f, 40, 0.10f, 0.03f, 1);
+                burst(kCrumple, at, clamp(0.10f + 0.00002f * e.energy, 0.1f, 0.5f), 160, 0.22f * room * std::min(5.0f, std::pow(e.energy / 250, 0.4f)), 1, 0.5f);
+                if (e.energy > 6000) burst(kShards, at, 0.6f, 40, 0.10f * room, 0.03f, 1);
             }
             break;
         }
@@ -157,7 +159,7 @@ void Mixer::event(const Event& e) {
                 const float half[3] = {0.22f, 0.17f, 0.003f};   // it is in pieces before it can ring as a whole
                 strike(kPane, half, 0, std::min(400.0f, 20 + e.energy), at, false, 0.7f);
                 wash(at, 0.16f * k, 5200, 0.09f, false);
-                burst(kShards, at, 0.9f, 18 + 9 * n, 0.24f * k, 0.09f, 1.2f);
+                burst(kShards, at, 0.9f, 18 + 9 * n, 0.15f * k, 0.09f, 1.2f);
             } else if (e.a == kWood) {
                 const float half[3] = {0.35f, 0.05f, 0.012f};
                 strike(kWood, half, 0, 30 + e.energy, at, false, 1);
@@ -175,11 +177,11 @@ void Mixer::event(const Event& e) {
         case Event::Splash: {
             if (mute >> kWater & 1) break;
             const float k = std::min(6.0f, std::pow(e.energy / 50, 0.33f));
-            wash(at, 0.75f * k, clamp(1500 / k, 420, 1700), clamp(0.28f * k, 0.25f, 1.3f), false);
-            burst(kBubbles, at, clamp(0.35f * k, 0.3f, 1.4f), 90, 0.24f * k, clamp(0.004f * k, 0.003f, 0.02f), 1.2f * k);
+            wash(at, 1.3f * k, clamp(1500 / k, 420, 1700), clamp(0.28f * k, 0.25f, 1.3f), false);
+            burst(kBubbles, at, clamp(0.35f * k, 0.3f, 1.4f), 90, 0.42f * k, clamp(0.004f * k, 0.003f, 0.02f), 1.2f * k);
             // the hollow that shuts behind it
             Pan p = panOf(at); const float R = clamp(0.012f * k, 0.01f, 0.045f);
-            for (float q : {1.0f, 0.8f}) if (float(rng_.unit()) < 0.8f) tick(bubbleHz(R * q), 9 + 2.0f / (10 * R), 0.35f * k, p, 0.5f);
+            for (float q : {1.0f, 0.8f}) if (float(rng_.unit()) < 0.8f) tick(bubbleHz(R * q), 9 + 2.0f / (10 * R), 0.6f * k, p, 0.5f);
             break;
         }
         case Event::Landing: {
@@ -397,7 +399,7 @@ void Mixer::cars() {
         if (!noTyres && s.jolt > 0.9f && rng_.unit() < 0.0025f * s.jolt) { const float g = 0.16f * std::min(4.0f, s.jolt); tick(rng_.between(70, 130), 45, 2.0f * g, p); tick(rng_.between(300, 700), 130, 0.6f * g, p); }
         if (mute >> kWater & 1) continue;
         constexpr float dt = kBlock / kRate;
-        if (s.wade > 0.02f) for (int n = rng_.count(dt * std::min(140.0f, 50 * std::pow(s.wade, 0.7f))); n > 0; --n) bubble(0.0012f + 0.010f * std::pow(rng_.unit(), 2.5f), 0.55f, p);
+        if (s.wade > 0.02f) for (int n = rng_.count(dt * std::min(140.0f, 50 * std::pow(s.wade, 0.7f))); n > 0; --n) bubble(0.0012f + 0.010f * std::pow(rng_.unit(), 2.5f), 0.40f, p);
         if (s.sunk > 0.05f) {   // the exhaust blows big bubbles
             const Pan q = panOf({at.x - nose.x * half, at.y, at.z - nose.z * half}, 2);
             for (int n = rng_.count(dt * s.sunk * (9 + 26 * clamp(s.rpm / s.most, 0, 1))); n > 0; --n) bubble(rng_.between(0.009f, 0.038f), 0.8f * s.sunk, q);

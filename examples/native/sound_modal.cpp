@@ -65,7 +65,11 @@ void modesOf(int matter, const float* half, float mass, Rng& rng, Modes& m) {
         }
         case kPane: {
             const float h = clamp(c, 0.004f, 0.012f), f = c > 0.3f * a ? 0.45f * 5300 / a : plateHz(5300, h, a, b, 1, 1);
-            for (int i = 0; i < 9; ++i) add((c > 0.3f * a ? f * (1 + 0.55f * float(i)) : std::max(f, 45.0f) * (float((i % 3 + 1) * (i % 3 + 1)) + float((i / 3 + 1) * (i / 3 + 1))) * 0.5f), 1.0f / (1 + 0.12f * float(i)), 0.0035f, mass > 0 ? 9.0f : 16.0f);
+            for (int i = 0; i < 9; ++i) {
+                const float one = float(i % 3 + 1), two = float(i / 3 + 1), hz = c > 0.3f * a ? f * (1 + 0.55f * float(i)) : std::max(f, 45.0f) * (one * one + two * two) * 0.5f;
+                // a thin free pane pushes the air from one face to the other: below ka = 1 it is heard once more weaker than a box
+                add(hz, 2.0f * radiates(hz, 0.5f * a) / (1 + 0.12f * float(i)), 0.0035f, mass > 0 ? 9.0f : 16.0f);
+            }
             m.touch = 0.2f; m.crush = 0.15f; m.crushHz = 6000;
             break;
         }
