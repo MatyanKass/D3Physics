@@ -386,7 +386,7 @@ function glows() {
   }
 }
 // Dust in daylight: grey stone, brown earth, sand (HotSoil::shade 0, 0.5, 1); wet it is darker.
-function dustColour(shade, wet) { const a = [.34, .33, .31], b = [.43, .32, .22], c = [.62, .51, .36], t = 2 * shade, k = 1 - .55 * wet; return a.map((v, i) => k * (t < 1 ? v + (b[i] - v) * t : b[i] + (c[i] - b[i]) * (t - 1))); }
+function dustColour(shade, wet) { const a = [.125, .11, .092], b = [.19, .157, .122], c = [.5, .41, .29], t = 2 * shade, k = 1 - .55 * wet; return a.map((v, i) => k * (t < 1 ? v + (b[i] - v) * t : b[i] + (c[i] - b[i]) * (t - 1))); }
 function airUse(pr) { const w = fx && fx.sky; gl.uniform1f(pr.u.uNight, w ? w[6] : 0); gl.uniform1f(pr.u.uHaze, w && w[7] > 0 ? 3.912 / w[7] : 0); }   // the hour and the haze
 function glowUse(pr) { gl.uniform1i(pr.u.uHots, glow.n); if (pr.u.uBlocks) { gl.uniform1i(pr.u.uBlocks, blocks.length / 4); if (blocks.length) gl.uniform4fv(pr.u['uBlock[0]'], blocks); } if (glow.n) { gl.uniform4fv(pr.u['uHotAt[0]'], glow.at.subarray(0, glow.n * 4)); gl.uniform4fv(pr.u['uHotCol[0]'], glow.col.subarray(0, glow.n * 4)); } }
 // Glass writes depths of its own; those of what is solid are kept aside for the fire, which is laid over it.

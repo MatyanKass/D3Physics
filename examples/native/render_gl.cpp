@@ -1285,7 +1285,7 @@ void GlRenderer::spray(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 sid
 
 // Dust in daylight: grey stone, brown earth, sand (HotSoil::shade 0, 0.5, 1); wet it is darker.
 static V3 dustColour(float shade, float wet) {
-    const V3 a{0.34f, 0.33f, 0.31f}, b{0.43f, 0.32f, 0.22f}, c{0.62f, 0.51f, 0.36f};
+    const V3 a{0.125f, 0.110f, 0.092f}, b{0.19f, 0.157f, 0.122f}, c{0.50f, 0.41f, 0.29f};
     const float t = 2 * shade, damp = 1 - 0.55f * wet;
     return (t < 1 ? a + (b - a) * t : b + (c - b) * (t - 1)) * damp;
 }

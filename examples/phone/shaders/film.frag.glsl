@@ -26,6 +26,8 @@ void main(){
   vec2 rim = smoothstep(vec2(0.0), vec2(0.04), vAt.x < 0.5 ? vec2(vAt.x, 1.0) : vec2(1.0 - vAt.x, 1.0)) ;
   seen *= rim.x * smoothstep(1.0, 0.93, at.y) * uFoot.w * smoothstep(0.05, 0.6, far);
   if (uGlow.w > 0.5) { float a = min(min(vAt.x, 1.0 - vAt.x) * 1.4, 1.0 - at.y); seen *= smoothstep(0.0, 0.16, a); }   // the cloud never ends at the edge of its picture
+  // The film of a charge has a flat sheet of gas along the ground; the dust there is drawn as a cloud, and the sheet would end it in a hard dark line.
+  if (uGlow.w > 1.5) seen *= smoothstep(0.0, mix(0.05, 0.22, smoothstep(0.08, 0.28, abs(vAt.x - 0.5))), at.y);
   if (uTint.w > 0.0) { float a = 0.5 + 0.3 * sin(vAt.x * 23.0 + uFoot.x * 9.0) + 0.2 * sin(vAt.x * 51.0 + uFoot.z * 7.0); seen *= smoothstep(0.4 * uTint.w * a, uTint.w * (0.5 + 0.5 * a), at.y); }
   cover = 1.0 - pow(1.0 - min(cover, 0.996), uGlow.z * seen);
   light *= seen * uGlow.y;
@@ -40,11 +42,12 @@ void main(){
       vec4 l = mix(texture(uSide, vec3(p0, uFrame.x)), texture(uSide, vec3(p1, uFrame.y)), uFrame.z);
       sun = max(-s, 0.0) * l.r + max(s, 0.0) * l.g + SUN.y * l.b + max(toEye, 0.0) * m.a + max(-toEye, 0.0) * 0.25 * (1.0 - cover);
       open = 0.55 * l.b + 0.45 * m.a;
+      if (cloud > 1.5) { sun = 1.5 * sun * sun / (0.35 + sun); open *= 0.75; }   // a side in the sun and a dark one
     }
     vec3 smoke = (vec3(1.55, 1.38, 1.12) * sun + vec3(0.36, 0.44, 0.56) * open + vec3(0.13, 0.115, 0.09) * 0.6) * day;
     if (cloud > 0.5) { float near = lightOf(textureLod(uFine, vec3(at, uFrame.x), 4.0).r) + lightOf(textureLod(uFine, vec3(at, uFrame.x), 5.5).r); smoke += vec3(1.0, 0.34, 0.07) * near * uGlow.x * uGlow.y * 1.5; }
     smoke += glowAround(vW) * 0.05;
-    c += (cloud > 1.5 ? vec3(0.082, 0.081, 0.081) : cloud > 0.5 ? vec3(0.095, 0.09, 0.088) : vec3(0.16, 0.155, 0.15)) * smoke * cover;
+    c += (cloud > 1.5 ? mix(vec3(0.150, 0.130, 0.108), vec3(0.108, 0.103, 0.098), smoothstep(0.05, 0.5, at.y)) : cloud > 0.5 ? vec3(0.095, 0.09, 0.088) : vec3(0.16, 0.155, 0.15)) * smoke * cover;
   }
   if (uDirect == 1) { float k = clamp(max(cover, dot(c, vec3(0.45))), 0.02, 1.0); o = vec4(tone(capped(c / k)), k); return; }
   o = vec4(c, 1.0 - cover);
