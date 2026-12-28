@@ -24,8 +24,11 @@ void main(){                 // uT0: before; uT1: velocity; uT2: after the first
     vec3 w = uP[1].xyz + (vec3(c) + 0.5) * uP[1].w; float k = textureLod(uNoise, w * 0.9, 0.0).r * 0.6 + textureLod(uNoise, w * 2.3, 0.0).b * 0.4;
     r.xz *= exp(-dt * -uP[7].z * 2.2 * smoothstep(40.0, 420.0, r.y) * smoothstep(0.34, 0.60, k));
   }
+  if (uP[7].z <= 0.0) {   // near the walls and the top of the box more and more air comes in: the richest gas burns longest, so a flame that gets there ends in a point of its own
+    vec3 m = vec3(c) + 0.5, e = min(m, n - m); r.xz *= exp(-dt * 11.0 * smoothstep(0.25, 0.05, min(min(e.x, e.z), n.y - m.y) / n.x));
+  }
   float before = r.w, z = clamp(r.x, 0.0, 1.0), f = z / ZST, up = rise(z), lost = clamp(r.y, 0.0, up), T = uP[5].y + up - lost;
-  float warm = clamp((T - 1150.0) / 350.0, 0.0, 1.0), make = uP[4].x * (0.12 + 1.1 * smoothstep(0.0, 0.5, r.z)) * warm * clamp((f - 1.05) * 3.0, 0.0, 1.0) * clamp((6.0 - f) / 3.0, 0.0, 1.0), burn = uP[4].y * warm * clamp((1.15 - f) * 3.0, 0.0, 1.0);
+  float warm = clamp((T - 1150.0) / 350.0, 0.0, 1.0), make = uP[4].x * ((uP[7].z > 0.0 ? 0.12 : 0.24) + 1.1 * smoothstep(0.0, 0.5, r.z)) * warm * clamp((f - 1.05) * 3.0, 0.0, 1.0) * clamp((6.0 - f) / 3.0, 0.0, 1.0), burn = uP[4].y * warm * clamp((1.15 - f) * 3.0, 0.0, 1.0);
   // the first soot comes slowly and then grows on what there is: a flame on a wall is thin and faint at its foot
   float soot = max(0.0, (r.z + dt * make * min(f, 2.0) + dt * burn * min(r.z, SMOKE * f)) / (1.0 + dt * (burn + make)));
   if (S.z > 0.0 && S.y < 0.0) soot = min(soot, 1.0 + S.y);

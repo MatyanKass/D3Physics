@@ -9,7 +9,7 @@ uniform float uTime;
 uniform sampler2D uTex; uniform vec4 uBase, uSurf, uGlow; uniform vec2 uKind;
 // uBase: colour, alpha. uSurf: roughness, metal, lacquer, bump. uGlow: light, which lamp (0 always). uKind: takes the tint, has holes (1 leaves, 2 the far picture of a tree)
 vec3 around(vec3 r, float rough){   // what a surface sees in the direction r: sharp sky for smooth ones, its mean for rough ones
-  vec3 even = mix(vec3(0.20,0.19,0.16), vec3(0.42,0.50,0.60), smoothstep(-0.6, 0.6, r.y));
+  vec3 even = mix(vec3(0.20,0.19,0.16), vec3(0.42,0.50,0.60), smoothstep(-0.6, 0.6, r.y)) * daylight();
   return mix(sky(r), even, smoothstep(0.15, 0.75, rough));
 }
 vec3 share(vec3 f0, float rough, float nv){   // of the light around that is reflected; fit of B. Karis, "Physically Based Shading on Mobile", 2014
@@ -43,8 +43,8 @@ void main(){
     base *= w.dark; n = w.n; lacquer = max(lacquer, w.gloss * 0.9);
     nl = max(dot(n, SUN), 0.0); nv = max(dot(n, -d), 0.02);
   } else if (uKind.y < 0.5) { float wl = drowned(vP); base *= mix(1.0, 0.5, wl); rough = mix(rough, 0.15, wl); }
-  vec3 f0 = mix(vec3(0.04 * (1.0 - 0.9 * max(w.film, w.cover))), base, metal),   /* under water (n 1.33) plastic mirrors a tenth; the water itself is the clear coat below */ body = base * (1.0 - metal), h = normalize(SUN - d), sun = vec3(1.55,1.38,1.12) * s;
-  vec3 amb = mix(vec3(0.16,0.15,0.13), vec3(0.34,0.42,0.54), n.y * 0.5 + 0.5) * vAo;
+  vec3 f0 = mix(vec3(0.04 * (1.0 - 0.9 * max(w.film, w.cover))), base, metal),   /* under water (n 1.33) plastic mirrors a tenth; the water itself is the clear coat below */ body = base * (1.0 - metal), h = normalize(SUN - d), sun = vec3(1.55,1.38,1.12) * s * daylight();
+  vec3 amb = mix(vec3(0.16,0.15,0.13), vec3(0.34,0.42,0.54), n.y * 0.5 + 0.5) * vAo * daylight();
   float open = clamp(vAo * 1.6 - 0.15, 0.0, 1.0);   // a corner that sees little sky does not mirror it either
   vec3 mirror = around(reflect(d, n), rough) * share(f0, rough, nv) * open + f0 * sun * glint(max(dot(n, h), 0.0), rough) * nl * 0.8;
   vec3 c = body * (amb + sun * nl);

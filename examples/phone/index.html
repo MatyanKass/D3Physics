@@ -400,7 +400,7 @@ function glows() {
     const o = i * 8, power = Math.max(g[o + 4], 0); if (g[o + 4] < 0) { if (blocks.length < 24 && fireLook > 0) blocks.push(g[o], g[o + 1], g[o + 2], g[o + 3]); continue; } if (glow.n >= FIRE[fireLook][3]) continue; let w = power <= 10500 ? power / 1500 : Math.min(400, 7 * Math.sqrt(power / 10500)); const big = Math.max(0, Math.min(1, (w - 10) / 90)); w *= Math.max(fx.sky ? .42 * fx.sky[6] : 0, .12 + .88 * big * big * (3 - 2 * big));   // by day a small fire hardly lights what is around it
     if (w < .02) continue;
     const k = Math.max(0, Math.min(255, Math.round((g[o + 5] - 700) / 1900 * 255))) * 4, top = Math.max(BB[k], BB[k + 1], BB[k + 2], 1e-6), a = glow.n * 4;
-    glow.at.set([g[o], g[o + 1], g[o + 2], w], a); glow.col.set([BB[k] / top, BB[k + 1] / top + .16, BB[k + 2] / top + .05, g[o + 3] * g[o + 3]], a); glow.n++;
+    glow.at.set([g[o], g[o + 1], g[o + 2], w], a); glow.col.set([BB[k] / top, BB[k + 1] / top + .16 + (fx.sky ? .12 * fx.sky[6] : 0), BB[k + 2] / top + .05 + (fx.sky ? .03 * fx.sky[6] : 0), g[o + 3] * g[o + 3]], a); glow.n++;
   }
 }
 // Dust in daylight: grey stone, brown earth, sand (HotSoil::shade 0, 0.5, 1); wet it is darker.

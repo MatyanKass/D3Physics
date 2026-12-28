@@ -1418,7 +1418,7 @@ void GlRenderer::lights(const Scene& s) {
         float* at = &glowAt_[glows_ * 4]; float* col = &glowCol_[glows_ * 4];
         at[0] = g[0]; at[1] = g[1]; at[2] = g[2]; at[3] = w;
         for (int j = 0; j < 3; ++j) col[j] = c[j] / top;
-        col[1] += 0.16f; col[2] += 0.05f;   // as an eye used to daylight sees it: less red than the table
+        col[1] += 0.16f + 0.12f * s.fx->weather[6]; col[2] += 0.05f + 0.03f * s.fx->weather[6];   // as an eye used to daylight sees it: less red than the table
         col[3] = g[3] * g[3];
         ++glows_;
     }

@@ -225,7 +225,7 @@ private:
         }
         const Mix m = mix(b.kind);
         float P[36] = {float(n[0]), float(n[1]), float(n[2]), float(level_.cols), at[0], at[1], at[2], dx, 0, 0, 0, dt, f.weather[0], f.weather[1], f.weather[2], float(std::fmod(now, 1000.0)),
-                       m.made, b.ballBox ? 45.0f : m.burnt, b.ballBox ? 1500 + 1700 * smooth((b.ball - 0.4f) / 1.0f) : m.cool, m.hot, b.ground, f.weather[4], float(solids), float(sources)};
+                       m.made, b.ballBox ? 45.0f : m.burnt, b.ballBox ? 1600 + 2300 * smooth((b.ball - 0.35f) / 0.8f) : m.cool, m.hot, b.ground, f.weather[4], float(solids), float(sources)};
         for (size_t i = 0; i + kFireFloats <= f.fires.size(); i += kFireFloats) if (f.fires[i + 4] > 2.5f && f.fires[i + 12] < 1.0f) { for (int k = 0; k < 3; ++k) P[24 + k] = f.fires[i + size_t(k)] - at[k]; P[24 + 1] -= 0.3f; }
         P[35] = first && !b.fresh && b.old > 0 ? dx / b.old : 1.0f; P[30] = b.ballBox ? 45.0f : -std::max(b.fast - 3, 0.0f); P[31] = b.kind == 4 ? 0.7f : 0.0f;
         if (first) for (int k = 0; k < 3; ++k) P[8 + k] = b.fresh ? 1e4f : P[35] == 1 ? float(b.at[k] - b.was[k]) : float(double(b.at[k]) * P[35] - double(b.was[k]));   // a new box begins with air: nothing of what the textures hold lies in it
