@@ -792,7 +792,7 @@ void SoftWorld::Data::afterwards(World& world, const SoftParams& p, float dt) {
     const float n = float(std::max(1, world.params.substeps)), late = 2 * n / (n + 1);
     memoryNext.clear();
     for (const Proxy& b : proxies) {
-        proxyOf[size_t(b.body)] = -1;
+        if (size_t(b.body) < proxyOf.size()) proxyOf[size_t(b.body)] = -1;
         if (size_t(b.body) < drivenOf.size()) drivenOf[size_t(b.body)] = -1;
         if (!b.dynamic && !b.asleep) continue;
         Body& body = w.bodies[size_t(b.body)];
