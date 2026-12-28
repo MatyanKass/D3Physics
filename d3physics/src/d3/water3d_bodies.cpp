@@ -269,16 +269,32 @@ void WaterSurface::Data::carryDip(const Hump& from, const Visit& v, float share,
 
 namespace {
 
-bool chord(const Hull& hull, const Transform& at, Vec3 dir, float x, float z, float& lo, float& hi) {
-    const Vec3 o = applyInv(at, Vec3{x, 0, z});
-    lo = -1e30f; hi = 1e30f;
-    for (size_t f = 0; f < hull.normals.size(); ++f) {
-        const float a = dot(hull.normals[f], dir), b = hull.offsets[f] - dot(hull.normals[f], o);
-        if (std::fabs(a) < 1e-7f) { if (b < 0) return false; continue; }
-        if (a > 0) hi = minf(hi, b / a); else lo = maxf(lo, b / a);
-        if (!(lo < hi)) return false;
-    }
-    return true;
+// The columns of a grid that a hull meets: fn(x, z, lo, hi), as chord() finds them one by one. What does not depend on the
+// column is worked out once, and columns beside the hull are not asked. up: how much of each normal points up.
+template <class F>
+void chords(const Hull& hull, const Transform& at, Vec3 dir, const Aabb& box, float stepX, float stepZ, int cx, int cz, std::vector<float>& up, F&& fn) {
+    const Mat3 R = toMat3(at.q);
+    const Vec3 half = (hull.bounds.hi - hull.bounds.lo) * 0.5f, c = at.p + mul(R, center(hull.bounds)), e = vabs(R.cx) * half.x + vabs(R.cy) * half.y + vabs(R.cz) * half.z;
+    const float room = 1e-3f + 1e-3f * maxf(half.x, maxf(half.y, half.z));
+    const int i0 = std::max(0, int((c.x - e.x - room - box.lo.x) / stepX - 0.5f)), i1 = std::min(cx, int((c.x + e.x + room - box.lo.x) / stepX + 0.5f) + 1);
+    const int j0 = std::max(0, int((c.z - e.z - room - box.lo.z) / stepZ - 0.5f)), j1 = std::min(cz, int((c.z + e.z + room - box.lo.z) / stepZ + 0.5f) + 1);
+    const size_t faces = hull.normals.size();
+    up.resize(faces);
+    for (size_t f = 0; f < faces; ++f) up[f] = dot(hull.normals[f], dir);
+    for (int j = j0; j < j1; ++j)
+        for (int i = i0; i < i1; ++i) {
+            const float x = box.lo.x + (float(i) + 0.5f) * stepX, z = box.lo.z + (float(j) + 0.5f) * stepZ;
+            const Vec3 o = applyInv(at, Vec3{x, 0, z});
+            float lo = -1e30f, hi = 1e30f;
+            bool in = true;
+            for (size_t f = 0; f < faces && in; ++f) {
+                const float a = up[f], b = hull.offsets[f] - dot(hull.normals[f], o);
+                if (std::fabs(a) < 1e-7f) { in = b >= 0; continue; }
+                if (a > 0) hi = minf(hi, b / a); else lo = maxf(lo, b / a);
+                in = lo < hi;
+            }
+            if (in) fn(x, z, lo, hi);
+        }
 }
 // Vertical line through a convex shape: y from lo to hi, relative to the centre of mass. dir: up, as the shape sees it.
 bool chord(const Shape& s, const Transform& at, Vec3 dir, float x, float z, float& lo, float& hi) {
@@ -438,6 +454,15 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             if (!floats(sh)) continue;
             const Transform at{rotate(b.q, sh.local.p), b.q * sh.local.q};
             const Vec3 up = invRotate(at.q, Vec3{0, 1, 0});
+            if (sh.c.type == ShapeType::Hull) {
+                chords(*sh.hull, at, up, box, stepX, stepZ, cx, cz, faceUp, [&](float x, float z, float lo, float hi) {
+                    if (lo > ringHi + splashRoom) return;
+                    Column c;
+                    c.x = x; c.z = z; c.lo = lo; c.hi = hi;
+                    columns.push_back(c);
+                });
+                continue;
+            }
             for (int j = 0; j < cz; ++j)
                 for (int i = 0; i < cx; ++i) {
                     Column c;
@@ -449,14 +474,12 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
                 }
         }
         eachHollow(id, [&](const Hold& o) {
-            const Vec3 up = invRotate(o.at.q, Vec3{0, 1, 0});
-            for (int j = 0; j < cz; ++j)
-                for (int i = 0; i < cx; ++i) {
-                    Column c;
-                    c.x = box.lo.x + (float(i) + 0.5f) * stepX;
-                    c.z = box.lo.z + (float(j) + 0.5f) * stepZ;
-                    if (chord(*o.hull, o.at, up, c.x, c.z, c.lo, c.hi) && c.lo <= ringHi + splashRoom) columns.push_back(c);
-                }
+            chords(*o.hull, o.at, invRotate(o.at.q, Vec3{0, 1, 0}), box, stepX, stepZ, cx, cz, faceUp, [&](float x, float z, float lo, float hi) {
+                if (lo > ringHi + splashRoom) return;
+                Column c;
+                c.x = x; c.z = z; c.lo = lo; c.hi = hi;
+                columns.push_back(c);
+            });
         });
         if (columns.size() == first) return;
 

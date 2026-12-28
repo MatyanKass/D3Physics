@@ -108,6 +108,7 @@ struct WaterSurface::Data {
     std::vector<Floater> floaters2;
     struct Column { float x, z, lo, hi, level; };
     std::vector<Column> columns;
+    std::vector<float> faceUp;   // scratch of chords()
     struct Carry { int32_t cell, units; float weight, kinetic; };
     std::vector<Carry> carried;  // cell and units, of the dip that goes along with a body
     struct Box { int i0, i1, j0, j1; };
