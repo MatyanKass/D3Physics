@@ -217,12 +217,22 @@ struct Liquid::Data {
     void capture();
     void captured();                              // after the pressure: its share of the push
     Vec3 swept(Vec3 from, Vec3 to, Vec3* v, bool& stuck) const;   // stuck: between bodies, there is no room
+    Vec3 outOfGround(Vec3 x, Vec3* v) const;
     Vec3 outOfHulls(Vec3 x, Vec3* v) const;
     void dropCrushed();                           // what found no place goes to the account
     std::vector<uint8_t> crushed;                 // per particle, only while there are plates
     bool inHulls(Vec3 x, float margin) const;
     void carry(World* world);                     // the bodies are not where the last step expected them
     void remember();
+    // After the world has moved: no particle stays in a body. In the middle of a step (stepForces() done, stepMotion() not) they
+    // are only shown elsewhere: unsettle() puts them back, or their way would be counted twice.
+    struct Aside { int32_t grain; liq::Grain was; };
+    std::vector<Aside> aside;
+    std::vector<std::vector<Aside>> asideParts;
+    std::vector<uint8_t> inReach;
+    std::vector<liq::Hull1> hullsKept; std::vector<liq::Swimmer> swimmersKept;
+    void settle(World& world);
+    void unsettle();
     std::vector<int32_t> touchOf;                 // per cell, scratch, -1
 
     std::function<double(double, double)> groundFn;

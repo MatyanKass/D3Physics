@@ -133,6 +133,8 @@ struct WaterSurface::Data {
     bool corrected = false;  // the last step had dispersion
     int64_t inflow = 0;
     WaterStats stats;
+    struct Fallen { int32_t i, j, units; };
+    std::vector<Fallen> fallen;   // drops that came down in keepOut since a LiquidZone looked: the cells there are copies
     // Bodies with their middle in here are carried by somebody else (LiquidZone): x0, z0, x1, z1 in the world; empty: none.
     double keepOut[4] = {0, 0, 0, 0};
     std::function<double(double, double)> groundFn;

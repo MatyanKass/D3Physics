@@ -545,12 +545,15 @@ Vec3 Liquid::Data::outOfHulls(Vec3 x, Vec3* v) const {
     float near = 1e30f;
     const uint64_t which = plates.empty() ? 0 : cellPlates[size_t(at(int(x.x), int(x.y), int(x.z)))];
     for (const Hull1& u : hulls) {
-        if (u.type != ShapeType::Hull || x.x < u.lo.x - kSkin || x.y < u.lo.y - kSkin || x.z < u.lo.z - kSkin || x.x > u.hi.x + kSkin || x.y > u.hi.y + kSkin || x.z > u.hi.z + kSkin) continue;
+        if ((u.type != ShapeType::Hull && u.type != ShapeType::Box) || x.x < u.lo.x - kSkin || x.y < u.lo.y - kSkin || x.z < u.lo.z - kSkin || x.x > u.hi.x + kSkin || x.y > u.hi.y + kSkin || x.z > u.hi.z + kSkin) continue;
         const Vec3 l = tmul(u.R, x - u.p) * h;
-        for (int f = 0; f < u.faces; ++f) {
-            const float way = (u.offsets[f] - dot(u.normals[f], l)) / h + kSkin;
+        const bool box = u.type == ShapeType::Box;
+        for (int f = 0; f < (box ? 6 : u.faces); ++f) {
+            Vec3 n;
+            if (box) setAt(n, f >> 1, f & 1 ? -1.0f : 1.0f); else n = u.normals[f];
+            const float way = ((box ? get(u.half, f >> 1) * h : u.offsets[f]) - dot(n, l)) / h + kSkin;
             if (!(way > 0) || way >= near) continue;
-            const Vec3 y = x + mul(u.R, u.normals[f]) * way;
+            const Vec3 y = x + mul(u.R, n) * way;
             if (inHulls(y, 1e-4f) || (which && parted(which, x, y))) continue;
             near = way;
             best = y;
@@ -653,6 +656,75 @@ void Liquid::Data::carry(World*) {
         dropCrushed();
     }
     for (Swimmer& s : swimmers) { s.x0 = s.x; s.q0 = s.q; std::copy(s.reach1, s.reach1 + 6, s.reach0); }
+}
+
+void Liquid::Data::settle(World& world) {
+    unsettle();
+    if (swimmers.empty() || count == 0) return;
+    const World::Data& wd = world.data();
+    const bool between = pending > 0;
+    if (sweeps && between) return;   // nothing may be put through a thin wall, and which way it went is not known before it has moved
+    hullsKept.swap(hulls);
+    swimmersKept = swimmers;
+    for (Swimmer& s : swimmers) {
+        if (!wd.valid(s.id)) continue;
+        const Body& b = wd.bodies[size_t(s.slot)];
+        s.x = toGrid(b.x); s.q = b.q;
+        if (b.type != BodyType::Static) { s.v = b.v; s.w = b.w; }
+    }
+    if (sweeps) {
+        pose(&world);
+        carry(&world);
+        remember();
+    } else {
+        pose(&world);
+        inReach.assign(cells(), 0);   // cells that the bounds of a hull touch: most particles are in none of them
+        for (const Hull1& u : hulls) {
+            int b[6];
+            for (int a = 0; a < 3; ++a) {
+                const int top1 = (a == 0 ? sx : a == 1 ? sy : sz) - 1;
+                b[a] = int(clampf(std::floor(get(u.lo, a)), 0.0f, float(top1)));
+                b[a + 3] = int(clampf(std::floor(get(u.hi, a)), 0.0f, float(top1)));
+            }
+            for (int k = b[2]; k <= b[5]; ++k) for (int j = b[1]; j <= b[4]; ++j) std::fill_n(&inReach[size_t(at(b[0], j, k))], b[3] - b[0] + 1, uint8_t(1));
+        }
+        const size_t parts = size_t(count / 4096 + 1);
+        if (asideParts.size() < parts) asideParts.resize(parts);
+        for (auto& v : asideParts) v.clear();
+        crushed.assign(size_t(count), 0);
+        const Vec3 lo{float(kPad) + 1e-3f, float(kPad) + 1e-3f, float(kPad) + 1e-3f};
+        const Vec3 hi{float(kPad + nx) - 1e-3f, float(kPad + ny) - 1e-3f, float(kPad + nz) - 1e-3f};
+        jobs->chunks(count, 4096, [&](int part, int b, int e, int) {
+            for (int a = b; a < e; ++a) {
+                Grain& g = grains[size_t(a)];
+                const Vec3 x{g.x, g.y, g.z};
+                if (!inReach[size_t(at(int(x.x), int(x.y), int(x.z)))]) continue;
+                Vec3 v{g.u, g.v, g.w}, y = outOfHulls(x, &v);
+                if (y.x == x.x && y.y == x.y && y.z == x.z) { if (!between && inHulls(x, 1e-4f)) crushed[size_t(a)] = 1; continue; }
+                for (int round = 0; round < 3; ++round) {   // not into the ground either
+                    y = outOfGround(vmin(vmax(y, lo), hi), &v);
+                    if (!inHulls(y, 1e-4f)) break;
+                    y = outOfHulls(y, &v);
+                }
+                y = vmin(vmax(y, lo), hi);
+                if (between) asideParts[size_t(part)].push_back({a, g});
+                else if (inHulls(y, 1e-4f)) crushed[size_t(a)] = 1;
+                g.x = y.x; g.y = y.y; g.z = y.z;
+                if (between) continue;
+                g.u = v.x; g.v = v.y; g.w = v.z;
+                if (keyed) keys[size_t(a)] = at(int(g.x), int(g.y), int(g.z));
+            }
+        }, "liquid walls.settle");
+        for (size_t p = 0; p < parts; ++p) aside.insert(aside.end(), asideParts[p].begin(), asideParts[p].end());
+        if (!between) dropCrushed();
+    }
+    hulls.swap(hullsKept);
+    swimmers.swap(swimmersKept);
+}
+
+void Liquid::Data::unsettle() {
+    for (const Aside& a : aside) grains[size_t(a.grain)] = a.was;
+    aside.clear();
 }
 
 }  // namespace d3::phys::dim3

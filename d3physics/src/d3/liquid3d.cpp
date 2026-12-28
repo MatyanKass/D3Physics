@@ -244,6 +244,7 @@ void Liquid::Data::stepForces(const LiquidParams& params, float dt, World* world
 }
 void Liquid::Data::stepMotion() {
     if (!(pending > 0)) return;
+    unsettle();
     Clock part;
     driftPass(pending);
     toGrainsPass(pending);

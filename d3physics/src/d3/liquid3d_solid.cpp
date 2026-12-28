@@ -385,7 +385,11 @@ Vec3 Liquid::Data::pushedOut(Vec3 x, Vec3* v) const {
             }
         }
     }
-    if (what & 1) {
+    return what & 1 ? outOfGround(x, v) : x;
+}
+
+Vec3 Liquid::Data::outOfGround(Vec3 x, Vec3* v) const {
+    if (nearby[size_t(at(int(x.x), int(x.y), int(x.z)))] & 1) {
         const float fx = x.x - 0.5f, fy = x.y - 0.5f, fz = x.z - 0.5f;
         const int i = std::max(0, int(fx)), j = std::max(0, int(fy)), k = std::max(0, int(fz));
         const float a = fx - float(i), b = fy - float(j), c = fz - float(k);

@@ -199,6 +199,7 @@ struct LiquidZone::Data {
     struct Hollow { int32_t vessel = -1; Vec3 at; Mat3 turn; Vec3 half; Vec3 middle; int64_t room = 0; };   // cells; middle: from the middle of the vessel to `at`, m
     std::vector<Hollow> hollows;
     struct Leaver { int32_t grain, to; };
+    std::vector<int64_t> pocket;               // per column of the box: units that fell there and are no whole particle yet
     std::vector<std::vector<Leaver>> leaving;   // per chunk of particles
     void setLids(const World* world);
     void findHollows();
@@ -396,7 +397,34 @@ void LiquidZone::Data::exchangeDrops() {
         g.x = -1;
         first = std::min(first, q.grain);
     }
-    if (first < l.count) {
+    // What fell on a cell of the core is not seen there, the cells are copies: it goes on as particles at the surface, whole ones.
+    pocket.resize(size_t(ni) * size_t(nk));
+    for (const WaterSurface::Data::Fallen& q : s.fallen) {
+        const int i = q.i - left(), k = q.j - top();
+        if (i >= rim && k >= rim && i < ni - rim && k < nk - rim) pocket[size_t(i + ni * k)] += q.units;
+    }
+    s.fallen.clear();
+    const int32_t before = l.count;
+    int32_t more = 0;
+    if (depths.size() == pocket.size())
+        for (int k = rim; k < nk - rim; ++k)
+            for (int i = rim; i < ni - rim; ++i) {
+                int64_t& left1 = pocket[size_t(i + ni * k)];
+                for (int n = 0; n < 8 && left1 >= per && before + more < l.desc.maxParticles; ++n) {
+                    left1 -= per;
+                    const uint64_t id = uint64_t(l.steps) * 1000003u + uint64_t(i + ni * k) * 32 + uint64_t(n);
+                    Grain g{};
+                    g.x = float(kPad + i * part) + float(part) * noise01(id, 1); g.z = float(kPad + k * part) + float(part) * noise01(id, 2);
+                    g.x = minf(g.x, float(kPad + (i + 1) * part) - 1e-3f); g.z = minf(g.z, float(kPad + (k + 1) * part) - 1e-3f);
+                    const float bed = maxf(l.rim.bed[size_t(int(g.x) + l.sx * int(g.z))], float(kPad));
+                    g.y = minf(bed + depths[size_t(i + ni * k)] + 0.1f + noise01(id, 3), roof);   // on top: in full cells it would be too much
+                    if (l.inHulls({g.x, g.y, g.z}, 0)) continue;   // stays on the account
+                    if (l.grains.size() <= size_t(before + more)) l.grains.push_back(g); else l.grains[size_t(before + more)] = g;
+                    ++more;
+                }
+            }
+    if (more > 0) { l.count += more; l.keyed = false; }
+    if (first < before) {
         int32_t n = first;
         for (int32_t a = first; a < l.count; ++a) if (l.grains[size_t(a)].x >= 0) l.grains[size_t(n++)] = l.grains[size_t(a)];
         l.count = n;
@@ -431,6 +459,11 @@ void LiquidZone::Data::setLids(const World* world) {
         q.turn = axes;
         q.half = e;
         q.hull = box ? nullptr : s.holds[k].hull;
+        if (box) {   // a little into the walls: at a seam between two solids water could stand
+            const float into = 0.01f;
+            q.half += Vec3{into, 0.5f * into, into};
+            q.at -= rotate(axes, Vec3{0, 0.5f * into, 0});
+        }
         l.lids.push_back(q);
     }
 }
@@ -453,7 +486,7 @@ void LiquidZone::Data::findHollows() {
             o.at = b.x + rotate(b.q, q.at) * (1 / l.h);
             o.turn = toMat3(b.q * q.turn);
             o.half = q.half * (1 / l.h);
-            o.middle = mul(o.turn, Vec3{0, q.half.y - v.def.half.y, 0});
+            o.middle = mul(o.turn, Vec3{0, q.half.y - v.def.half.y - (q.hull ? 0.0f : 0.01f), 0});
             o.room = int64_t(double(v.capacity) / s.unitVolume()) - v.units;
             hollows.push_back(o);
         }
@@ -830,6 +863,7 @@ void LiquidZone::Data::giveBack() {
         s.inflow += given;
     }
     std::fill(s.keepOut, s.keepOut + 4, 0.0);
+    s.fallen.clear();
     s.stale = true;
 }
 LiquidZone::LiquidZone(LiquidZone&&) noexcept = default;
@@ -875,6 +909,18 @@ void LiquidZone::step(float dt, World* world) {
     d.ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
+void LiquidZone::settle(World& world) {
+    Data& d = *d_;
+    if (!d.begun) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    const Jobs::Step awake(d.w().jobs);
+    Liquid::Data& l = d.liquid.data();
+    const int32_t before = l.count;
+    l.settle(world);
+    if (l.count != before) d.countColumns();   // what found no room is owed
+    d.ms += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
 bool LiquidZone::moveTo(double x, double z) {
     Data& d = *d_;
     if (!std::isfinite(x) || !std::isfinite(z)) return false;
@@ -902,6 +948,7 @@ bool LiquidZone::moveTo(double x, double z) {
     d.countColumns();
     d.depths.clear();  // of other columns
     d.depthsBefore.clear();
+    d.pocket.assign(d.pocket.size(), 0);   // it is owed, and comes in at the rim
     d.turn = 0;
     d.keepOut();
     return true;

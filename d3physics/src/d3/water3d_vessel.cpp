@@ -175,6 +175,7 @@ void WaterSurface::Data::spill(const WaterParams& p, const DVec3& at1, Vec3 alon
     const size_t c = at(i, j);
     const float ux = 0.5f * (u[c] + u[c - 1]), wz = 0.5f * (w[c] + w[c - size_t(stride)]);
     const int64_t fitted = give(i, j, units);
+    if (at1.x > keepOut[0] && at1.x < keepOut[2] && at1.z > keepOut[1] && at1.z < keepOut[3]) fallen.push_back({i, j, int32_t(std::min<int64_t>(fitted, 2000000000))});
     shove(c, double(fitted), way.x - ux, way.z - wz);
     inflow -= units - fitted;
 }
