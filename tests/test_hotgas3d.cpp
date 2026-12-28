@@ -4,12 +4,14 @@
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <new>
 #include <vector>
 
 #include "check.h"
 #include "d3/core/jobs.h"
+#include "d3/physics/c_api3d_hot.h"
 #include "d3/physics/d3/hotgas.h"
 #include "../d3physics/src/d3/blast_front.h"
 #include "../d3physics/src/d3/hotgas_model.h"
@@ -329,6 +331,26 @@ static void grid() {
     CHECK(a != one, "the hash does not see the blasts");
 }
 
+// The C interface gives the same bits as the class behind it.
+static void cInterface() {
+    HotGas h;
+    d3p3_hot* c = d3p3_hot_create(nullptr);
+    const double at[3] = {0, 0.2, 0}, fire[3] = {9, 0.3, 0};
+    h.blast({{0, 0.2, 0}, 2, 0.5f});
+    h.burner({3, {9, 0.3, 0}, 0.7f, 70000, 1});
+    d3p3_hot_blast(c, at, 2, 0.5f);
+    d3p3_hot_burner(c, 3, fire, 0.7f, 70000, 1);
+    for (int i = 0; i < 90; ++i) { h.step(kDt); d3p3_hot_step(c, kDt); }
+    std::vector<float> out(600 * D3P3_HOT_PUFF_FLOATS);
+    const std::vector<HotPuff> v = puffsOf(h);
+    CHECK(d3p3_hot_hash(c) == h.stateHash(), "another state through C");
+    CHECK(d3p3_hot_puffs(c, out.data(), 600) == int(v.size()) && std::memcmp(out.data(), v.data(), v.size() * sizeof(HotPuff)) == 0, "other parcels through C");
+    CHECK(d3p3_hot_flames(c, out.data(), 8) == 1 && d3p3_hot_lights(c, out.data(), 4) >= 1 && d3p3_hot_puffs(nullptr, out.data(), 600) == 0, "counts");
+    d3p3_hot_blast(nullptr, at, 1, 1);
+    d3p3_hot_destroy(c);
+    d3p3_hot_destroy(nullptr);
+}
+
 // Processor time of one step with its views, two blasts and a burner; printed, not checked.
 static void cost() {
     for (int n : {160, 600, 1200}) {
@@ -360,6 +382,7 @@ int main() {
     front();
     shape();
     grid();
+    cInterface();
     cost();
     return finish("hotgas3d");
 }
