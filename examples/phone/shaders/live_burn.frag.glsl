@@ -11,7 +11,7 @@ void main(){                 // uT0: before; uT1: velocity; uT2: after the first
     for (int i = 0; i < 6; i++) { ivec3 q = c; q[i >> 1] += (i & 1) * 2 - 1; if (within(q, N) && texelFetch(uT3, on(q, N), 0).a < 0.5) { sum += texelFetch(uT2, on(q, N), 0); k += 1.0; } }
     o = k > 0.0 ? sum / k : vec4(0.0, 0.0, 0.0, uP[5].y); return;
   }
-  vec3 v = field(uT1, x, n).xyz, at = x - v * s * uP[8].w; vec4 r = texelFetch(uT2, on(c, N), 0);
+  vec3 v = gasAt(uT1, x, n), at = x - v * s * uP[8].w; vec4 r = texelFetch(uT2, on(c, N), 0);
   if (!beyond(at, n - 1.0) && !beyond(x, n) && all(greaterThan(at, vec3(1.0)))) {
     vec4 back = field(uT2, vec3(c) + 0.5 + v * s, n), was = uP[8].w == 1.0 ? cellOf(uT0, ivec3(x), N) : field(uT0, x, n);
     ivec3 b = ivec3(floor(at - 0.5)); vec4 lo = vec4(1e9), hi = vec4(-1e9);
