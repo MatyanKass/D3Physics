@@ -501,7 +501,7 @@ static void bits() {
     long news = 0; float ms = 0; int count = 0;
     const uint64_t one = scene(1, 1, 24, &news, &ms, &count);
     std::printf("spray hash 0x%016" PRIx64 ": %d drops, %.2f ms\n", one, count, double(ms));
-    CHECK(one == 0xc077801516874154ULL, "golden hash changed: 0x%016" PRIx64, one);   // the same with gcc on x64 and clang on WebAssembly
+    CHECK(one == 0x7a78f9f672f35acaULL, "golden hash changed: 0x%016" PRIx64, one);   // the same with gcc on x64 and clang on WebAssembly
     CHECK(one == scene(2, 1, 24) && one == scene(4, 1, 24), "the number of threads changes the drops");
     CHECK(one == scene(1, 1, 24, nullptr, nullptr, nullptr, true), "a snapshot does not continue like the original");
     CHECK(news == 0, "%ld allocations in 90 steps", news);

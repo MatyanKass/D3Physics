@@ -54,7 +54,8 @@ Seen placeOf(const Shape& s, const Body& b) {
     return {moved(b.x, mul(b.R, s.local.p)), b.q * s.local.q};
 }
 // Distance to a convex shape and the way out. Hulls: to the farthest plane, which is less than the distance beside edges.
-float gapTo(const Shape& s, const HullView& hull, Vec3 p, Vec3& n) {
+// A hull is done with at the first plane `enough` away: whoever asks has no use for more, and most hulls near a drop end there.
+float gapTo(const Shape& s, const HullView& hull, Vec3 p, Vec3& n, float enough = 1e30f) {
     switch (s.c.type) {
         case ShapeType::Sphere: case ShapeType::Capsule: {
             const Vec3 e = s.c.type == ShapeType::Sphere ? p : p - Vec3{0, clampf(p.y, -s.c.half.y, s.c.half.y), 0};
@@ -76,7 +77,7 @@ float gapTo(const Shape& s, const HullView& hull, Vec3 p, Vec3& n) {
             float most = -1e30f;
             for (int f = 0; f < hull.faceCount; ++f) {
                 const float d = dot(hull.normals[f], p) - hull.offsets[f];
-                if (d > most) { most = d; n = hull.normals[f]; }
+                if (d > most) { most = d; n = hull.normals[f]; if (d >= enough) break; }
             }
             return most;
         }
@@ -293,7 +294,7 @@ void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterPar
                 if (s.c.type == ShapeType::Hull) hull = viewOf(*s.hull);
                 const Vec3 start = invRotate(pose.q, between(pose.at, from)), go = invRotate(pose.q, rel);
                 Vec3 n1;
-                float gone = 0, gap = gapTo(s, hull, start, n1) - r;
+                float gone = 0, gap = gapTo(s, hull, start, n1, far + r + 1e-4f) - r;
                 if (gap > far) continue;
                 for (int step = 0; step < 12 && gap > 1e-4f && gone < far; ++step) {
                     gone += gap;
@@ -353,7 +354,7 @@ void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterPar
                     HullView hull;
                     if (s2.c.type == ShapeType::Hull) hull = viewOf(*s2.hull);
                     Vec3 n2;
-                    const float gap = gapTo(s2, hull, invRotate(pose.q, between(pose.at, there)), n2) - r;
+                    const float gap = gapTo(s2, hull, invRotate(pose.q, between(pose.at, there)), n2, r) - r;
                     if (gap < 0) { n2 = rotate(pose.q, n2); const float back = dot(way, n2); if (back < 0) { way -= n2 * back; there = moved(d.position, way); t3 = toVec3(there); const float in2 = dot(d.velocity, n2); if (in2 < 0) d.velocity -= n2 * in2; } }
                 }
             }
@@ -455,11 +456,11 @@ bool WaterSurface::Data::settleDrop(SprayDrop& d, const World& world, const Near
     const World::Data& wd = world.data();
     constexpr float kIn = 1e-4f;
     const float r = clampf(d.radius, 0.004f, 0.02f);
-    const auto gapAt = [&](int q, const DVec3& p, Vec3& n) {   // to a convex shape
+    const auto gapAt = [&](int q, const DVec3& p, Vec3& n, float enough) {   // to a convex shape
         const Shape& s = wd.shapes[size_t(shapes[q].shape)];
         HullView hull;
         if (s.c.type == ShapeType::Hull) hull = viewOf(*s.hull);
-        const float gap = gapTo(s, hull, invRotate(shapes[q].q, between(shapes[q].at, p)), n);
+        const float gap = gapTo(s, hull, invRotate(shapes[q].q, between(shapes[q].at, p)), n, enough);
         n = rotate(shapes[q].q, n);
         return gap;
     };
@@ -468,7 +469,7 @@ bool WaterSurface::Data::settleDrop(SprayDrop& d, const World& world, const Near
         const Vec3 a = toVec3(p);
         const simd::F4 a4 = simd::set(a.x, a.y, a.z, 0), none = simd::splat(0);
         Vec3 n;
-        for (int q = 0; q < count; ++q) if (convex(q) && (!shapes[q].bounded || within(a4, shapes[q], none)) && gapAt(q, p, n) < -kIn) return true;
+        for (int q = 0; q < count; ++q) if (convex(q) && (!shapes[q].bounded || within(a4, shapes[q], none)) && gapAt(q, p, n, 0) < -kIn) return true;
         return false;
     };
     // ---- out by the nearest face of all it is in that leads into the open, rather by the one that came towards it
@@ -489,7 +490,7 @@ bool WaterSurface::Data::settleDrop(SprayDrop& d, const World& world, const Near
             if (!convex(q)) continue;
             NearGap& o = more[others++];
             o.q = int32_t(q);
-            o.gap = gapAt(q, d.position, o.n);
+            o.gap = gapAt(q, d.position, o.n, reach);
             free &= o.gap >= -kIn;
         }
         return free;
@@ -571,7 +572,7 @@ bool WaterSurface::Data::settleDrop(SprayDrop& d, const World& world, const Near
                 const Vec3 x = d.wide * float(e % 3 - 1) + d.along * float(e / 3);
                 if (dot(x, wall) < -gap) continue;
                 Vec3 n;
-                in += gapAt(o.q, moved(d.position, x), n) < -0.01f;
+                in += gapAt(o.q, moved(d.position, x), n, 0) < -0.01f;
             }
             if (!in) break;
             d.wide = d.wide * 0.6f; d.along = d.along * 0.6f; d.span *= 0.6f; d.stretch = d.stretch * 0.6f; d.torn += 0.08f;
