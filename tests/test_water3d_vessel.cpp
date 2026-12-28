@@ -52,7 +52,8 @@ static float draught(const World& w, const Crate& c, Vec3 half) { return float(-
 // Empty it floats by its own weight, with ballast water by both; the water plane inside is where its volume puts it.
 static void archimedes() {
     const Vec3 half{1.0f, 0.5f, 0.75f};
-    for (float fill : {0.0f, 0.3f, 1.0f}) {
+    // (With 0.3 m^3 its metacentre is 5 mm below its centre of mass, by I / V of the crate and of the free water: it lists.)
+    for (float fill : {0.0f, 0.5f, 1.0f}) {
         World w;
         WaterSurface s = lake(0);
         s.params.damping = 1;   // the lake would swing for minutes
@@ -336,7 +337,7 @@ static void memory() {
     const Crate c = crate(w, s, b, {0.9f, 0.3f, 0.6f}, 500, d);
     s.giveVessel(c.vessel, int64_t(0.3 / s.unitVolume()));
     const auto run = [&](int n) { for (int i = 0; i < n; ++i) { if (i % 40 == 0) w.applyAngularImpulse(c.body, {0, 0, i % 80 ? 500.0f : -500.0f}); s.step(kDt, &w); w.step(kDt); } };
-    run(480);   // the lists of cells under it have grown to their size
+    run(960);   // the lists of cells under it have grown to their size, and the first water went over the rim
     const long before = g_news;
     run(160);
     CHECK(g_news == before, "%ld allocations in 160 steps", g_news - before);

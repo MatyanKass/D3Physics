@@ -260,8 +260,35 @@ struct WaterSurface::Data {
     void addHull(const Visit& v, const World& world);
     void clearHulls();
     // vessels (water3d_vessel.cpp)
-    static constexpr int kSpouts = 6;     // places along a rim where water passes
+    static constexpr int kSpouts = Vessel::kCells;   // places along a rim where water passes
+    // The columns of an open vessel (water3d_swash.cpp), in its own axes: x and z along the floor, y up from it.
+    struct Swash {
+        static constexpr int kN = Vessel::kCells, kFine = 256;   // of the parts a unit has here
+        std::vector<int64_t> c;           // parts in a column; their sum is always kFine * Vessel::units
+        std::vector<float> u, w;          // m/s, at the low side of a column in x, z; kN + 1 and kN + 2 a row, see at()
+        float dx = 0, dz = 0;             // m
+        double part = 0;                  // m^3
+        Vec3 spin, felt{0, 1, 0};         // 1/s: of the body in the last step; the pull, smoothed: up is where the water goes away from
+        float lively = 0;                 // m/s, mean speed
+        int calm = 0;                     // steps without motion
+        Vec3 rest;                        // the pull it came to rest under
+        bool tipped = false;              // too steep for columns
+        static size_t cell(int i, int j) { return size_t(i + kN * j); }
+        static size_t at(int i, int j) { return size_t(i + (kN + 1) * j); }   // of u and w
+        void make(Vessel& v, double unit);
+        void flood(Vessel& v, int64_t parts, float slopeX, float slopeZ, bool lid = false);   // more water, under a plane that rises by this
+        void drain(Vessel& v, int64_t parts);
+        void spread(Vessel& v, int64_t rest);
+        void put(Vessel& v, int i, int j, int64_t parts, Vec3 speed);         // speed: in its axes, of what comes in
+        int64_t take(Vessel& v, int i, int j, int64_t parts);
+        void step(Vessel& v, Vec3 pull, Vec3 turn, Vec3 turning, float dt, float damping);   // pull: at the middle of the hollow
+        void look(Vessel& v, float dt);                                       // stir and damp
+        Vec3 centre(const Vessel& v) const;                                   // of the water, from the middle of the hollow
+        void plane(const Vessel& v, Vec3& normal, float& level) const;        // level: above the middle of the hollow, on its axis
+        int column(const Vessel& v, float x, float z) const;                  // -1: beside it
+    };
     struct Hold {
+        Swash swash;                      // of an open vessel
         std::shared_ptr<const Hull> hull; // the hollow, its centre at 0
         Transform at;                     // from the centre of mass of the body, axes of the world
         Vec3 swing;                       // 1/s, change of the normal
@@ -285,9 +312,11 @@ struct WaterSurface::Data {
     std::vector<Hold> holds;              // of the same number
     int64_t intoVessel(size_t vessel, Vec3 r, Vec3 velocity, int64_t units, float density);
     void fillVessels(const WaterParams& p, World& world, float dt);
+    void fillOpen(const WaterParams& p, World& world, float dt, size_t k, int slot, const Mat3& R, Vec3 here, Vec3 pull, Vec3 down, Vec3 turn, Vec3 turning);
+    void pushOf(size_t k, int slot, World& world, const Mat3& R, Vec3 here, Vec3 centre, Vec3 drift, Vec3 inP, Vec3 inL, int64_t fresh, bool flows, bool lively, Vec3 pull, float rho, float dt);
     void loadVessels(const WaterParams& p, World& world, float dt);   // of bodies that coupleBodies() did not meet
     bool dropInVessel(const SprayDrop& d, bool lands, float density);
-    void spill(const WaterParams& p, const DVec3& at, Vec3 along, Vec3 out, Vec3 v, float speed, float fall, int64_t units, float dt, uint64_t place);
+    void spill(const WaterParams& p, const DVec3& at, Vec3 along, Vec3 out, Vec3 v, float speed, float thick, float fall, int64_t units, float dt, uint64_t place);
     int64_t emptyVessel(size_t k);        // takes everything out, also what is owed
     // in the system of a body, by its id
     bool vesselsOf(int body, Six& k) const;

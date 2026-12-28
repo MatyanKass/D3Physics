@@ -1578,6 +1578,8 @@ size_t WaterSurface::memoryBytes() const {
     add(d.speed); add(d.flow); add(d.runs); add(d.edgeU); add(d.edgeW); add(d.edgeH); add(d.sources); add(d.drops); add(d.crests); add(d.hulls); add(d.hullAt); add(d.crestSums); add(d.crestAt); add(d.steep); add(d.steep2); add(d.splashes); add(d.floaters); add(d.floaters2); add(d.columns); add(d.carried); add(d.visits); add(d.heads); add(d.humpCells); add(d.known); add(d.limitRuns);
     add(d.work.key); add(d.work.key2); add(d.work.cellKey); add(d.work.order); add(d.work.order2); add(d.work.cellStart); add(d.work.x); add(d.work.y); add(d.work.z); add(d.work.r); add(d.work.m); add(d.work.vx); add(d.work.vy); add(d.work.vz); add(d.work.out); add(d.work.dv); add(d.fronts); add(d.edges); add(d.rings);
     add(d.air); add(d.foam); add(d.seen); add(d.airy); add(d.airSums); add(d.airRuns); add(d.edgeAir); add(d.edgeFoam); add(d.stands); add(d.vessels); add(d.holds);
+    for (const Vessel& v : d.vessels) { add(v.floor); add(v.deep); add(v.stir); add(v.damp); }
+    for (const Data::Hold& o : d.holds) { add(o.swash.c); add(o.swash.u); add(o.swash.w); }
     for (int l = 0; l < d.levels; ++l) { add(d.level[l].c); add(d.level[l].acc); add(d.level[l].depth); add(d.level[l].weight); }
     for (const auto& v : d.scratch) add(v);
     return s;
@@ -1605,6 +1607,10 @@ uint64_t WaterSurface::stateHash() const {
         hs.u8(v.alive); hs.u64(uint64_t(v.units)); hs.f32(v.foam);
         for (Vec3 q : {v.normal, o.swing, o.drift, o.v, o.gotP, o.gotL}) { hs.f32(q.x); hs.f32(q.y); hs.f32(q.z); }
         for (int64_t q : o.owed) hs.u64(uint64_t(q));
+        for (int64_t q : o.swash.c) hs.u64(uint64_t(q));
+        for (float q : o.swash.u) hs.f32(q);
+        for (float q : o.swash.w) hs.f32(q);
+        hs.u8(o.swash.tipped); hs.i32(std::min(o.swash.calm, 31));
     }
     if (!d.air.empty())
         for (int j = 0; j < d.nz; ++j)
