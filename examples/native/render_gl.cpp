@@ -241,6 +241,7 @@ private:
     void hotMake();
     void hotFree();
     void lights(const Scene& s);
+    void air(const Program& p, const Scene& s);
     void lightsUse(const Program& p);
     void fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side, V3 up, float t, float aspect);
     struct { int w = 0, h = 0; GLuint t = 0, fb = 0; } hot_;   // the coarse field of fire and smoke
@@ -766,7 +767,11 @@ void GlRenderer::common(const Program& p, const M4& pv, const M4& sun, const Sce
     glUseProgram(p.id);
     glUniformMatrix4fv(p["uMat"], 1, GL_FALSE, pv.m); glUniformMatrix4fv(p["uSunMat"], 1, GL_FALSE, sun.m);
     glUniform3f(p["uEye"], s.eye.x, s.eye.y, s.eye.z); glUniform1i(p["uShadow"], 0); lightsUse(p);
-    (void)s;
+    air(p, s);
+}
+// The hour and the haze of the scene.
+void GlRenderer::air(const Program& p, const Scene& s) {
+    glUniform1f(p["uNight"], s.fx ? s.fx->weather[6] : 0); glUniform1f(p["uHaze"], s.fx && s.fx->weather[7] > 0 ? 3.912f / s.fx->weather[7] : 0);
 }
 void GlRenderer::copy(bool depth) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, tgt_.fb); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, tgt_.fb2);
@@ -872,7 +877,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
             glDisable(GL_POLYGON_OFFSET_FILL);
         }
         const Program& sky = P[Sky];
-        glUseProgram(sky.id);
+        glUseProgram(sky.id); air(sky, s);
         glUniform3f(sky["uF"], f.x, f.y, f.z); glUniform3f(sky["uS"], side.x * t * aspect, side.y * t * aspect, side.z * t * aspect); glUniform3f(sky["uU"], up.x * t, up.y * t, up.z * t);
         glDepthFunc(GL_LEQUAL); glBindVertexArray(empty_); glDrawArrays(GL_TRIANGLES, 0, 3); glDepthFunc(GL_LESS);
         section(3);
@@ -1105,7 +1110,7 @@ void GlRenderer::lights(const Scene& s) {
         const float power = std::max(g[4], 0.0f);
         float w = power <= 10500 ? power / 1500 : std::min(400.0f, 7 * std::sqrt(power / 10500));
         const float big = std::clamp((w - 10) / 90, 0.0f, 1.0f);
-        w *= 0.3f + 0.7f * big * big * (3 - 2 * big);   // by day a small fire hardly lights what is around it
+        w *= std::max(s.fx->weather[6], 0.3f + 0.7f * big * big * (3 - 2 * big));   // by day a small fire hardly lights what is around it
         if (w < 0.02f) continue;
         if (w < 5) w *= 0.86f + 0.09f * std::sin(float(std::fmod(s.time, 1000.0)) * 23 + float(i)) + 0.05f * std::sin(float(std::fmod(s.time, 1000.0)) * 57);
         const int k = std::clamp(int((g[5] - kCold) / (kHotest - kCold) * (kBodies - 1) + 0.5f), 0, kBodies - 1);
@@ -1237,7 +1242,7 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
                 if (now != CloudP) {
                     now = CloudP; use(q);
                     glUniform1i(q["uSteps"], direct ? std::min(L.march, 16) : L.march); glUniform1i(q["uMatter"], 4); glUniform1i(q["uGlow"], 5);
-                    glUniform4f(q["uSky"], 1 - x.weather[6], 1 - x.weather[6], 0, 0);
+                    { const float day = 1 - 0.965f * x.weather[6]; glUniform4f(q["uSky"], day, day, 0, 0); }
                 }
                 glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_3D, cloudTex_[c * 2]);
                 glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_3D, cloudTex_[c * 2 + 1]);

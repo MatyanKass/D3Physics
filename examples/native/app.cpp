@@ -37,11 +37,16 @@ float away(V3 eye) { return std::hypot(eye.x - kPondX, eye.z - kPondZ); }
 
 }  // namespace
 
+// What the button blows up (demo_blast_kind) and in what weather (demo_weather).
+static const char* const kCharges[] = {"Взрывчатка", "Бензин", "Заряд в земле"};
+struct Sky { const char* name; float wind, humidity, celsius, wet, night; };
+static constexpr Sky kSkies[] = {{"Погода: ясно", 2.5f, 0.5f, 20, 0, 0}, {"Погода: ветер", 9, 0.4f, 18, 0, 0}, {"Погода: сыро", 1, 0.97f, 8, 0.4f, 0}, {"Погода: после дождя", 3, 0.8f, 14, 1, 0}, {"Погода: ночь", 1.5f, 0.6f, 12, 0, 1}};
+
 App::App(int threads, bool byHand, int shadowSize, bool simple) : plain(simple), sim_(threads), byHand_(byHand), shadowSize_(shadowSize) {
     if (!font_.loadSystem()) logLine("no font with Russian letters found");
     else logLine("font: " + font_.path());
     buttons_ = {{kCars[0], Key::Car, {}, false}, {"Шар", Key::Ball, {}, false}, {"Взрыв", Key::Blast, {}, false}, {"Ящики", Key::Crates, {}, false}, {"Замедление", Key::Slow, {}, false},
-                {"Камера", Key::Cam, {}, false}, {"На колёса", Key::Upright, {}, false}, {"Заново", Key::Reset, {}, false}, {"Звук", Key::Sound, {}, false}, {"Тест скорости", Key::Test, {}, false}, {"Сцены", Key::Worlds, {}, false}, {"Объёмная вода", Key::Volume, {}, false}};
+                {"Камера", Key::Cam, {}, false}, {"На колёса", Key::Upright, {}, false}, {"Заново", Key::Reset, {}, false}, {"Звук", Key::Sound, {}, false}, {"Тест скорости", Key::Test, {}, false}, {"Сцены", Key::Worlds, {}, false}, {"Объёмная вода", Key::Volume, {}, false}, {kCharges[0], Key::Charge, {}, false}, {kSkies[0].name, Key::Weather, {}, false}};
     puffs_.reserve(600);
 #if D3_DEMO_MODELS
     if (!plain) { const double t = seconds(); sim_.useModels(modelLibrary()); logLine("models: " + num((seconds() - t) * 1000, 0) + " ms"); }
@@ -81,6 +86,13 @@ void App::press(Key k) {
         case Key::Reset: sim_.send({Command::Reset, {}}); break;
         case Key::Sound: soundOn_ = !soundOn_; sound(soundOn_); break;
         case Key::Test: startTest(); break;
+        case Key::Charge: charge_ = (charge_ + 1) % 3; buttons_[12].text = kCharges[charge_]; sim_.send({Command::Kind_, {float(charge_)}}); break;
+        case Key::Weather: {
+            sky_ = (sky_ + 1) % int(std::size(kSkies));
+            const Sky& k = kSkies[sky_];
+            buttons_[13].text = k.name; sim_.send({Command::Weather, {k.wind, 0.405f, k.humidity, k.celsius, k.wet, k.night}});
+            break;
+        }
         case Key::Worlds: menuOpen_ = !menuOpen_; buttons_[10].on = menuOpen_; break;
         case Key::Volume: volume_ = !volume_; buttons_[11].on = volume_; sim_.send({Command::Volume, {volumeSize()}}); break;
         case Key::Back: if (menuOpen_) press(Key::Worlds); if (test_ == 4) { test_ = 0; sim_.send({Command::Volume, {volumeSize()}}); sim_.pause(paused_); } break;

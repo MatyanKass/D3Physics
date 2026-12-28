@@ -26,7 +26,7 @@ struct View2D {
     bool touch = true;                   // show the pads
 };
 
-enum class Key { Up, Down, Left, Right, Hand, Nitro, Car, Ball, Blast, Crates, Slow, Cam, Upright, Reset, Sound, Test, Worlds, Volume, Back };
+enum class Key { Up, Down, Left, Right, Hand, Nitro, Car, Ball, Blast, Crates, Slow, Cam, Upright, Reset, Sound, Test, Worlds, Volume, Charge, Weather, Back };
 
 class App {
 public:
@@ -63,6 +63,7 @@ public:
 private:
     struct Puff { V3 p, v; float size, life, age; float rgb[3]; float a; };
     struct Rect { float x, y, w, h; bool has(float px, float py, float grow = 0) const { return px >= x - grow && px < x + w + grow && py >= y - grow && py < y + h + grow; } };
+    int charge_ = 0, sky_ = 0;   // which charge, which weather
     struct Button { const char* text; Key key; Rect at; bool on; };
     enum Role { Nothing, Camera, Used, Stick, Gas, Brake, Hand, Nitro, Press };
     struct Finger { int id; Role role; float x, y; int button; };

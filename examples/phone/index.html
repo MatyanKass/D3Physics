@@ -26,6 +26,7 @@ button:focus-visible{outline:2px solid var(--hot);outline-offset:2px}
 #pedals button{height:58px;font-size:13px;padding:0}
 #pedals .gas{height:78px;font-size:16px}
 #msg,#bench{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(18,22,26,.82);padding:18px;text-align:center}
+#scene{display:none;position:fixed;right:12px;top:calc(64px + env(safe-area-inset-top));z-index:3;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px;max-height:60vh;overflow:auto}#scene.open{display:block}#scene label{display:grid;grid-template-columns:108px 130px 52px;gap:8px;align-items:center;min-height:32px;font-size:14px}#scene select{grid-column:2/4;font:inherit;color:var(--ink);background:#20262b;border:1px solid var(--line);border-radius:8px;min-height:30px}#scene i{font-style:normal;color:var(--dim);text-align:right}
 #bench{display:none}
 #card{background:#262d33;border:1px solid var(--line);border-radius:14px;padding:18px;width:min(560px,100%);max-height:100%;overflow:auto;text-align:left}
 #card h2{margin:0 0 4px;font-size:18px}
@@ -43,8 +44,12 @@ button:focus-visible{outline:2px solid var(--hot);outline-offset:2px}
 <body>
 <canvas id="c"></canvas>
 <div id="top">
-<button id="bCar">Аркада</button><button id="bBall">Шар</button><button id="bBlast">Взрыв</button><button id="bCrates">Ящики</button><button id="bSlow">Замедление</button><button id="bCam">Камера</button><button id="bUp">На колёса</button><button id="bReset">Заново</button><button id="bSound">Звук</button><button id="bTest">Тест скорости</button>
+<button id="bCar">Аркада</button><button id="bBall">Шар</button><button id="bBlast">Взрыв</button><button id="bScene">Сцена</button><button id="bCrates">Ящики</button><button id="bSlow">Замедление</button><button id="bCam">Камера</button><button id="bUp">На колёса</button><button id="bReset">Заново</button><button id="bSound">Звук</button><button id="bTest">Тест скорости</button>
 </div>
+<div id="scene"><label>Заряд<select id="wKind"><option value="0">взрывчатка, 1 кг</option><option value="1">бензин, 3 кг</option><option value="2">взрывчатка в земле</option></select></label>
+<label>Ветер<input id="wWind" type="range" min="0" max="15" step="0.5" value="2.5"><i></i></label><label>Куда дует<input id="wTo" type="range" min="0" max="360" step="5" value="25"><i></i></label>
+<label>Влажность<input id="wDamp" type="range" min="10" max="100" value="50"><i></i></label><label>Воздух<input id="wWarm" type="range" min="-20" max="40" value="20"><i></i></label>
+<label>Сырость земли<input id="wWet" type="range" min="0" max="100" step="5" value="0"><i></i></label><label>Ночь<input id="wNight" type="range" min="0" max="100" step="5" value="0"><i></i></label></div>
 <div id="stat"></div>
 <div id="speed"><b id="kmh">0</b><i id="gear">км/ч</i><div id="rpm"><span></span></div></div>
 <div id="stick"><span></span></div>
@@ -247,109 +252,22 @@ function drops(pv, common, f, s, u, t, asp) {
 }
 // ---------------------------------------------------------------- fire and explosions
 
-/*made-up*/
-// Made-up fires, in the records of fire_event.h, for as long as the physics hands over none: the campfire of the yard
-// and a blast ahead of the car. It looks like the thing and measures nothing.
-function madeUpFire() {
-  let seed = 1, time = 0, blast = null;
-  const rnd = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
-  const SUN = [.48029, .72043, -.50030], frac = x => x - Math.floor(x);
-  const camp = [-16, .35, -38], wind = [.6, .25];
-  function boom(x, y, z) {
-    seed = 7;
-    const wet = Math.abs(x - 34) < 16 && Math.abs(z + 38) < 16;   // over the pond: no dust and no scorch
-    const b = blast = { at: [x, y, z], wet, g: wet ? -.3 : y - 1.1, t: 0, rise: 0, U: 0, shock: .6, ball: [], stem: [], dust: [] };
-    while (b.ball.length < 270) { const p = [rnd() * 2 - 1, rnd(), rnd() * 2 - 1], l = Math.hypot(...p); if (l > 1) continue; b.ball.push({ x: p[0], y: p[1], z: p[2], l, h: rnd(), k: rnd(), T: 1780 + 260 * rnd(), off: [0, 0, 0] }); }
-    for (let i = 0; i < 150; i++) b.stem.push({ born: i / 150 * 2.2, a: rnd() * 6.283, r: Math.sqrt(rnd()), h: rnd(), k: rnd() });
-    for (let i = 0; i < 300; i++) b.dust.push({ a: rnd() * 6.283, v: 2 + 15 * rnd() * rnd() + 4 * rnd(), h: rnd(), k: rnd(), r: .5 + 2.2 * rnd() });
-  }
-  function step(dt) {
-    time += dt; const b = blast; if (!b) return;
-    b.t += dt; const t = b.t;
-    b.U = t < .35 ? 0 : Math.min(5.5, 9 * (t - .35)) * Math.exp(-Math.max(0, t - 1.4) / 2.6); b.rise += b.U * dt;
-    const R = 3.1 * (1 - Math.exp(-t / .13)) + .4 * t, roll = (b.U + 4 * Math.exp(-t * 2.5)) / Math.max(R, .5);
-    for (const p of b.ball) {   // Hill's vortex rolls the parcels: up the middle, out at the top, down the sides
-      const rho = Math.hypot(p.x, p.z), c = rho > 1e-4 ? [p.x / rho, p.z / rho] : [1, 0];
-      const du = (r, z) => [1.5 * roll * r * z, 1.5 * roll * (1 - 2 * r * r - z * z)];
-      const k1 = du(rho, p.y), k2 = du(rho + k1[0] * dt / 2, p.y + k1[1] * dt / 2);
-      let r2 = Math.max(0, rho + k2[0] * dt), y2 = p.y + k2[1] * dt; const l = Math.hypot(r2, y2); if (l > 1) { r2 /= l; y2 /= l; }
-      p.x = c[0] * r2; p.z = c[1] * r2; p.y = y2;
-    }
-    for (let i = 0; i < 100 && b.shock; i++) { const z = Math.cbrt(.5) / b.shock, dP = 1e6 * z * (.085 + z * (.3 + .8 * z)); b.shock += 340 * Math.sqrt(1 + .857 * dP / 101325) * dt / 100; b.dP = dP; if (dP < 2000) b.shock = 0; }   // the front is fast at first: short steps
-  }
-  function records() {
-    const puffs = [], flames = [], glows = [], shocks = [], embers = [], scorch = [], booms = [];
-    const put = (x, y, z, r, v, T, ext, flame, age, sd, kind, fade) => puffs.push([x, y, z, r, v[0], v[1], v[2], T, ext, flame, 1, age, sd, kind, fade, 0]);
-    // the campfire: a standing flame, smoke that leaves its tip in puffs, sparks
-    const f = 1.5 / Math.sqrt(.7), H = .235 * Math.pow(72, .4) - 1.02 * .7;
-    flames.push([camp[0], camp[1], camp[2], .7, 72000, H, f, frac(time * f), wind[0], wind[1], .37, 1]);
-    glows.push([camp[0], camp[1] + .45, camp[2], .35, 21600, 1550, 0, 0]);
-    embers.push([camp[0], camp[1] + .25, camp[2], time, 1.6, 36, .61, 1.7]);
-    for (let k = Math.floor(time * f * 3); k >= 0; k--) {
-      const born = k / (f * 3), a = time - born; if (a > 5.5) break;
-      const h = frac(k * .6180339), g = frac(k * .7548777), up = .7 + 1.55 * a - .09 * a * a;
-      put(camp[0] + (h - .5) * (.2 + .2 * a) + wind[0] * a * a * .22, camp[1] + up, camp[2] + (g - .5) * (.2 + .2 * a) + wind[1] * a * a * .22, .2 + .17 * a + .08 * h,
-        [wind[0] * a * .44, 1.55 - .18 * a, wind[1] * a * .44], 620 - 90 * a, 1.1 / (1 + a * a * .35) * Math.min(1, a * a * .8), 0, a, frac(k * .4142135), 1, Math.min(1, (5.5 - a) / 1.5) * .8);
-    }
-    const b = blast;
-    if (b) {
-      const t = b.t, [x, y, z] = b.at, R = 3.1 * (1 - Math.exp(-t / .13)) + .4 * t, cy = b.g + b.rise;
-      booms.push([x, y, z, t, .5, 2, .42, 0]);
-      for (const p of b.ball) {
-        const r = R * (.17 + .1 * p.h) * (1 + .12 * t);
-        // the skin of the ball meets the air first and goes black; what lies inside stays bright and rolls out later
-        const tau = Math.max(.14, 1.7 - 1.45 * p.l + 1.5 * (p.k - .5)), T = 420 + (p.T - 420) * Math.exp(-Math.pow(t / (tau * 1.25), 1.5));
-        let py = cy + R * p.y; py = t < .45 ? Math.max(py, b.g + .3 * r) : Math.max(py, b.g + .15);
-        put(x + R * p.x, py, z + R * p.z, r, [R * p.x * .4, b.U + .5, R * p.z * .4], T, 2.7 / (1 + .22 * t * t) * (.6 + .8 * p.k), Math.exp(-t / .45) * p.h, t, p.k, t > 1.7 && p.h > .4 ? 1 : 0, Math.min(1, t * 25) * Math.max(0, Math.min(1, (6.5 - t) / 2.5)));
-      }
-      for (const p of b.stem) {   // what burns on at the crater rises under the cap, thinner and slower the later
-        const a = t - p.born; if (a < 0 || a > 5.5) continue;
-        const up = Math.min((b.rise + 1.5) * .95, 5 * a - .55 * a * a), w = p.r * (1.1 - .75 * Math.min(1, a)) + .1 + .06 * a, lean = .09 * up * Math.sin(up * .5 + 1.3);
-        put(x + Math.cos(p.a + a) * w + lean, b.g + .15 + Math.max(0, up) * (.08 + .92 * p.h * p.h), z + Math.sin(p.a + a) * w, .25 + .17 * a + .25 * p.h, [0, Math.max(0, 5 - 1.1 * a), 0], 1300 - 380 * a + 250 * p.h, 1.5 / (1 + a * .45), Math.exp(-a * 2), a, p.k, 1, Math.min(1, a * 6) * Math.max(0, Math.min(1, (5.5 - a) / 2)));
-      }
-      for (const p of b.dust) {   // thrown along the ground by the front, then drag and settling
-        if (t > 4.5 || b.wet) break;
-        const go = p.v * (1 - Math.exp(-2.4 * t)) / 2.4, d = p.r + go, sp = p.v * Math.exp(-2.4 * t), r = .2 + (.35 + .6 * p.h * p.h) * (1 - Math.exp(-1.4 * t));
-        put(x + Math.cos(p.a) * d, b.g + r * (.2 + .3 * p.h) + .2 * t * p.h * p.h, z + Math.sin(p.a) * d, r, [Math.cos(p.a) * sp, .2, Math.sin(p.a) * sp], 293, 1.3 * Math.exp(-t / 1.6) * (.3 + p.k) * Math.min(1, 3 / d), 0, t, p.k, 2, Math.min(1, t * 14) * Math.max(0, Math.min(1, (4.5 - t) / 2)));
-      }
-      const P = 4.2e7 * Math.exp(-t / .42) * Math.min(1, .25 + t * 12) + 8e5 * Math.exp(-t / 1.3);
-      if (t < 4) glows.unshift([x, cy + Math.max(1, R * .5), z, R * .55, P, 1500 + 320 * Math.exp(-t / .6), 0, 0]);
-      if (b.shock) shocks.push([x, y, z, b.shock, b.dP, t, .3 + .02 * b.shock, (7 + 6 * b.dP / 101325) / (7 + b.dP / 101325) - 1]);
-      if (t < 3.5) embers.push([x, b.g + .7, z, t, 15, 420, .23, 1.7]);
-      if (!b.wet) scorch.push([x, z, 3.4, Math.min(1, t * 9)]);
-    }
-    // the light that reaches each parcel: through those that stand towards the sun
-    for (const p of puffs) {
-      let tau = 0;
-      for (const q of puffs) {
-        const dx = q[0] - p[0], dy = q[1] - p[1], dz = q[2] - p[2], along = dx * SUN[0] + dy * SUN[1] + dz * SUN[2];
-        if (along <= .05) continue;
-        const side = dx * dx + dy * dy + dz * dz - along * along, r2 = q[3] * q[3];
-        if (side < r2) tau += q[8] * q[14] * Math.sqrt(r2 - side) * (r2 / (r2 + p[3] * p[3]));
-      }
-      p[10] = Math.max(.06, Math.exp(-tau * .55));
-    }
-    const flat = a => new Float32Array(a.flat());
-    return { puffs: flat(puffs), flames: flat(flames), glows: flat(glows), shocks: flat(shocks), embers: flat(embers), scorch: flat(scorch), booms: flat(booms) };
-  }
-  return { boom, step, records };
-}
-/*end of made-up*/
-
 let fx = null, fxFed = null;   // the records of this picture; fxFed: a test hands them over
-const madeUp = madeUpFire(), WIDTH = { puffs: 16, flames: 12, glows: 8, shocks: 8, embers: 8, scorch: 4, booms: 8 };
-const FIRE = [ // divide, march steps, octaves of noise, lights, sparks, parcels asked, front of a blast, shimmer
-  [4, 8, 1, 1, 100, 160, 0, 0], [4, 14, 2, 2, 400, 600, 1, 0], [2, 28, 2, 4, 1500, 1200, 1, 1], [1, 64, 3, 4, 5000, 4000, 1, 1]];
+const WIDTH = { puffs: 20, flames: 12, glows: 8, shocks: 12, embers: 8, scorch: 4, booms: 8, boxes: 24 };
+const FIRE = [ // divide, march steps, octaves of noise, lights, sparks, parcels asked, front of a blast, shimmer, steps through a cloud
+  [4, 8, 1, 1, 100, 160, 0, 0, 14], [4, 14, 2, 2, 400, 600, 1, 0, 24], [2, 28, 2, 4, 1500, 1200, 1, 1, 40], [1, 64, 3, 4, 5000, 4000, 1, 1, 72]];
 const touchy = matchMedia('(pointer:coarse)').matches, fireTop = touchy ? 1 : 2;
 let fireLook = fireTop, fireAsked = 0, hot = null;
 function fires(steps) {
   const want = Math.min(FIRE[fireLook][5], 1200);   // as many as a picture's records hold (kPuffs of fire_event.h)
   if (want !== fireAsked) { fireAsked = want; if (ex.demo_fire_quality) ex.demo_fire_quality(fireAsked); }
   if (fxFed) { fx = fxFed; return; }
-  if (!ex.demo_fire_counts) { for (let i = 0; i < steps; i++) madeUp.step(1 / 60); if (steps || !fx) fx = madeUp.records(); return; }
-  const at = {}; for (const [k, name] of [['puffs', 'puffs'], ['flames', 'flames'], ['glows', 'glows'], ['shocks', 'shocks'], ['embers', 'embers'], ['scorch', 'scorch'], ['booms', 'booms']]) at[k] = ex['demo_' + name]();
+  if (!steps && fx) return;
+  const at = {}; for (const k in WIDTH) at[k] = ex['demo_' + k]();   // demo_puffs() gathers all of them
   const n = F(ex.demo_fire_counts(), 8); fx = {};
   Object.keys(WIDTH).forEach((k, i) => fx[k] = F(at[k], n[i] * WIDTH[k]).slice());
+  fx.sky = F(ex.demo_sky(), 8).slice(); fx.matter = []; fx.light = [];   // the clouds are read where they lie, in this same frame
+  for (let i = 0; i < n[7]; i++) { fx.matter.push(ex.demo_matter(i)); fx.light.push(ex.demo_light(i)); }
 }
 // A body at t kelvin in linear sRGB, luminance 0.8 at 1500 K, by Planck's law; CIE 1931 as the multi-lobe fit of
 // Wyman, Sloan and Shirley, JCGT 2(2), 2013, https://jcgt.org/published/0002/02/01/
@@ -376,27 +294,31 @@ function noiseTable() {
   return t;
 }
 function hotSetup() {
-  for (const [k, v, f] of [['puff', 'puff.vert', 'puff.frag'], ['flame', 'flame.vert', 'flame.frag'], ['spark', 'spark.vert', 'spark.frag'], ['hotup', 'full.vert', 'hotup.frag']]) P[k] = prog(v, f);
+  for (const [k, v, f] of [['cloud', 'cloud.vert', 'cloud.frag'], ['flame', 'flame.vert', 'flame.frag'], ['spark', 'spark.vert', 'spark.frag'], ['hotup', 'full.vert', 'hotup.frag']]) P[k] = prog(v, f);
   const bb = tex(256, 1, gl.RGBA, gl.FLOAT, gl.RGBA16F, gl.LINEAR); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 1, gl.RGBA, gl.FLOAT, BB);
   const noise = gl.createTexture(); gl.bindTexture(gl.TEXTURE_3D, noise); gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, 32, 32, 32, 0, gl.RGBA, gl.UNSIGNED_BYTE, noiseTable());
   for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, k, gl.REPEAT); gl.generateMipmap(gl.TEXTURE_3D); gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.bindTexture(gl.TEXTURE_3D, null);
-  const puffs = gl.createVertexArray(), pb = gl.createBuffer(); gl.bindVertexArray(puffs); gl.bindBuffer(gl.ARRAY_BUFFER, pb); for (let a = 0; a < 4; a++) { gl.enableVertexAttribArray(a); gl.vertexAttribDivisor(a, 1); }
+  const cloud = []; for (let i = 0; i < 6; i++) { const c = gl.createTexture(); gl.bindTexture(gl.TEXTURE_3D, c); for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, k, gl.CLAMP_TO_EDGE); for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_3D, k, gl.LINEAR); cloud.push(c); }
+  gl.bindTexture(gl.TEXTURE_3D, null);
   const sparks = gl.createVertexArray(), sb = gl.createBuffer(); gl.bindVertexArray(sparks); gl.bindBuffer(gl.ARRAY_BUFFER, sb); for (let a = 0; a < 2; a++) { gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 4, gl.FLOAT, false, 32, a * 16); }
   gl.bindVertexArray(null);
-  hot = { bb, noise, puffs, pb, sparks, sb, w: 0, h: 0, t: null, fb: null, share: 0, solid: null, own: false };
+  hot = { bb, noise, cloud, cells: ['', '', ''], sparks, sb, w: 0, h: 0, t: null, fb: null, share: 0, solid: null, own: false };
 }
 // The lights of the fires, from what they radiate. How strong the light is drawn is by taste, its colour is the table's.
 const glow = { at: new Float32Array(16), col: new Float32Array(16), n: 0 };
 function glows() {
   glow.n = 0; const g = fx ? fx.glows : [], n = Math.min(g.length / 8, FIRE[fireLook][3]), t = simTime % 1000;
   for (let i = 0; i < n; i++) {
-    const o = i * 8, power = Math.max(g[o + 4], 0); let w = power <= 10500 ? power / 1500 : Math.min(400, 7 * Math.sqrt(power / 10500)); const big = Math.max(0, Math.min(1, (w - 10) / 90)); w *= .3 + .7 * big * big * (3 - 2 * big);   // by day a small fire hardly lights what is around it
+    const o = i * 8, power = Math.max(g[o + 4], 0); let w = power <= 10500 ? power / 1500 : Math.min(400, 7 * Math.sqrt(power / 10500)); const big = Math.max(0, Math.min(1, (w - 10) / 90)); w *= Math.max(fx.sky ? fx.sky[6] : 0, .3 + .7 * big * big * (3 - 2 * big));   // by day a small fire hardly lights what is around it
     if (w < .02) continue;
     if (w < 5) w *= .86 + .09 * Math.sin(t * 23 + i) + .05 * Math.sin(t * 57);
     const k = Math.max(0, Math.min(255, Math.round((g[o + 5] - 700) / 1900 * 255))) * 4, top = Math.max(BB[k], BB[k + 1], BB[k + 2], 1e-6), a = glow.n * 4;
     glow.at.set([g[o], g[o + 1], g[o + 2], w], a); glow.col.set([BB[k] / top, BB[k + 1] / top + .14, BB[k + 2] / top + .02, g[o + 3] * g[o + 3]], a); glow.n++;
   }
 }
+// Dust in daylight: grey stone, brown earth, sand (HotSoil::shade 0, 0.5, 1); wet it is darker.
+function dustColour(shade, wet) { const a = [.34, .33, .31], b = [.43, .32, .22], c = [.62, .51, .36], t = 2 * shade, k = 1 - .55 * wet; return a.map((v, i) => k * (t < 1 ? v + (b[i] - v) * t : b[i] + (c[i] - b[i]) * (t - 1))); }
+function airUse(pr) { const w = fx && fx.sky; gl.uniform1f(pr.u.uNight, w ? w[6] : 0); gl.uniform1f(pr.u.uHaze, w && w[7] > 0 ? 3.912 / w[7] : 0); }   // the hour and the haze
 function glowUse(pr) { gl.uniform1i(pr.u.uHots, glow.n); if (glow.n) { gl.uniform4fv(pr.u['uHotAt[0]'], glow.at.subarray(0, glow.n * 4)); gl.uniform4fv(pr.u['uHotCol[0]'], glow.col.subarray(0, glow.n * 4)); } }
 // How a standing flame leans in the wind (m sideways a metre of height) and the box it is marched in. The lean is the
 // wind against the speed of the gas in the flame, 1.9 Q^0.2 m/s with Q in kW (McCaffrey), held below a slope of 1.6:
@@ -425,9 +347,9 @@ function hotPass(pv, f, s, u, t, asp) {
   const own = hot.own, depths = own ? hot.solid.t : tgt.depth;
   hot.own = false; hot.share = 0;
   if (!fx) return;
-  const level = fireLook, [divide, steps, oct, , sparks, , withShock, shimmer] = FIRE[level], x = fx;
-  const puffs = Math.min(x.puffs.length / 16, 4000), flames = Math.min(x.flames.length / 12, 8), shocks = withShock ? Math.min(x.shocks.length / 8, 4) : 0, embers = Math.min(x.embers.length / 8, 16);
-  if (!puffs && !flames && !shocks && !embers) return;
+  const level = fireLook, [divide, steps, oct, , sparks, , withShock, shimmer, march] = FIRE[level], x = fx;
+  const clouds = Math.min(x.boxes.length / 24, 3), flames = Math.min(x.flames.length / 12, 8), shocks = withShock ? Math.min(x.shocks.length / 12, 4) : 0, embers = Math.min(x.embers.length / 8, 16);
+  if (!clouds && !flames && !shocks && !embers) return;
   const { w, h } = tgt, back = 0, time = simTime % 1000, eye = cam.eye;
   let x0 = 1, x1 = -1, y0 = 1, y1 = -1;   // what they cover of the picture
   const cover = (c, r) => {
@@ -437,11 +359,11 @@ function hotPass(pv, f, s, u, t, asp) {
     if (ax - mx > 1 || ax + mx < -1 || ay - my > 1 || ay + my < -1) return false;
     x0 = Math.min(x0, ax - mx); x1 = Math.max(x1, ax + mx); y0 = Math.min(y0, ay - my); y1 = Math.max(y1, ay + my); return true;
   };
-  const order = [];   // [distance, parcel or -1, flame or -1]
-  for (let i = 0; i < puffs; i++) { const o = i * 16, p = x.puffs, c = [p[o] + p[o + 4] * back, p[o + 1] + p[o + 5] * back, p[o + 2] + p[o + 6] * back]; if (p[o + 3] > 0 && cover(c, p[o + 3] * 1.3)) order.push([Math.hypot(...V.sub(c, eye)), i, -1]); }
+  const order = [];   // [distance, cloud or -1, flame or -1]
+  for (let i = 0; i < clouds; i++) { const o = i * 24, p = x.boxes, half = [4, 5, 6].map(k => p[o + k] * p[o + 3] / 2); if (cover([p[o] + half[0], p[o + 1] + half[1], p[o + 2] + half[2]], Math.hypot(...half))) order.push([Math.hypot(...V.sub([p[o + 8], p[o + 9], p[o + 10]], eye)), i, -1]); }
   for (let i = 0; i < flames; i++) { const o = i * 12, p = x.flames, b = flameBox(p, o), c = [p[o] + b.x, p[o + 1] + b.high / 2, p[o + 2] + b.z]; if (cover(c, Math.sqrt(b.hx * b.hx + b.hz * b.hz + b.high * b.high / 4))) order.push([Math.hypot(...V.sub(c, eye)), -1, i]); }
   const field = order.length > 0;
-  for (let i = 0; i < shocks; i++) { const o = i * 8, p = x.shocks; cover([p[o], p[o + 1], p[o + 2]], p[o + 3]); }
+  for (let i = 0; i < shocks; i++) { const o = i * 12, p = x.shocks; cover([p[o], p[o + 1], p[o + 2]], Math.max(p[o + 3], p[o + 9])); }
   x0 = Math.max(-1, x0); y0 = Math.max(-1, y0); x1 = Math.min(1, x1); y1 = Math.min(1, y1);
   order.sort((a, b) => b[0] - a[0] || a[1] + a[2] * 8 - b[1] - b[2] * 8);
   if (x1 > x0 && y1 > y0 && field) hot.share = (x1 - x0) * (y1 - y0) / 4;
@@ -452,7 +374,7 @@ function hotPass(pv, f, s, u, t, asp) {
   if (x1 > x0 && y1 > y0 && (field || shocks)) {
     const direct = !canDraw, k = direct ? 1 : divide, fw = Math.ceil(w / k), fh = Math.ceil(h / k);
     if (!direct) {
-      if (hot.w !== fw || hot.h !== fh) { if (hot.t) { gl.deleteTexture(hot.t); gl.deleteFramebuffer(hot.fb); } hot.w = fw; hot.h = fh; hot.t = tex(fw, fh, gl.RGBA, gl.HALF_FLOAT, gl.RGBA16F, gl.LINEAR); hot.fb = aim(hot.t); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, shadow.tex); }
+      if (hot.w !== fw || hot.h !== fh) { if (hot.t) { gl.deleteTexture(hot.t); gl.deleteFramebuffer(hot.fb); } hot.w = fw; hot.h = fh; hot.t = tex(fw, fh, gl.RGBA, gl.HALF_FLOAT, gl.RGBA16F, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_NEAREST); gl.generateMipmap(gl.TEXTURE_2D); hot.fb = aim(hot.t); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, shadow.tex); }
       gl.bindFramebuffer(gl.FRAMEBUFFER, hot.fb); gl.viewport(0, 0, fw, fh); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.clearColor(0, 0, 0, 0);
     } else {
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
@@ -463,16 +385,24 @@ function hotPass(pv, f, s, u, t, asp) {
     if (direct) gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE); else gl.blendFuncSeparate(gl.ONE, gl.SRC_ALPHA, gl.ZERO, gl.SRC_ALPHA);
     const use = p => { gl.useProgram(p.p); gl.uniformMatrix4fv(p.u.uMat, false, pv); gl.uniform3fv(p.u.uEye, eye); gl.uniform3fv(p.u.uAhead, f); gl.uniform4f(p.u.uLens, NEAR, FAR, 1 / (direct ? w : fw), 1 / (direct ? h : fh));
       gl.uniform1i(p.u.uDepth, 1); gl.uniform1i(p.u.uBB, 2); gl.uniform1i(p.u.uNoise, 3); gl.uniform1f(p.u.uPix, 2 * t / (direct ? h : fh)); gl.uniform1i(p.u.uDirect, direct ? 1 : 0); gl.uniform1i(p.u.uOct, direct ? 1 : oct); gl.uniform1i(p.u.uPlain, window.plainFire ? 1 : 0); glowUse(p); };
-    const sorted = new Float32Array(order.length * 16); let m = 0;
-    for (const it of order) if (it[1] >= 0) sorted.set(x.puffs.subarray(it[1] * 16, it[1] * 16 + 16), 16 * m++);
-    gl.bindBuffer(gl.ARRAY_BUFFER, hot.pb); gl.bufferData(gl.ARRAY_BUFFER, sorted.subarray(0, m * 16), gl.STREAM_DRAW);
-    let now = null, at = 0;
+    for (let i = 0; i < clouds; i++) {
+      const o = i * 24, n = [x.boxes[o + 4], x.boxes[o + 5], x.boxes[o + 6]], bytes = n[0] * n[1] * n[2] * 4, id = n.join();
+      [x.matter[i], x.light[i]].forEach((from, k) => {
+        const v = typeof from === 'number' ? new Uint8Array(ex.memory.buffer, from, bytes) : from; gl.bindTexture(gl.TEXTURE_3D, hot.cloud[i * 2 + k]);
+        if (hot.cells[i] !== id) gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, n[0], n[1], n[2], 0, gl.RGBA, gl.UNSIGNED_BYTE, v); else gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, n[0], n[1], n[2], gl.RGBA, gl.UNSIGNED_BYTE, v);
+      });
+      hot.cells[i] = id;
+    }
+    gl.bindTexture(gl.TEXTURE_3D, null);
+    let now = null;
     for (let i = 0; i < order.length;) {
       if (order[i][1] >= 0) {
-        let e = i; while (e < order.length && order[e][1] >= 0) e++;
-        if (now !== P.puff) { now = P.puff; use(now); gl.uniform1f(now.u.uBack, back); }
-        gl.bindVertexArray(hot.puffs); gl.bindBuffer(gl.ARRAY_BUFFER, hot.pb); for (let a = 0; a < 4; a++) gl.vertexAttribPointer(a, 4, gl.FLOAT, false, 64, at * 64 + a * 16);
-        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, e - i); at += e - i; i = e; continue;
+        const c = order[i][1], o = c * 24, b = x.boxes, q = P.cloud, day = 1 - .965 * x.sky[6];
+        if (now !== q) { now = q; use(q); gl.uniform1i(q.u.uSteps, direct ? Math.min(march, 16) : march); gl.uniform1i(q.u.uMatter, 4); gl.uniform1i(q.u.uGlow, 5); gl.uniform4f(q.u.uSky, day, day, 0, 0); }
+        gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_3D, hot.cloud[c * 2]); gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_3D, hot.cloud[c * 2 + 1]); gl.activeTexture(gl.TEXTURE0);
+        const e = dustColour(b[o + 7], x.sky[5]);
+        gl.uniform4f(q.u.uBoxAt, b[o], b[o + 1], b[o + 2], b[o + 3]); gl.uniform4f(q.u.uBoxN, b[o + 4], b[o + 5], b[o + 6], b[o + 7]); gl.uniform4f(q.u.uCloud, b[o + 8], b[o + 9], b[o + 10], b[o + 11]); gl.uniform4f(q.u.uDrift, b[o + 16], b[o + 17], b[o + 18], b[o + 23]); gl.uniform4f(q.u.uSoil, e[0], e[1], e[2], 0);
+        gl.enable(gl.CULL_FACE); gl.cullFace(gl.FRONT); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 36); gl.cullFace(gl.BACK); gl.disable(gl.CULL_FACE); i++; continue;
       }
       const o = order[i][2] * 12, p = x.flames, q = P.flame;
       if (now !== q) { now = q; use(q); gl.uniform1i(q.u.uSteps, direct ? Math.min(steps, 8) : steps); }
@@ -482,15 +412,19 @@ function hotPass(pv, f, s, u, t, asp) {
     }
     gl.disable(gl.BLEND);
     if (!direct) { gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb2); gl.viewport(0, 0, w, h); }
+    // the glare of what is hotter than the picture can show reaches past the fire itself: the field needs its coarse levels
+    let glare = flames ? .3 : 0; for (let i = 0; i < clouds; i++) glare = Math.max(glare, x.boxes[i * 24 + 19]); for (let i = 0; i < shocks; i++) glare = Math.max(glare, x.shocks[i * 12 + 11]);
+    if (direct || !withShock) glare = 0;
+    if (glare > 0) { gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, hot.t); gl.generateMipmap(gl.TEXTURE_2D); gl.activeTexture(gl.TEXTURE0); x0 = Math.max(-1, x0 - .3); x1 = Math.min(1, x1 + .3); y0 = Math.max(-1, y0 - .4); y1 = Math.min(1, y1 + .4); }
     const all = cut(w, h, shimmer ? .25 : 0); scissor(all);
     if (!direct) {
       const U = P.hotup; gl.useProgram(U.p);
       gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, tgt.color); gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, hot.t); gl.activeTexture(gl.TEXTURE0);
-      gl.uniform1i(U.u.uPic, 4); gl.uniform1i(U.u.uHot, 5); gl.uniform1i(U.u.uDepth, 1); gl.uniform1i(U.u.uNoise, 3); gl.uniform4f(U.u.uLens, NEAR, FAR, 1 / w, 1 / h);
+      gl.uniform1i(U.u.uPic, 4); gl.uniform1i(U.u.uHot, 5); gl.uniform1f(U.u.uGlare, glare > 0 ? 1 : 0); gl.uniform1i(U.u.uDepth, 1); gl.uniform1i(U.u.uNoise, 3); gl.uniform4f(U.u.uLens, NEAR, FAR, 1 / w, 1 / h);
       gl.uniform3fv(U.u.uEye, eye); gl.uniform3fv(U.u.uF, f); gl.uniform3fv(U.u.uS, V.mul(s, t * asp)); gl.uniform3fv(U.u.uU, V.mul(u, t));
-      const at4 = new Float32Array(16), wave = new Float32Array(16);
-      for (let i = 0; i < shocks; i++) { at4.set(x.shocks.subarray(i * 8, i * 8 + 4), i * 4); wave.set([Math.max(x.shocks[i * 8 + 6], .05), x.shocks[i * 8 + 7], .11, 0], i * 4); }  // how strongly it is shown: by taste
-      gl.uniform1i(U.u.uShocks, shocks); if (shocks) { gl.uniform4fv(U.u['uShock[0]'], at4); gl.uniform4fv(U.u['uWave[0]'], wave); }
+      const at4 = new Float32Array(16), wave = new Float32Array(16), fog = new Float32Array(16);
+      for (let i = 0; i < shocks; i++) { const o = i * 12, p = x.shocks; at4.set(p.subarray(o, o + 4), i * 4); wave.set([Math.max(p[o + 6], .05), p[o + 7], .11, p[o + 11]], i * 4); fog.set(p.subarray(o + 8, o + 11), i * 4); }  // how strongly it is shown: by taste
+      gl.uniform1i(U.u.uShocks, shocks); if (shocks) { gl.uniform4fv(U.u['uShock[0]'], at4); gl.uniform4fv(U.u['uWave[0]'], wave); gl.uniform4fv(U.u['uFog[0]'], fog); }
       gl.uniform2f(U.u.uShim, shimmer ? .006 : 0, time); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
     gl.disable(gl.SCISSOR_TEST);
@@ -500,10 +434,10 @@ function hotPass(pv, f, s, u, t, asp) {
   gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); gl.viewport(0, 0, w, h);
   if (embers) {   // sparks are too small for the coarse field
     const p = P.spark, each = Math.min(600, Math.floor(sparks / embers)); gl.useProgram(p.p);
-    gl.uniformMatrix4fv(p.u.uMat, false, pv); gl.uniform3fv(p.u.uEye, eye); gl.uniform3f(p.u.uWind, .8, 0, .3); gl.uniform1f(p.u.uPx, h / (2 * t)); gl.uniform2f(p.u.uRes, w / 2, h / 2); gl.uniform1i(p.u.uEach, each); gl.uniform1i(p.u.uBB, 2);
+    gl.uniformMatrix4fv(p.u.uMat, false, pv); gl.uniform3fv(p.u.uEye, eye); gl.uniform3f(p.u.uWind, x.sky[0], x.sky[1], x.sky[2]); gl.uniform3fv(p.u.uSoil, dustColour(clouds ? x.boxes[7] : .5, x.sky[5])); gl.uniform1f(p.u.uPx, h / (2 * t)); gl.uniform2f(p.u.uRes, w / 2, h / 2); gl.uniform1i(p.u.uEach, each); gl.uniform1i(p.u.uBB, 2);
     // the parcels that hide most, by what they take out of the light times how large they look
-    const list = [], q = x.puffs;
-    for (let i = 0; i < puffs; i++) { const o = i * 16, d = V.sub([q[o], q[o + 1], q[o + 2]], eye), score = q[o + 8] * q[o + 14] * q[o + 3] ** 3 / (V.dot(d, d) + 1); if (q[o + 3] > 0 && score > 0) list.push([score, o]); }
+    const list = [], q = x.puffs, puffs = q.length / 20;
+    for (let i = 0; i < puffs; i++) { const o = i * 20, d = V.sub([q[o], q[o + 1], q[o + 2]], eye), score = q[o + 8] * q[o + 14] * q[o + 3] ** 3 / (V.dot(d, d) + 1); if (q[o + 3] > 0 && score > 0) list.push([score, o]); }
     list.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
     const veils = Math.min(list.length, 32), veil = new Float32Array(128), thick = new Float32Array(32);
     for (let i = 0; i < veils; i++) { const o = list[i][1]; veil.set([q[o] + q[o + 4] * back, q[o + 1] + q[o + 5] * back, q[o + 2] + q[o + 6] * back, q[o + 3] * (q[o + 13] > 1.5 ? .75 : .95)], i * 4); thick[i] = q[o + 8] * q[o + 14] * .8; }
@@ -511,7 +445,7 @@ function hotPass(pv, f, s, u, t, asp) {
     gl.uniform3f(p.u.uOwn, 1 / w, 1 / h, own ? 1 : 0); gl.uniform1i(p.u.uDepth, own ? 1 : 2);   // never the depths that are attached here; where glass wrote depths of its own, sparks are tested against what is solid
     gl.bindVertexArray(hot.sparks); gl.bindBuffer(gl.ARRAY_BUFFER, hot.sb); gl.bufferData(gl.ARRAY_BUFFER, x.embers.subarray(0, embers * 8), gl.STREAM_DRAW);
     for (let a = 0; a < 2; a++) gl.vertexAttribDivisor(a, each);
-    if (!own) gl.enable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, embers * each); gl.disable(gl.BLEND);
+    if (!own) gl.enable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, embers * each); gl.disable(gl.BLEND);
   }
   gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 }
@@ -567,11 +501,11 @@ function draw() {
   gl.bindFramebuffer(gl.FRAMEBUFFER, shadow.fb); gl.viewport(0, 0, SH, SH); gl.clear(gl.DEPTH_BUFFER_BIT); gl.useProgram(P.shadow.p); gl.uniformMatrix4fv(P.shadow.u.uMat, false, sun); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 2); things(bag, P.shadow, true); cloths(P.shadow); gl.disable(gl.POLYGON_OFFSET_FILL);
   gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); gl.viewport(0, 0, w, h); gl.clear(gl.DEPTH_BUFFER_BIT | gl.COLOR_BUFFER_BIT);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, shadow.tex);
-  const common = pr => { gl.useProgram(pr.p); gl.uniformMatrix4fv(pr.u.uMat, false, pv); gl.uniformMatrix4fv(pr.u.uSunMat, false, sun); gl.uniform3fv(pr.u.uEye, cam.eye); gl.uniform1i(pr.u.uShadow, 0); glowUse(pr); };
+  const common = pr => { gl.useProgram(pr.p); gl.uniformMatrix4fv(pr.u.uMat, false, pv); gl.uniformMatrix4fv(pr.u.uSunMat, false, sun); gl.uniform3fv(pr.u.uEye, cam.eye); gl.uniform1i(pr.u.uShadow, 0); glowUse(pr); airUse(pr); };
   common(P.thing); things(bag, P.thing); cloths(P.thing);
   common(P.land); { const n = fx ? Math.min(fx.scorch.length / 4, 8) : 0; gl.uniform1i(P.land.u.uScorches, n); if (n) gl.uniform4fv(P.land.u['uScorch[0]'], fx.scorch.subarray(0, n * 4)); } gl.bindVertexArray(geo.land.vao); gl.drawElements(gl.TRIANGLES, geo.land.n, gl.UNSIGNED_INT, 0);
   common(P.bed); pondUse(P.bed); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-1, -2); gl.bindVertexArray(pond.bed.vao); gl.drawElements(gl.TRIANGLES, pond.bed.n, gl.UNSIGNED_INT, 0); gl.disable(gl.POLYGON_OFFSET_FILL);
-  gl.useProgram(P.sky.p); gl.uniform3fv(P.sky.u.uF, f); gl.uniform3fv(P.sky.u.uS, V.mul(s, t * asp)); gl.uniform3fv(P.sky.u.uU, V.mul(u, t)); gl.depthFunc(gl.LEQUAL); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.depthFunc(gl.LESS);
+  gl.useProgram(P.sky.p); airUse(P.sky); gl.uniform3fv(P.sky.u.uF, f); gl.uniform3fv(P.sky.u.uS, V.mul(s, t * asp)); gl.uniform3fv(P.sky.u.uU, V.mul(u, t)); gl.depthFunc(gl.LEQUAL); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.depthFunc(gl.LESS);
   const seePond = Math.hypot(cam.eye[0] - PONDX, cam.eye[2] - PONDZ) < 160;
   if (seePond) {
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT | (waterQ > 0 ? gl.DEPTH_BUFFER_BIT : 0), gl.NEAREST);
@@ -640,7 +574,11 @@ $('bCar').onclick = () => { preset = (preset + 1) % 7; ex.demo_car(preset); $('b
 $('bUp').onclick = () => ex.demo_upright();
 $('bReset').onclick = () => { ex.demo_init(preset); pondSetup(pond); smoke.length = 0; cam.snap = true; };
 $('bBall').onclick = () => { const f = V.norm(V.sub(cam.at, cam.eye)), p = V.add(cam.eye, V.mul(f, 1.5)); ex.demo_ball(p[0], p[1], p[2], f[0], f[1] + .04, f[2]); };
-$('bBlast').onclick = () => { ex.demo_blast(); if (!ex.demo_fire_counts) { const i = F(ex.demo_info(), 32), ahead = turn([i[3], i[4], i[5], i[6]], [0, 0, 11]); madeUp.boom(i[0] + ahead[0], i[1] + ahead[1] + .4, i[2] + ahead[2]); } };
+$('bBlast').onclick = () => ex.demo_blast();
+// The scene: what is blown up and in what weather. The physics has all of it from here, the picture only follows.
+{ const read = () => { const v = k => +$('w' + k).value; ex.demo_blast_kind(v('Kind')); ex.demo_weather(v('Wind'), v('To') * Math.PI / 180, v('Damp') / 100, v('Warm'), v('Wet') / 100, v('Night') / 100);
+    for (const [k, u] of [['Wind', ' м/с'], ['To', '°'], ['Damp', ' %'], ['Warm', ' °C'], ['Wet', ' %'], ['Night', ' %']]) $('w' + k).nextElementSibling.textContent = $('w' + k).value + u; };
+  $('scene').addEventListener('input', read); $('bScene').onclick = () => { $('bScene').classList.toggle('on', $('scene').classList.toggle('open')); read(); }; }
 $('bCrates').onclick = () => ex.demo_crates(50);
 $('bSlow').onclick = () => { slow = !slow; $('bSlow').classList.toggle('on', slow); };
 $('bCam').onclick = () => { cam.mode = (cam.mode + 1) % 3; };
@@ -724,7 +662,7 @@ function frame(now) {
 (async () => {
   try {
     if (!gl) throw new Error('В этом браузере нет WebGL2');
-    await load(); ex.bench_make(5); ex.bench_step(30); ex.bench_free(); /* a small crash behind the curtain: the first real one must not wait for the compiler */ ex.demo_init(0); setup(); cam.snap = true; $('msg').remove(); window.demo = { ex, cam, get spray() { return { n: spray.n, touched: spray.touched, all: tgt.w * tgt.h }; }, hold(v) { paused = v; }, set noDrops(v) { spray.off = v; }, /* for pictures: which pass draws what */ set waterQ(v) { waterQ = v; }, set fx(v) { fxFed = v; if (v) fx = v; }, get fx() { return fx; }, set fireLook(v) { fireLook = v; }, get fireLook() { return fireLook; }, fires, madeUp, glError() { return gl.getError(); }, /* for tests: the light and what gets through, at a place of the picture given in -1..1 */ hotAt(x, y) { const v = new Float32Array(4); gl.bindFramebuffer(gl.FRAMEBUFFER, hot.fb); gl.readPixels(Math.floor((x * .5 + .5) * hot.w), Math.floor((y * .5 + .5) * hot.h), 1, 1, gl.RGBA, gl.FLOAT, v); return Array.from(v); }, gl, table: BB, noiseTable, set drag(v) { drag = v; }, setClock, ease, redraw() { if (cam.fixed) [cam.eye, cam.at] = cam.fixed; draw(); }, get state() { return { W: pond.W, waterQ, quality: +quality.toFixed(2), rung: F(ex.demo_info(), 32)[28], fps: Math.round(fps), canDraw }; }, set fps(v) { fps = v; }, advance(n) { /* for pictures */ for (let i = 0; i < n; i++) { ex.demo_step(); fires(1); simTime += 1 / 60; if (i % 2) pondPass(); } if (cam.fixed) [cam.eye, cam.at] = cam.fixed; else follow(F(ex.demo_info(), 32).slice(), n / 60); draw(); }, get phys() { return phys; }, get fps() { return fps; } }; requestAnimationFrame(t => { last = t; requestAnimationFrame(frame); });
+    await load(); ex.bench_make(5); ex.bench_step(30); ex.bench_free(); /* a small crash behind the curtain: the first real one must not wait for the compiler */ ex.demo_init(0); setup(); cam.snap = true; $('msg').remove(); window.demo = { ex, cam, get spray() { return { n: spray.n, touched: spray.touched, all: tgt.w * tgt.h }; }, hold(v) { paused = v; }, set noDrops(v) { spray.off = v; }, /* for pictures: which pass draws what */ set waterQ(v) { waterQ = v; }, set fx(v) { fxFed = v; if (v) fx = v; }, get fx() { return fx; }, set fireLook(v) { fireLook = v; }, get fireLook() { return fireLook; }, fires, glError() { return gl.getError(); }, /* for tests: the light and what gets through, at a place of the picture given in -1..1 */ hotAt(x, y) { const v = new Float32Array(4); gl.bindFramebuffer(gl.FRAMEBUFFER, hot.fb); gl.readPixels(Math.floor((x * .5 + .5) * hot.w), Math.floor((y * .5 + .5) * hot.h), 1, 1, gl.RGBA, gl.FLOAT, v); return Array.from(v); }, gl, table: BB, noiseTable, set drag(v) { drag = v; }, setClock, ease, redraw() { if (cam.fixed) [cam.eye, cam.at] = cam.fixed; draw(); }, get state() { return { W: pond.W, waterQ, quality: +quality.toFixed(2), rung: F(ex.demo_info(), 32)[28], fps: Math.round(fps), canDraw }; }, set fps(v) { fps = v; }, advance(n) { /* for pictures */ for (let i = 0; i < n; i++) { ex.demo_step(); fires(1); simTime += 1 / 60; if (i % 2) pondPass(); } if (cam.fixed) [cam.eye, cam.at] = cam.fixed; else follow(F(ex.demo_info(), 32).slice(), n / 60); draw(); }, get phys() { return phys; }, get fps() { return fps; } }; requestAnimationFrame(t => { last = t; requestAnimationFrame(frame); });
   } catch (e) { $('msg').textContent = 'Не запустилось: ' + e.message; console.error(e); }
 })();
 </script>
