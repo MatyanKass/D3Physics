@@ -98,6 +98,8 @@ struct SoftDef {
     float lift = 0.6f;             // share of the drag that acts along the normal instead of the wind
     float quality = 1.0f;          // share of the sub-steps; below 0.5 no self collision, half the rate, below 0.25 a quarter ...; 0 freezes
     bool collide = true;
+    bool pushes = true;            // false: bodies feel nothing of it, neither weight nor pull, and are to it as if driven. Several times cheaper for a
+                                   // cover or clothes on something much heavier; nothing can hang on it
     bool allowSleep = true;
     Filter filter;
     uint64_t userData = 0;

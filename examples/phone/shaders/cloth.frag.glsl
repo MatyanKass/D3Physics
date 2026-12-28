@@ -50,8 +50,8 @@ void main(){
     thin = 0.20; gloss = 0.12; hem = true;
   } else if (k < 2.5) {   // a tarpaulin of woven plastic
     c = uKind.y < 0.5 ? vec3(0.030, 0.105, 0.30) : uKind.y < 1.5 ? vec3(0.055, 0.115, 0.055) : vec3(0.36, 0.13, 0.03);
-    if (side < 0.0) c = mix(c, vec3(0.30, 0.32, 0.34), 0.5);
-    thin = 0.10; gloss = 0.55; mirror = 0.05; hem = true;
+    if (side > 0.0) c = mix(c, vec3(0.30, 0.32, 0.34), 0.5);
+    thin = 0.10; gloss = 0.26; mirror = 0.05; hem = true;
   } else {   // canvas in stripes
     float t = abs(fract(vS.x / 0.5) - 0.5) - 0.25;
     c = mix(vec3(0.78, 0.74, 0.64), vec3(0.09, 0.24, 0.17), smoothstep(soft, -soft, t * 0.5)); thin = 0.22; gloss = 0.03; hem = true;

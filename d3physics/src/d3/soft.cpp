@@ -148,10 +148,11 @@ void wakeUp(Object& o) {
 
 // ---------------------------------------------------------------- before the sub-steps
 
-int SoftWorld::Data::proxyFor(World& world, int slot, float dt) {
+int SoftWorld::Data::proxyFor(World& world, int slot, float dt, bool pushes) {
     World::Data& w = world.data();
-    if (proxyOf.size() < w.bodies.size()) proxyOf.resize(w.bodies.size(), -1);
-    int32_t& at = proxyOf[size_t(slot)];
+    std::vector<int32_t>& of = pushes ? proxyOf : drivenOf;
+    if (of.size() < w.bodies.size()) of.resize(w.bodies.size(), -1);
+    int32_t& at = of[size_t(slot)];
     if (at >= 0) return at;
     at = int32_t(proxies.size());
     const Body& b = w.bodies[size_t(slot)];
@@ -159,7 +160,7 @@ int SoftWorld::Data::proxyFor(World& world, int slot, float dt) {
     p.body = slot;
     p.x = b.x; p.q = b.q; p.R = b.R;
     if (b.awake >= 0) { p.v = b.v; p.w = b.w; }
-    if (b.type == BodyType::Dynamic) {
+    if (b.type == BodyType::Dynamic && pushes) {
         p.dynamic = b.awake >= 0 && (b.lockLinear != 7 || b.lockAngular != 7);
         p.open = {b.lockLinear & 1 ? 0.0f : 1.0f, b.lockLinear & 2 ? 0.0f : 1.0f, b.lockLinear & 4 ? 0.0f : 1.0f};
         p.lockTurn = b.lockAngular;
@@ -267,7 +268,7 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
         // the errors of its bends come back amplified by the masses: twice as fine.
         int first = -1;
         bool links = false;
-        if (o.kind == SoftKind::Cloth || o.kind == SoftKind::Rope) for (const Pin& i : o.pins) {
+        if (o.def.pushes && (o.kind == SoftKind::Cloth || o.kind == SoftKind::Rope)) for (const Pin& i : o.pins) {
             if (i.body < 0 || !w.valid(i.body) || w.bodies[size_t(slotOf(i.body))].type != BodyType::Dynamic) continue;
             links = links || (first >= 0 && first != i.body);
             first = i.body;
@@ -304,7 +305,7 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
                 // the body was put somewhere else: everything comes along
                 const Vec3 gap = between(moved(o.origin, x), moved(b.x, mul(b.R, i.local)));
                 if (length(gap) > 1.0f) shift(o, gap);
-                i.proxy = proxyFor(world, slotOf(i.body), dt);
+                i.proxy = proxyFor(world, slotOf(i.body), dt, o.def.pushes);
             }
             i.fresh = false;
         }
@@ -322,7 +323,7 @@ void SoftWorld::Data::prepare(World& world, const SoftParams& p, float dt) {
             const Vec3 root = between(o.origin, moved(b.x, mul(b.R, Vec3{o.tx[0], o.ty[0], o.tz[0]})));
             const Vec3 gap = root - soft::at(o, 0);
             if (length(gap) > 1.0f) shift(o, gap);
-            o.followProxy = proxyFor(world, slotOf(o.follow), dt);
+            o.followProxy = proxyFor(world, slotOf(o.follow), dt, o.def.pushes);
         }
         if (o.pinsStale) notePins(o);
         o.way = (topSpeed(o) + length(world.params.gravity) * o.dt) * o.dt + 1.25f * o.def.thickness + 0.004f;
@@ -409,7 +410,7 @@ void SoftWorld::Data::broadphase(World& world, const SoftParams&, float dt) {
                 }
                 g.mu = std::sqrt(maxf(o.def.friction, 0) * s.friction);
                 g.small = smallMotion(s, o.def.thickness);
-                g.proxy = proxyFor(world, s.body, dt);
+                g.proxy = proxyFor(world, s.body, dt, o.def.pushes);
                 drives = drives || b.type != BodyType::Static;
                 o.near.push_back(g);
             }
@@ -792,6 +793,7 @@ void SoftWorld::Data::afterwards(World& world, const SoftParams& p, float dt) {
     memoryNext.clear();
     for (const Proxy& b : proxies) {
         proxyOf[size_t(b.body)] = -1;
+        if (size_t(b.body) < drivenOf.size()) drivenOf[size_t(b.body)] = -1;
         if (!b.dynamic && !b.asleep) continue;
         Body& body = w.bodies[size_t(b.body)];
         // The World raises the speed in equal parts and moves the body meanwhile, here a rope may have caught it early
@@ -1381,7 +1383,7 @@ size_t SoftWorld::memoryBytes() const {
         for (const auto& v : o.triScratch) add(v);
     }
     for (const LineScratch& v : d_->nodes) { add(v.node); add(v.bay); }
-    add(d_->proxies); add(d_->proxyOf); add(d_->memory);
+    add(d_->proxies); add(d_->proxyOf); add(d_->drivenOf); add(d_->memory);
     return n;
 }
 

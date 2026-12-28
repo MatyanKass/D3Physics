@@ -637,7 +637,7 @@ struct SoftWorld::Data {
 
     // scratch
     std::vector<soft::Proxy> proxies;
-    std::vector<int32_t> proxyOf, hits, active, parent, groupStart, groupOf, groupProxies, proxyStart;
+    std::vector<int32_t> proxyOf, drivenOf, hits, active, parent, groupStart, groupOf, groupProxies, proxyStart;
     std::vector<soft::LineScratch> nodes;  // per worker
     std::vector<soft::BodyMemory> memoryNext;
     struct Stretch { double from, to; int32_t object; };
@@ -654,7 +654,7 @@ struct SoftWorld::Data {
     void prepare(World& world, const SoftParams& p, float dt);
     void findCompany(float dt);
     void broadphase(World& world, const SoftParams& p, float dt);
-    int proxyFor(World& world, int slot, float dt);
+    int proxyFor(World& world, int slot, float dt, bool pushes);
     void solveGroup(const soft::Step& s, int group, const soft::Runner& run);
     void afterwards(World& world, const SoftParams& p, float dt);
 };

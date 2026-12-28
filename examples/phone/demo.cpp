@@ -129,6 +129,7 @@ struct Demo {
     Wetness wet;             // water on the car, for the picture
     bool wetFits = false;    // its map lies on this car
     std::vector<int> hollows;   // vessels of the car
+    std::vector<int> cargo; int cargoSheet = -1;   // on the car's deck, and the tarpaulin over it
     std::vector<Ragdoll> dolls;
     std::vector<uint8_t> down;
     int preset = 0;
@@ -184,7 +185,26 @@ void fillCar(Demo& d) {
     for (VesselDef& v : list) { v.body = d.car.body(); d.hollows.push_back(water.addVessel(v)); }
 }
 
+// Crates on the deck of the pickup and the lorry (their numbers in fit.h), under a tarpaulin.
+void loadCar(Demo& d, Quat turn) {
+    const bool lorry = d.preset == 8;
+    if (!lorry && d.preset != 7) return;
+    const float half = lorry ? 0.40f : 0.30f, floor = lorry ? 1.105f : 0.665f;
+    const Vec3 deck{0, floor + half + 0.01f, lorry ? -1.025f : -1.71f};
+    const int along = lorry ? 4 : 2;
+    const int car = d.car.body(); const DVec3 at = d.w.position(car);
+    for (int i = 0; i < 2 * along; ++i) {
+        const Vec3 p = deck + Vec3{(float(i & 1) - 0.5f) * (2 * half + 0.02f), 0, (float(i / 2) - 0.5f * float(along - 1)) * (2 * half + 0.02f)};
+        BodyDef b; b.position = d3cloth::plus(at, rotate(turn, p)); b.rotation = turn; b.density = 100; b.material = kBox; b.friction = 0.6f;
+        d.cargo.push_back(d.w.addBox(b, {half, half, half}));
+    }
+    const Vec3 over = lorry ? Vec3{1.09f, half, 1.89f} : Vec3{0.86f, half, 0.84f};
+    d.cargoSheet = d.cloths.cover(d.sim.soft(), car, at, turn, deck, over, lorry ? 0.55f : 0.35f, lorry ? 0.16f : 0.26f, lorry ? 0.17f : 0.13f, lorry ? 1.0f : 0.0f, 700).id;
+}
 void placeCar(Demo& d, int preset, Vec3 at, Quat turn) {
+    if (d.cargoSheet >= 0) { d.cloths.remove(d.sim.soft(), d.cargoSheet); d.cargoSheet = -1; }
+    for (int b : d.cargo) if (d.w.alive(b)) d.w.destroyBody(b);
+    d.cargo.clear();
     if (d.car.body() >= 0) d.w.destroyBody(d.car.body());
     VehicleDef def = vehiclePreset(VehiclePreset(std::min(preset, 6)));
     BodyDef where; where.position = at; where.rotation = turn;
@@ -196,6 +216,7 @@ void placeCar(Demo& d, int preset, Vec3 at, Quat turn) {
     d.preset = preset;
     d.wetFits = false;
     fillCar(d);
+    if (body >= 0) loadCar(d, turn);
 }
 
 // The water over the terrain and the fixed stones. A device that cannot keep up gets larger cells.
@@ -402,6 +423,12 @@ void build(int preset) {
         banner.holds = 0.06f;
         for (int r = 0; r < 13; r += 4) for (int x : {0, 32}) { soft.pin(banner.id, r * 33 + x); soft.setPinStrength(banner.id, r * 33 + x, 900); }
     }
+    // stores in the yard, covered against the rain
+    {
+        const Vec3 c{5.5f, 0, -33};
+        for (int i = 0; i < 4; ++i) add(d, BodyType::Dynamic, c + Vec3{(float(i & 1) - 0.5f) * 0.82f, 0.4f, (float(i / 2) - 0.5f) * 0.82f}, {0.4f, 0.4f, 0.4f}, kBox, 200);
+        d.cloths.cover(d.sim.soft(), -1, {c.x, 0, c.z}, {}, {0, 0.4f, 0}, {0.83f, 0.4f, 0.83f}, 0.68f, 0.10f, 0.18f, 1, 700);
+    }
     // dummies
     for (int i = 0; i < 4; ++i) {
         RagdollDef r; r.material = kDummy; r.mass = 70; r.height = 1.7f + 0.05f * float(i);
@@ -506,8 +533,9 @@ EX(demo_step) void demo_step() {
         if (lengthSq(f) > 0) d.w.applyForce(d.car.body(), f, hub);
     }
     d.sim.step(kDt);
-    d.cloths.step(d.sim.soft(), kDt, weather.wet);
+    d.cloths.step(d.sim.soft(), d.w, kDt, weather.wet);
     feedFires(d);
+    for (const Wood& i : d.wood) if (i.power > 1000 && d.w.alive(i.body)) d.cloths.heat(d.sim.soft(), d.w.position(i.body), i.power, kDt);
     d.blaze.step(d.sim.air());
     if (d.sim.has(Part::Water)) {
         if (!d.wetFits) {
@@ -806,7 +834,10 @@ EX(demo_fields) const float* demo_fields(float dt, float keepA, float keepB, flo
 EX(demo_pond) void demo_pond(float cell) { makePond(*demo, std::clamp(cell, 0.125f, 0.5f)); }
 EX(demo_place) void demo_place(float x, float y, float z, float turn, float speed) {   // for pictures: the car there, under way
     placeCar(*demo, demo->preset, {x, y, z}, axisAngle({0, 1, 0}, turn));
-    demo->w.setLinearVelocity(demo->car.body(), rotate(axisAngle({0, 1, 0}, turn), {0, 0, speed}));
+    const Vec3 v = rotate(axisAngle({0, 1, 0}, turn), {0, 0, speed});
+    demo->w.setLinearVelocity(demo->car.body(), v);
+    for (int b : demo->cargo) demo->w.setLinearVelocity(b, v);
+    if (demo->cargoSheet >= 0) demo->sim.soft().setVelocity(demo->cargoSheet, v);
 }
 EX(demo_prop) void demo_prop(float kind, float x, float y, float z, float vx, float vz) {   // for pictures: 0 a crate on fire; 1 a block that moves on its way whatever comes; 2 the last of the burning crates gets a push, m/s; 3 a block that stands
     Demo& d = *demo; const int k = int(kind);
