@@ -51,7 +51,7 @@ void main(){
     float sun = (mix(exp(-a * 0.8), exp(-a * 0.16), many)) * (0.40 + 1.15 * relief);
     float open = mix(exp(-h * 0.7), 1.0 / (1.0 + 0.35 * h), many) * (0.62 + 0.55 * bill);
     vec3 c = albedo * (vec3(1.55, 1.38, 1.12) * sun * 0.95 * uSky.x + (vec3(0.36, 0.44, 0.56) * open + vec3(0.13, 0.115, 0.09) * (0.35 + 0.65 * open)) * uSky.y);
-    c += albedo * glowAround(p) * mix(0.55, 0.12, uNight) * (0.45 + 0.8 * relief) * exp(-0.25 * e);
+    c += albedo * glowAround(p) * mix(0.55, 0.06, uNight) * (0.45 + 0.8 * relief) * exp(-0.25 * e);
     if (m.a > 0.02) {   // glowing soot. Its skin, that the air has reached, is colder than what lies under it.
       float T = 600.0 + 2000.0 * m.a, mot = clamp(bill * 0.55 + n2.r * 0.35 + (n.b - 0.5) * 0.8 + 0.12, 0.0, 1.0);
       float tp = 293.0 + (T - 293.0) * (0.55 + 0.62 * mot);

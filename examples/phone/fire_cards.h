@@ -76,7 +76,8 @@ inline int cards(const FrameData& f, const d3film::Film* const* films, float ex,
             if (pass) { ax = wx; az = wz; }
             else if (std::fmod(seed * 31, 1.0f) > 0.5f) { ax = -ax; az = -az; }
             const float high = q->high * stand, steep = std::clamp(dy / flat, 0.0f, 3.0f), tip = std::min(steep, 1.0f) * 0.45f;
-            const float set[4] = {p[0], p[1], p[2], part}; std::copy(set, set + 4, c.foot);
+            const float board = gas < 0.5f ? 0.3f : 0;   // the power of a crate sits in its middle, the flames stand on its lid
+            const float set[4] = {p[0], p[1] + board, p[2], part}; std::copy(set, set + 4, c.foot);
             const float axis[4] = {ax, 0, az, q->wide * size}; std::copy(axis, axis + 4, c.axis);
             const float up[4] = {wx * shear * high - tx * tip * high * 0.6f, high, wz * shear * high - tz * tip * high * 0.6f, q->foot / q->wide}; std::copy(up, up + 4, c.up);
             // one puff of a fire of this width takes sqrt(D) / 1.5 s; so many frames of the film are one puff of its own
@@ -84,12 +85,19 @@ inline int cards(const FrameData& f, const d3film::Film* const* films, float ex,
             const int k = std::min(int(at), q->n - 1);
             const float sink = std::min(0.5f * D * steep / std::sqrt(1 + steep * steep), 0.45f * D) / high;
             const float frame[4] = {float(k), float((k + 1) % q->n), at - float(k), sink}; std::copy(frame, frame + 4, c.frame);
-            const float move[4] = {q->moveX, q->moveY, 0.55f * D, 0.9f * D}; std::copy(move, move + 4, c.move);
+            const float move[4] = {q->moveX, q->moveY, 0.55f * D, (gas < 0.5f ? 0.3f : 0.9f) * D}; std::copy(move, move + 4, c.move);
             // a camera opens up at night
-            const float glow[4] = {q->light, (gas > 0.5f && gas < 1.5f ? 0.5f : 1.0f) * (1 + 0.5f * night), gas > 1.5f ? 1.3f : 0.8f, 0}; std::copy(glow, glow + 4, c.glow);
+            const float glow[4] = {q->light, (gas > 0.5f && gas < 1.5f ? 0.5f : 1.0f) * (gas > 0.5f && gas < 1.5f ? 1.0f : 1.5f - 0.3f * night), gas > 1.5f ? 1.8f : gas > 0.5f ? 0.8f : 1.6f, 0}; std::copy(glow, glow + 4, c.glow);
             const float tint[4] = {gas > 0.5f && gas < 1.5f ? 1.0f : 0.12f, 0.16f, high, 0}; std::copy(tint, tint + 4, c.tint);
             c.film = float(q - films[kind] ? Pool : kind); c.far = std::sqrt(flat * flat + dy * dy); c.radius = 0.6f * std::max(high * (1 + std::fabs(shear)), q->wide * size);
             put(c);
+            if (gas < 0.5f && pass == 0) {   // and they creep up the side that is seen
+                const float side = (std::fmod(seed * 53, 1.0f) - 0.5f) * 0.45f * D;
+                c.foot[0] += tx * 0.60f * D - tz * side; c.foot[1] -= 0.55f; c.foot[2] += tz * 0.60f * D + tx * side; c.foot[3] *= 0.8f;
+                c.axis[0] = -c.axis[0]; c.axis[2] = -c.axis[2]; c.axis[3] *= 0.75f; c.up[1] *= 0.7f; c.far = std::max(0.0f, c.far - 0.6f * D);
+                const int k2 = (k + q->n / 2) % q->n; c.frame[0] = float(k2); c.frame[1] = float((k2 + 1) % q->n); c.frame[3] = 0; c.tint[3] = 0.30f;
+                put(c);
+            }
         }
     }
     if (const d3film::Film* q = films[BallFilm]) for (size_t i = 0; i + 8 <= f.booms.size(); i += 8) {

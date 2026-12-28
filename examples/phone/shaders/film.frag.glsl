@@ -7,7 +7,7 @@ uniform sampler2DArray uFine, uMid, uSide;
 uniform vec4 uFoot, uAxis, uUp, uFrame;
 uniform vec4 uMove;    // share of the picture a frame that full motion is; radius of the bed m; depth of the fire m
 uniform vec4 uGlow;    // light of code 255; how bright a camera that is set for the scene sees it; how much soot hides; 1: cloud of a blast
-uniform vec4 uTint;    // blue at the foot 0..1; share of the height that is blue; height of the film m; spare
+uniform vec4 uTint;    // blue at the foot 0..1; share of the height that is blue; height of the film m; share of the height in which the foot fades in
 float lightOf(float code){ return (exp2(code * 5.930737) - 1.0) / 60.0; }
 void main(){
   // seen from above the bed is an ellipse: its near rim lies lower on the screen
@@ -25,6 +25,7 @@ void main(){
   float seen = clamp((sceneFar(rd) - far + uFrame.w * uTint.z * 1.2 * (1.0 - at.y)) / uMove.w + 0.5, 0.0, 1.0);
   vec2 rim = smoothstep(vec2(0.0), vec2(0.04), vAt.x < 0.5 ? vec2(vAt.x, 1.0) : vec2(1.0 - vAt.x, 1.0)) ;
   seen *= rim.x * smoothstep(1.0, 0.93, at.y) * uFoot.w * smoothstep(0.05, 0.6, far);
+  if (uTint.w > 0.0) { float a = 0.5 + 0.3 * sin(vAt.x * 23.0 + uFoot.x * 9.0) + 0.2 * sin(vAt.x * 51.0 + uFoot.z * 7.0); seen *= smoothstep(0.4 * uTint.w * a, uTint.w * (0.5 + 0.5 * a), at.y); }
   cover = 1.0 - pow(1.0 - min(cover, 0.996), uGlow.z * seen);
   light *= seen * uGlow.y;
   if (cover < 0.004 && light < 0.003) discard;
