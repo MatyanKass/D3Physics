@@ -447,15 +447,13 @@ static void cost() {
         HotGas h(p);
         std::vector<HotPuff> v(static_cast<size_t>(n));
         h.burner({1, {20, 0.3, 0}, 0.7f, 70000, 1});
-        timespec a, b;
-        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &a);
+        const std::clock_t from = std::clock();
         for (int i = 0; i < 1200; ++i) {
             if (i % 300 == 0) h.blast({{0, 0.2, 0}, 2, 0.5f});
             h.step(kDt);
             h.puffs(v.data(), n);
         }
-        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &b);
-        std::printf("cost with %4d puffs: %.3f ms a step\n", n, (double(b.tv_sec - a.tv_sec) * 1e3 + double(b.tv_nsec - a.tv_nsec) * 1e-6) / 1200);
+        std::printf("cost with %4d puffs: %.3f ms a step\n", n, double(std::clock() - from) * 1e3 / CLOCKS_PER_SEC / 1200);
     }
 }
 
