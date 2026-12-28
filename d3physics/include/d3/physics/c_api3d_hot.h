@@ -5,11 +5,12 @@
  *
  * Records are floats only; `out` receives at most max_records of them and the answer is how many were
  * written. The fields, in order:
- *   puff  (16): x y z radius[m], vx vy vz[m/s] temperature[K], extinction[1/m] flame[0..1] sunLight[0..1]
- *               age[s], seed[0..1] kind(0 fireball, 1 smoke, 2 dust) fade[0..1] spare
+ *   puff  (20): x y z radius[m], vx vy vz[m/s] temperature[K], extinction[1/m] flame[0..1] sunLight[0..1]
+ *               age[s], seed[0..1] kind(0 fireball, 1 smoke, 2 dust) fade[0..1] stretch, soil[0..1] mist[0..1] spare spare
  *   flame (12): x y z diameter[m], power[W] height[m] puffHz phase[0..1], windX windZ[m/s] seed blue(0 or 1)
  *   light  (8): x y z radius[m], power[W, radiated] temperature[K] spare spare
- *   shock  (8): x y z radius[m], overpressure[Pa] age[s] thickness[m] density(rho2/rho1 - 1) */
+ *   shock  (12): x y z radius[m], overpressure[Pa] age[s] thickness[m] density(rho2/rho1 - 1),
+ *               fog of damp air: inner outer[m] cover[0..1], flash[0..1] */
 #ifndef D3_PHYSICS_C_API3D_HOT_H
 #define D3_PHYSICS_C_API3D_HOT_H
 
@@ -31,7 +32,7 @@ typedef struct d3p3_hot_params {
     void* user;
 } d3p3_hot_params;
 
-enum { D3P3_HOT_PUFF_FLOATS = 16, D3P3_HOT_FLAME_FLOATS = 12, D3P3_HOT_LIGHT_FLOATS = 8, D3P3_HOT_SHOCK_FLOATS = 8 };
+enum { D3P3_HOT_PUFF_FLOATS = 20, D3P3_HOT_FLAME_FLOATS = 12, D3P3_HOT_LIGHT_FLOATS = 8, D3P3_HOT_SHOCK_FLOATS = 12 };
 
 d3p3_hot_params d3p3_hot_params_default(void);
 d3p3_hot* d3p3_hot_create(const d3p3_hot_params* params);  /* null: the defaults; all memory is taken here */

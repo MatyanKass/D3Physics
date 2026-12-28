@@ -74,6 +74,24 @@ inline float radiate(float T, float ambient, float k, double heatCapacity, float
 // Emissivity of a parcel of radius b with soot of extinction kappa (1/m): half a black body when opaque.
 inline float emissivity(float kappa, float b) { return 0.5f * (1.0f - det::exp(-kappa * 1.2f * b)); }
 
+// Saturation pressure of water vapour, Pa (Magnus form, coefficients of Alduchov and Eskridge 1996), T in K.
+inline float saturation(float T) { const float c = clampf(T, 200.0f, 372.0f) - 273.15f; return 610.94f * det::exp(17.625f * c / (c + 243.04f)); }
+// kg of vapour per kg of air at that vapour pressure.
+inline float mixingRatio(float vapour, float pressure) { return 0.622f * vapour / maxf(pressure - vapour, 0.05f * pressure); }
+// Air that expands without heat from p to p - drop: how far its vapour is above saturation then (> 0: fog forms).
+inline float supersaturation(float T, float humidity, float drop, float pressure) {
+    const float share = maxf(1 - drop / pressure, 0.05f), cold = T * det::pow(share, 0.2857f);
+    return humidity * saturation(T) * share / saturation(cold) - 1;
+}
+// The lowest pressure behind the front of a blast, below the ambient one, Pa, at Z = R / W^(1/3) (H. L. Brode's fit:
+// 0.35 bar / Z beyond Z = 1.6), and how long the suction lasts, s (0.0104 W^(1/3) s, K. W. Naumenko, I. G. Petrovski).
+inline float suction(float W3, float R) { return 35000.0f * minf(W3 / maxf(R, 1e-3f), 1 / 1.6f); }
+inline float suctionTime(float W3) { return 0.0104f * W3; }
+// Share of the dust that a gust still lifts from wet ground: the threshold speed grows with the water w in percent of
+// the mass as sqrt(1 + 1.21 (w - 1)^0.68) (F. Fecan, B. Marticorena, G. Bergametti, Ann. Geophysicae 17, 1999, sandy
+// soil), the lifted mass goes with the inverse square of it. Soaked ground is taken as 20 % water.
+inline float dustShare(float wet) { const float w = 20.0f * clampf(wet, 0, 1) - 1; return w > 0 ? 1 / (1 + 1.21f * det::pow(w, 0.68f)) : 1.0f; }
+
 // Hill's spherical vortex (M. J. M. Hill, "On a spherical vortex", Phil. Trans. R. Soc. A 185, 1894) seen
 // from the vortex, in the unit ball, y upwards: rise speed U over radius R gives rate = U / R.
 inline Vec3 hillVelocity(Vec3 p, float rate) {
