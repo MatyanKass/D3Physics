@@ -44,6 +44,7 @@ struct SimulationDef {
 
 /// A box of real liquid in the water around a body, see liquidzone3d.h. It is there only where it can be: with water in the
 /// box, with its mean level no more than 3/4 of `height` above the lowest ground there, and while the quality of the water is at least `quality`.
+/// And not around a body more than a tenth longer than the box.
 struct WaterZoneDef {
     int body = -1;             ///< the box follows it; -1, or a body that is gone: the box stays at x, z
     double x = 0, z = 0;       ///< m
@@ -95,6 +96,9 @@ public:
     const WaterZoneDef* waterZoneWanted() const;    ///< null: none was asked for
     LiquidZone* liquid();                           ///< null while there is none, which may change in every step
     const LiquidZone* liquid() const;
+    /// 0..1, for VehicleInput::afloat: the share of the body under the water's surface. Liquid particles know only their push:
+    /// in a zone it is a fifth of the share of its weight they carry (a car floats with about a fifth of it under water).
+    float afloat(int body) const;
 
     // ---- time
     void step(float dt);

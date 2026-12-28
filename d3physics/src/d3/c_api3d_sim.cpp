@@ -28,7 +28,7 @@ struct d3p3_sim {
 
     explicit d3p3_sim(std::unique_ptr<Simulation> from) : s(std::move(from)), world(std::make_unique<d3p3_world>(s->world, d3p3_world::Borrow{})) {
         s->beforeStep = [this](Simulation& sim, float dt) {
-            for (auto& c : cars) if (c && sim.world.alive(c->body())) c->update(sim.world, dt);
+            for (auto& c : cars) if (c && sim.world.alive(c->body())) { c->input.afloat = sim.afloat(c->body()); c->update(sim.world, dt); }
             for (auto& p : people) if (p) p->update(sim.world, dt);
             // water on bodies follows the state of the step before this one
             if (wet.size()) wet.step(dt, sim.world, sim.has(Part::Water) ? &sim.water() : nullptr);

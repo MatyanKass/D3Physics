@@ -277,7 +277,11 @@ static void wheels() {
     const Vec3 left{1, 0, 0};
     const auto roll = [&](double z, float spin, float v) { return s.addWheel({0, -0.3 + 0.35, z}, left, 0.35f, 0.2f, spin, {0, 0, v}, kDt); };
     CHECK(length(s.addWheel({0, 0.4, 0}, left, 0.35f, 0.2f, 20, {0, 0, 7}, kDt)) == 0 && s.drops().empty(), "a wheel in the air feels water");
-    CHECK(length(roll(0, 0, 0)) == 0 && s.drops().empty() && s.airBalance().born == 0, "a wheel at rest stirs the water");
+    const Vec3 rest = roll(0, 0, 0);
+    CHECK(rest.x == 0 && rest.z == 0 && rest.y > 0 && s.drops().empty() && s.airBalance().born == 0, "a wheel at rest stirs the water");
+    // A tyre is air: under water it is lifted by 0.6 of its cylinder, half under by half of that
+    const float whole = 1000 * 9.81f * 0.6f * 3.14159265f * 0.1f * 0.1f * 0.08f, under = s.addWheel({3, -0.15, 0}, left, 0.1f, 0.08f, 0, {}, kDt).y, halfway = s.addWheel({3, 0, 0}, left, 0.1f, 0.08f, 0, {}, kDt).y;
+    CHECK(std::fabs(under - whole) < 0.01f * whole && std::fabs(halfway - 0.5f * whole) < 0.02f * whole, "a tyre is lifted by %g and %g N, not %g and half of it", double(under), double(halfway), double(whole));
     const int64_t v0 = s.volumeUnits();
     const Vec3 f = roll(-4, 5 / 0.35f, 5);   // rolls without slip: only its outline counts, 0.2 m * 0.3 m
     CHECK(std::fabs(f.z + 0.5f * 1000 * 0.8f * 0.2f * 0.3f * 25) < 1, "drag %g N", double(f.z));
@@ -300,7 +304,7 @@ static void determinism() {
     std::printf("air hash 0x%016" PRIx64 "\n", one);
     CHECK(scene(1, 1, true) == scene(3, 1, false), "the flow feels the air");
     CHECK(scene(2, 0.3f, true) == scene(1, 0.3f, false), "the flow feels the air at low quality");
-    CHECK(one == 0x1ec71edda81b5b19ULL, "golden hash changed: 0x%016" PRIx64, one);
+    CHECK(one == 0xf8a21b2509f6c464ULL, "golden hash changed: 0x%016" PRIx64, one);
 }
 
 static void nonsense() {

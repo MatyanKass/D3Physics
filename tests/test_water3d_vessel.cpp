@@ -337,7 +337,7 @@ static void memory() {
     const Crate c = crate(w, s, b, {0.9f, 0.3f, 0.6f}, 500, d);
     s.giveVessel(c.vessel, int64_t(0.3 / s.unitVolume()));
     const auto run = [&](int n) { for (int i = 0; i < n; ++i) { if (i % 40 == 0) w.applyAngularImpulse(c.body, {0, 0, i % 80 ? 500.0f : -500.0f}); s.step(kDt, &w); w.step(kDt); } };
-    run(960);   // the lists of cells under it have grown to their size, and the first water went over the rim
+    run(1300);   // the lists of cells under it have grown to their size, and the first water went over the rim
     const long before = g_news;
     run(160);
     CHECK(g_news == before, "%ld allocations in 160 steps", g_news - before);

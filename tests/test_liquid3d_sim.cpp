@@ -54,6 +54,21 @@ static void comesAndGoes() {
     CHECK(wrong == 0, "%lld units were wrong", (long long)wrong);
 }
 
+// How far a car is afloat (Simulation::afloat): by its depth in the open water, by its weight in the particles.
+static void howAfloat() {
+    Simulation s;
+    const int box = beach(s, 8, 0);
+    CHECK(s.afloat(box) == 0 && s.afloat(-1) == 0 && s.afloat(99) == 0, "afloat in the air");
+    for (int i = 0; i < 360; ++i) s.step(kDt);
+    const float sheet = s.afloat(box);
+    CHECK(std::fabs(sheet - 0.35f) < 0.03f, "of a box of density 350 is %g under water", double(sheet));
+    WaterZoneDef z; z.body = box;
+    s.waterZone(z);
+    double sum = 0;
+    for (int i = 0; i < 240; ++i) { s.step(kDt); if (i >= 120) sum += double(s.afloat(box)) / 120; }
+    CHECK(s.liquid() && std::fabs(sum - 0.2) < 0.03, "the particles carry %g of it, not a fifth for all of its weight", sum);
+}
+
 static void withoutJump() {
     // The governor takes the quality down and up again while a box floats in the zone: neither the surface nor the box may jump.
     Simulation s;
@@ -143,7 +158,7 @@ static void fromC() {
 }
 
 int main(int argc, char** argv) {
-    struct { const char* name; void (*run)(); } all[] = {{"comes", comesAndGoes}, {"jump", withoutJump}, {"bits", sameBits}, {"c", fromC}};
+    struct { const char* name; void (*run)(); } all[] = {{"comes", comesAndGoes}, {"afloat", howAfloat}, {"jump", withoutJump}, {"bits", sameBits}, {"c", fromC}};
     for (auto& t : all) if (argc < 2 || std::string(argv[1]) == t.name) t.run();
     return finish("liquid3d_sim");
 }

@@ -495,7 +495,7 @@ static void determinism() {
     CHECK(one == scene(1, 1, true), "a snapshot does not continue like the original");
     CHECK(scene(1, 0.3f) == scene(3, 0.3f) && scene(1, 0.1f) != one, "quality");
     std::printf("water hash 0x%016" PRIx64 "\n", one);
-    CHECK(one == 0x5c5803d644b5eafbULL, "golden hash changed: 0x%016" PRIx64, one);
+    CHECK(one == 0xd37e5611ff6876fdULL, "golden hash changed: 0x%016" PRIx64, one);
 }
 
 // The surface keeps the bed in metres beside the exact one. A bed that changes under running waves has to reach both:

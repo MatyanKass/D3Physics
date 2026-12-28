@@ -628,5 +628,23 @@ int main() {
         }
         CHECK(more == 0, "%zu allocations in 360 updates of ten vehicles", more);
     }
+    // 22. Afloat is not a jump: the gas turns an arcade car over its nose in the air, not in the water, and with the nose far
+    // up it is eased. Nothing touches it, so what turns it is the help alone.
+    {
+        const auto fly = [](float afloat, float nose, float& wheel) {
+            World w; w.params.gravity = {};
+            Vehicle c(w, vehiclePreset(VehiclePreset::Arcade), {0, 50, 0});
+            w.params.gravity = {0, -kG, 0};
+            w.setTransform(c.body(), {0, 50, 0}, axisAngle({1, 0, 0}, -nose));
+            go(w, c, 30, [&](int) { c.input.throttle = 1; c.input.pitch = 1; c.input.afloat = afloat; });
+            wheel = 0; for (int i = 0; i < c.wheelCount(); ++i) wheel = std::max(wheel, std::fabs(c.wheel(i).spin));
+            return noseOf(w, c).y;
+        };
+        float dry, wet, up, upDry;
+        const float inAir = fly(0, 0, dry), inWater = fly(0.3f, 0, wet);
+        CHECK(inAir < -0.3f && std::fabs(inWater) < 0.05f, "the gas lowers the nose to %g in the air, %g in the water", double(inAir), double(inWater));
+        fly(1, 1.2f, up); fly(0, 1.2f, upDry);
+        CHECK(upDry > 20 && up < 0.5f * upDry, "nose up: the wheels turn at %g rad/s in the air, %g in the water", double(upDry), double(up));
+    }
     return finish("vehicle3d");
 }

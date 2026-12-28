@@ -454,6 +454,8 @@ void Vehicle::drive(float dt) {
     cut_ = clampf(worst > 1.1f ? cut_ - dt * 10 * (worst - 1.1f) : cut_ + dt * 2.5f, 0.05f, 1.0f);
     state_.traction = as.traction > 0 && cut_ < 0.95f && gas > 0.05f;
     gas *= mix(1.0f, cut_, unit(as.traction));
+    // and climbing out of deep water, its nose still afloat: as a driver would, before it stands on its tail (from 27 to 44 degrees)
+    if (used_.afloat > 0 && as.airLevel > 0) gas *= 1 - unit(5 * used_.afloat) * unit(4 * (dot(fwd, sky) * (gear_ < 0 ? -1.0f : 1.0f) - 0.45f));
 
     // ---- forces that stay the same during the step
     Vec3 F, T;
@@ -535,16 +537,18 @@ void Vehicle::drive(float dt) {
     // No wheel on the ground is no jump when it floats: there the gas must not turn the car over its nose. It is kept level, as in
     // the air, and against the wheels: turning in the water at full gas, they turn the car the other way round.
     const float dry = 1 - unit(5 * used_.afloat);
-    if (!anyNear) {
-        const float ctl = maxf(as.airControl, 0.0f) * dry, level = maxf(as.airLevel, 0.0f);
+    // Also with a wheel or two on the bottom and the others off it: on a bank the driven ones would stand it on its tail.
+    const float loose = anyNear ? (1 - dry) * (1 - float(state_.wheelsOnGround) / float(std::max(n, 1))) : 1.0f;
+    if (loose > 0) {
+        const float ctl = anyNear ? 0.0f : maxf(as.airControl, 0.0f) * dry, level = maxf(as.airLevel, 0.0f);
         const Vec3 ask = (left * used_.pitch + fwd * used_.roll - up * used_.yaw) * (3.0f * ctl) + cross(up, sky) * (2.0f * level * (1 - maxf(std::fabs(used_.pitch), std::fabs(used_.roll)) * minf(ctl, 1.0f)));
         const float k = 4 * minf(ctl * maxf(maxf(std::fabs(used_.pitch), std::fabs(used_.roll)), std::fabs(used_.yaw)) + level, 2.0f);
         if (k > 0) {
             Vec3 a = (ask - c_.w) * k;
             const Sym3 I = inverse(c_.invI);
-            T += mul(I, a) * (1 + 3 * unit(used_.afloat));   // the water in it and around it turns with it
+            T += mul(I, a) * (loose * (1 + 3 * unit(used_.afloat)));   // the water in it and around it turns with it
         }
-        F += c_.g * (c_.mass * maxf(as.airGravity, 0.0f) * dry);
+        F += c_.g * (c_.mass * (anyNear ? 0.0f : maxf(as.airGravity, 0.0f) * dry));
     }
     // on its side or roof, slow, for a while: roll back
     const float tilt = dot(up, sky);

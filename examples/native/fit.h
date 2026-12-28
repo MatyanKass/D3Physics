@@ -99,8 +99,8 @@ std::vector<VesselDef> fitHollows(int preset) {
             // And about its middle, or what a wedge displaces and what is in it would turn the car over between them, forever.
             const float x = 0.95f * half.x, z = 0.95f * half.z - std::fabs(h->centroid.z - at.z), high = minf(0.94f * h->volume / (4 * x * z), 1.9f * half.y), low = at.y - half.y + 0.02f;
             v.centre = {at.x, clampf(h->centroid.y, low + 0.5f * high, at.y + half.y - 0.5f * high), h->centroid.z}; v.half = {x, 0.5f * high, z};
-            if (preset == kLorry && k == 0) { int n = 0; v.baffled = 0.15f; door(v, n, 1.10f, 1.20f, 2.42f, 0.82f, 1.56f, false); }
-            else open(v, preset == kBuggy ? 0.06f : 0.012f);   // the nose of a buggy is a cowl over an open frame: it goes under as fast as it is pushed
+            if (preset == kLorry && k == 0) { int n = 0; v.baffled = 0.15f; door(v, n, 1.10f, 1.20f, 2.42f, 0.82f, 1.56f, false); open(v, 0.05f); }   // the cab stands over the engine: its tunnel and pedals are open below
+            else open(v, 0.06f);   // the nose of a buggy and the frame of a lorry are open below: they go under as fast as they are pushed
             out.push_back(v);
         }
     } else if (const auto low = hullOf(0), high = hullOf(1); low && high) {

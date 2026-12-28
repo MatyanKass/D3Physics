@@ -46,9 +46,9 @@ float roadHeight(float a) { return 2.5f + 2.5f * det::sin(2 * a + 0.6f); }
 constexpr float kPondX = 34, kPondZ = -38, kPondLevel = -0.3f, kPondHalf = 16;
 constexpr float kFordX = -12, kFordZ = -2, kFordWide = 3.5f;
 // The bottom of the ford, m, every 2 m eastwards from kFordX (from the middle of the pond). A loaded pickup floats until its cab has
-// filled, so the hollow is long; the step out of it lifts the bonnet and puts the tailgate under; the way out is gentle, or the bed
-// would pour itself out over the tailgate.
-constexpr float kFord[15] = {0, -2, -3.4f, -3.6f, -3.6f, -3.6f, -3.6f, -2.4f, -1.1f, -1, -0.9f, -0.75f, -0.55f, -0.3f, 0};
+// filled, so the hollow is long; the way out is gentle, or the bed would pour itself out over the tailgate and a loaded lorry,
+// driven by its rear wheels alone, would not climb it (13 degrees; it gave up at 31, and at 18 now and then).
+constexpr float kFord[15] = {0, -2, -3.4f, -3.6f, -3.6f, -3.15f, -2.7f, -2.25f, -1.8f, -1.35f, -1, -0.75f, -0.55f, -0.3f, 0};
 float pondAt(float x, float z) {
     x -= kPondX; z -= kPondZ;
     const float a = (x + 0.5f) / 16.5f, b = z / 15.0f, bowl = -2.6f * (1 - smooth(0.45f, 1, std::sqrt(a * a + b * b))), beach = std::min(0.0f, -0.07f * (x + 16.5f));
@@ -429,7 +429,7 @@ void build(int preset) {
         d.w.addHull(b, ramp);
         for (int i = 0; i < 5; ++i) add(d, BodyType::Dynamic, {kPondX + 1.6f * float(i) - 1, 0.4f, kPondZ + 6 - float(i % 2)}, {0.4f, 0.4f, 0.4f}, kBox, 300, 0.4f * float(i));
         for (int i = 0; i < 4; ++i) {   // posts at both ends of the ford
-            const float x = kPondX + (i < 2 ? kFordX - 2 : 16.5f), z = kPondZ + kFordZ + (i % 2 ? 3.6f : -3.6f);
+            const float x = kPondX + (i < 2 ? kFordX - 2 : 16.5f), z = kPondZ + kFordZ + (i % 2 ? 1.0f : -1.0f) * (i < 2 ? 3.6f : 5.0f);   // wider where a car comes out, askew
             add(d, BodyType::Static, {x, bedAt(x, z) + 0.7f, z}, {0.09f, 0.9f, 0.09f}, kCone, 300);
         }
         add(d, BodyType::Dynamic, {kPondX + 5, 0.2f, kPondZ + 9}, {1.5f, 0.15f, 1}, kBox, 450, 0.3f);
@@ -558,7 +558,7 @@ EX(demo_input) void demo_input(float throttle, float brake, float steer, float h
 EX(demo_step) void demo_step() {
     ++demoSteps;
     Demo& d = *demo;
-    d.car.input.afloat = d.sim.has(Part::Water) ? d.sim.water().bodyWater(d.car.body()).submerged : 0.0f;
+    d.car.input.afloat = d.sim.afloat(d.car.body());
     d.car.update(d.w, kDt);
     for (size_t i = 0; i < d.dolls.size(); ++i) {
         Ragdoll& g = d.dolls[i];

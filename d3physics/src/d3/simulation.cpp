@@ -113,6 +113,15 @@ void Simulation::removeWaterZone(bool fade) {
 const WaterZoneDef* Simulation::waterZoneWanted() const { return p_->zoneWanted ? &p_->zoneDef : nullptr; }
 LiquidZone* Simulation::liquid() { return p_->zone && p_->zone->live() ? p_->zone.get() : nullptr; }
 const LiquidZone* Simulation::liquid() const { return p_->zone && p_->zone->live() ? p_->zone.get() : nullptr; }
+float Simulation::afloat(int body) const {
+    if (!p_->water || !world.alive(body)) return 0;
+    const float share = p_->water->bodyWater(body).submerged;
+    const LiquidZone* zone = liquid();
+    Vec3 push, twist;
+    const float weight = world.mass(body) * p_->water->params.gravity;
+    if (!zone || !(weight > 0) || !zone->liquid().bodyPush(body, push, twist)) return share;
+    return maxf(share, clampf(0.2f * push.y / weight, 0, 1));
+}
 
 void Simulation::stepWater(float dt) {
     Parts& p = *p_;
@@ -120,7 +129,10 @@ void Simulation::stepWater(float dt) {
     if (!p.zoneWanted) { w.step(dt, &world); return; }
     const WaterZoneDef& d = p.zoneDef;
     double x = d.x, z = d.z;
+    bool fits = true;   // what sticks out on one side only is pushed to that side by the water that is missing there
     if (d.body >= 0 && world.alive(d.body)) {
+        const Aabb room = world.bounds(d.body);
+        fits = room.hi.x - room.lo.x < 1.1f * d.sizeX && room.hi.z - room.lo.z < 1.1f * d.sizeZ;
         const DVec3 at = world.position(d.body);
         const Vec3 v = world.linearVelocity(d.body);
         x = at.x + double(clampf(0.2f * v.x, -0.25f * d.sizeX, 0.25f * d.sizeX));   // more room ahead than behind
@@ -150,7 +162,7 @@ void Simulation::stepWater(float dt) {
     const double floor = std::min(lowest - double(d.cell), level - std::clamp(tall - 1.0, 0.5 * tall, 0.75 * tall));
     const bool comes = wetCells > 0 && level - floor <= 0.75 * tall;
     const bool stays = p.zone && wetCells > 0 && lowest >= p.zoneFloor && level - p.zoneFloor <= 0.85 * tall;
-    const bool rich = !p.zoneLeaves && governor.quality()[Part::Water] >= d.quality;
+    const bool rich = fits && !p.zoneLeaves && governor.quality()[Part::Water] >= d.quality;
     const bool may = rich && (p.zone ? stays : comes);
     p.zoneRest = std::max(0.0f, p.zoneRest - dt);
     const float pace = d.fade > 0 ? dt / d.fade : 1.0f;
