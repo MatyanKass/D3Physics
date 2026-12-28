@@ -66,18 +66,53 @@ std::vector<VesselDef> fitHollows(int preset) {
     const int model = carModel(preset);
     if (model < 0) return out;
     const float lift = preset >= kPickup ? 0.0f : vehiclePreset(VehiclePreset(preset)).chassis.offset.y - ChassisDef{}.offset.y;
-    for (size_t k = 0; k < (preset == kBuggy ? 1 : 2) && k < shapes.l->models[size_t(model)].hulls.size(); ++k) {
-        const auto h = shapes.hull(model, k, 1, {-2, 1});
-        if (!h) continue;
-        const Vec3 half = (h->bounds.hi - h->bounds.lo) * 0.5f, at = center(h->bounds) + Vec3{0, lift, 0};
-        VesselDef v; v.enclosed = true;
-        // Nearly as long and wide as the shell, so that below the waterline it holds what the shell displaces, and as high as
-        // 0.94 of the shell's volume makes it: the rest is sheet metal, seats and engine.
-        const float x = 0.95f * half.x, z = 0.95f * half.z, high = minf(0.94f * h->volume / (4 * x * z), 1.9f * half.y);
-        const float low = at.y - half.y + 0.02f;
-        v.centre = {at.x, low + 0.5f * high, at.z}; v.half = {x, 0.5f * high, z};
-        for (int i = 0; i < 4; ++i) v.leaks[i] = {{at.x + (i & 1 ? 1 : -1) * x, low, at.z + (i & 2 ? 0.8f : -0.8f) * z}, 0.012f, 0};   // gaps around doors and hoods
-        out.push_back(v);
+    const auto hullOf = [&](size_t k) { return k < shapes.l->models[size_t(model)].hulls.size() ? shapes.hull(model, k, 1, {-2, 1}) : nullptr; };
+    // The round holes a room under the bonnet or a frame has, open to the road below
+    const auto open = [](VesselDef& v, float area) { for (int i = 0; i < 4; ++i) v.leaks[i] = {v.centre + Vec3{(i & 1 ? 1 : -1) * v.half.x, -v.half.y, (i & 2 ? 0.8f : -0.8f) * v.half.z}, area, 0}; };
+    // The lines round a door on both sides: under it, and up its two edges. Rubber keeps out rain, not a pond: some millimetres
+    // stay open below (drain slots of the door), less at the edges. Measured on the drawn lines; the widths are guesses.
+    const auto door = [](VesselDef& v, int& n, float x, float z0, float z1, float y0, float y1, bool second) {
+        for (float s : {-1.0f, 1.0f}) {
+            v.gaps[n++] = {{s * x, y0, z0}, {s * x, y0, z1}, 0.004f, {s, 0, 0}};
+            if (!second) v.gaps[n++] = {{s * x, y0, z0}, {s * x, y1, z0}, 0.0015f, {s, 0, 0}};
+            v.gaps[n++] = {{s * x, y0, z1}, {s * x, y1, z1}, 0.0015f, {s, 0, 0}};
+        }
+    };
+    if (preset == kPickup) {
+        VesselDef nose; nose.enclosed = true; nose.centre = {0, 0.80f, 1.73f}; nose.half = {0.78f, 0.27f, 0.64f};
+        open(nose, 0.012f);
+        out.push_back(nose);
+        // The cab, one room from its floor to the roof: as wide as its volume over the doors and under the glass makes it
+        VesselDef cab; cab.enclosed = true; cab.centre = {0, 1.075f, 0.125f}; cab.half = {0.80f, 0.515f, 0.92f};
+        cab.baffled = 0.15f;                                                            // seats
+        int n = 0;
+        door(cab, n, 0.945f, 0.035f, 1.03f, 0.56f, 1.25f, false); door(cab, n, 0.945f, 0.035f, -0.72f, 0.56f, 1.25f, true);
+        out.push_back(cab);
+    } else if (preset == kLorry || preset == kBuggy) {
+        for (size_t k = 0; k < (preset == kBuggy ? 1 : 2); ++k) {
+            const auto h = hullOf(k);
+            if (!h) continue;
+            const Vec3 half = (h->bounds.hi - h->bounds.lo) * 0.5f, at = center(h->bounds);
+            VesselDef v; v.enclosed = true;
+            // Nearly as long and wide as the shell, so that below the waterline it holds what the shell displaces, and as high as
+            // 0.94 of the shell's volume makes it: the rest is sheet metal, seats and engine.
+            const float x = 0.95f * half.x, z = 0.95f * half.z, high = minf(0.94f * h->volume / (4 * x * z), 1.9f * half.y), low = at.y - half.y + 0.02f;
+            v.centre = {at.x, low + 0.5f * high, at.z}; v.half = {x, 0.5f * high, z};
+            if (preset == kLorry && k == 0) { int n = 0; v.baffled = 0.15f; door(v, n, 1.10f, 1.20f, 2.42f, 0.82f, 1.56f, false); }
+            else open(v, 0.012f);
+            out.push_back(v);
+        }
+    } else if (const auto low = hullOf(0), high = hullOf(1); low && high) {
+        // Nose, cabin and boot with the shell's cross-section; the cabin goes on up to the roof
+        const Vec3 half = (low->bounds.hi - low->bounds.lo) * 0.5f, at = center(low->bounds) + Vec3{0, lift, 0};
+        const float x = 0.95f * half.x, z = 0.95f * half.z, tall = minf(0.94f * low->volume / (4 * x * z), 1.9f * half.y), foot = at.y - half.y + 0.02f;
+        const float cut[4] = {at.z - z, -0.85f, 0.75f, at.z + z};
+        for (int k : {2, 1, 0}) {
+            const float zc = 0.5f * (cut[k] + cut[k + 1]), hz = 0.5f * (cut[k + 1] - cut[k]) - 0.01f, up = tall + (k == 1 ? 0.94f * high->volume / (4 * x * hz) : 0);
+            VesselDef v; v.enclosed = true; v.centre = {0, foot + 0.5f * up, zc}; v.half = {x, 0.5f * up, hz};
+            if (k == 1) { int n = 0; v.baffled = 0.15f; door(v, n, 0.87f, -0.46f, 0.62f, 0.262f + lift, 0.85f + lift, false); } else open(v, k ? 0.012f : 0.002f);
+            out.push_back(v);
+        }
     }
     if (preset == kPickup) {
         // the floor of the bed is a box of sheet metal: it floods too, or its solid collision shape would float a ton
@@ -87,7 +122,10 @@ std::vector<VesselDef> fitHollows(int preset) {
         VesselDef v; v.centre = {0, 0.9035f, -1.71f}; v.half = {0.795f, 0.2465f, 0.805f};   // as the drawn liner
         for (int i = 0; i < 2; ++i) v.blocks[i] = {i ? 0.70f : -0.70f, 0.15f, 0.125f, 0.545f, 0.408f};        // the wheel boxes
         v.rim[3] = 9;                                                                    // the cab
-        v.leaks[0] = {{-0.4f, 0.659f, -2.58f}, 0.005f, 0.7f}; v.leaks[1] = {{0.4f, 0.659f, -2.58f}, 0.005f, 0.7f};   // under the tailgate
+        // under the tailgate and up both its sides, where its lines are drawn; and a drain in each corner of the floor
+        v.gaps[0] = {{-0.77f, 0.659f, -2.60f}, {0.77f, 0.659f, -2.60f}, 0.005f, {0, 0, -1}};
+        for (int i = 0; i < 2; ++i) v.gaps[1 + i] = {{i ? 0.77f : -0.77f, 0.67f, -2.60f}, {i ? 0.77f : -0.77f, 1.15f, -2.60f}, 0.004f, {0, 0, -1}};
+        for (int i = 0; i < 4; ++i) v.gaps[3 + i] = {{i & 1 ? 0.70f : -0.71f, 0.49f, i & 2 ? -0.97f : -2.40f}, {i & 1 ? 0.71f : -0.70f, 0.49f, i & 2 ? -0.97f : -2.40f}, 0.015f, {0, -1, 0}};
         out.push_back(v);
     }
     if (preset == kLorry) {
@@ -95,12 +133,19 @@ std::vector<VesselDef> fitHollows(int preset) {
         for (int i = 0; i < 2; ++i) f.leaks[i] = {{i ? 1.05f : -1.05f, 1.0f, -2.5f}, 0.02f, 0};
         out.push_back(f);
         VesselDef v; v.centre = {0, 1.3125f, -1.025f}; v.half = {1.070f, 0.2125f, 1.872f};                     // between the drop sides
-        for (int i = 0; i < 4; ++i) v.leaks[i] = {{i & 1 ? 0.9f : -0.9f, 1.10f, i & 2 ? -2.89f : 0.84f}, 0.006f, 0.7f};
+        // under the drop sides and the tail, and at its two corners
+        for (int i = 0; i < 2; ++i) {
+            const float s = i ? 1.0f : -1.0f;
+            v.gaps[i] = {{s * 1.145f, 1.10f, -2.88f}, {s * 1.145f, 1.10f, 0.83f}, 0.003f, {s, 0, 0}};
+            v.gaps[3 + i] = {{s * 1.07f, 1.11f, -2.965f}, {s * 1.07f, 1.52f, -2.965f}, 0.004f, {0, 0, -1}};
+        }
+        v.gaps[2] = {{-1.06f, 1.10f, -2.965f}, {1.06f, 1.10f, -2.965f}, 0.005f, {0, 0, -1}};
         out.push_back(v);
     }
     if (preset == kBuggy) {
         VesselDef v; v.centre = {0, 0.6815f, -0.425f}; v.half = {0.540f, 0.1785f, 0.970f}; v.rim[3] = 9;     // the tub; the nose closes it in front
-        for (int i = 0; i < 2; ++i) v.leaks[i] = {{i ? 0.35f : -0.35f, 0.505f, -1.30f}, 0.006f, 0.7f};
+        v.gaps[0] = {{-0.53f, 0.505f, -1.47f}, {0.53f, 0.505f, -1.47f}, 0.005f, {0, 0, -1}};      // the seams of the floor: behind and along both sides
+        for (int i = 0; i < 2; ++i) v.gaps[1 + i] = {{i ? 0.615f : -0.615f, 0.505f, -1.35f}, {i ? 0.615f : -0.615f, 0.505f, 0.45f}, 0.0025f, {i ? 1.0f : -1.0f, 0, 0}};
         out.push_back(v);
     }
     return out;
@@ -110,9 +155,10 @@ std::vector<VesselDef> fitHollows(int preset) {
 std::vector<DryBox> fitDry(int preset) {
     if (preset == kPickup) return {
         {{0, 0.905f, -1.73f}, {0.92f, 0.265f, 0.87f}, 1, 1, 3},        // the bed, from under its floor to the tops of its sides: below that the pond is seen under the bumper
-        {{0, 0.65f, 0.74f}, {0.56f, 0.20f, 1.60f}, 1, 1, 0},           // between the front wheels
-        {{0, 0.65f, 0.05f}, {0.90f, 0.20f, 0.90f}, 1, 1, 0},           // between the sills
-        {{0, 1.00f, 0.69f}, {0.90f, 0.17f, 1.56f}, 1, 1, 0},           // bonnet and doors
+        {{0, 0.65f, 1.645f}, {0.56f, 0.20f, 0.695f}, 1, 1, 0},         // between the front wheels
+        {{0, 0.65f, 0.05f}, {0.90f, 0.20f, 0.90f}, 1, 1, 1},           // between the sills
+        {{0, 1.00f, 1.66f}, {0.90f, 0.17f, 0.59f}, 1, 1, 0},           // bonnet
+        {{0, 1.00f, 0.10f}, {0.90f, 0.17f, 0.97f}, 1, 1, 1},           // doors
         {{0, 1.46f, -0.28f}, {0.73f, 0.33f, 0.58f}, 1.17f, 1, 1},      // cab
         {{0, 1.32f, 0.56f}, {0.77f, 0.17f, 0.30f}, 1.1f, 1.4f, 1},     // behind the windscreen
     };
@@ -125,9 +171,12 @@ std::vector<DryBox> fitDry(int preset) {
     if (preset > 2 && preset != 4) return {};
     const float lift = vehiclePreset(VehiclePreset(preset)).chassis.offset.y - ChassisDef{}.offset.y;
     std::vector<DryBox> out{
-        {{0, 0.49f, -0.12f}, {0.53f, 0.27f, 1.85f}, 1, 1, 0},          // between the wheels, nose to tail
-        {{0, 0.49f, 0.0f}, {0.84f, 0.27f, 0.85f}, 1, 1, 0},            // between the sills
-        {{0, 0.78f, -0.15f}, {0.84f, 0.18f, 1.75f}, 1, 1, 0},          // above the wheels
+        {{0, 0.49f, 1.29f}, {0.53f, 0.27f, 0.44f}, 1, 1, 0},           // between the wheels: nose and tail
+        {{0, 0.49f, -1.41f}, {0.53f, 0.27f, 0.56f}, 1, 1, 2},
+        {{0, 0.49f, 0.0f}, {0.84f, 0.27f, 0.85f}, 1, 1, 1},            // between the sills
+        {{0, 0.78f, 1.175f}, {0.84f, 0.18f, 0.425f}, 1, 1, 0},         // above the wheels: nose, cabin, tail
+        {{0, 0.78f, -0.05f}, {0.84f, 0.18f, 0.80f}, 1, 1, 1},
+        {{0, 0.78f, -1.375f}, {0.84f, 0.18f, 0.525f}, 1, 1, 2},
         {{0, 1.09f, -0.30f}, {0.55f, 0.18f, 0.62f}, 1.22f, 1.55f, 1},  // under the roof, wider and longer at the foot
     };
     for (DryBox& b : out) b.centre.y += lift;

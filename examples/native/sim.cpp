@@ -431,6 +431,12 @@ void Sim::doStep(double due) {
         const LiquidZone::Rect r = zone->rect();
         const float hole[] = {float(r.x0), float(r.z0), float(r.x1), float(r.z1)}; std::copy(hole, hole + 4, k.hole);
     }
+    f.tub.index.clear();
+    if (water && ::demo->sim.water().liquidVesselSurface(p.mesh)) {
+        f.tub.v = p.mesh.vertices; f.tub.index = p.mesh.indices;
+        const float x = float(p.mesh.origin.x), y = float(p.mesh.origin.y), z = float(p.mesh.origin.z);
+        for (size_t i = 0; i + 9 < f.tub.v.size(); i += 10) { f.tub.v[i] += x; f.tub.v[i + 1] += y; f.tub.v[i + 2] += z; }
+    }
     f.surfaceMs = float((seconds() - ts) * 1000);
     // The parts of the picture's data have nothing to do with each other: side by side.
     f.waterN = ::demo->sim.water().nx();
@@ -487,7 +493,7 @@ void Sim::doStep(double due) {
     { const float* a = demo_drops(); f.drops.assign(a, a + size_t(info[27]) * 24); }
     if (const uint8_t* a = demo_wet()) { f.wet.assign(a, a + kWetN * kWetN); std::copy(demo_wet_at(), demo_wet_at() + 3, f.wetAt.begin()); } else f.wet.clear();
     { const float* a = demo_vessels(); f.vessels.assign(a, a + size_t(demo_vessel_count()) * 20);
-      const float* c = demo_vessel_cells(); f.cells.assign(c, c + cellsOut.size()); }
+      const float* c = demo_vessel_cells(); f.cells.assign(c, c + cellsOut.size()); f.tubAt = liquidAt; }
     if (const uint8_t* m = demo_car_wet()) { f.carWet.assign(m, m + kCarWet); std::copy(demo_car_wet_info(), demo_car_wet_info() + 16, f.carWetAt.begin()); } else f.carWet.clear();
     if (water) {
         if (fields) {

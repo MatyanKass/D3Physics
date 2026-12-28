@@ -106,7 +106,7 @@ int pictures(const Options& o) {
                 if (i == o.thenStep) app.sim().send(o.then);
                 if (in(o.blasts, i)) app.sim().send({Command::Blast, {}});
                 app.advance(1);
-                const bool shown = i + 40 >= o.steps || near(i + 1); app.flowOnly = !shown;
+                const bool shown = i == 0 || i + 40 >= o.steps || near(i + 1) || std::any_of(o.keys.begin(), o.keys.end(), [&](const auto& k) { return k.step == i; }); app.flowOnly = !shown;
                 if (shown || (o.warm > 0 && i + 4 + o.warm >= (o.shots.empty() ? o.steps : *std::max_element(o.shots.begin(), o.shots.end()) ) - o.span)) app.frame(win, seconds());   // the water needs a few pictures to carry its patterns
                 if (in(o.shots, i + 1)) { glFinish(); save(o.shot.substr(0, o.shot.rfind('.')) + "-" + std::to_string(i + 1) + ".png", o.w, o.h); }
             }

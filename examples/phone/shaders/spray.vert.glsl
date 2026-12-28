@@ -9,7 +9,7 @@ uniform mat4 uMat; uniform vec3 uEye, uVel; uniform vec2 uPx; uniform float uPas
 out vec2 vQ; out vec2 vS; out vec2 vM; flat out vec4 fA; flat out vec4 fB; out vec3 vP; out float vG;
 void main(){
   vec2 c = vec2((gl_VertexID & 1) * 2 - 1, (gl_VertexID & 2) - 1); gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vQ = c; vS = vM = vec2(0.0); fA = fB = vec4(0.0); vP = vec3(0.0); vG = 1.0;
-  vec3 at = aP.xyz, flip = vec3(1.0); float r = aP.w, kind = aL.w, film = step(1.5, kind), mist = step(0.5, kind) * (1.0 - film), torn = film > 0.5 ? max(kind - 2.0, 0.8 * smoothstep(0.07, 0.22, aL.z)) : 1.0, /* what has flown a fifth of a second is grain and drops, whole or not */ cloud = (1.0 - film) * (1.0 - mist) * step(1e-4, aW.x);
+  vec3 at = aP.xyz, flip = vec3(1.0); float r = aP.w, kind = aL.w, film = step(1.5, kind), mist = step(0.5, kind) * (1.0 - film), pours = film * step(aV.w, -1e-6), torn = film > 0.5 ? max(kind - 2.0, 0.8 * (1.0 - pours) * smoothstep(0.07, 0.22, aL.z)) : 1.0, /* what has flown a fifth of a second is grain and drops, whole or not */ cloud = (1.0 - film) * (1.0 - mist) * step(1e-4, aW.x);
   if (uPass > 0.5 && uPass < 1.5) { // a ring runs outwards on the water
     if (kind < 3.5 || kind > 4.5) return; float R = 0.03 + 1.2 * r + 0.45 * aL.z; vP = at + vec3(c.x * R, 0.012, c.y * R); if (length(vP - uEye) < 0.5) return; gl_Position = uMat * vec4(vP, 1.0); fA = vec4(aL.z * 2.0, (0.05 + 3.0 * r) / R, 0.0, 0.0); return; } // how old, and how far the speckle of foam reaches
   if (kind > 3.5) return;
@@ -40,11 +40,11 @@ void main(){
   vP = at + B * film + e1 * q.x + e2 * q.y; gl_Position = uMat * vec4(vP, 1.0);
   if (film > 0.5) { // where this dot is in its sheet: along the edge that threw it, and back in time
     vec2 k = vec2(yy * q.x - xy * q.y, xx * q.y - xy * q.x) * (w / max(xx * yy - xy * xy, 1e-12));
-    vS = vec2(aW.w + dot(a, k) * length(aW.xyz), aB.w - aV.w * (1.0 + dot(b, k)));
+    vS = vec2(aW.w + dot(a, k) * length(aW.xyz), aB.w - abs(aV.w) * (1.0 + dot(b, k)));
     if (aC.w > 0.0 && uPass < 0.5) { vec3 o = W * dot(a, k) + B * (1.0 + dot(b, k)); float up = dot(o, wall.xyz); vG = max(wall.w + up, length(o - wall.xyz * up) - aC.w); }   // how far this dot is from the wall
   } else vS = vec2(c.x * len * (cloud > 0.5 ? 0.45 : 1.0), c.y * wide) + seed * vec2(7.31, 3.17);
   if (uPass > 1.5) thick = min(thick, uPass > 2.5 ? 0.0006 : 0.0025);   // a cluster of clouds makes no white ball in the mirror
   if (film > 0.5 && aC.w > 0.0 && abs(wall.y) < 0.6) thick *= mix(0.04, 1.0, smoothstep(0.03, 0.15, wall.w));   // clear water running down a wall is hardly seen
   float own = min(length(aV.xyz), length(aV.xyz - uVel));   // m/s against the ground or against what the camera goes along with
-  fA = vec4(thick, cloud > 0.5 ? clamp(1.6 * aL.x + smoothstep(2.8, 4.5, length(aV.xyz)), 0.0, 1.0) : aL.x, mist, film > 0.5 ? max(smoothstep(3.0, 4.5, own), step(0.0, aV.y)) - 1.0 : cloud); /* w of a sheet: below 0 it is slow; of a cloud: how white; slow water without bubbles is large clear drops */ fB = vec4(seed, film * (1.0 + step(aV.y, -0.3)), /* 2: a sheet that falls */ film > 0.5 ? torn : cloud * max(smoothstep(0.08, 0.30, aW.x), smoothstep(0.12, 0.35, aL.z)), wide * px); // of a cloud: how far it has come apart
+  fA = vec4(thick, cloud > 0.5 ? clamp(1.6 * aL.x + smoothstep(2.8, 4.5, own), 0.0, 1.0) : aL.x, mist, film > 0.5 ? max(smoothstep(3.0, 4.5, own), step(0.0, aV.y)) - 1.0 : cloud); /* w of a sheet: below 0 it is slow; of a cloud: how white; slow water without bubbles is large clear drops */ fB = vec4(seed, film * (1.0 + step(aV.y, -0.3)) * (1.0 - pours) + pours * (3.0 + min(aL.z, 0.9)), /* 2: a sheet that falls, from 3: a curtain out of a gap and its age in s */ film > 0.5 ? torn : cloud * max(smoothstep(0.08, 0.30, aW.x), smoothstep(0.12, 0.35, aL.z)), wide * px); // of a cloud: how far it has come apart
 }

@@ -170,6 +170,7 @@ struct SprayDrop {
     Vec3 stretch;                 // m/s, growth of `along`: an edge that slows down throws every piece slower than the last
     Vec3 open;                    // m/s, growth of `wide`: its neighbours in the row fly another way
     float torn = 0;               // 0 whole .. 1 drops
+    bool pours = false;           // a curtain out of a gap (VesselGap): smooth water that its tension draws into strands before it is torn
     float grain[3] = {0, 0, 0};   // m, where it is in its sheet: along the edge, along the flight, and half its length there: for pictures
     // What a torn sheet leaves, if fine > 0: a cloud of droplets that fly together and drift apart.
     float fine = 0;               // m, radius of its droplets: these feel the air, not the ball of `radius`
@@ -259,7 +260,8 @@ struct VesselDef {
     float rim[4] = {-1, -1, -1, -1};
     // The solid shapes of the body fill this place already, as a cabin inside a hull: then it displaces nothing more and has no rim.
     bool enclosed = false;
-    static constexpr int kLeaks = 4, kBlocks = 4, kGaps = 8;
+    float baffled = 0;            // enclosed: 0 .. 1 of critical damping that seats or boards in it give the slosh
+    static constexpr int kLeaks = 4, kBlocks = 4, kGaps = 10;
     VesselLeak leaks[kLeaks];
     VesselGap gaps[kGaps];
     VesselBlock blocks[kBlocks];  // only of open vessels
@@ -411,6 +413,7 @@ public:
     // PC core. Water shallower than 3 cm and tapered hollows stay columns, and so does all of it below quality 0.5. -1: none.
     void setLiquidVessel(int vessel);
     int liquidVessel() const;
+    bool liquidVesselOn() const;                                            // it is particles now
     // Its surface, from the middle of the hollow in the axes of the body, m; false: it is columns now, draw those.
     bool liquidVesselSurface(LiquidMesh& out);
 

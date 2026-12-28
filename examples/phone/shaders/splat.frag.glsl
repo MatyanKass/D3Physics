@@ -17,7 +17,13 @@ void main(){ // x: m of water that scatters (counted as droplets of 1.8 mm), y: 
   float t = s * fA.x * front * smoothstep(-0.03, 0.0, vG);
   if (fA.z > 0.5) { o = vec4(0.0, 0.0, t * (uQ > 0 ? 0.3 + 1.4 * texture(uTile, vQ * 0.12 + fB.x * vec2(7.31, 3.17)).a : 1.0), 0.0); return; }
   float white = 1.0, lS = level(vS), lM = level(vM);
-  if (fB.y > 0.5) { // a sheet: glassy, wrinkled along its flight; then holes that eat it up, and what is left between them is torn water
+  if (fB.y > 2.5) { // a curtain out of a gap: smooth glass at the lip, drawn into threads a finger apart as it falls, and these into beads
+    float age = fB.y - 3.0, full = smoothstep(0.005, 0.03, fA.x), cut = smoothstep(0.03, 0.26, age) * (1.0 - 0.6 * full); float strand = textureLod(uTile, vS * vec2(4.6, 0.22) + 0.13, lS + 0.5).r; if (uQ > 0) strand = 0.55 * strand + 0.45 * textureLod(uTile, vS * vec2(11.0, 0.5) + 0.57, lS + 1.6).r;
+    float bead = textureLod(uTile, vS * vec2(9.0, 3.6) + 0.31, lS + 1.5).r, thread = smoothstep(0.40, 0.62, strand);
+    t *= mix(0.75 + 0.5 * strand, 2.6 * thread, cut) * mix(1.0, 1.7 * smoothstep(0.36, 0.60, bead), max(smoothstep(0.22, 0.45, age), fB.z) * (1.0 - 0.6 * full)) * smoothstep(0.0, 0.25, s);
+    if (t < 1e-5) discard;
+    white = clamp(0.02 + 0.22 * cut * (1.0 - full) * smoothstep(0.50, 0.75, strand) + 0.5 * fB.z * fB.z + 0.12 * fA.y, 0.0, 1.0);   // clear water: white is only what has torn
+  } else if (fB.y > 0.5) { // a sheet: glassy, wrinkled along its flight; then holes that eat it up, and what is left between them is torn water
     float whole = t, thick = smoothstep(0.012, 0.05, fA.x) * step(1.5, fB.y); // centimetres of water pour as one body, whatever its age
     float torn = max(smoothstep(0.15, 0.55, fB.z), 1.0 - smoothstep(0.002, 0.012, fA.x)), solid = 0.0; // grown past what its water covers: grain, not a net with holes
     if (torn < 1.0) { vec4 n = textureLod(uTile, vS * vec2(3.4, 0.9), lS + 0.81); solid = n.r; if (uQ > 0) { vec4 m = textureLod(uTile, vS * vec2(8.7, 2.3) + 0.37, lS + 2.16); solid = 0.42 * n.r + 0.38 * m.r + 0.2 * n.a; } }   // torn and thick are one value a piece: no fetch that goes to nothing

@@ -240,6 +240,7 @@ void WaterSurface::setLiquidVessel(int vessel) {
     if (vessel >= 0 && size_t(vessel) < d_->vessels.size() && d_->vessels[size_t(vessel)].alive && !d_->vessels[size_t(vessel)].def.enclosed) { d_->tub.vessel = vessel; d_->tub.make(d_->vessels[size_t(vessel)], d_->unitVolume()); }
 }
 int WaterSurface::liquidVessel() const { return d_->tub.vessel; }
+bool WaterSurface::liquidVesselOn() const { return d_->tub.on; }
 bool WaterSurface::liquidVesselSurface(LiquidMesh& out) {
     if (!d_->tub.on) return false;
     d_->tub.water[0].surface(out);

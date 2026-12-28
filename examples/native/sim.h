@@ -71,6 +71,8 @@ struct Frame {
     std::vector<Item> items;
     std::vector<CarPose> cars;      // the player's first
     std::vector<Skin> skins;
+    Skin tub;                       // the liquid in the bed of the car, from the middle of the hollow in its axes; no triangles: none
+    int tubAt = -1;                 // its hollow, a number in `vessels`
     std::vector<float> cloth;       // 7 floats a corner
     std::vector<float> drops;       // demo_drops(): 24 floats each, water in the air
     std::vector<float> vessels;     // demo_vessels(): 20 floats each, hollows with water of their own

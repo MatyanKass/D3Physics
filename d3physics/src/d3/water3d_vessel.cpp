@@ -132,7 +132,7 @@ int64_t WaterSurface::takeVessel(int vessel, int64_t units) {
 
 // Water that leaves at a place of the rim (or a leak: along = 0). A piece of a sheet where it falls, else straight into the cell.
 // thick: m, of the water as it goes over. A film thinner than kFilmSheet would be torn into clouds by the wall it runs down: a few drops of it show, the rest is below.
-void WaterSurface::Data::spill(const WaterParams& p, const DVec3& at1, Vec3 along, Vec3 out, Vec3 v, float speed, float thick, float fall, int64_t units, float dt, uint64_t place) {
+void WaterSurface::Data::spill(const WaterParams& p, const DVec3& at1, Vec3 along, Vec3 out, Vec3 v, float speed, float thick, float fall, int64_t units, float dt, uint64_t place, float run) {
     if (units <= 0) return;
     const Vec3 way = v + out * speed;
     const float flight = dt * float(sheetStride(p.quality));   // s between two pieces of one place
@@ -150,7 +150,7 @@ void WaterSurface::Data::spill(const WaterParams& p, const DVec3& at1, Vec3 alon
         }
         if (units <= 0) return;
     }
-    if (p.livingSpray && fall > 0.12f && (!sheet || thick < kFilmSheet)) {   // and what a hole lets out: a thin jet
+    if (p.livingSpray && fall > 0.12f && (!sheet || thick < (run > 0 ? 0.25f * kFilmSheet : kFilmSheet))) {   // and what a hole lets out: a thin jet
         const int64_t one = std::max<int64_t>(1, int64_t(double(kBead) / unitVolume()));
         for (int k = 0; k < 1 && units >= one && int(drops.size()) < dropRoom(p.quality); ++k) {
             SprayDrop d;
@@ -176,7 +176,8 @@ void WaterSurface::Data::spill(const WaterParams& p, const DVec3& at1, Vec3 alon
             d.wide = along; d.source = v;
             d.along = (d.velocity - d.source) * d.span;
             d.grain[0] = float(at1.x * double(along.x) + at1.z * double(along.z)) / maxf(length(along), 1e-3f); d.grain[1] = -speed * float(steps & 0xFFFFF) * dt; d.grain[2] = length(d.along);
-            d.torn = 0.3f * noise01(steps * 131 + 11, uint64_t(drops.size()));
+            if (run > 0 && speed < 3) { d.pours = true; d.grain[0] = run; d.grain[1] = -float(steps % 4096) / 40; d.torn = 0; }   // calmly over an edge
+            else d.torn = 0.3f * noise01(steps * 131 + 11, uint64_t(drops.size()));
         }
         drops.push_back(d);
         return;
@@ -192,7 +193,7 @@ void WaterSurface::Data::spill(const WaterParams& p, const DVec3& at1, Vec3 alon
 }
 
 // What a gap lets out: a thin curtain as long as the piece that runs, and drips when there is too little for one.
-void WaterSurface::Data::seep(const WaterParams& p, const DVec3& at1, Vec3 along, Vec3 out, Vec3 v, float speed, float wide, bool below, int64_t units, float dt, uint64_t place) {
+void WaterSurface::Data::seep(const WaterParams& p, const DVec3& at1, Vec3 along, Vec3 out, Vec3 v, float speed, float wide, bool below, int64_t units, float dt, uint64_t place, float run) {
     const Vec3 flat{out.x, 0, out.z}, level = lengthSq(flat) > 1e-4f ? normalize(flat) : Vec3{1, 0, 0};
     const bool copy = at1.x > keepOut[0] && at1.x < keepOut[2] && at1.z > keepOut[1] && at1.z < keepOut[3];
     if (!p.livingSpray || below || copy || int(drops.size()) >= dropRoom(p.quality)) { spill(p, at1, {}, level, v, speed, 0, below ? 0.0f : 1.0f, units, dt, place); return; }
@@ -204,13 +205,13 @@ void WaterSurface::Data::seep(const WaterParams& p, const DVec3& at1, Vec3 along
     d.velocity = v + out * speed;
     const float area = 2 * length(along) * maxf(speed * flight, 1e-4f);
     if (volume / area > 0.3f * wide * 0.6f && speed > 0.25f) {   // it is a sheet; else single drops fall off the edge
-        d.span = 0.5f * flight * 1.35f;
+        d.span = 0.5f * flight * 1.9f;
         const float lead = flight * 0.5f * noise01(97, place);
         d.position = moved(d.position, out * (speed * lead) + Vec3{0, -0.5f * p.gravity * lead * lead, 0});
         d.velocity.y -= p.gravity * lead;
         d.wide = along; d.source = v; d.along = (d.velocity - d.source) * d.span;
-        d.grain[0] = float(at1.x * double(along.x) + at1.z * double(along.z)) / maxf(length(along), 1e-3f); d.grain[1] = -speed * float(steps & 0xFFFFF) * dt; d.grain[2] = length(d.along);
-        d.torn = 0.25f + 0.3f * noise01(steps * 131 + 11, place);
+        d.grain[0] = run; d.grain[1] = -float(steps % 4096) / 40; d.grain[2] = length(d.along);   // the threads stand where the gap makes them
+        d.pours = true;
     } else {
         d.position = moved(d.position, along * (2 * noise01(steps * 131 + 13, place) - 1));
         if (d.radius > 0.0025f) { d.fine = 0.0022f; d.spread = minf(0.5f * length(along), 0.05f); d.loose = 0.15f; }
@@ -329,7 +330,7 @@ bool WaterSurface::Data::gapFlow(const WaterParams& p, World& world, float dt, s
             speed /= parts;
             if (!runs || below || (throws && double(sum) * unit > double(kSpill) * 0.25)) {
                 const Vec3 mid = la + run * ((float(a) + 0.5f * parts) / float(many)), at1 = o.at.p + mul(R, mid);
-                seep(p, moved(b.x, at1), mul(R, run) * (0.5f * parts / float(many)), out, here + cross(b.w, at1 - o.at.p), speed, q.wide, below, sum, dt, uint64_t(k) * 1024 + uint64_t(n * kPieces + a));
+                seep(p, moved(b.x, at1), mul(R, run) * (0.5f * parts / float(many)), out, here + cross(b.w, at1 - o.at.p), speed, q.wide, below, sum, dt, uint64_t(k) * 1024 + uint64_t(n * kPieces + a), length(run) * (float(a) + 0.5f * parts) / float(many) + 1.7f * float(n));
                 for (int m = a; m < to; ++m) owed[m] = 0;
             }
             a = to;
@@ -426,12 +427,12 @@ void WaterSurface::Data::fillVessels(const WaterParams& p, World& world, float d
                     if (q != 1) slowest = minf(slowest, w2);
                 }
                 // walls and eddies: 1 % of the critical damping for a ripple, more the higher it swashes (tuned)
-                const float brake = p.damping + std::sqrt(slowest) * (0.02f + 0.5f * length(off));
+                const float brake = p.damping + std::sqrt(slowest) * (0.02f + 2 * v.def.baffled + 0.5f * length(off));
                 swing = (swing + back * dt) * (1 / (1 + brake * dt));
                 v.normal = normalize(v.normal + swing * dt);
                 swing -= v.normal * dot(swing, v.normal);
                 const float lean = dot(v.normal, to);
-                if (lean < 0.5f) {                         // no steeper than 60 degrees against the pull
+                if (lean < 0.5f && strong > 0.5f * g) {   // no steeper than 60 degrees against the pull; nearly weightless there is no such angle
                     const Vec3 across = v.normal - to * lean;
                     v.normal = lengthSq(across) > 1e-8f ? normalize(to * 0.5f + normalize(across) * 0.8660254f) : to;
                     swing = {};
@@ -738,7 +739,7 @@ void WaterSurface::Data::fillOpen(const WaterParams& p, World& world, float dt, 
                     tub.put(v, l + Vec3{0, tall1, 0} - (alongZ ? Vec3{sign * 0.03f, 0, 0} : Vec3{0, 0, sign * 0.03f}), alongZ ? Vec3{0.03f, tall1, 0.5f * ds} : Vec3{0.5f * ds, tall1, 0.03f}, rel, got, steps * 1000003u + uint64_t(s * kSpouts + q));
                 }
             } else if (liquid) {
-                if (const Tub::Way& w = tub.way[s * kSpouts + q]; w.since < 6) { runs[q] = true; fast[q] = maxf(w.speed, 0.05f); slide[q] = w.slide; tall[q] = in; }
+                if (const Tub::Way& w = tub.way[s * kSpouts + q]; w.since < 24) { runs[q] = true; fast[q] = maxf(w.speed, 0.05f); slide[q] = w.slide; tall[q] = in; }
             } else if (in > 0) {
                 const float outU = alongZ ? sign * sw.u[Swash::at(s & 1 ? kN - 1 : 1, j)] : sign * sw.w[Swash::at(i, s & 1 ? kN - 1 : 1)];
                 fast[q] = std::sqrt(0.6667f * press * in) + 0.5f * maxf(outU, 0);
@@ -754,12 +755,14 @@ void WaterSurface::Data::fillOpen(const WaterParams& p, World& world, float dt, 
         // Over the rim in pieces of a sheet of about a quarter of a metre, as wide as it really runs there.
         const int block = std::clamp(int(0.26f / ds + 0.5f), 1, kN);
         for (int q = 0; q < kN; q += block) {
-            int64_t sum = 0; int first = kN, last = -1; bool goes = false; float speed = 0, side = 0, over = 0, all = 0;
+            int64_t sum = 0, part[kN] = {}; int first = kN, last = -1; bool goes = false; float speed = 0, side = 0, over = 0, all = 0;
             for (int n = q; n < std::min(q + block, kN); ++n) {
                 goes |= runs[n];
                 if (owed[n] <= 0) continue;
-                first = std::min(first, n); last = n; sum += owed[n];
-                const float m = float(double(owed[n]) * unit); speed += fast[n] * m; side += slide[n] * m; over += tall[n] * m; all += m;
+                // the liquid comes over the rim particle by particle: what waits there runs off within a tenth of a second or so
+                part[n] = liquid && runs[n] && double(owed[n]) * unit > double(kSpill) ? std::max<int64_t>(1, owed[n] * sheetStride(p.quality) / 7) : owed[n];
+                first = std::min(first, n); last = n; sum += part[n];
+                const float m = float(double(part[n]) * unit); speed += fast[n] * m; side += slide[n] * m; over += tall[n] * m; all += m;
             }
             if (sum <= 0 || (goes && !(throws && double(sum) * unit > double(kSpill)))) continue;
             const Vec3 at1 = place(0.5f * float(first + last)), rim = here + cross(b.w, at1 - o.at.p) + edge * (side / all);
@@ -767,8 +770,8 @@ void WaterSurface::Data::fillOpen(const WaterParams& p, World& world, float dt, 
             const double px = b.x.x + double(beside.x), pz = b.x.z + double(beside.z);
             float y = 0; int i, j;
             const float fall = levelAt(px, pz, y) ? at1.y + yc - y : cellOf(px, pz, i, j) ? at1.y + yc - surfaceUnits(at(i, j)) : 1.0f;
-            spill(p, moved(b.x, at1), edge * (0.5f * ds * float(last - first + 1)), out, rim, speed / all, 0.69f * over / all, fall, sum, dt, uint64_t(k) * 128 + uint64_t(s * kSpouts + q));
-            for (int n = q; n < std::min(q + block, kN); ++n) owed[n] = 0;
+            spill(p, moved(b.x, at1), edge * (0.5f * ds * float(last - first + 1)), out, rim, speed / all, liquid ? all / maxf(speed / all * dt * float(sheetStride(p.quality)) * ds * float(last - first + 1), 1e-5f) : 0.69f * over / all, fall, sum, dt, uint64_t(k) * 128 + uint64_t(s * kSpouts + q), ds * (0.5f * float(first + last) + 0.5f) + 1.7f * float(s + 1));
+            for (int n = q; n < std::min(q + block, kN); ++n) owed[n] -= part[n];
         }
     }
     const Quat axes = conj(b.axes);

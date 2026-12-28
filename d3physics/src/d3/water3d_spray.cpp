@@ -227,7 +227,10 @@ void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterPar
                 // air; from the balance of the film's mass, tension and the pressure of the wind), and at e^12 the sheet is through.
                 // The air goes along with a wide sheet, so V is less than its speed (kSail, tuned). Thin ones tear anyhow.
                 const float wind = kSail * length(d.velocity), film = maxf(thick, 2e-4f);
-                d.torn += dt * (0.8f + 0.004f / maxf(thick, 1e-3f) + (p.dropBreakup > 0 ? kAirDensity * wind * wind / (12 * std::sqrt(2 * kTension * maxf(1.0f, p.density) * film)) : 0.0f));
+                // What pours calmly holds until a hole in it opens faster than it is carried down: at sqrt(2 sigma / (rho h)) (Taylor 1959,
+                // Culick 1960), over half a metre here (tuned).
+                const float tear = d.pours ? 2 * std::sqrt(2 * kTension / (maxf(1.0f, p.density) * film)) : 0.8f + 0.004f / maxf(thick, 1e-3f);
+                d.torn += dt * (tear + (p.dropBreakup > 0 ? kAirDensity * wind * wind / (12 * std::sqrt(2 * kTension * maxf(1.0f, p.density) * film)) : 0.0f));
             } else d.torn += 2 * dt;
             d.wide += d.open * dt;
         }
@@ -255,7 +258,7 @@ void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterPar
     const DVec3 from = d.position;
     Vec3 way = d.velocity * dt;
     const float r = minf(d.radius, 0.02f);
-    bool leant = false, stony = false;
+    bool leant = false, stony = false, ground = false;
     Vec3 wall;
     float slow = 0;
     int i, j;
@@ -337,7 +340,7 @@ void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterPar
             // to the wall, then along it for the rest of the step
             d.position = moved(d.position, way * soonest);
             way = (left + under) * (dt * (1 - soonest));
-            leant = true; wall = normal; slow = length(left);
+            leant = true; wall = normal; slow = length(left); ground = normal.y > 0.7f && !(b.invMass > 0) && lengthSq(b.v) < 1e-6f;
             (void)relative;
             if (round == 0 && lengthSq(way) > 0) {
                 // one more wall may stand there: seen from here
@@ -386,8 +389,9 @@ void WaterSurface::Data::moveDrop(SprayDrop& d, DropWork::Out& o, const WaterPar
     if (d.mist) d.spread = maxf(d.spread, kMistWide) + kMistGrows * dt;
     d.age += dt;
     // ---- resting: on a flat roof it would stay for ever; it runs off somehow
-    if (leant && slow < 0.2f + 0.5f * p.gravity * dt) d.held += dt; else if (leant) d.held = maxf(0, d.held - 0.5f * dt);
-    if (d.held > (stony && wall.y > 0.7f ? 0.25f : 1.5f)) { o.end = kLands; return; }
+    if (leant && ground) d.held += dt;                      // on standing ground it is a film after a quarter of a second
+    else if (leant && slow < 0.2f + 0.5f * p.gravity * dt) d.held += dt; else if (leant) d.held = maxf(0, d.held - 0.5f * dt);
+    if (d.held > (ground || (stony && wall.y > 0.7f) ? 0.25f : 1.5f)) { o.end = kLands; return; }
     if (!finite(d.velocity) || (d.mist && d.age > kMistLife)) { o.end = kLands; return; }
     if (d.age > 30) { o.end = kLands; return; }
     // ---- the water below
@@ -699,7 +703,7 @@ void WaterSurface::Data::liveDrops(const WaterParams& p, const Ocean& ocean, Wor
         SprayDrop s = d;
         s.units = units;
         s.radius = mist ? kMistRadius : radiusOf(double(units), unit);
-        s.mist = mist; s.strain = 0; s.held = 0; s.span = 0; s.torn = 0;
+        s.mist = mist; s.strain = 0; s.held = 0; s.span = 0; s.torn = 0; s.pours = false;
         if (mist) s.fine = s.spread = s.loose = 0;
         s.age = maxf(d.age, 1e-3f);
         if (world && d.near && lengthSq(aside) > 0.0016f)   // not through a wall
@@ -826,7 +830,7 @@ void WaterSurface::Data::liveDrops(const WaterParams& p, const Ocean& ocean, Wor
         if (drops[q].units <= 0 || o.end || drops[q].radius < least) continue;
         const uint64_t id = uint64_t(q) * 64;
         if (drops[q].span > 0) {
-            if (o.hard <= 0.5f && drops[q].torn < 1) continue;
+            if (o.hard <= (drops[q].pours ? 2.0f : 0.5f) && drops[q].torn < 1) continue;   // what pours calmly runs on down a wall that it leans against
             // It falls into clouds of droplets where it was. Ribbons half a wave long, 2 pi sigma / (a V^2), roll up into threads and
             // these into droplets of 1.9 times their width (Rayleigh). The wind takes from the flight what goes into the spread:
             // for a share l of the speed there is energy for sqrt(2 l) of it sideways.
@@ -838,6 +842,8 @@ void WaterSurface::Data::liveDrops(const WaterParams& p, const Ocean& ocean, Wor
             const float wild = blown ? minf(0.14f + 0.006f * speed, 0.26f) * speed : 0.08f * speed;
             int pieces = quality > 0.6f ? 4 : quality > 0.3f ? 3 : 2;
             if (drops.size() * 10 > cap * 6) pieces = 2;
+            if (drops[q].pours) pieces = blown ? 2 : 1;       // it came down smoothly, and the next one is close behind
+            drops[q].pours = false;
             drops[q].span = 0; drops[q].torn = 0; drops[q].open = {}; drops[q].stretch = {};
             drops[q].fine = fine; drops[q].loose = 0.45f * wild;
             drops[q].spread = maxf(0.5f * (length(a) + length(e)), drops[q].radius);

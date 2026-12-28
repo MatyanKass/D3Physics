@@ -162,6 +162,13 @@ int add(Demo& d, BodyType type, Vec3 p, Vec3 half, Look look, float density, flo
     return d.w.addBox(b, half);
 }
 
+// The bed of the driven car holds real liquid.
+void liquidBed(Demo& d) {
+    WaterSurface& water = d.sim.water();
+    int bed = -1;
+    for (int v : d.hollows) if (bed < 0 && v >= 0 && !water.vessels()[size_t(v)].def.enclosed) bed = v;
+    water.setLiquidVessel(bed);
+}
 // Cabin, engine and boot take in water through the gaps around the doors; a car floats at first and then goes down.
 void fillCar(Demo& d) {
     if (!d.sim.has(Part::Water)) return;
@@ -174,13 +181,20 @@ void fillCar(Demo& d) {
         const ChassisDef& c = d.car.def.chassis;
         const auto room = [&](Vec3 at, Vec3 half) {
             VesselDef v; v.centre = at; v.half = half * 0.95f; v.enclosed = true;
-            for (int i = 0; i < 4; ++i) v.leaks[i] = {at + Vec3{(i & 1 ? 1 : -1) * half.x, -half.y, (i & 2 ? 0.5f : -0.5f) * half.z}, 0.05f, 0};
+            // the lines under the doors and up their edges, and the open underside of the engine
+            for (int i = 0; i < 2; ++i) {
+                const float s1 = i ? 1.0f : -1.0f, x = at.x + s1 * half.x, z = 0.45f * half.z;
+                v.gaps[3 * i] = {{x, at.y - half.y, at.z - z}, {x, at.y - half.y, at.z + z}, 0.006f, {s1, 0, 0}};
+                for (int k = 0; k < 2; ++k) v.gaps[3 * i + 1 + k] = {{x, at.y - half.y, at.z + (k ? z : -z)}, {x, at.y + half.y, at.z + (k ? z : -z)}, 0.002f, {s1, 0, 0}};
+                v.leaks[i] = {at + Vec3{0.5f * s1 * half.x, -half.y, 0.85f * half.z}, 0.012f, 0};
+            }
             list.push_back(v);
         };
         room(c.offset, c.half);
         if (c.cabinHalf.x > 0) room(c.cabinOffset, c.cabinHalf);
     }
     for (VesselDef& v : list) { v.body = d.car.body(); d.hollows.push_back(water.addVessel(v)); }
+    liquidBed(d);
 }
 
 void placeCar(Demo& d, int preset, Vec3 at, Quat turn) {
@@ -265,6 +279,7 @@ void makePond(Demo& d, float cell) {
         if (std::find(d.hollows.begin(), d.hollows.end(), int(i)) != d.hollows.end()) cars.push_back(v);
     }
     d.hollows = cars;
+    liquidBed(d);
 }
 
 // An open boat of boards.
@@ -639,6 +654,7 @@ EX(demo_skids) int demo_skids(float* out) {
 // open vessels. Places and turns are of the bodies as they are now, after
 // the step (the water was moved before them), so that a hole goes with the drawn car at any speed.
 std::vector<float> vesselOut, cellsOut;
+int liquidAt = -1;   // the one of vesselOut whose water is a mesh (WaterSurface::liquidVesselSurface), its columns show the wet floor alone; -1: none
 std::vector<DryBox> dryOf(int preset) {
     if (fit.dry) { auto list = fit.dry(preset); if (!list.empty()) return list; }
     const ChassisDef c = vehiclePreset(VehiclePreset(std::min(preset, 6))).chassis;
@@ -652,7 +668,7 @@ void hollowOut(Vec3 c, Quat q, Vec3 h, float floorX, float floorZ, Vec3 n, float
 }
 // The water of an open vessel, for pictures: 4 floats a column, the height of its surface over the middle of the hollow, its
 // depth, white by air (-3: in a block), wet floor. Under a block of the floor the water around it goes on, so that it ends at the drawn block.
-void waterOut(const Vessel& v, Vec3 at, Quat turn) {
+void waterOut(const Vessel& v, Vec3 at, Quat turn, bool mesh = false) {
     constexpr int kN = Vessel::kCells;
     float damp = 0, rim = 2 * v.def.half.y; int shut = 0;
     for (float d : v.damp) damp = std::max(damp, d);
@@ -660,6 +676,7 @@ void waterOut(const Vessel& v, Vec3 at, Quat turn) {
     const size_t slot = cellsOut.size() / (kN * kN * 4);
     const Vec3 n = rotate(turn * conj(v.rotation), v.normal);
     const bool shown = damp > 0 && slot < 8;
+    if (mesh && shown) liquidAt = int(vesselOut.size() / 20);
     hollowOut(at + rotate(turn, v.def.centre), turn, v.def.half, v.def.floorX, v.def.floorZ, n, -10, v.volume, shown ? 1.0f : 0.0f, shown ? float(slot) + 8 * float(shut) : -1.0f, rim - v.def.half.y);
     if (!shown) return;
     cellsOut.resize((slot + 1) * kN * kN * 4);
@@ -670,7 +687,7 @@ void waterOut(const Vessel& v, Vec3 at, Quat turn) {
         known[k] = true;
         for (const VesselBlock& b : v.def.blocks) if (b.high > 0 && std::fabs(x - b.x) < b.halfX && std::fabs(z - b.z) < b.halfZ) known[k] = false;
         const size_t q = size_t(k);
-        const float c[4] = {v.floor[q] + v.deep[q] - v.def.half.y, v.deep[q], v.stir[q], v.damp[q]};
+        const float c[4] = {v.floor[q] + (mesh ? 0 : v.deep[q]) - v.def.half.y, mesh ? 0 : v.deep[q], v.stir[q], v.damp[q]};
         for (int a = 0; a < 4; ++a) o[4 * k + a] = known[k] ? c[a] : a ? 0 : -v.def.half.y;
     }
     for (int turnOf = 0; turnOf < 4; ++turnOf) {
@@ -694,7 +711,7 @@ void waterOut(const Vessel& v, Vec3 at, Quat turn) {
     }
 }
 EX(demo_vessels) const float* demo_vessels() {
-    vesselOut.clear(); cellsOut.clear();
+    vesselOut.clear(); cellsOut.clear(); liquidAt = -1;
     if (!demo->sim.has(Part::Water)) return vesselOut.data();
     const std::vector<Vessel>& all = demo->sim.water().vessels();
     // the insides of one car; mine: its vessels, or none
@@ -709,7 +726,7 @@ EX(demo_vessels) const float* demo_vessels() {
                 const Vessel& v = all[size_t((*mine)[size_t(box.vessel)])];
                 if (!v.def.enclosed) {   // an open bed: its water within its own walls and above its floor. The box of the shell is larger, water would show under and behind the tailgate
                     hollowOut(c, turn, box.half, box.floorX, box.floorZ, n, level, 0, 0);
-                    if (v.alive) waterOut(v, at, turn);
+                    if (v.alive) waterOut(v, at, turn, demo->sim.water().liquidVesselOn() && (*mine)[size_t(box.vessel)] == demo->sim.water().liquidVessel());
                     continue;
                 }
                 if (v.alive && v.volume > 0) {
@@ -822,9 +839,9 @@ EX(demo_roll) void demo_roll(float angle) {   // for pictures: the car turned ab
     const int b = demo->car.body();
     placeCar(*demo, demo->preset, demo->w.position(b), demo->w.rotation(b) * axisAngle({0, 0, 1}, angle));
 }
-EX(demo_fill) void demo_fill(float cubic) {   // for pictures: so many m^3 into every open vessel
+EX(demo_fill) void demo_fill(float cubic) {   // for pictures: so many m^3 into every open vessel; below 0: into every room of the car
     WaterSurface& w = demo->sim.water();
-    for (size_t k = 0; k < w.vessels().size(); ++k) if (w.vessels()[k].alive && !w.vessels()[k].def.enclosed) w.giveVessel(int(k), int64_t(double(cubic) / w.unitVolume()));
+    for (size_t k = 0; k < w.vessels().size(); ++k) if (const Vessel& v = w.vessels()[k]; v.alive && v.def.enclosed == (cubic < 0) && (cubic > 0 || v.def.body == demo->car.body())) w.giveVessel(int(k), int64_t(double(std::fabs(cubic)) / w.unitVolume()));
 }
 // For pictures: a sheet of water `wide` m along z, thrown along +x as from a crest that breaks, for one step.
 EX(demo_sheet) void demo_sheet(float x, float y, float z, float wide, float ahead, float up, float white) {
@@ -931,7 +948,7 @@ EX(demo_drops) const float* demo_drops() {
             if (wetGround.out[size_t((int(std::floor(x / kWetCell)) & (kWetN - 1)) + kWetN * (int(std::floor(z / kWetCell)) & (kWetN - 1)))] > 150) low = clampf((float(q.position.y) - groundAt(x, z).height) / 0.12f, 0.35f, 1);
         }
         const float r = low * still * seen * det::cbrt(float(double(q.units) * w.unitVolume() * 0.2387324146));
-        const float v[] = {float(q.position.x), float(q.position.y), float(q.position.z), r, q.velocity.x, q.velocity.y, q.velocity.z, q.span > 0 ? q.grain[2] : q.crowd, q.air, float(uint32_t(q.units) * 2654435761u >> 16) / 65535.0f, q.age, q.mist ? 1.0f : q.span > 0 ? 2.0f + std::min(1.0f, q.torn) : 0.0f,
+        const float v[] = {float(q.position.x), float(q.position.y), float(q.position.z), r, q.velocity.x, q.velocity.y, q.velocity.z, q.span > 0 ? (q.pours ? -q.grain[2] : q.grain[2]) : q.crowd, q.air, float(uint32_t(q.units) * 2654435761u >> 16) / 65535.0f, q.age, q.mist ? 1.0f : q.span > 0 ? 2.0f + std::min(1.0f, q.torn) : 0.0f,
             q.span > 0 ? q.wide.x : q.fine > 0 || q.mist ? q.spread * still * seen : 0.0f, q.span > 0 ? q.wide.y : q.fine, q.wide.z, q.grain[0], q.along.x, q.along.y, q.along.z, q.grain[1], q.wall.x, q.wall.z, q.wall.y < 0 ? -1 - q.gap : 1 + q.gap, q.face};   // the wall next to it: face 0, none
         out.insert(out.end(), v, v + 24);
     }
