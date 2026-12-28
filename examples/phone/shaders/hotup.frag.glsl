@@ -1,0 +1,84 @@
+// The hot field over the picture: brought up to the size of the picture along the edges of what is solid, the light
+// behind it bent by the front of a blast and by hot air, and tone mapped once more. Where there is nothing, the
+// picture is written back as it was.
+#include "common.glsl"
+#include "sky.glsl"
+precision highp sampler3D;
+uniform sampler2D uPic, uHot; uniform highp sampler2D uDepth; uniform sampler3D uNoise;
+uniform vec4 uLens;                    // near, far, 1 / size of the picture
+uniform vec3 uEye, uF, uS, uU;         // forward; right and up, as long as half the view at distance 1
+uniform vec4 uShock[4], uWave[4];      // middle, radius m; thickness m, rise of density, gain, spare
+uniform int uShocks;
+uniform vec2 uShim;                    // strength of the shimmer (0 none), time s
+in vec2 uv; out vec4 o;
+// the colour x for which tone(x) is d
+vec3 untoneExact(vec3 d){
+  vec3 y = pow(min(d, vec3(0.999)), vec3(2.2)), a = 2.51 - 2.43 * y, b = 0.59 * y - 0.03;
+  return (b + sqrt(b * b + 0.56 * y * a)) / (2.0 * a) / 0.7;
+}
+float viewZ(float d){ return 2.0 * uLens.x * uLens.y / (uLens.y + uLens.x - (2.0 * d - 1.0) * (uLens.y - uLens.x)); }
+void main(){
+  vec2 at = gl_FragCoord.xy * uLens.zw, q = at * 2.0 - 1.0;
+  float depth = texture(uDepth, at).r, z = viewZ(depth);
+  vec3 ray = uF + uS * q.x + uU * q.y; float far = depth >= 1.0 ? 1e5 : z * length(ray); vec3 rd = normalize(ray);
+  vec2 off = vec2(0.0); float ring = 0.0;
+  for (int i = 0; i < uShocks; i++) {
+    vec3 oc = uEye - uShock[i].xyz; float R = uShock[i].w, b = dot(oc, rd), d2 = max(dot(oc, oc) - b * b, 0.0);
+    if (d2 >= R * R) continue;
+    float Ri = max(R - uWave[i].x, 0.0), H = sqrt(R * R - d2), h = sqrt(max(Ri * Ri - d2, 0.0));
+    // the two crossings of the shell, only as far as the scene lets the ray go
+    float path = max(min(-b - h, far) - max(-b - H, 0.0), 0.0) + max(min(-b + H, far) - max(-b + h, 0.0), 0.0);
+    // the way it bends: towards or away from the middle of the ball on the screen
+    vec3 c = -oc; float cz = dot(c, uF);
+    vec2 mid = cz > 0.5 ? vec2(dot(c, uS) / dot(uS, uS), dot(c, uU) / dot(uU, uU)) / cz : vec2(0.0, -1.0);
+    vec2 out_ = (q - mid) * vec2(length(uS), length(uU)); out_ /= max(length(out_), 1e-4);
+    float bend = path / max(2.0 * sqrt(2.0 * R * uWave[i].x), 0.05) * uWave[i].y * uWave[i].z;
+    off -= out_ * bend / vec2(length(uS), length(uU)) * 0.5;
+    ring += bend;
+  }
+  vec4 hot = vec4(0.0, 0.0, 0.0, 1.0);
+  vec2 size = vec2(textureSize(uHot, 0)), px = at * size - 0.5, base = floor(px), f = px - base;
+  float sum = 0.0, edge = 0.0; vec4 acc = vec4(0.0);
+  // Depths as stored are a straight line across any flat face. The smaller of the two steps to the sides is the slope of
+  // what is here: a sample that lies on it belongs to the same face, however steeply that is seen.
+  vec2 e = uLens.zw;
+  float ax = texture(uDepth, at + vec2(e.x, 0.0)).r - depth, bx = depth - texture(uDepth, at - vec2(e.x, 0.0)).r;
+  float ay = texture(uDepth, at + vec2(0.0, e.y)).r - depth, by = depth - texture(uDepth, at - vec2(0.0, e.y)).r;
+  vec2 slope = vec2(abs(ax) < abs(bx) ? ax : bx, abs(ay) < abs(by) ? ay : by);
+  for (int k = 0; k < 4; k++) {
+    vec2 c = vec2(float(k & 1), float(k >> 1)), t = (base + c + 0.5) / size;
+    vec2 w2 = mix(1.0 - f, f, c);
+    float want = viewZ(clamp(depth + dot(slope, (t - at) / e), 0.0, 1.0)), zt = viewZ(texture(uDepth, t).r);
+    float off_ = max(abs(zt - want) / z - 0.01, 0.0);
+    float w = w2.x * w2.y / (0.02 + off_ * 8.0) + 1e-6;
+    edge = max(edge, off_);
+    acc += texture(uHot, t) * w; sum += w;
+  }
+  hot = acc / sum;
+  if (edge < 0.01) {
+    // All on one face: enlarge with a cubic B-spline (four filtered fetches), which unlike straight lines between four
+    // dots leaves no squares and diamonds in what is many times smaller than the picture.
+    vec2 f2 = f * f, f3 = f2 * f;
+    vec2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0, w1 = (3.0 * f3 - 6.0 * f2 + 4.0) / 6.0, w3 = f3 / 6.0, w2_ = 1.0 - w0 - w1 - w3;
+    vec2 g0 = w0 + w1, g1 = w2_ + w3, t0 = (base - 0.5 + w1 / g0) / size, t1 = (base + 1.5 + w3 / g1) / size;
+    hot = g0.y * (g0.x * texture(uHot, t0) + g1.x * texture(uHot, vec2(t1.x, t0.y))) + g1.y * (g0.x * texture(uHot, vec2(t0.x, t1.y)) + g1.x * texture(uHot, t1));
+  }
+  if (uShim.x > 0.0) {
+    // air above what glows trembles: look a little below for heat
+    float heat = dot(texture(uHot, at - vec2(0.0, 0.05)).rgb, vec3(0.3, 0.6, 0.1)) + dot(texture(uHot, at - vec2(0.0, 0.11)).rgb, vec3(0.15, 0.3, 0.05));
+    if (heat > 0.01) {
+      vec2 n = texture(uNoise, vec3(at * vec2(9.0, 4.0) - vec2(0.0, uShim.y * 1.6), uShim.y * 0.7)).rb - 0.5;
+      off += n * uShim.x * min(heat, 1.0) * (1.0 - min(dot(hot.rgb, vec3(0.5)), 1.0));
+    }
+  }
+  vec4 bg = texture(uPic, at);
+  if (dot(off, off) > 1e-9) {
+    vec2 to = at + off;
+    // nothing that stands in front may be dragged into what is behind it
+    if (texture(uDepth, to).r >= 1.0 || viewZ(texture(uDepth, to).r) > min(z, 1e4) * 0.97) bg.rgb = texture(uPic, to).rgb;
+  }
+  vec3 c = bg.rgb;
+  if (ring > 0.0005) c = mix(c, c * 1.12 + 0.02, min(ring * 25.0, 0.5));   // the front catches the light: a faint rim
+  if (hot.a < 0.999 || dot(hot.rgb, vec3(1.0)) > 0.0005) c = tone(hot.rgb + hot.a * untoneExact(c));
+  o = vec4(c, bg.a);
+}

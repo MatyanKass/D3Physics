@@ -53,5 +53,10 @@ void main(){
   float s = 0.02 + 0.98 * pow(1.0 - clamp(-dot(d, n), 0.0, 1.0), 5.0); vec3 r = reflect(d, n); r.y = abs(r.y);
   c = mix(c, sky(r), s * edge * (1.0 - 0.65 * w.x));
   float gloss = mix(900.0, 90.0, smoothstep(2.0, 45.0, far)); c += vec3(1.6, 1.4, 1.1) * min(1.0, 0.12 + 5.0 * s) * sun * edge * (1.0 - w.x) * (gloss / 260.0) * pow(max(dot(r, SUN), 0.0), gloss);
+  // the fires mirrored in it: the wider what burns looks from here, the wider the glint
+  for (int i = 0; i < uHots; i++) {
+    vec3 t = uHotAt[i].xyz - vP; float d2 = dot(t, t), wide = (uHotCol[i].a + 0.02) / d2, spread = clamp(2.0 / wide, 6.0, 600.0);
+    c += uHotCol[i].rgb * min(uHotAt[i].w, 60.0) * s / (0.4 + d2 + uHotCol[i].a) * (pow(max(dot(r, t / sqrt(d2)), 0.0), spread) * min(spread, 60.0) * 0.5 + 0.15) * edge;
+  }
   o = vec4(tone(mix(plain, c, touch)), 1.0);   // no hard line where it meets things
 }

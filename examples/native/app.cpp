@@ -8,6 +8,10 @@
 #define D3_DEMO_MODELS 0
 #endif
 
+#ifdef D3_FIRE_MOCK
+#include D3_FIRE_MOCK   // a header outside the repository with made-up fires, for pictures
+#endif
+
 namespace app {
 namespace {
 
@@ -172,8 +176,8 @@ void App::follow(const Sim::View& v, float mix, float dt) {
 
 void App::puff(V3 p, V3 v, float size, float life, const float* rgb, float a) {
     if (puffs_.size() >= 550) puffs_.erase(puffs_.begin());
-    Puff q{p, v, size, life, 0, {0, 0, 0}, rgb == nullptr, a};
-    if (rgb) std::copy(rgb, rgb + 3, q.rgb);
+    Puff q{p, v, size, life, 0, {0, 0, 0}, a};
+    std::copy(rgb, rgb + 3, q.rgb);
     puffs_.push_back(q);
 }
 void App::smoke(float dt) {
@@ -181,7 +185,7 @@ void App::smoke(float dt) {
     puffs_.erase(std::remove_if(puffs_.begin(), puffs_.end(), [](const Puff& s) { return s.age >= s.life; }), puffs_.end());
 }
 void App::effects(const Events& e) {
-    static const float dust[] = {0.72f, 0.68f, 0.62f}, crack[] = {0.70f, 0.66f, 0.60f}, flash[] = {1, 0.62f, 0.22f}, skid[] = {0.82f, 0.82f, 0.80f};
+    static const float dust[] = {0.72f, 0.68f, 0.62f}, crack[] = {0.70f, 0.66f, 0.60f}, skid[] = {0.82f, 0.82f, 0.80f};
     int i = 0;
     float loud = 0;
     for (const Spark& s : e.sparks) {
@@ -190,11 +194,11 @@ void App::effects(const Events& e) {
         ++i;
         if (s.kind < 0) continue;
         if (s.kind > 1.5f) {
-            const bool big = s.kind > 30;
-            const float n = big ? 22 : std::min(5.0f, s.kind / 2);
+            if (s.kind > 30) continue;   // a blast: its fire and smoke are in Frame::fx
+            const float n = std::min(5.0f, s.kind / 2);
             for (int j = 0; float(j) < n; ++j) {
                 V3 p = at, v; p.x += spread(0.4f); p.y += spread(0.3f); p.z += spread(0.4f); v.x = spread(2); v.y = random() * 2.2f; v.z = spread(2);
-                puff(p, v, big ? 1.8f : 0.7f, 0.8f + random(), big && j < 9 ? flash : crack, 0.4f);
+                puff(p, v, 0.7f, 0.8f + random(), crack, 0.4f);
             }
         } else if (i % 2 == 0) puff(at, {s.v[0] * 0.4f, s.v[1] * 0.4f + 0.3f, s.v[2] * 0.4f}, 0.35f, 0.8f, dust, 0.4f);
     }
@@ -204,32 +208,6 @@ void App::effects(const Events& e) {
     }
     if (loud > 1 && speaker_ && last_ - lastBang_ > 0.03) { lastBang_ = last_; synth_.bang(loud, random()); }
 }
-// Where it burns and how much soot there is comes from the cells of the air; the tongues of flame are particles.
-void App::burn(const Frame& f, float dt) {
-    static const float grey[] = {0.20f, 0.19f, 0.18f};
-    const std::vector<float>& a = f.fire;
-    if (a.size() < 6) return;
-    const int n = int(a.size() / 6);
-    const float t = float(std::fmod(clock_, 1000.0));
-    fire_[0] = a[0]; fire_[1] = a[1] + 0.4f; fire_[2] = a[2];
-    fire_[3] += (std::min(7.0f, a[3] / 1500) * (0.8f + 0.2f * std::sin(t * 23) * std::sin(t * 17.3f)) - fire_[3]) * (1 - std::pow(0.7f, dt * 60));
-    float flames = 0, soot = 0;
-    for (int i = 1; i < n; ++i) { flames += a[size_t(i) * 6 + 3]; soot += a[size_t(i) * 6 + 4]; }
-    int many = int((flames > 0 ? std::min(130.0f, 45 + 12 * flames) * dt : 0) + random());
-    while (many-- > 0) {
-        float k = random() * flames; int i = 1;
-        while (i < n - 1 && (k -= a[size_t(i) * 6 + 3]) > 0) ++i;
-        if (i >= n) break;
-        const float* o = &a[size_t(i) * 6]; const float h = o[5];
-        V3 p{o[0], o[1], o[2]}, v; p.x += spread(h * 0.6f); p.y += spread(h * 0.5f); p.z += spread(h * 0.6f); v.x = spread(0.35f); v.y = 1.7f + random() * 1.3f; v.z = spread(0.35f);
-        puff(p, v, 0.75f, 0.35f + random() * 0.4f, nullptr, 0.5f);
-    }
-    int dark = int((flames > 0 || soot > 0.1f ? std::min(14.0f, 3 + soot * 2) * dt : 0) + random());
-    while (dark-- > 0) {
-        V3 p{a[0], a[1] + 1.1f, a[2]}, v{0.8f, 1.6f, 0.3f}; p.x += spread(0.3f); p.y += spread(0.3f); p.z += spread(0.3f); v.x += spread(0.3f); v.z += spread(0.3f);
-        puff(p, v, 1, 2.2f + random(), grey, 0.16f);
-    }
-}
 void App::dots() {
     dots_.clear(); far_.clear();
     for (size_t i = 0; i < puffs_.size(); ++i) { const V3 d = puffs_[i].p - eye_; far_.push_back({-dot(d, d), int(i)}); }
@@ -237,12 +215,23 @@ void App::dots() {
     for (const auto& f : far_) {
         const Puff& s = puffs_[size_t(f.second)];
         const float t = s.age / s.life;
-        if (s.flame) dots_.push_back({{s.p.x, s.p.y, s.p.z}, s.size * (1 - 0.75f * t), {1, 0.86f - 0.68f * t, 0.45f * (1 - t) * (1 - t), s.a * std::min(1.0f, t * 8) * (1 - t * t)}});
-        else dots_.push_back({{s.p.x, s.p.y, s.p.z}, s.size * (0.4f + 1.3f * t), {s.rgb[0], s.rgb[1], s.rgb[2], s.a * (1 - t)}});
+        dots_.push_back({{s.p.x, s.p.y, s.p.z}, s.size * (0.4f + 1.3f * t), {s.rgb[0], s.rgb[1], s.rgb[2], s.a * (1 - t)}});
     }
 }
 
 // ---------------------------------------------------------------- every frame
+
+// The look of fire for this device, and the number of parcels of hot gas asked of the simulation with it.
+void App::flames(const Frame* f) {
+    if (fireLook < 0) fireLook = fireTop_ = win_.touch ? 1 : 2;
+    constexpr int kAsked[] = {160, 600, 1200, 4000};
+    const int puffs = std::min(kAsked[std::clamp(fireLook, 0, 3)], d3fire::kPuffs);   // the snapshot holds no more
+    if (puffs != firePuffs_) { firePuffs_ = puffs; sim_.send({Command::Fire, {float(puffs)}}); }
+    fx_ = f ? &f->fx : nullptr;
+#ifdef D3_FIRE_MOCK
+    mockFire(fx_, fireLook);
+#endif
+}
 
 // A device that cannot keep up gets a cheaper look of the water (near it) and then fewer pixels; one with time to spare
 // gets more. What was given back and had to go again soon is tried half as often.
@@ -257,13 +246,16 @@ void App::ease(float dt) {
     paceSlow_ = fps_ < 42 || (g.known && g.all > 15.5f) ? paceSlow_ + dt : 0;
     paceEasy_ = fps_ > 55 ? paceEasy_ + dt : 0;
     const int shorter = std::min(win_.w, win_.h);
-    if (paceSlow_ > 2.5f && ((near && waterLook > 0) || level_ > 0)) {
-        if (near && waterLook > 0) --waterLook; else --level_;
+    // only fire that is on the screen costs anything worth giving up
+    const bool burning = gl_->fireSeen() > 0.01f;
+    if (paceSlow_ > 2.5f && ((burning && fireLook > 0) || (near && waterLook > 0) || level_ > 0)) {
+        if (burning && fireLook > 0) --fireLook; else if (near && waterLook > 0) --waterLook; else --level_;
         if (paceBack_ < 15) paceWait_ = std::min(240.0f, 2 * paceWait_);
         paceSlow_ = paceEasy_ = 0;
     } else if (paceEasy_ > paceWait_) {
         paceEasy_ = 0;
         if (waterLook < 2 && (!g.known || g.all < 0.6f * budget)) { ++waterLook; paceBack_ = 0; return; }
+        if (fireLook < fireTop_ && (!g.known || g.all < 0.6f * budget)) { ++fireLook; paceBack_ = 0; return; }
         if (level_ + 1 >= int(std::size(kSides)) || kSides[level_] >= shorter) return;
         const float grows = std::min(1.0f, float(kSides[level_ + 1]) / float(shorter)) / (float(kSides[level_]) / float(shorter));
         // without a clock on the card only the way back up to where it began
@@ -306,7 +298,7 @@ void App::frame(const View2D& win, double now) {
         // how evenly the pictures move: the largest and the smallest way of the last seconds, in steps, against the time that passed
         if (raw > 0 && raw < 0.2 && !byHand_) { const double way = (at - was) * double(f.each) / raw; if (last_ - evenFrom_ > 2) { evenFrom_ = last_; evenLow_ = evenMin_; evenHigh_ = evenMax_; evenMin_ = 9; evenMax_ = 0; } evenMin_ = std::min(evenMin_, float(way)); evenMax_ = std::max(evenMax_, float(way)); }
         const float slow = byHand_ ? 1 / 60.0f : dt * (1 / 60.0f) / f.each;
-        effects(events_); burn(f, slow); smoke(slow);
+        effects(events_); smoke(slow);
         if (test_ != 2 && test_ != 3) follow(v, mix, dt);
         dots();
         synth_.set(f.info[11], f.info[13], f.info[14]);
@@ -314,12 +306,20 @@ void App::frame(const View2D& win, double now) {
     }
     if (speaker_) speaker_->tick();
     test(v, dt);
+    flames(v.now);
     ease(dt);
 
     Scene s;
     s.before = v.before; s.now = test_ == 1 || test_ == 2 ? nullptr : v.now; s.mix = mix;
-    s.eye = eye_; s.at = at_; s.hulls = &events_.hulls; s.dots = &dots_; std::copy(fire_, fire_ + 4, s.fire); s.waterLook = waterLook; s.glide = glide_; s.coarser = waterLook == 0 || level_ < 2 || sizeof(void*) == 4;
+    s.eye = eye_; s.at = at_; s.hulls = &events_.hulls; s.dots = &dots_; s.waterLook = waterLook; s.glide = glide_; s.coarser = waterLook == 0 || level_ < 2 || sizeof(void*) == 4;
     const float scale = forceScale > 0 ? forceScale : std::min(1.0f, float(kSides[level_]) / float(std::min(win.w, win.h)));
+    s.fx = test_ == 1 || test_ == 2 ? nullptr : fx_; s.fireLook = fireLook; s.time = v.now ? v.now->time : 0;
+    if (s.fx) {   // the shake of a blast, and its bang when the sound arrives
+        const d3fire::Feel felt = d3fire::feel(s.fx->booms.data(), int(s.fx->booms.size() / 8), eye_.x, eye_.y, eye_.z, feel_);
+        const V3 shake{felt.dx, felt.dy, felt.dz};
+        s.eye = s.eye + shake; s.at = s.at + shake;
+        if (felt.loud > 0 && speaker_) synth_.bang(felt.loud, random());
+    }
     s.width = picW_ = std::max(2, int(std::lround(float(win.w) * scale))); s.height = picH_ = std::max(2, int(std::lround(float(win.h) * scale)));
 #if D3_DEMO_MODELS
     wardrobe_.dress(s);
@@ -374,7 +374,7 @@ void App::test(const Sim::View& v, float) {
             const GpuTimes g = gl_->times();
             if (g.known) {
                 ++pond_.gpuFrames;
-                pond_.gpu.water += g.water; pond_.gpu.shadow += g.shadow; pond_.gpu.solid += g.solid; pond_.gpu.clear += g.clear; pond_.gpu.spray += g.spray; pond_.gpu.last += g.last; pond_.gpu.all += g.all;
+                pond_.gpu.water += g.water; pond_.gpu.shadow += g.shadow; pond_.gpu.solid += g.solid; pond_.gpu.clear += g.clear; pond_.gpu.spray += g.spray; pond_.gpu.fire += g.fire; pond_.gpu.last += g.last; pond_.gpu.all += g.all;
                 pond_.gpuWorst.all = std::max(pond_.gpuWorst.all, g.all);
             }
         }
@@ -475,7 +475,7 @@ void App::buildHud(const Sim::View& v) {
                      g.known ? "видеокарта " + num(g.all, 1) + " мс" : "рисование " + num(cpuMs_, 1) + " мс",
                      "ход картинки " + num(evenLow_, 2) + "–" + num(evenHigh_, 2),   // the way of a picture against its time: 1 is even
                      say("тел %d, движутся %d", int(i[16]), int(i[17])), say("кусков %d", int(i[18])), "память " + num(i[20], 1) + " МБ",
-                     say("качество %d из 10", 10 - int(i[28])), say("вода %d×%d, вид %d из 3", v.now->waterN, v.now->waterN, waterLook + 1), say("модели: %d тыс. треугольников", gl_->triangles() / 1000), say("картинка %d×%d", picW_, picH_)}) if (!s.empty()) stat_.push_back(s);
+                     say("качество %d из 10", 10 - int(i[28])), say("вода %d×%d, вид %d из 3", v.now->waterN, v.now->waterN, waterLook + 1), say("огонь, вид %d из 3", fireLook + 1) + (g.known ? ", " + num(g.fire, 1) + " мс" : ""), say("модели: %d тыс. треугольников", gl_->triangles() / 1000), say("картинка %d×%d", picW_, picH_)}) if (!s.empty()) stat_.push_back(s);
             }
         }
         const float x = std::max(12.0f, win_.inset[0] / u + 6), size = low ? 11.0f : 12.0f, step = size * 1.35f;
@@ -553,7 +553,7 @@ void App::testTable() {
         const double low = frameTimes_.empty() ? 0 : frameTimes_[size_t(double(frameTimes_.size() - 1) * 0.99)];
         notes.push_back("кадры: " + num(f / std::max(0.001, pond_.time), 0) + " в секунду" + (win_.hz > 0 ? say(" из %d Гц", int(std::lround(win_.hz))) : "") + ", худший " + num(pond_.worst * 1000, 1) + " мс, 99% до " + num(low * 1000, 1)
                         + " мс; процессор на кадр " + num(pond_.own / f, 1) + " мс (с ожиданием " + num(pond_.cpu / f, 1) + ")");
-        if (pond_.gpuFrames) notes.push_back("видеокарта " + num(pond_.gpu.all / g, 1) + " мс, худшее " + num(pond_.gpuWorst.all, 1) + ": сцена " + num(pond_.gpu.solid / g, 1) + ", пруд " + num(pond_.gpu.clear / g, 1) + ", брызги, дым, стекло " + num(pond_.gpu.spray / g, 2) + ", тени " + num(pond_.gpu.shadow / g, 1)
+        if (pond_.gpuFrames) notes.push_back("видеокарта " + num(pond_.gpu.all / g, 1) + " мс, худшее " + num(pond_.gpuWorst.all, 1) + ": сцена " + num(pond_.gpu.solid / g, 1) + ", пруд " + num(pond_.gpu.clear / g, 1) + ", брызги, дым, стекло " + num(pond_.gpu.spray / g, 2) + ", огонь " + num(pond_.gpu.fire / g, 2) + ", тени " + num(pond_.gpu.shadow / g, 1)
                         + ", волны " + num(pond_.gpu.water / g, 1) + ", вывод " + num(pond_.gpu.last / g, 1));
         else notes.push_back("видеокарта своё время не сообщает");
         for (const auto& size : b.volume) {
