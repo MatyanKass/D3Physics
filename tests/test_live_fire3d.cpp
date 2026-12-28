@@ -111,12 +111,16 @@ static void the_guard_finds_what_the_card_can_do() {
         app::LiveGuard g; int size = 2, changes = 0, wrong = 0; const float dt = 1 / 60.0f;
         for (int k = 0; k < 60 * 600; ++k) {
             const float ms = cost[c][size] * (1 + 0.15f * std::sin(0.7f * float(k)));
-            const int next = g.next(ms, true, dt, 2); changes += next != size; size = next; wrong += k > 300 && size != ends[c];
+            const int next = g.next(ms, 3, true, dt, 2); changes += next != size; size = next; wrong += k > 300 && size != ends[c];
         }
         CHECK(changes <= 12 && wrong < 60 * 600 / 20, "card %d: %d changes, %d pictures at another size than %d", c, changes, wrong, ends[c]);
     }
-    app::LiveGuard g; YES(g.next(-1, true, 0.016f, 2) == 2);          // no clock on the card: left to the pace of the pictures
-    app::LiveGuard h; for (int k = 0; k < 600; ++k) YES(h.next(9, false, 0.016f, 2) == 2);   // what is not seen is not judged
+    app::LiveGuard g; YES(g.next(-1, 3, true, 0.016f, 2) == 2);          // no clock on the card: left to the pace of the pictures
+    app::LiveGuard h; for (int k = 0; k < 600; ++k) YES(h.next(9, 3, false, 0.016f, 2) == 2);   // what is not seen is not judged
+    // A GTX 1660 (measured: fine fire 4.3 ms, 5.9 at worst, the rest 1.9) has room for the finest cells; a card with little left does not.
+    const float room = app::LiveGuard::room(1000 / 60.0f, 5.6f, 4.3f); YES(room > 5.9f && app::LiveGuard::room(1000 / 60.0f, 30, 5) == app::LiveGuard::kLeast);
+    app::LiveGuard p; for (int k = 0; k < 600; ++k) YES(p.next(4.3f, room, true, 0.016f, 2) == 2);
+    app::LiveGuard q; int least = 2; for (int k = 0; k < 600; ++k) least = std::min(least, q.next(20, 3, true, 0.016f, 2, 1)); YES(least == 1);   // never films where they are not wanted
 }
 
 // The box of a blast changes its size as it goes: what lay in a cell must be looked for at the same place of the world. And a
