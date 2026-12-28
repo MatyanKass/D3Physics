@@ -3,6 +3,7 @@
 //   build/fire_bake try NAME DIR SECONDS [size]     runs a scene and leaves a picture 10 times a second, and its last state
 //   build/fire_bake film NAME DIR                  computes a film: DIR/NAME.raw, floats, kept so that the packing can be tried again
 //   build/fire_bake pack OUT.bin DIR NAME...        packs films into one file (examples/phone/film.h)
+//   build/fire_bake join OUT.bin OLD.bin DIR NAME... -GONE...   the films of an older file with these put in and those left out
 //   build/fire_bake show FILE.bin DIR              unpacks and leaves a few pictures of each
 //   build/fire_bake look NAME DIR/last.state DIR/picture.ppm [thick]     draws a state again
 #include <chrono>
@@ -41,6 +42,8 @@ struct Set {
     float wideAt0 = 0, wideAtEnd = 0; // m, of the picture of a ball
     float ratio = 1;                 // a ball: how fast its fuel is thrown, over that of 2.8 kg of petrol
     bool charge = false;             // explosive: burnt already, full of soot, and it sweeps dust off the ground
+    bool lit = false;                // smoke counts: the film holds how the sun gets through it (always so of a ball)
+    float gust = 0;                  // m/s, of the wind that comes and goes and turns over a wide fire
     float ball = 0;               // kg of petrol thrown about at once; 0: a standing fire. The film then lasts `rate` s.
 };
 // When a frame of a film that does not go round is taken, s: close together at first.
@@ -61,6 +64,12 @@ Set make(const std::string& n) {
     if (n == "carpet") {   // a thin film of petrol on the ground
         s.name = "carpet"; s.nx = 256; s.ny = 160; s.nz = 160; s.dx = 0.008f; s.wide = s.deep = 1.5f; s.flux = 0.005f; s.patches = 1; s.w = 192; s.h = 112; s.before = 1.2f;
     }
+    if (n == "petrol" || n == "petrol4" || n == "petrol8") {   // a wide sheet of petrol with the smoke that comes off all of it
+        s.name = "petrol"; s.nx = 224; s.ny = 288; s.nz = 160; s.dx = 0.04f; s.wide = s.deep = 4.2f; s.flux = 0.17f; s.patches = 0.55f; s.lit = true; s.gust = 1.1f; s.curl = 0.5f;
+        s.look.thick = 26; s.look.lean = 0.5f; s.look.smoke = 15; s.look.gain = 0.24f; s.law.sootBurn = 9; s.law.cool = 2300; s.w = 224; s.h = 288; s.rate = 14; s.before = 3.2f;
+        if (n != "petrol") { s.nx = 320; s.ny = 192; s.at = 0.22f; s.w = 320; s.h = 192; s.wind = 4; s.gust = 1.4f; s.before = 2.6f; s.name = "petrol4"; }
+        if (n == "petrol8") { s.wind = 8; s.gust = 2.4f; s.rate = 18; s.name = "petrol8"; }
+    }
     if (n == "gas") { s.name = "gas"; s.nx = 128; s.nz = 128; s.wide = s.deep = 0.45f; s.flux = 0.028f; s.patches = 0.9f; s.law.sootMake = 22; s.law.sootBurn = 300; s.ny = 256; s.h = 256; }
     if (n == "ball") {
         s.name = "ball"; s.nx = 288; s.ny = 352; s.nz = 288; s.dx = 0.049f; s.ball = 2.8f; s.curl = 0.9f; s.wide = s.deep = 4.6f; s.patches = 1; s.flux = 0.022f;
@@ -70,6 +79,7 @@ Set make(const std::string& n) {
         s.name = "charge"; s.nx = 256; s.ny = 288; s.nz = 256; s.dx = 0.04f; s.ball = 0.55f; s.charge = true; s.ratio = 2.5f; s.curl = 1.0f; s.wide = s.deep = 3; s.flux = 0;
         s.look.thick = 26; s.look.lean = 0.5f; s.look.smoke = 15; s.look.gain = 0.24f; s.w = 256; s.h = 288; s.n = 56; s.rate = 5; s.wideAt0 = 7; s.wideAtEnd = 18; s.law.sootBurn = 3; s.law.cool = 9000; s.law.hot = 1080;
     }
+    if (std::getenv("FIRE_HALF")) { s.nx /= 2; s.ny /= 2; s.nz /= 2; s.dx *= 2; s.w = s.w / 32 * 16; s.h = s.h / 32 * 16; }   // a quick look
     return s;
 }
 
@@ -127,6 +137,7 @@ struct Run {
     }
     void step(float dt, int cycles) {
         const float t = float(g.time);
+        if (s.gust > 0) g.windTop = s.wind + s.gust * (0.6f * std::sin(t * 1.9f + 1) + 0.4f * std::sin(t * 4.3f));
         g.step(dt, cycles, [&](int i, int j, int k, V8& v, float d) {
             if (s.charge) {   // the gas that rushes out along the ground takes dust with it
                 const float x = (float(i) + 0.5f - float(s.nx) * s.at) * s.dx, z = (float(k) + 0.5f - float(s.nz) * 0.5f) * s.dx, r = std::sqrt(x * x + z * z), front = 1 + 9 * std::sqrt(t);
@@ -145,13 +156,24 @@ struct Run {
                 return;
             }
             if (j >= 4) return;
-            const float b = bed[size_t(i + s.nx * k)];
+            const float b = bed[size_t(i + s.nx * k)] * (s.lit ? wax(i, k, t) : 1.0f);
             if (b <= 0) return;
-            v[MIX] += (1 - v[MIX]) * std::min(1.0f, b * s.flux * d / (4 * s.dx));
+            if (s.lit) { if (float(j) * s.dx < 0.12f) v[MIX] = std::max(v[MIX], std::min(0.6f, s.flux * b)); }   // cells this large would thin a flux to nothing: the vapour over the sheet is given instead
+            else v[MIX] += (1 - v[MIX]) * std::min(1.0f, b * s.flux * d / (4 * s.dx));
             // the gas comes off unevenly
             const float x = float(i) * s.dx, z = float(k) * s.dx;
+            if (s.lit) {   // eddies of the wind over the ground, a metre and a third of one wide
+                const float X = x - 0.5f * s.wind * t;
+                for (int e = 0; e < 2; ++e) { const float f = e ? 3.1f : 0.9f, a = (e ? 9.0f : 6.0f) * d * float(s.gust); v[VX] += (noise(X * f, z * f, t * f * 1.3f, 14 + uint32_t(e)) - 0.5f) * a; v[VZ] += (noise(X * f, z * f, t * f * 1.3f, 17 + uint32_t(e)) - 0.5f) * a; }
+                return;
+            }
             v[VX] += (noise(x * 14, z * 14, t * 5, 11) - 0.5f) * 9 * d; v[VZ] += (noise(x * 14, z * 14, t * 5, 12) - 0.5f) * 9 * d; v[VY] += (noise(x * 14, z * 14, t * 5, 13) - 0.4f) * 4 * d;
         });
+    }
+    // A wide sheet of petrol does not burn evenly: patches a metre or two wide flare up and die down.
+    float wax(int i, int k, float t) const {
+        const float x = float(i) * s.dx, z = float(k) * s.dx, n = 0.6f * noise(x * 0.75f + 3, z * 0.75f + 3, t * 0.9f, 51) + 0.4f * noise(x * 2.1f + 3, z * 2.1f + 3, t * 1.6f, 52);
+        return std::clamp((n - 0.30f) * 4.2f, 0.12f, 2.2f);
     }
     // How much light from the left, the right, above and the eye gets to each cell.
     std::vector<std::array<float, 4>> sun() const {
@@ -176,9 +198,9 @@ struct Run {
 
 std::vector<Dot> frameOf(const Run& r, int fine) {
     const Set& s = r.s; const float wide = window(s, float(r.g.time)), dot = wide / float(s.w);
-    if (s.ball <= 0) return picture(r.g, s.look, 0, 0, 0, dot, s.w, s.h, fine);
+    if (s.ball <= 0 && !s.lit) return picture(r.g, s.look, 0, 0, 0, dot, s.w, s.h, fine);
     const auto l = r.sun();
-    return picture(r.g, s.look, 0, 0.5f * (float(s.nx) * s.dx - wide), 0, dot, s.w, s.h, fine, &l);
+    return picture(r.g, s.look, 0, s.ball > 0 ? 0.5f * (float(s.nx) * s.dx - wide) : 0.0f, 0, dot, s.w, s.h, fine, &l);
 }
 int film(const Set& s, const std::string& dir) {
     Run r(s); std::vector<std::vector<Dot>> f;
@@ -204,7 +226,7 @@ void spread(std::vector<float>& v, std::vector<float> weight, int w, int h, floa
     } else { float s = 0, k = 0; for (size_t i = 0; i < v.size(); ++i) { s += v[i] * weight[i]; k += weight[i]; } for (size_t i = 0; i < v.size(); ++i) if (weight[i] <= 0) v[i] = k > 0 ? s / k : none; }
 }
 bool packOne(const Set& s, const std::string& dir, std::vector<uint8_t>& out) {
-    const bool ball = s.ball > 0; const int spare = ball ? 0 : 24, w = s.w, h = s.h; const size_t px = size_t(w) * size_t(h);
+    const bool ball = s.ball > 0, lit = ball || s.lit; const int spare = ball ? 0 : 24, w = s.w, h = s.h; const size_t px = size_t(w) * size_t(h);
     std::vector<std::vector<Dot>> f(size_t(s.n + spare), std::vector<Dot>(px));
     FILE* in = std::fopen((dir + "/" + s.name + ".raw").c_str(), "rb"); if (!in) return false;
     for (auto& p : f) if (std::fread(p.data(), sizeof(Dot), px, in) != px) { std::fclose(in); return false; }
@@ -257,7 +279,7 @@ bool packOne(const Set& s, const std::string& dir, std::vector<uint8_t>& out) {
         mx = std::max(mx, std::fabs(q[0]) * gap(i) / float(w)); my = std::max(my, std::fabs(q[1]) * gap(i) / float(h));
     }
     d3film::Film head{}; std::strncpy(head.name, s.name, 7);
-    head.w = w; head.h = h; head.n = s.n; head.fine = ball ? 2 : 1; head.coarse = ball ? 7 : 4;
+    head.w = w; head.h = h; head.n = s.n; head.fine = lit ? 2 : 1; head.coarse = lit ? 7 : 4;
     head.wide = float(w) * dot; head.high = float(h) * dot; head.foot = ball ? 0.5f * s.wideAtEnd : float(s.nx) * s.dx * s.at; head.wide0 = ball ? s.wideAt0 / s.wideAtEnd : 1; head.rate = s.rate; head.moveX = mx; head.moveY = my; head.light = top; head.size = s.wide; head.loop = ball ? 0.0f : 1.0f;
     {   // the height that 95 % of the light stays under, and the slope of its middle
         std::vector<double> row(size_t(h), 0); double all = 0, sy = 0, sx = 0, syy = 0, sxy = 0;
@@ -272,7 +294,7 @@ bool packOne(const Set& s, const std::string& dir, std::vector<uint8_t>& out) {
     for (int i = 0; i < s.n; ++i) {
         const auto& p = g[size_t(i)];
         for (const Dot& d : p) planes[0].push_back(byte(255 * std::log2(1 + d3film::kSpread * lum(d) / top) / std::log2(1 + d3film::kSpread)));
-        if (ball) for (const Dot& d : p) planes[1].push_back(byte(255 * (1 - d.through)));
+        if (lit) for (const Dot& d : p) planes[1].push_back(byte(255 * (1 - d.through)));
         const int W = w / 2, H = h / 2; const size_t n = size_t(W * H);
         std::vector<float> c[8], k[2]; for (auto& v : c) v.resize(n); for (auto& v : k) v.resize(n);
         for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
@@ -287,7 +309,7 @@ bool packOne(const Set& s, const std::string& dir, std::vector<uint8_t>& out) {
         std::vector<float> kc = k[1]; for (size_t o = 0; o < n; ++o) kc[o] = std::min(1.0f, c[3][o] / 10);
         spread(c[0], k[0], W, H, 128); spread(c[1], k[1], W, H, 128); spread(c[2], k[1], W, H, 128); for (int m = 4; m < 8; ++m) spread(c[m], kc, W, H, 255);
         const int from[] = {0, 1, 2, 4, 5, 6, 7}, fire[] = {0, 1, 2, 3};
-        for (int m = 0; m < head.coarse; ++m) for (float v : c[ball ? from[m] : fire[m]]) planes[size_t(head.fine + m)].push_back(byte(v));
+        for (int m = 0; m < head.coarse; ++m) for (float v : c[lit ? from[m] : fire[m]]) planes[size_t(head.fine + m)].push_back(byte(v));
     }
     for (int i = 0; i < head.fine; ++i) quality.push_back(i ? 9.0f : 7.0f);
     for (int i = 0; i < head.coarse; ++i) quality.push_back(i == 0 ? 10.0f : i < 3 ? 7.0f : 9.0f);
@@ -322,11 +344,24 @@ int main(int n, char** a) {
         FILE* f = std::fopen(a[2], "wb"); if (!f) return 1;
         std::fwrite(out.data(), 1, out.size(), f); std::printf("%zu kB\n", out.size() / 1024); return std::fclose(f);
     }
+    if (n > 5 && std::string(a[1]) == "join") {   // the films of an older file stay, but for those that are packed anew
+        std::vector<uint8_t> old, out = {'D', '3', 'F', '1', 0, 0, 0, 0}; FILE* f = std::fopen(a[3], "rb"); if (!f) return 1;
+        for (int c; (c = std::fgetc(f)) != EOF;) old.push_back(uint8_t(c));
+        std::fclose(f);
+        for (const auto& [h, p] : d3film::open(old.data(), old.size())) {
+            bool anew = false; for (int i = 5; i < n; ++i) anew |= std::string(a[i]) == h.name || a[i] == "-" + std::string(h.name);
+            if (anew) continue;
+            const uint8_t* head = reinterpret_cast<const uint8_t*>(&h); out.insert(out.end(), head, head + sizeof h); out.insert(out.end(), p, p + h.bytes); ++out[4];
+        }
+        for (int i = 5; i < n; ++i) if (a[i][0] != '-') { if (!packOne(make(a[i]), a[4], out)) return 1; ++out[4]; }
+        f = std::fopen(a[2], "wb"); if (!f) return 1;
+        std::fwrite(out.data(), 1, out.size(), f); std::printf("%zu kB\n", out.size() / 1024); return std::fclose(f);
+    }
     if (n > 3 && std::string(a[1]) == "show") return show(a[2], a[3]);
     if (n > 3 && std::string(a[1]) == "film") return film(make(a[2]), a[3]);
     if (n < 5) return std::fprintf(stderr, "see the head of tools/fire_bake.cpp\n"), 1;
     const std::string what = a[1]; Set s = make(a[2]);
-    const float dark[3] = {0.012f, 0.012f, 0.012f}, day[3] = {0.30f, 0.40f, 0.55f}; const float* back = s.ball > 0 ? day : dark;
+    const float dark[3] = {0.012f, 0.012f, 0.012f}, day[3] = {0.30f, 0.40f, 0.55f}; const bool lit = s.ball > 0 || s.lit; const float* back = lit ? day : dark;
     if (what == "try") {
         const std::string dir = a[3]; const float end = float(std::atof(a[4]));
         Run r(s);
@@ -336,9 +371,9 @@ int main(int n, char** a) {
             r.step(r.dt(1 / 150.0f), 2); ++steps;
             if (float(r.g.time) >= next) {
                 next += 0.1f;
-                const int w = s.w * 3 / 2, h = s.h * 3 / 2; const auto l = s.ball > 0 ? r.sun() : std::vector<std::array<float, 4>>(s.nx * s.ny * s.nz);
+                const int w = s.w * 3 / 2, h = s.h * 3 / 2; const auto l = lit ? r.sun() : std::vector<std::array<float, 4>>(s.nx * s.ny * s.nz);
                 char f[300]; std::snprintf(f, sizeof f, "%s/%s%03d.ppm", dir.c_str(), s.name, ++shot);
-                ppm(f, picture(r.g, s.look, 0, 0, 0, float(s.nx) * s.dx / float(w), w, h, 1, &l), w, h, back, s.ball > 0);
+                ppm(f, picture(r.g, s.look, 0, 0, 0, float(s.nx) * s.dx / float(w), w, h, 1, &l), w, h, back, lit);
                 std::printf("%.2f s, %d steps, fastest %.1f m/s, divergence left %.2f 1/s, %.0f s of work\n", r.g.time, steps, double(r.g.fastest()), double(r.g.left), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()); std::fflush(stdout);
             }
         }
