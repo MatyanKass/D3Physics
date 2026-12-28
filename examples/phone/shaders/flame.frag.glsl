@@ -14,7 +14,7 @@ void main(){
   float t0 = max(max(max(tn.x, tn.y), tn.z), uLens.x), t1 = min(min(min(tf.x, tf.y), tf.z), sceneFar(rd));
   if (t1 <= t0) discard;
   float D = uBase.w, L = max(uSize.z, 0.35 * D), phase = uNow.x, time = uNow.y, seed = uMove.z;
-  float H = L * 1.25 * (1.0 + 0.3 * sin(6.2831853 * phase));
+  float H = L * 1.45 * (1.0 + 0.3 * sin(6.2831853 * phase));
   float ds = (t1 - t0) / float(uSteps), jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
   vec3 light = vec3(0.0); float trans = 1.0;
   for (int i = 0; i < uSteps; i++) {
@@ -35,13 +35,13 @@ void main(){
     if (body > 0.0) {
       // tongues: thin bright sheets where the noise folds
       float sheet = 1.0 - smoothstep(0.0, 0.34, abs(m.a - 0.5 + (n.g - 0.55) * 0.5));
-      float T = mix(1500.0, 1260.0, clamp(zr, 0.0, 1.0)) + (m.r - 0.5) * 620.0 + sheet * 140.0 + smoothstep(0.1, 0.6, f) * 40.0;
-      float e = body * (0.10 + 1.15 * sheet) * (0.25 + 1.5 * m.r * m.r) * ds * (1.6 / max(D, 0.2));
+      float T = mix(1500.0, 1290.0, clamp(zr, 0.0, 1.0)) + (m.r - 0.5) * 620.0 + sheet * 140.0 + smoothstep(0.1, 0.6, f) * 40.0;
+      float e = body * (0.10 + 1.15 * sheet) * (0.25 + 1.5 * m.r * m.r) * ds * (2.6 / max(D, 0.2));
       vec3 glow = blackbody(T) * e * (1.0 - 0.35 * smoothstep(0.7, 1.3, zr));
       // blue at the foot of a gas flame, where there is no soot yet
       glow += uMove.w * vec3(0.05, 0.14, 0.55) * body * smoothstep(0.24, 0.03, zr) * smoothstep(0.55, 0.95, rr) * ds * (2.0 / max(D, 0.2));
-      float a = 1.0 - exp(-body * (0.7 + 0.8 * zr) * ds / max(D, 0.2) * 1.3);
-      light += trans * glow; trans *= 1.0 - a * 0.8;
+      float a = 1.0 - exp(-body * (2.1 + 0.6 * zr) * ds / max(D, 0.2) * 1.3);
+      light += trans * glow; trans *= 1.0 - a * 0.9;
       if (trans < 0.03) break;
     }
   }
