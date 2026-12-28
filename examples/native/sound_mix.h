@@ -25,6 +25,7 @@ class Mixer {
 public:
     enum Part { kEngines, kTyres, kWind, kWater, kFire, kBlows, kBlasts, kParts };
     Mixer();
+    void seed(uint32_t n) { rng_.s = n * 2654435761u | 1u; }   // another run of the same chances
     void take(const d3sound::Scene& s, const d3sound::Ears& e);
     void event(const d3sound::Event& e);
     void block(float* L, float* R);

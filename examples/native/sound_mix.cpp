@@ -403,7 +403,7 @@ void Mixer::cars() {
         if (i > 0) continue;
         // ---- only the player's
         const Pan p = panOf(at, 2);
-        if (!noTyres && s.jolt > 0.9f && rng_.unit() < 0.0025f * s.jolt) { const float g = 0.16f * std::min(4.0f, s.jolt); tick(rng_.between(70, 130), 45, 2.0f * g, p); tick(rng_.between(300, 700), 130, 0.6f * g, p); }
+        if (!noTyres && s.jolt > 0.9f && rng_.unit() < 0.0025f * s.jolt) { const float g = 0.16f * std::min(4.0f, s.jolt) * (1 - 0.65f * inside_); tick(rng_.between(70, 130), 45, 2.0f * g, p); tick(rng_.between(300, 700), 130, 0.6f * g, p); }
         if (mute >> kWater & 1) continue;
         constexpr float dt = kBlock / kRate;
         if (s.wade > 0.02f) for (int n = rng_.count(dt * std::min(140.0f, 50 * std::pow(s.wade, 0.7f))); n > 0; --n) bubble(0.0012f + 0.010f * std::pow(rng_.unit(), 2.5f), 0.16f, p);
@@ -445,10 +445,12 @@ void Mixer::water() {
     // small waves run up the beach: a wash that swells and falls, and bubbles
     if (rng_.unit() < 0.003f) swellAim_ = square(rng_.unit());
     swell_ += (swellAim_ - swell_) * ease(0.5f);
-    const float live = std::min(1.3f, std::sqrt(s_.waves / 0.02f));
+    const float live = std::min(0.9f, std::sqrt(s_.waves / 0.02f));
+    // a shower: as the root of its power while light, then level off (a car in the pond brings down 10 kW), so that it stays under the engine
+    const float light = 0.06f * std::sqrt(s_.falling / 20), soft = light / std::sqrt(square(0.15f) + square(light));
     const float g0 = pondG_, h0 = sprayG_, d0 = deepG_;
     pondG_ += (0.9f * live * (0.35f + swell_) - pondG_) * ease(0.15f);
-    sprayG_ += (std::min(0.5f, 0.06f * std::sqrt(s_.falling / 20)) - sprayG_) * ease(0.05f);
+    sprayG_ += (0.15f * soft - sprayG_) * ease(0.05f);
     deepG_ += (0.25f * under_ - deepG_) * ease(0.1f);
     const float pl = pondL_, pr = pondR_, sl = sprayL_, sr = sprayR_, k = ease(0.1f), sh = 0.35f;
     auto lean = [&](const Pan& a, bool right) { return (right ? a.r : a.l) * (1 + sh * std::cos(right ? a.angleR : a.angleL)); };

@@ -96,6 +96,7 @@ static std::vector<float> left(const Wave& w, double from, double to, int rate =
 
 // ---------------------------------------------------------------- a stage with one thing on it
 
+static uint32_t chance = 0;   // which run of the chances; 0 is the usual one
 struct Stage {
     int rate;
     Synth synth;
@@ -103,7 +104,7 @@ struct Stage {
     d3sound::Ears e{{0, 1.5f, 0}, {0, 0, 1}, 0, 0};
     std::vector<Event> events;
     Wave out;
-    explicit Stage(int hz = 48000) : rate(hz), synth(float(hz)) { s.pace = 1; for (d3sound::Car& c : s.car) c.preset = -1; s.level = -100; if (const char* m = std::getenv("D3_ONLY")) synth.mixer().mute = ~unsigned(std::atoi(m)); }
+    explicit Stage(int hz = 48000) : rate(hz), synth(float(hz)) { if (chance) synth.mixer().seed(chance); s.pace = 1; for (d3sound::Car& c : s.car) c.preset = -1; s.level = -100; if (const char* m = std::getenv("D3_ONLY")) synth.mixer().mute = ~unsigned(std::atoi(m)); }
     void step() {
         synth.hear(s, events.data(), int(events.size()), e); events.clear();
         const size_t n = size_t(rate / 60), from = out.size();
@@ -321,12 +322,15 @@ static void repeats() {
 }
 // What the ear expects of the loudest 0.4 s of each.
 static void balance() {
+    // drops and knocks fall by chance: the mean of several runs, not the luck of one
+    auto mean = [](const char* name, double (*how)(const Wave&)) { double sum = 0; for (uint32_t n = 1; n <= 6; ++n) { chance = n; for (const Piece& p : pieces()) if (!std::strcmp(p.name, name)) sum += how(p.make(48000)) / 6; } chance = 0; return sum; };
+    auto most = [](const Wave& w) { return momentary(w); };
     auto of = [](const char* name) { for (const Piece& p : pieces()) if (!std::strcmp(p.name, name)) return momentary(p.make(48000)); return 99.0; };
-    const double blast = of("blast_20m"), scene = of("scene_blast"), crates = of("drive_crates"), glass = of("drive_glass"), drums = of("drive_drums"), drive = of("drive_pickup"), pond = of("drive_pond"), cab = of("drive_cab"), idle = of("idle_pickup"), idleCab = of("idle_cab");
+    const double blast = of("blast_20m"), scene = of("scene_blast"), crates = of("drive_crates"), glass = of("drive_glass"), drums = of("drive_drums"), drive = of("drive_pickup"), pond = mean("drive_pond", most), cab = of("drive_cab"), idle = of("idle_pickup"), idleCab = of("idle_cab");
     for (double v : {crates, glass, drums, drive, pond, cab, of("drive_coupe"), of("wind")}) check(std::min(blast, scene) > v + 4, "a blast at 20 m is the loudest by 4 LU", v, std::min(blast, scene));
     for (double v : {crates, glass, drums}) check(v > drive + 2.5, "a crash stands over the engine", v, drive);
     // over the whole drive: its loudest moment is a knock, which is felt inside too
-    double whole[2]; int k = 0; for (const char* name : {"drive_cab", "drive_same_outside"}) for (const Piece& p : pieces()) if (!std::strcmp(p.name, name)) whole[k++] = loudness(p.make(48000));
+    const double whole[2] = {mean("drive_cab", loudness), mean("drive_same_outside", loudness)};
     check(whole[0] < whole[1] - 2, "the same drive is softer in the cab", whole[0], whole[1]);
     check(of("engine_pickup_cab") < of("engine_pickup_v8") - 2, "and the engine alone too", of("engine_pickup_cab"), of("engine_pickup_v8"));
     check(pond < drive + 1, "wading is no louder than driving", pond, drive);
