@@ -216,7 +216,7 @@ public:
     float waited() const override { return waited_; }
 
 private:
-    enum { Thing, Land, Glass, Shadow, DotP, Sky, Last, Pond, Bed, Fill, Wave, Tile, Basin, HudP, SplatP, StreakP, MoteP, SprayP, NearP, LiquidP, MeshP, MeshS, MeshH, CloudP, FlameP, SparkP, HotUpP, HazeP, kPrograms };
+    enum { Thing, Land, Glass, Shadow, DotP, Sky, Last, Pond, Bed, Fill, Wave, Tile, Basin, HudP, SplatP, StreakP, MoteP, SprayP, NearP, LiquidP, MeshP, MeshS, MeshH, CloudP, FlameP, SparkP, HotUpP, HazeP, UnderP, DiveP, kPrograms };
     struct Batch { int kind, first, count; };                      // of instances in ib_
     struct Loose { const HullPiece* piece; float v[12]; };
 
@@ -231,6 +231,9 @@ private:
     void pondPass(const Frame& f);
     static constexpr int kHollows = 20;   // as in hollows.glsl
     void pondUse(const Program& p, const Scene& s);
+    bool dives(const Scene& s) const;
+    void under(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side, V3 up, const float* ves, int vesN);
+    void dive(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side, V3 up, const float* ves, int vesN);
     int vessels(const Scene& s, float* out, int* wet, int& wetN) const;
     static constexpr int kBasins = 8;     // as in basin.glsl
     int basins(const Scene& s, float* out);   // with their columns in basin_
@@ -438,7 +441,7 @@ bool GlRenderer::make(Sim& sim, int shadowSize) {
     auto has = [&](const char* e) { return ext.find(std::string(" ") + e + " ") != std::string::npos; };
     if (!program(Thing, "thing.vert", "thing.frag") || !program(Land, "land.vert", "land.frag") || !program(Glass, "thing.vert", "glass.frag")
         || !program(Shadow, "thing.vert", "none.frag") || !program(DotP, "dot.vert", "dot.frag") || !program(Sky, "full.vert", "sky.frag")
-        || !program(Last, "full.vert", "last.frag") || !program(Pond, "pond.vert", "pond.frag") || !program(Basin, "basin.vert", "basin.frag") || !program(Bed, "bed.vert", "bed.frag")
+        || !program(Last, "full.vert", "last.frag") || !program(Pond, "pond.vert", "pond.frag") || !program(Basin, "basin.vert", "basin.frag") || !program(UnderP, "under.vert", "under.frag") || !program(DiveP, "full.vert", "dive.frag") || !program(Bed, "bed.vert", "bed.frag")
         || !program(Fill, "full.vert", "fill.frag") || !program(Wave, "full.vert", "wave.frag") || !program(Tile, "full.vert", "tile.frag")
         || !program(SplatP, "spray.vert", "splat.frag") || !program(StreakP, "spray.vert", "streak.frag") || !program(MoteP, "mote.vert", "mote.frag") || !program(SprayP, "full.vert", "spray.frag") || !program(NearP, "full.vert", "near.frag")
         || !program(LiquidP, "liquid.vert", "liquid.frag")
@@ -698,6 +701,36 @@ int GlRenderer::vessels(const Scene& s, float* out, int* wet, int& wetN) const {
         if (v[16] > 0.002f * 4 * v[7] * v[9]) wet[wetN++] = k;
     }
     return n;
+}
+
+// Is the eye, or the near edge of the picture before it, below the level of the pond?
+bool GlRenderer::dives(const Scene& s) const {
+    const Frame& f = *s.now;
+    const int n = f.waterN;
+    const bool made = !f.fields.empty();
+    const std::vector<float>& v = made ? f.fields : f.flow;
+    if (!pond_.W || n != pond_.W || v.size() < size_t(n) * size_t(n) * 4) return false;
+    const float x = (s.eye.x - kPondX) / kPondSize + 0.5f, z = (s.eye.z - kPondZ) / kPondSize + 0.5f;
+    if (!(x > 0 && x < 1 && z > 0 && z < 1)) return false;
+    const float* c = &v[(size_t(z * float(n)) * size_t(n) + size_t(x * float(n))) * 4];
+    return s.eye.y < c[0] + (made ? kPondLevel : 0) + 0.25f && (made ? c[0] - c[1] : c[1]) > 0.02f;
+}
+// The surface from below, see under.frag.glsl.
+void GlRenderer::under(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side, V3 up, const float* ves, int vesN) {
+    const Program& p = P[UnderP];
+    common(p, pv, sun, s); pondUse(p, s);
+    glUniform2f(p["uLens"], (kFar + kNear) / (kNear - kFar), 2 * kFar * kNear / (kNear - kFar)); glUniform3f(p["uRise"], f.y, side.y, up.y);
+    glUniform4fv(p["uVes[0]"], kHollows * 5, ves); glUniform2i(p["uIn"], vesN, -1);
+    glCullFace(GL_FRONT); glBindVertexArray(pond_.vao); glDrawElements(GL_TRIANGLES, pond_.n, GL_UNSIGNED_INT, nullptr); glCullFace(GL_BACK);
+}
+// The water before the eye, see dive.frag.glsl. side and up: to the edges of the picture at a distance of 1.
+void GlRenderer::dive(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side, V3 up, const float* ves, int vesN) {
+    const Program& p = P[DiveP];
+    copy(true); common(p, pv, sun, s); pondUse(p, s);
+    glUniform2f(p["uLens"], (kFar + kNear) / (kNear - kFar), 2 * kFar * kNear / (kNear - kFar));
+    glUniform3f(p["uF"], f.x, f.y, f.z); glUniform3f(p["uS"], side.x, side.y, side.z); glUniform3f(p["uU"], up.x, up.y, up.z);
+    glUniform4fv(p["uVes[0]"], kHollows * 5, ves); glUniform2i(p["uIn"], vesN, -1);
+    glDisable(GL_DEPTH_TEST); glDepthMask(GL_FALSE); glBindVertexArray(empty_); glDrawArrays(GL_TRIANGLES, 0, 3); glDepthMask(GL_TRUE); glEnable(GL_DEPTH_TEST);
 }
 
 // The nearest open vessels with wet floors: 20 floats each as in basin.glsl, and their columns between the two steps.
@@ -991,17 +1024,22 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         glUniform3f(sky["uF"], f.x, f.y, f.z); glUniform3f(sky["uS"], side.x * t * aspect, side.y * t * aspect, side.z * t * aspect); glUniform3f(sky["uU"], up.x * t, up.y * t, up.z * t);
         glDepthFunc(GL_LEQUAL); glBindVertexArray(empty_); glDrawArrays(GL_TRIANGLES, 0, 3); glDepthFunc(GL_LESS);
         section(3);
+        const bool dives = this->dives(s);
+        bool indoors = false;   // the eye is in a room of its own: its panes come after the water
+        float ves[kHollows * 20]; int vesN = 0;
+        const V3 wide = side * (t * aspect), high = up * t;
         if (pond_.W && std::hypot(s.eye.x - kPondX, s.eye.z - kPondZ) < 160) {
             copy(s.waterLook > 0); common(P[Pond], pv, sun, s); pondUse(P[Pond], s);
             glUniform2f(P[Pond]["uLens"], (kFar + kNear) / (kNear - kFar), 2 * kFar * kNear / (kNear - kFar)); glUniform3f(P[Pond]["uRise"], f.y, side.y * t * aspect, up.y * t);
             const float* hole = skinN_ ? s.now->skins[0].hole : nullptr;
             glUniform4f(P[Pond]["uHole"], hole ? hole[0] : 1, hole ? hole[1] : 1, hole ? hole[2] : 0, hole ? hole[3] : 0);
-            float ves[kHollows * 20]; int wet[kHollows], wetN = 0;
-            const int vesN = vessels(s, ves, wet, wetN);
+            int wet[kHollows], wetN = 0;
+            vesN = vessels(s, ves, wet, wetN);
             glUniform4fv(P[Pond]["uVes[0]"], kHollows * 5, ves); glUniform2i(P[Pond]["uIn"], vesN, -1);
             glBindVertexArray(pond_.vao); glDrawElements(GL_TRIANGLES, pond_.n, GL_UNSIGNED_INT, nullptr);
             glUniform4f(P[Pond]["uHole"], 1, 1, 0, 0); glBindVertexArray(empty_);
             for (int k = 0; k < wetN; ++k) { glUniform2i(P[Pond]["uIn"], vesN, wet[k]); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); }
+            if (dives) under(s, pv, sun, f, wide, high, ves, vesN);
             if (skinN_) {
                 const Program& l = P[LiquidP];
                 common(l, pv, sun, s); pondUse(l, s);
@@ -1026,6 +1064,12 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
                 glDrawArrays(GL_TRIANGLES, 0, 40 * 40 * 6);
             }
         }
+        for (int k = 0; dives && k < vesN; ++k) {
+            const float* v = ves + 20 * k;
+            const V3 l = turn({-v[4], -v[5], -v[6], v[7]}, s.eye - V3{v[0], v[1], v[2]});
+            indoors |= std::fabs(l.x) < v[8] * std::max(1.0f, v[3]) && std::fabs(l.y) < v[9] && std::fabs(l.z) < v[10] * std::max(1.0f, v[11]);
+        }
+        if (dives && indoors) dive(s, pv, sun, f, wide, high, ves, vesN);
         if (models) {
             const bool lens = !s.now->carWet.empty();   // drops on the panes show what is behind them, bent
             if (lens) copy(false);
@@ -1036,6 +1080,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
             meshes(1, MeshP);
             glDepthMask(GL_TRUE); glDisable(GL_BLEND);
         }
+        if (dives && !indoors) dive(s, pv, sun, f, wide, high, ves, vesN);
         section(4);
         spray(s, pv, sun, f, side, up, t, aspect);
         const int dots = s.dots ? std::min(int(s.dots->size()), kMaxDots) : 0;
