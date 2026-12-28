@@ -116,7 +116,7 @@ inline int cards(const FrameData& f, const d3film::Film* const* films, float ex,
         const float* b = &f.booms[i];
         const bool petrol = b[5] > 0;
         const d3film::Film* q = films[petrol ? BallFilm : ChargeFilm];
-        if (!q || b[7] != 0) continue;   // in water or in the soil
+        if (!q || b[7] != 0 || (live && live->shows(b[0], b[1] + 0.3f, b[2]) > 0.5f)) continue;   // in water or in the soil
         // sizes go with the cube root of the fuel (A. F. Roberts 1982), times of what rises by its own heat with the root of the size
         const float size = petrol ? d3::det::cbrt(b[5] / 2.8f) : 1.3f * d3::det::cbrt(b[4]), life = (b[3] + back) / std::sqrt(size) + (petrol ? 0.0f : 0.12f), end = q->rate;
         // Before its top comes to the ceiling of the calculation the film runs slower and slower, and the picture as a whole

@@ -23,6 +23,11 @@ void main(){
   }
   for (int i = 0; i < nq; i++) {
     vec4 a = uList[ns * 5 + i * 2], b = uList[ns * 5 + i * 2 + 1]; vec3 r = p - a.xyz;
+    if (b.x > 1.5) {          // a blast: thrown out all round, in jets
+      float d = length(r), n = textureLod(uNoise, r / max(d, dx) * 0.33 + b.w, 0.0).r;
+      if (d < a.w * (0.7 + 0.6 * n)) o = vec4(b.y, b.z * mix(0.35, 1.7, smoothstep(0.35, 0.68, n)), 0.0, 0.0);
+      continue;
+    }
     if (b.x < 0.5 && r.y > -dx && r.y < 1.6 * dx) {
       float n = textureLod(uNoise, vec3(p.x + uP[1].x, t * 0.35, p.z + uP[1].z) * 0.19 + b.w, 0.0).r * 0.6 + textureLod(uNoise, vec3(p.x + uP[1].x, t * 0.6, p.z + uP[1].z) * 0.55 + b.w, 0.0).b * 0.4;
       float e = smoothstep(1.0, 0.82, length(r.xz) / a.w + 0.5 * (n - 0.5)), g = e * b.y * (b.z > 1.0 ? 1.0 : clamp((n - 0.36) * 5.0, 0.12, 1.8));

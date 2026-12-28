@@ -958,9 +958,8 @@ void GlRenderer::section(int which) {   // -1 ends the last one
 }
 
 void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
-    if (liveCan_ && s.fx) live_.step(*s.fx, s.fireLook, s.time, s.eye, &P[FlowP], noiseTex_, empty_);
+    if (liveCan_ && s.fx) live_.step(*s.fx, s.fireLook, s.time, s.eye.x, s.eye.y, s.eye.z, &P[FlowP], noiseTex_, empty_);
     { float space[16]; live_.fire.space(space); demo_live_space(space); }
-    if (static int dbg = 0; getenv("LIVEDBG") && liveCan_ && !live_.fire.views.empty() && ++dbg % 15 == 1) for (int t : {int(live_.fire.views[0].field), 0, 5, 7, 8, 9, 14}) { float m[16]; live_.measure(int(live_.fire.views[0].box), t, m); std::fprintf(stderr, "%3d tex %2d:", dbg, t); for (int k = 0; k < 4; ++k) std::fprintf(stderr, "  %.3g..%.3g ~%.3g !%g", double(m[4 * k]), double(m[4 * k + 1]), double(m[4 * k + 2]), double(m[4 * k + 3])); std::fprintf(stderr, "\n"); }
     if (s.flowOnly) return;
     {   // at most two pictures on their way: more would only be older when they are seen
         const double t = seconds();
@@ -1388,7 +1387,7 @@ void GlRenderer::liveBoxes() {
     glEnable(GL_CULL_FACE); glCullFace(GL_FRONT);
     for (const d3fire::LiveView& v : live_.fire.views) {
         glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, live_.texture(v, false)); glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, live_.texture(v, true)); glActiveTexture(GL_TEXTURE0);
-        glUniform4fv(q["uBoxAt"], 1, v.at); glUniform4fv(q["uBoxN"], 1, v.n); glUniform4fv(q["uLook"], 1, v.look); glUniform4fv(q["uAirK"], 1, v.air); glUniform4fv(q["uGo"], 1, v.go);
+        glUniform4fv(q["uBoxAt"], 1, v.at); glUniform4fv(q["uBoxN"], 1, v.n); glUniform4fv(q["uLook"], 1, v.look); glUniform4fv(q["uAirK"], 1, v.air); glUniform4fv(q["uGo"], 1, v.go); glUniform4fv(q["uTone"], 1, v.tone);
         glDrawArrays(GL_TRIANGLES, 0, 36);
     }
     glCullFace(GL_BACK); glDisable(GL_CULL_FACE);

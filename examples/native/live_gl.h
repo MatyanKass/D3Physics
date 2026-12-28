@@ -11,11 +11,11 @@ class LiveGl {
 public:
     d3fire::LiveFire fire;
     // look: as Scene::fireLook; false: nothing burns live
-    template <class P> bool step(const d3fire::FrameData& f, int look, double now, V3 eye, P* programs, GLuint noise, GLuint empty) {
-        d3fire::LiveLevel level = d3fire::liveLevel(look); if (getenv("LIVEONE")) level.boxes = 1;
+    template <class P> bool step(const d3fire::FrameData& f, int look, double now, float ex, float ey, float ez, P* programs, GLuint noise, GLuint empty) {
+        const d3fire::LiveLevel level = d3fire::liveLevel(look);
         if (level.boxes == 0) { if (made_.boxes) drop(); return false; }
         if (std::memcmp(&level, &made_, sizeof level)) { drop(); made_ = level; }
-        fire.step(f, level, now, eye.x, eye.y, eye.z);
+        fire.step(f, level, now, ex, ey, ez);
         if (!fire.passes.empty()) {
             glDisable(GL_BLEND); glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glDepthMask(GL_FALSE);
             glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_3D, noise);
@@ -35,15 +35,8 @@ public:
             for (int k = 0; k < 4; ++k) { glActiveTexture(GLenum(GL_TEXTURE4 + k)); glBindTexture(GL_TEXTURE_2D, 0); }
             glActiveTexture(GL_TEXTURE0); glDepthMask(GL_TRUE); glBindFramebuffer(GL_FRAMEBUFFER, 0);
         }
-        fire.look(f, now, eye.x, eye.y, eye.z);
+        fire.look(f, now, ex, ey, ez);
         return !fire.views.empty();
-    }
-    // For tests: smallest, largest and mean of each part of a field, and how many are not numbers.
-    void measure(int box, int t, float* out) {
-        int s[2]; d3fire::LiveFire::size(made_, t, s); std::vector<float> a(size_t(s[0] * s[1] * 4));
-        glBindFramebuffer(GL_FRAMEBUFFER, fb_[box][t]); glReadPixels(0, 0, s[0], s[1], GL_RGBA, GL_FLOAT, a.data()); glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        if (getenv("LIVEROWS") && t < 2) { std::vector<float> hi(size_t(made_.n[1]), 0.0f); for (int y = 0; y < s[1]; ++y) for (int x = 0; x < s[0]; ++x) { const float v = std::fabs(a[size_t((y * s[0] + x) * 4 + 1)]); float& h = hi[size_t(y % made_.n[1])]; if (v > h) h = v; } std::fprintf(stderr, "rows:"); for (size_t y = 0; y < hi.size(); y += 5) std::fprintf(stderr, " %.0f", double(hi[y])); std::fprintf(stderr, "\n"); }
-        for (int k = 0; k < 4; ++k) { float lo = 1e30f, hi = -1e30f, bad = 0; double sum = 0; for (size_t i = size_t(k); i < a.size(); i += 4) { if (!std::isfinite(a[i])) { ++bad; continue; } lo = std::min(lo, a[i]); hi = std::max(hi, a[i]); sum += double(a[i]); } out[k * 4] = lo; out[k * 4 + 1] = hi; out[k * 4 + 2] = float(sum / double(a.size() / 4)); out[k * 4 + 3] = bad; }
     }
     GLuint texture(const d3fire::LiveView& v, bool shade) const { return tex_[int(v.box)][int(shade ? v.shade : v.field)]; }
     void drop() { for (int b = 0; b < d3fire::LiveFire::kBoxes; ++b) if (tex_[b][0]) { glDeleteTextures(d3fire::kLiveTex, tex_[b]); glDeleteFramebuffers(d3fire::kLiveTex, fb_[b]); glDeleteFramebuffers(2, pair_[b]); } forget(); }

@@ -442,7 +442,7 @@ function liveDraw(boxes, use, cw, ch, area) {
   const q = P.live; use(q, cw, ch); gl.uniform1i(q.u.uField, 6); gl.uniform1i(q.u.uShade, 7); gl.bindVertexArray(null); gl.enable(gl.CULL_FACE); gl.cullFace(gl.FRONT);
   for (const v of boxes) {
     const t = live.boxes[v[27]].t; gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, t[v[20]]); gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, t[v[21]]);
-    ['uBoxAt', 'uBoxN', 'uLook', 'uAirK', 'uGo'].forEach((k, i) => gl.uniform4fv(q.u[k], v.subarray(i * 4, i * 4 + 4))); gl.drawArrays(gl.TRIANGLES, 0, 36);
+    ['uBoxAt', 'uBoxN', 'uLook', 'uAirK', 'uGo'].forEach((k, i) => gl.uniform4fv(q.u[k], v.subarray(i * 4, i * 4 + 4))); gl.uniform4fv(q.u.uTone, v.subarray(28, 32)); gl.drawArrays(gl.TRIANGLES, 0, 36);
   }
   gl.cullFace(gl.BACK); gl.disable(gl.CULL_FACE); for (const k of [6, 7]) { gl.activeTexture(gl.TEXTURE0 + k); gl.bindTexture(gl.TEXTURE_2D, null); } gl.activeTexture(gl.TEXTURE0);
 }
@@ -455,7 +455,7 @@ function hotPass(pv, f, s, u, t, asp) {
   const clouds = Math.min(x.boxes.length / 24, 3), shocks = withShock ? Math.min(x.shocks.length / 12, 4) : 0, embers = Math.min(x.embers.length / 8, 16);
   const { w, h } = tgt, back = 0, time = simTime % 1000, eye = cam.eye;
   let cards = []; { const at = ex.demo_cards(...eye), n = ex.demo_card_count(), all = F(at, n * 32); for (let i = 0; i < n; i++) cards.push(all.slice(i * 32, i * 32 + 32)); }   // fire_cards.h
-  let burning = []; if (live && live.look) { const n = ex.demo_live_count(1), a = n ? F(ex.demo_live_views(), n * 28) : 0; for (let i = 0; i < n; i++) burning.push(a.slice(i * 28, i * 28 + 28)); }
+  let burning = []; if (live && live.look) { const n = ex.demo_live_count(1), a = n ? F(ex.demo_live_views(), n * 32) : 0; for (let i = 0; i < n; i++) burning.push(a.slice(i * 32, i * 32 + 32)); }
   let haze = [], mirage = 0;   // hot air that bends light: fire_haze.h
   if (shimmer && canDraw && !window.plainAir) { const all = F(ex.demo_haze(...eye), 320), n = ex.demo_haze_count(); for (let i = 0; i < n; i++) haze.push(all.slice(i * 8, i * 8 + 8)); mirage = ex.demo_mirage(); }
   if (!clouds && !cards.length && !shocks && !embers && !haze.length && !burning.length && !(mirage > 0)) return;

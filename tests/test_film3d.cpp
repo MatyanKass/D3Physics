@@ -69,7 +69,7 @@ static int stand(d3fire::FrameData& f, const Film& film, float ex, float ey, flo
 static void film_card_stands_at_the_fire_across_the_view_and_leans_with_the_wind() {
     const Film film = small(1, 4);
     d3fire::FrameData f;
-    f.flames = {3, 1, -4, 0.8f, 200000, 1.8f, 1.68f, 0.2f, 0, 0, 0.3f, 2};
+    f.flames = {3, 1, -4, 0.8f, 200000, 1.8f, 1.68f, 0.2f, 0, 0, 0.3f, 1};
     d3fire::Card c[d3fire::kCards];
     YES(stand(f, film, 3, 1.5f, 6, c) == 1);
     YES(c[0].foot[0] == 3 && c[0].foot[1] == 1 && c[0].foot[2] == -4 && c[0].foot[3] == 1);
@@ -81,21 +81,19 @@ static void film_card_stands_at_the_fire_across_the_view_and_leans_with_the_wind
     YES(c[0].up[0] > 0.3f * c[0].up[1]);
     f.flames[8] = -3; stand(f, film, 3, 1.5f, 6, c); YES(c[0].up[0] < -0.3f * c[0].up[1]);
 }
-static void wide_petrol_burns_all_over_in_different_moments() {
+// Petrol on the ground is one rolling body over the whole of the spill, as wide as it, and grows with the flame of the physics, but not without bounds.
+static void wide_petrol_is_one_body_over_the_whole_spill() {
     const Film film = small(1, 4);
     d3fire::FrameData f;
-    f.flames = {3, 0, -4, 6, 5e6f, 1.5f, 0.6f, 0.2f, 0, 0, 0.3f, 2};
-    d3fire::Card c[d3fire::kCards];
-    const int n = stand(f, film, 3, 1.5f, 6, c);
-    YES(n == 7);                                              // five tongues and the low sheet at their feet, twice
-    float left = 9, right = -9;
-    for (int i = 0; i < n; ++i) {
-        const float x = c[i].foot[0] - 3, z = c[i].foot[2] + 4;
-        YES(x * x + z * z < 9);                                    // inside the film of petrol
-        left = std::min(left, x); right = std::max(right, x);
-        YES(i == 0 || c[i].far <= c[i - 1].far);
+    d3fire::Card c[d3fire::kCards]; float was = 0;
+    for (float tall : {0.5f, 2.0f, 2.3f, 9.0f}) {
+        f.flames = {3, 0, -4, 6, 5e6f, tall, 0.6f, 0.2f, 0, 0, 0.3f, 2};
+        YES(stand(f, film, 3, 1.5f, 6, c) == 1);
+        YES(c[0].foot[0] == 3 && c[0].foot[1] == 0 && c[0].foot[2] == -4 && c[0].foot[3] == 1);
+        NEAR(c[0].axis[3], 1.2 * 6 / 0.5, 1e-3);
+        const float high = c[0].up[1]; YES(high >= was); was = high;
+        YES(high >= 0.79f * 2.4f * 12 && high <= 1.26f * 2.4f * 12);
     }
-    YES(right - left > 3);
 }
 static void cloud_of_a_blast_grows_without_a_jump_and_melts() {
     Film film = small(1, 4);
@@ -180,7 +178,7 @@ int main() {
     film_packs_and_unpacks_within_its_rounding();
     film_file_rejects_what_is_damaged();
     film_card_stands_at_the_fire_across_the_view_and_leans_with_the_wind();
-    wide_petrol_burns_all_over_in_different_moments();
+    wide_petrol_is_one_body_over_the_whole_spill();
     cloud_of_a_blast_grows_without_a_jump_and_melts();
     film_clock_runs_with_the_puffs_and_apart_for_each_fire();
     return finish("film3d");

@@ -991,6 +991,11 @@ static void gatherLive(d3fire::FrameData& f) {
     };
     for (size_t i = 0; i < demo->wood.size(); ++i) if (const Wood& c = demo->wood[i]; c.lit > 0 && c.power > 0 && w.alive(c.body)) fire(w.position(c.body), 0.8f, 0, c.power / 87000, float(100 + i), w.linearVelocity(c.body));
     for (size_t i = 0; i + 12 <= f.flames.size(); i += 12) if (const float* p = &f.flames[i]; p[11] > 0.5f) fire({p[0], p[1], p[2]}, p[3], p[11], p[11] > 1.5f ? 1.0f : p[4] / 60000, 1000 + 4096 * p[10], {});
+    for (size_t i = 0; i + 8 <= f.booms.size(); i += 8) if (const float* p = &f.booms[i]; p[7] <= 0 && p[5] > 0 && p[3] < 8) {   // balls of petrol, by the cube root of the fuel
+        const size_t at = f.fires.size();
+        fire({p[0], p[1] + 0.3f, p[2]}, 6.0f * det::cbrt(p[5] / 3), 3, 1 - p[3] / 10, 5000 + 977 * p[6], {});
+        if (f.fires.size() > at) { f.fires[at + 12] = p[3]; f.fires[at + 13] = p[6]; }
+    }
     for (const Wood& c : demo->wood) if (c.lit > 0) for (int k = 0; k < count; ++k) if (found[size_t(k)] == c.body) burns[size_t(k)] = clampf(c.power / 87000, 0.0f, 1.0f);
     for (int k = 0; k < count; ++k) {
         const int b = found[size_t(k)]; const Quat turn = w.rotation(b); const Vec3 at = w.position(b), spin = w.angularVelocity(b);
@@ -1071,9 +1076,9 @@ EX(demo_puffs) const float* demo_puffs() {
         for (int c : demo->boxes) look(c);
         for (int k = 0; k < count; ++k) { const float v[8] = {at[k].x, at[k].y, at[k].z, 0.42f, -1}; f.glows.insert(f.glows.end(), v, v + 8); }
     }
-    gatherLive(f);
     f.embers.clear(); f.scorch.clear(); f.booms.clear();
     b.after.write(f);
+    gatherLive(f);
     b.clock.step(f, kDt, f.clock);
     b.seen.reserve(size_t((d3fire::kPuffs + 200) * d3fire::kPuffFloats)); b.seen.clear();
     for (size_t i = 0; i < f.puffs.size(); i += size_t(d3fire::kPuffFloats)) {
@@ -1090,7 +1095,7 @@ EX(demo_puffs) const float* demo_puffs() {
             q.radius *= 1 + 0.25f * gust;
             q.x += up * (0.16f * det::sin(born * 2.3f) + 0.09f * det::sin(born * 5.1f + 2)); q.z += up * (0.16f * det::sin(born * 1.9f + 4) + 0.09f * det::sin(born * 4.3f));
         }
-        if (q.kind == 1) { q.extinction *= beyondLive(q); if (q.extinction < 1e-4f) continue; }
+        q.extinction *= beyondLive(q); if (q.extinction < 1e-4f) continue;
         const float* v = &q.x;
         if (q.kind == 1 && q.radius > 0.5f && b.seen.size() + 5 * size_t(d3fire::kPuffFloats) + (f.puffs.size() - i) <= f.puffs.size() + size_t(200 * d3fire::kPuffFloats)) {
             // A wide fire sends up few and big parcels. Each is drawn as five smaller ones with the same soot, that lag behind
@@ -1168,7 +1173,7 @@ EX(demo_live) const float* demo_live(int look, float ex, float ey, float ez, dou
 }
 EX(demo_live_count) int demo_live_count(int views) { return int(views ? pageLive.views.size() : pageLive.passes.size()); }
 EX(demo_live_list) const float* demo_live_list(int box) { return pageLive.list[box]; }
-EX(demo_live_views) const float* demo_live_views() { return pageLive.views.empty() ? nullptr : pageLive.views[0].at; }   // 28 floats each (LiveView)
+EX(demo_live_views) const float* demo_live_views() { return pageLive.views.empty() ? nullptr : pageLive.views[0].at; }   // 32 floats each (LiveView)
 EX(demo_card_count) int demo_card_count() { return cardCount; }
 EX(demo_flames) const float* demo_flames() { return blazeOut.flames.data(); }
 EX(demo_glows) const float* demo_glows() { return blazeOut.glows.data(); }

@@ -6,6 +6,7 @@ uniform vec4 uBoxAt, uBoxN;   // corner m, edge of a cell m; cells along the sid
 uniform vec4 uLook;           // how much full soot hides where it glows, where it is cold, 1/m; light of it to a metre; the mixture in which most of it glows, 1: just enough air
 uniform vec4 uAirK;           // K of the air, heat of the flame K; time s; how finely it is stepped, cells
 uniform vec4 uGo;             // m/s, how the fine shapes drift
+uniform vec4 uTone;           // colour of what is cold
 uniform sampler2D uField, uShade;
 const float ZST = 0.065;
 // what is seen of a cell is its hottest sheet, so rich gas looks hotter than its mean
@@ -32,8 +33,8 @@ void main(){
     thin += (1.0 - uAirK.x / max(a.w, uAirK.x)) * ds * trans;
     float side = min(min(min(q.x, uBoxN.x - q.x), min(q.z, uBoxN.z - q.z)), uBoxN.y - q.y), edge = smoothstep(0.0, 7.0, side) * uGo.w;
     // Soot glows in the sheet where fuel meets air (Burke and Schumann 1928); richer gas within it is dark and clear.
-    float f = m.x / ZST, T = uAirK.x + max(0.0, rise(clamp(m.x, 0.0, 1.0)) - 0.7 * m.y), b = (f - uLook.w) / (f > uLook.w ? 1.1 : 0.40), sheet = m.z * exp(-b * b) * smoothstep(1290.0, 1680.0, T) * edge;   // scraps that cool go out
-    float kf = sheet * uLook.x * mix(4.0, 1.0, smoothstep(1350.0, 1750.0, T)),   // a cooling tip still hides the sky while it hardly glows: orange, not pink
+    float f = m.x / ZST, T = uAirK.x + max(0.0, rise(clamp(m.x, 0.0, 1.0)) - 0.7 * m.y), b = (f - uLook.w) / (f > uLook.w ? 1.1 : 0.40), sheet = m.z * exp(-b * b) * smoothstep(1330.0, 1700.0, T) * edge;   // scraps that cool go out
+    float kf = sheet * uLook.x * mix(6.0, 1.0, smoothstep(1350.0, 1750.0, T)),   // a cooling tip still hides the sky while it hardly glows: orange, not pink
       ks = m.z * uLook.y * smoothstep(1250.0, 900.0, T) * edge, k = kf + ks;
     if (sheet + ks > 0.001) {
       float cut = 1.0 - exp(-k * ds), mean = trans * (1.0 - 0.5 * cut); vec3 c = blackbody(T), hue = blackbody(0.55 * T + 760.0); c = hue * (c.r / max(hue.r, 1e-4)); c = vec3(c.r, c.g * 0.56, c.b * 0.6);
@@ -41,7 +42,7 @@ void main(){
       if (ks > 0.0) {
         vec4 l = field(uShade, q * 0.5, uBoxN.xyz * 0.5);       // what gets here of the sun, of the sky; light of the fire around
         vec3 lit = (vec3(1.55, 1.38, 1.12) * l.x + vec3(0.36, 0.44, 0.56) * l.y + vec3(0.06)) * day + vec3(1.0, 0.36, 0.08) * l.z * 0.4;
-        light += trans * cut * ks / k * vec3(0.10, 0.096, 0.093) * lit;
+        light += trans * cut * ks / k * uTone.rgb * lit;
       }
       trans *= 1.0 - cut; if (trans < 0.01) { trans = 0.0; break; }
     }
