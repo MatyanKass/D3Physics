@@ -62,7 +62,7 @@ Set make(const std::string& n) {
     if (n == "gas") { s.name = "gas"; s.nx = 128; s.nz = 128; s.wide = s.deep = 0.45f; s.flux = 0.028f; s.patches = 0.9f; s.law.sootMake = 22; s.law.sootBurn = 300; s.ny = 256; s.h = 256; }
     if (n == "ball") {
         s.name = "ball"; s.nx = 288; s.ny = 352; s.nz = 288; s.dx = 0.049f; s.ball = 2.8f; s.curl = 0.9f; s.wide = s.deep = 4.6f; s.patches = 1; s.flux = 0.022f;
-        s.look.thick = 26; s.look.lean = 0.5f; s.look.smoke = 15; s.look.gain = 0.24f; s.w = 256; s.h = 320; s.rate = 7; s.wideAt0 = 10.5f; s.wideAtEnd = 25; s.law.sootBurn = 9; s.law.cool = 2300;
+        s.look.thick = 26; s.look.lean = 0.5f; s.look.smoke = 15; s.look.gain = 0.24f; s.w = 256; s.h = 320; s.rate = 5.5f; s.wideAt0 = 10.5f; s.wideAtEnd = 28; s.law.sootBurn = 9; s.law.cool = 2300;
     }
     return s;
 }
@@ -172,7 +172,7 @@ int film(const Set& s, const std::string& dir) {
     for (int i = 0; i < all; ++i) {
         const double at = s.ball > 0 ? double(when(s, i)) : double(s.before) + double(i) / double(s.rate);
         while (r.g.time < at - 1e-6) r.step(std::min(r.dt(s.ball > 0 ? 1 / 60.0f : 1 / 120.0f), float(at - r.g.time) + 1e-6f), 2);
-        if (s.ball > 0 && r.g.dx == s.dx && at > 1.25) r.widen(256, 320, 256);
+        if (s.ball > 0 && r.g.dx == s.dx && at > 1.25) r.widen(288, 384, 256);
         f.push_back(frameOf(r, 2));
         if (i % 8 == 0) { std::printf("%s: frame %d of %d, %.0f s of work\n", s.name, i, all, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()); std::fflush(stdout); }
     }

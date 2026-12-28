@@ -814,13 +814,13 @@ EX(demo_puffs) const float* demo_puffs() {
     b.seen.reserve(size_t(d3fire::kPuffs * d3fire::kPuffFloats)); b.seen.clear();
     for (size_t i = 0; i < f.puffs.size(); i += size_t(d3fire::kPuffFloats)) {
         HotPuff q; std::memcpy(&q, &f.puffs[i], sizeof q);
-        if (q.petrol > 0) { const float there = d3fire::ballGone(q.age); if (there <= 0) continue; q.extinction *= there; }
+        if (q.petrol > 0) { const float there = d3fire::ballGone(q.age); if (there <= 0) continue; q.extinction *= there * (0.4f + 3.6f * q.seed * q.seed); }
         else if (q.kind == 1) {
             // Smoke of a fire. It grows out of the tips of the film; it left them in gusts, a little to this side and to that,
             // so the column swells and winds; and what has lost its heat and hangs still comes apart.
             const float t = std::min(1.0f, q.age / 0.7f), born = float(std::fmod(b.now - double(q.age), 1000.0)), up = std::min(q.age, 7.0f);
             const float gust = 0.6f * det::sin(born * 7.3f) + 0.4f * det::sin(born * 3.1f + 1), speed = std::sqrt(q.vx * q.vx + q.vy * q.vy + q.vz * q.vz);
-            const float still = std::clamp((speed - 0.15f) / 0.8f, 0.0f, 1.0f), thin = q.age < 1.5f ? 1.0f : still;
+            const float still = std::clamp((speed - 0.35f) / 1.3f, 0.0f, 1.0f), thin = q.age < 0.6f ? 1.0f : 1 + (still - 1) * std::min(1.0f, q.age - 0.6f);
             q.extinction *= t * t * (3 - 2 * t) * (1 + 0.75f * gust) * thin;
             q.radius *= 1 + 0.25f * gust;
             q.x += up * (0.16f * det::sin(born * 2.3f) + 0.09f * det::sin(born * 5.1f + 2)); q.z += up * (0.16f * det::sin(born * 1.9f + 4) + 0.09f * det::sin(born * 4.3f));

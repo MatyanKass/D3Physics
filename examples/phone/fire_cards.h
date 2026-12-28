@@ -44,7 +44,7 @@ private:
 };
 
 // The film of a ball of petrol gives way to the cloud of HotGas (0 .. 1), that has risen as high by then; age, s.
-inline float ballGone(float age) { const float t = std::clamp((age - 5.0f) / 1.8f, 0.0f, 1.0f); return t * t * (3 - 2 * t); }
+inline float ballGone(float age) { const float t = std::clamp((age - 3.9f) / 1.5f, 0.0f, 1.0f); return t * t * (3 - 2 * t); }
 
 // The cards as seen from `eye`, the farthest first. films: by FilmKind, null where there is none.
 inline int cards(const FrameData& f, const d3film::Film* const* films, float ex, float ey, float ez, float back, Card* out, int most) {

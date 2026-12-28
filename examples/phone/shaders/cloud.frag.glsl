@@ -44,7 +44,7 @@ void main(){
     e *= body * 1.7;
     if (e < 0.003) continue;
     vec3 mix_ = k / max(k.r + k.g + k.b, 1e-4);
-    vec3 albedo = mix_.r * vec3(0.19, 0.187, 0.185) + mix_.g * uSoil.rgb + mix_.b * vec3(0.93);
+    vec3 albedo = mix_.r * vec3(0.155, 0.151, 0.148) + mix_.g * uSoil.rgb + mix_.b * vec3(0.93);
     // light that has been scattered many times gets deeper than a straight ray, the more the whiter the smoke
     float white = max(albedo.r, albedo.g), a = od(g.r), h = od(g.g), many = 0.18 + 0.45 * white;
     float relief = uOct > 1 ? clamp(0.5 + 2.4 * (n.g - textureLod(uNoise, at + SUN * 0.05, noiseLod(1.0 / tile, t)).g) + 1.1 * (n2.g - 0.53), 0.0, 1.0) : bill;
