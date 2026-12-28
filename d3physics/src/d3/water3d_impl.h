@@ -277,7 +277,7 @@ struct WaterSurface::Data {
     void fillVessels(const WaterParams& p, World& world, float dt);
     void loadVessels(const WaterParams& p, World& world, float dt);   // of bodies that coupleBodies() did not meet
     bool dropInVessel(const SprayDrop& d, bool lands, float density);
-    void spill(const WaterParams& p, const DVec3& at, Vec3 along, Vec3 out, Vec3 v, float speed, float fall, int64_t units, float dt);
+    void spill(const WaterParams& p, const DVec3& at, Vec3 along, Vec3 out, Vec3 v, float speed, float fall, int64_t units, float dt, uint64_t place);
     int64_t emptyVessel(size_t k);        // takes everything out, also what is owed
     // in the system of a body, by its id
     bool vesselsOf(int body, Six& k) const;
