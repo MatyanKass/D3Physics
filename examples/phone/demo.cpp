@@ -534,6 +534,14 @@ EX(demo_vessels) const float* demo_vessels() {
             float level = -10, volume = 0, foam = 0;
             if (mine && box.vessel >= 0 && box.vessel < int(mine->size())) {
                 const Vessel& v = all[size_t((*mine)[size_t(box.vessel)])];
+                if (!v.def.enclosed) {   // an open bed: its water within its own walls and above its floor. The box of the shell is larger, water would show under and behind the tailgate
+                    hollowOut(c, turn, box.half, box.floorX, box.floorZ, n, level, 0, 0);
+                    const Quat since = turn * conj(v.rotation);
+                    const bool wet = v.alive && !v.held && v.volume > 0;
+                    n = rotate(since, v.normal);
+                    hollowOut(at + rotate(turn, v.def.centre), turn, {v.def.half.x + 0.02f, v.def.half.y, v.def.half.z + 0.02f}, v.def.floorX, v.def.floorZ, n, wet ? dot(n, rotate(since, between(v.centre, v.surface))) : -10, wet ? v.volume : 0, v.foam);
+                    continue;
+                }
                 if (v.alive && v.volume > 0) {
                     const Quat since = turn * conj(v.rotation);   // the water goes with the body
                     n = rotate(since, v.normal);
