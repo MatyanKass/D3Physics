@@ -6,6 +6,7 @@
 
 #include "check.h"
 #include "d3/physics/d3/liquid3d.h"
+#include "d3/physics/d3/liquidzone3d.h"
 #include "d3/physics/d3/world.h"
 #include "../d3physics/src/d3/liquid3d_impl.h"
 
@@ -173,8 +174,37 @@ static void drives() {
     CHECK(wall == 0, "%d in walls", wall);
 }
 
+// The same box with a thick block ahead of it, driven through a zone of liquid in a pond. The zone moves after it, fills its
+// rim and new columns and takes spray back: none of that may put water into a wall or into the block.
+static void zone() {
+    WaterDesc wd; wd.nx = 96; wd.nz = 48; wd.cell = 0.25f;
+    WaterSurface water(wd);
+    water.setGround([](double, double) { return -1.5; });
+    water.fill(0);
+    World w;
+    BodyDef b; b.type = BodyType::Kinematic; b.position = {-6, -0.35, 0};
+    const int box = openBox(w, b, 1000);
+    ShapeDef block; block.position = {kIn.x + 2 * kWall + 0.4f, 0, 0};
+    w.attachBox(box, block, {0.4f, kIn.y, kIn.z});
+    LiquidZoneDesc d; d.centre = {-6, -1.5, 0}; d.sizeX = 5; d.sizeZ = 4; d.height = 2.5f; d.every = 2;
+    LiquidZone z(water, d);
+    const int64_t all = z.volumeUnits();
+    int wall = 0, moves = 0;
+    for (int i = 0; i < 360; ++i) {
+        const float v = i < 180 ? 4.0f : (i < 240 ? 0.0f : -6.0f);
+        w.setLinearVelocity(box, {v, i < 90 ? -0.15f : 0.0f, 0});
+        moves += z.moveTo(w.position(box).x, 0);
+        z.step(kDt, &w); w.step(kDt);
+        if (i % 2 == 1) wall = std::max(wall, within(z.liquid()));
+    }
+    std::printf("zone: moved %d times, %d in walls, %lld units there of %lld\n", moves, wall, (long long)z.volumeUnits(), (long long)all);
+    CHECK(moves > 5, "the zone moved %d times", moves);
+    CHECK(wall == 0, "%d in walls", wall);
+    CHECK(z.volumeUnits() == all, "%lld of %lld units", (long long)z.volumeUnits(), (long long)all);
+}
+
 int main(int argc, char** argv) {
-    struct { const char* name; void (*run)(); } all[] = {{"floats", floats}, {"holds", holds}, {"fills", fillsAndEmpties}, {"drives", drives}};
+    struct { const char* name; void (*run)(); } all[] = {{"floats", floats}, {"holds", holds}, {"fills", fillsAndEmpties}, {"drives", drives}, {"zone", zone}};
     for (auto& t : all) if (argc < 2 || std::strcmp(argv[1], t.name) == 0) t.run();
     return finish("liquid3d_walls");
 }

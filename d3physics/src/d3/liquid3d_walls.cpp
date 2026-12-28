@@ -507,10 +507,52 @@ Vec3 Liquid::Data::swept(Vec3 from, Vec3 to, Vec3* v, bool& stuck) const {
         }
         if (met) { to = s.x + rotate(s.q, b); ++bodies; }
     }
-    if (bodies < 2) return to;      // between two bodies: what one has moved, the other must see again
+    if (bodies < 2) return outOfHulls(to, v);   // between two bodies: what one has moved, the other must see again
     }
+    to = outOfHulls(to, v);
     stuck = inHulls(to, 0);
     return to;
+}
+
+// A way can start inside of a shape: where hulls overlap, or where a body came to the water and not the water to it. Stopping
+// does not get such a particle out. It leaves by the nearest side, which for a thin wall is always the side it is on; never
+// through a plate.
+Vec3 Liquid::Data::outOfHulls(Vec3 x, Vec3* v) const {
+    for (int round = 0; round < 2; ++round) {
+        bool moved = false;
+        for (const Swimmer& s : swimmers)
+            for (int q = s.hull0; q < s.hull1; ++q) {
+                const Hull1& u = hulls[size_t(q)];
+                if (x.x < u.lo.x || x.y < u.lo.y || x.z < u.lo.z || x.x > u.hi.x || x.y > u.hi.y || x.z > u.hi.z) continue;
+                Vec3 n;
+                const float d = distanceTo(u, x, h, n);
+                if (d >= -1e-4f) continue;
+                const Vec3 y = x + n * (kSkin - d);
+                if (!plates.empty() && parted(cellPlates[size_t(at(int(x.x), int(x.y), int(x.z)))], x, y)) continue;
+                x = y;
+                moved = true;
+                if (v) *v -= n * minf(0.0f, dot(*v - s.v - cross(s.w, (x - s.x) * h), n));
+            }
+        if (!moved) return x;
+    }
+    if (!inHulls(x, 1e-4f)) return x;
+    // Where two hulls share a face, the way out of one leads into the other: the nearest face that leads out of all.
+    Vec3 best = x;
+    float near = 1e30f;
+    const uint64_t which = plates.empty() ? 0 : cellPlates[size_t(at(int(x.x), int(x.y), int(x.z)))];
+    for (const Hull1& u : hulls) {
+        if (u.type != ShapeType::Hull || x.x < u.lo.x - kSkin || x.y < u.lo.y - kSkin || x.z < u.lo.z - kSkin || x.x > u.hi.x + kSkin || x.y > u.hi.y + kSkin || x.z > u.hi.z + kSkin) continue;
+        const Vec3 l = tmul(u.R, x - u.p) * h;
+        for (int f = 0; f < u.faces; ++f) {
+            const float way = (u.offsets[f] - dot(u.normals[f], l)) / h + kSkin;
+            if (!(way > 0) || way >= near) continue;
+            const Vec3 y = x + mul(u.R, u.normals[f]) * way;
+            if (inHulls(y, 1e-4f) || (which && parted(which, x, y))) continue;
+            near = way;
+            best = y;
+        }
+    }
+    return best;
 }
 
 void Liquid::Data::dropCrushed() {
@@ -523,6 +565,19 @@ void Liquid::Data::dropCrushed() {
     if (n == count) return;
     ledger += count - n;                                // LiquidZone counts by itself what is there
     count = n;
+    stats.particles = n;
+}
+
+// Water that was poured without a look at the bodies: what is inside of them is not added after all.
+void Liquid::Data::dropInside(int32_t from) {
+    int32_t n = from;
+    for (int32_t a = from; a < count; ++a) {
+        if (inHulls({grains[size_t(a)].x, grains[size_t(a)].y, grains[size_t(a)].z}, 0)) continue;
+        grains[size_t(n++)] = grains[size_t(a)];
+    }
+    count = n;
+    grains.resize(size_t(n));
+    keyed = false;
     stats.particles = n;
 }
 

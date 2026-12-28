@@ -151,6 +151,15 @@ void Liquid::Data::shift(int di, int dk) {
     bakeGround();
     for (size_t c = 0; c < deep.size(); ++c) if (units[c] == 0) deep[c] = 0;
     before.clear();
+    if (sweeps) {   // cutCells() will not undo what is forgotten here; and until the next step the bodies are where the water is
+        for (auto& v : shut) std::fill(v.begin(), v.end(), uint8_t(0));
+        std::fill(cellPlates.begin(), cellPlates.end(), uint64_t(0));
+        plates.clear();
+        beside.clear();
+        const Vec3 by{float(di), 0.0f, float(dk)};
+        for (auto& s : swimmers) { s.x -= by; for (int a = 0; a < 6; ++a) { s.reach0[a] -= a % 3 == 0 ? by.x : (a % 3 == 2 ? by.z : 0.0f); s.reach1[a] -= a % 3 == 0 ? by.x : (a % 3 == 2 ? by.z : 0.0f); } }
+        for (auto& u : hulls) { u.p -= by; u.lo -= by; u.hi -= by; }
+    }
 }
 
 // ---------------------------------------------------------------- both
@@ -313,6 +322,8 @@ void LiquidZone::Data::exchangeDrops() {
             const size_t c = size_t((int(x.x) - kPad) / part + ni * ((int(x.z) - kPad) / part));
             if (q.mist || depths.size() != size_t(ni) * size_t(nk) || x.y > float(kPad) + depths[c] + 1.5f) { s.drops[kept++] = q; continue; }
         }
+        // a drop that is inside of a body stays spray: with thin walls nothing would push its water out again
+        if (l.sweeps && l.inHulls({x.x + 0.1f, x.y + 0.1f, x.z + 0.1f}, -0.2f)) { s.drops[kept++] = q; continue; }
         for (int a = 0; a < n; ++a) {
             Grain g{};
             g.x = x.x + (a & 1 ? 0.2f : 0.0f); g.y = x.y + (a & 2 ? 0.2f : 0.0f); g.z = x.z + (a & 4 ? 0.2f : 0.0f);
@@ -789,7 +800,10 @@ bool LiquidZone::moveTo(double x, double z) {
     std::vector<uint8_t> fresh(size_t(d.ni * d.nk));
     for (int k = 0; k < d.nk; ++k)
         for (int i = 0; i < d.ni; ++i) fresh[size_t(i + d.ni * k)] = i + mi < 0 || k + mk < 0 || i + mi >= d.ni || k + mk >= d.nk;
+    Liquid::Data& l = d.liquid.data();
+    const int32_t stayed = l.count;
     d.pour(fresh);
+    if (l.sweeps) l.dropInside(stayed);
     d.lead(0);
     d.countColumns();
     d.depths.clear();  // of other columns

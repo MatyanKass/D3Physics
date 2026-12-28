@@ -87,6 +87,8 @@ void Liquid::Data::sort() {
                 deep[size_t(c)] = now;
                 if (now) rowDeep[size_t(c / sx)] = 1;
             }
+            // no new water inside a body: with thin walls nothing would push it out again
+            if (sweeps && want > have && (nearby[size_t(c)] & 2)) want = have + (want - have) * freeEighths(c) / 8;
             wanted[size_t(c)] = uint16_t(std::min(want, int32_t(65535)));
             if (want > 65535) given += want - 65535;
             total += wanted[size_t(c)];
@@ -196,11 +198,26 @@ void Liquid::Data::findBand() {
     std::memset(marks.data(), 0, marks.size());
 }
 
+// Where the o-th of the eight new particles of cell c goes; top: the water of a held column ends there.
+Vec3 Liquid::Data::eighth(int c, int o, float top) const {
+    const int i = c % sx, j = (c / sx) % sy, k = c / (sx * sy);
+    return {float(i) + (o & 1 ? 0.75f : 0.25f), float(j) + top * (o & 2 ? 0.75f : 0.25f), float(k) + (o & 4 ? 0.75f : 0.25f)};
+}
+float Liquid::Data::topOf(int c) const {
+    return rim.on && rimHolds(c) ? clampf(rim.level[size_t(c % sx + sx * (c / (sx * sy)))] - float((c / sx) % sy), 0.0f, 1.0f) : 1.0f;
+}
+int Liquid::Data::freeEighths(int c) const {
+    int n = 0;
+    const float top = topOf(c);
+    for (int o = 0; o < 8; ++o) n += !inHulls(eighth(c, o, top), 0);
+    return n;
+}
+
 // New particles in cell c, places have .. end of the sorted list: in the empty eighths first, moving as the water does there.
 void Liquid::Data::refill(int c, int32_t begin, int32_t have, int32_t end) {
     const int i = c % sx, j = (c / sx) % sy, k = c / (sx * sy);
     int taken[8] = {};
-    const float top = rim.on && rimHolds(c) ? clampf(rim.level[size_t(i + sx * k)] - float(j), 0.0f, 1.0f) : 1.0f;  // water up to here
+    const float top = topOf(c);  // water up to here
     for (int32_t a = begin; a < have; ++a) {
         const Grain& g = sorted[size_t(a)];
         ++taken[(g.x - float(i) >= 0.5f ? 1 : 0) + (g.y - float(j) >= 0.5f * top ? 2 : 0) + (g.z - float(k) >= 0.5f ? 4 : 0)];
@@ -208,7 +225,8 @@ void Liquid::Data::refill(int c, int32_t begin, int32_t have, int32_t end) {
     for (int round = 0; have < end; ++round)
         for (int o = 0; o < 8 && have < end; ++o) {
             if (taken[o] > round) continue;
-            Vec3 x{float(i) + (o & 1 ? 0.75f : 0.25f), float(j) + top * (o & 2 ? 0.75f : 0.25f), float(k) + (o & 4 ? 0.75f : 0.25f)};
+            Vec3 x = eighth(c, o, top);
+            if (sweeps && (nearby[size_t(c)] & 2) && inHulls(x, 0)) continue;     // freeEighths() has seen that others are left
             if (nearby[size_t(c)] && round < 8) {
                 const Vec3 y = pushedOut(x);
                 if (lengthSq(y - x) > 0.02f) continue;  // that eighth is in the wall

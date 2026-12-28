@@ -214,6 +214,7 @@ struct Liquid::Data {
     void capture();
     void captured();                              // after the pressure: its share of the push
     Vec3 swept(Vec3 from, Vec3 to, Vec3* v, bool& stuck) const;   // stuck: between bodies, there is no room
+    Vec3 outOfHulls(Vec3 x, Vec3* v) const;
     void dropCrushed();                           // what found no place goes to the account
     std::vector<uint8_t> crushed;                 // per particle, only while there are plates
     bool inHulls(Vec3 x, float margin) const;
@@ -313,6 +314,10 @@ struct Liquid::Data {
     int64_t deepUnits() const;
     template <class F> void eachPart(F&& fn) const;
     void refill(int c, int32_t begin, int32_t have, int32_t end);
+    Vec3 eighth(int c, int o, float top) const;
+    float topOf(int c) const;
+    int freeEighths(int c) const;
+    void dropInside(int32_t from);                // particles from this one on that are inside of bodies
     void sampleFlow(liq::Grain& g) const;
     void driftPass(float dt);
     float mixed(const float* f, float x, float y, float z) const;
