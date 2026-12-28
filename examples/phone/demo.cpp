@@ -192,6 +192,7 @@ void fillCar(Demo& d) {
     if (list.empty()) {
         const ChassisDef& c = d.car.def.chassis;
         const auto room = [&](Vec3 at, Vec3 half) {
+            if (half.x < 0.35f) return;   // a motorcycle has none
             VesselDef v; v.centre = at; v.half = half * 0.95f; v.enclosed = true;
             // the lines under the doors and up their edges, and the open underside of the engine
             for (int i = 0; i < 2; ++i) {
