@@ -14,6 +14,7 @@
 //   depth     upwind fluxes in whole units, so nothing is lost
 #pragma once
 
+#include "water3d_six.h"
 #include <vector>
 
 #include "d3/core/jobs.h"
@@ -34,7 +35,6 @@ constexpr float kDry = 1e-4f;                // m: faces with less water above t
 constexpr float kDeepest = 120.0f;           // cells
 constexpr float kAirUnits = 16777216.0f;     // per metre of air
 
-struct Six;
 
 struct Body;
 struct WaterSurface::Data {
@@ -108,7 +108,6 @@ struct WaterSurface::Data {
     std::vector<Floater> floaters2;
     struct Column { float x, z, lo, hi, level; };
     std::vector<Column> columns;
-    std::vector<float> faceUp;   // scratch of chords()
     struct Carry { int32_t cell, units; float weight, kinetic; };
     std::vector<Carry> carried;  // cell and units, of the dip that goes along with a body
     struct Box { int i0, i1, j0, j1; };
@@ -133,6 +132,11 @@ struct WaterSurface::Data {
     std::vector<Under> humpCells;    // cells below all humps, one after the other
     struct Visit { int32_t slot, old, first, last; bool moves; Aabb box; float volume, cell, y0, ax, az; Hump hump; int32_t firstUnder = 0, lastUnder = 0; };
     std::vector<Visit> visits;
+    struct Looked { std::vector<Column> columns; std::vector<Visit> visits; std::vector<float> faceUp; };   // of a few bodies, by one thread
+    std::vector<Looked> looked;
+    std::vector<std::pair<int32_t, int32_t>> asked;   // slot, place among the floaters of the last step or -1
+    struct Wetted { Vec3 water; Six drag; float volume = 0; Vec3 moment; Sym3 ma{}, mi{}; };   // see coupleBodies
+    std::vector<Wetted> wetted;
     bool corrected = false;  // the last step had dispersion
     int64_t inflow = 0;
     WaterStats stats;

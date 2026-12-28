@@ -378,7 +378,9 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
     const auto eachHollow = [&](int id, auto&& fn) {
         for (size_t q = 0; q < vessels.size(); ++q) if (vessels[q].alive && !vessels[q].def.enclosed && !vessels[q].held && vessels[q].def.body == id) fn(holds[q]);
     };
-    auto look = [&](int slot, const Floater* old, bool moves) {
+    auto look = [&](int slot, int before, bool moves, Looked& to) {   // reads only, but for `to`
+        std::vector<Column>& columns = to.columns;
+        std::vector<float>& faceUp = to.faceUp;
         const Body& b = wd.bodies[size_t(slot)];
         if (b.x.x > keepOut[0] && b.x.x < keepOut[2] && b.x.z > keepOut[1] && b.x.z < keepOut[3]) return;
         Aabb box;
@@ -497,39 +499,19 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
         }
         if (sn == 0) y0 = ringLo;
         for (size_t q = first; q < columns.size(); ++q) columns[q].level = y0 + ax * columns[q].x + az * columns[q].z;
-        const int before = old ? int(old - floaters2.data()) : -1;
-        visits.push_back({slot, before, int32_t(first), int32_t(columns.size()), moves, box, bodyVolume, cell, y0, ax, az, {}});
+        to.visits.push_back({slot, before, int32_t(first), int32_t(columns.size()), moves, box, bodyVolume, cell, y0, ax, az, {}});
     };
 
-    auto forces = [&](const Visit& at0) {
-        const int slot = at0.slot;
-        Body& b = wd.bodies[size_t(slot)];
-        const Floater* old = at0.old >= 0 ? &floaters2[size_t(at0.old)] : nullptr;
-        const bool moves = at0.moves;
-        const Aabb box = at0.box;
-        const Vec3 mid = center(box);
-        const float bodyVolume = at0.volume, cell = at0.cell, y0 = at0.y0, ax = at0.ax, az = at0.az;
-        const float yc = float(b.x.y - desc.origin.y);
-        Column* const mine = columns.data() + at0.first;
-        const size_t mineCount = size_t(at0.last - at0.first);
-        const Vec3 n = normalize(Vec3{-ax, 1, -az});
-        const float d = y0 * n.y;
-
-        // ---- what is under the plane
-        Six k;                         // implicit drag, about the centre of mass
-        Vec3 water = currentAt(b.x.x, b.x.z);  // its velocity
-        int ci, cj;
-        if (sea && !cellOf(b.x.x, b.x.z, ci, cj)) water = ocean.velocity(b.x.x, b.x.z, time, maxf(0.0f, y0));
-        Floater f;
-        f.body = slot; f.id = wd.bodyId(slot);
-        f.hump = at0.hump;
-        f.level = y0 + yc; f.slopeX = ax; f.slopeZ = az;
-        if (old && old->found) water.y = clampf((f.level - old->level) / dt - ax * b.v.x - az * b.v.z, -4.0f, 4.0f) * 0.5f;
-        const Vec3 rel0 = b.v - water;
+    // What is under the plane, and the drag of its faces in water that moves with out.water. Reads only.
+    auto wet = [&](const Visit& at0, Wetted& out) {
+        const Body& b = wd.bodies[size_t(at0.slot)];
+        const Vec3 n = normalize(Vec3{-at0.ax, 1, -at0.az}), water = out.water;
+        const float d = at0.y0 * n.y;
+        Six& k = out.drag;
+        k = {};
         float volume = 0;
         Vec3 moment;
         Sym3 ma{}, mi{};
-        float crossSection = 0;
         auto resist = [&](Vec3 at, Vec3 dir, float a) {  // force -a dir (dir . (v + w x at - water))
             const Vec3 t = cross(at, dir);
             const float j[6] = {dir.x, dir.y, dir.z, t.x, t.y, t.z};
@@ -618,11 +600,53 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             mi = mi + pointInertia((m.x + m.y + m.z) / 3.0f, sub.center);
         }
         // an empty hollow floats like a solid part; the walls around it have the drag, the water in it is weight
-        eachHollow(f.id, [&](const Hold& o) {
+        eachHollow(wd.bodyId(at0.slot), [&](const Hold& o) {
             const Submerged sub = submergedHull(viewOf(*o.hull), o.at, n, d);
             volume += sub.volume;
             moment += sub.center * sub.volume;
         });
+        out.volume = volume; out.moment = moment; out.ma = ma; out.mi = mi;
+    };
+    auto waterAt = [&](const Visit& at0) {   // how the water around it moves
+        const Body& b = wd.bodies[size_t(at0.slot)];
+        const Floater* old = at0.old >= 0 ? &floaters2[size_t(at0.old)] : nullptr;
+        Vec3 water = currentAt(b.x.x, b.x.z);
+        int ci, cj;
+        if (sea && !cellOf(b.x.x, b.x.z, ci, cj)) water = ocean.velocity(b.x.x, b.x.z, time, maxf(0.0f, at0.y0));
+        if (old && old->found) water.y = clampf((at0.y0 + float(b.x.y - desc.origin.y) - old->level) / dt - at0.ax * b.v.x - at0.az * b.v.z, -4.0f, 4.0f) * 0.5f;
+        return water;
+    };
+
+    auto forces = [&](const Visit& at0) {
+        const int slot = at0.slot;
+        Body& b = wd.bodies[size_t(slot)];
+        const Floater* old = at0.old >= 0 ? &floaters2[size_t(at0.old)] : nullptr;
+        const bool moves = at0.moves;
+        const Aabb box = at0.box;
+        const Vec3 mid = center(box);
+        const float bodyVolume = at0.volume, cell = at0.cell, y0 = at0.y0, ax = at0.ax, az = at0.az;
+        const float yc = float(b.x.y - desc.origin.y);
+        Column* const mine = columns.data() + at0.first;
+        const size_t mineCount = size_t(at0.last - at0.first);
+        const Vec3 n = normalize(Vec3{-ax, 1, -az});
+        const float d = y0 * n.y;
+
+        // ---- what is under the plane
+        Floater f;
+        f.body = slot; f.id = wd.bodyId(slot);
+        f.hump = at0.hump;
+        f.level = y0 + yc; f.slopeX = ax; f.slopeZ = az;
+        const Vec3 water = waterAt(at0);
+        const Vec3 rel0 = b.v - water;
+        Wetted fresh0;
+        const Wetted* under0 = &wetted[size_t(&at0 - visits.data())];
+        // Another body may have set the water going since then.
+        if (!(under0->water.x == water.x && under0->water.y == water.y && under0->water.z == water.z)) { fresh0.water = water; wet(at0, fresh0); under0 = &fresh0; }
+        Six k = under0->drag;          // implicit drag, about the centre of mass
+        const float volume = under0->volume;
+        const Vec3 moment = under0->moment;
+        const Sym3 ma = under0->ma, mi = under0->mi;
+        float crossSection = 0;
         // The plane is the water around; under the body the surface that includes the displaced volume counts:
         // it pushes back a body that dives faster than the water can leave, and it carries the waves away.
         float extraForce = 0;
@@ -878,11 +902,28 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
         if (f.found && size_t(f.body) < wd.bodies.size() && wd.bodies[size_t(f.body)].alive && wd.bodies[size_t(f.body)].awake < 0) list.push_back(f.body);
     std::sort(list.begin(), list.end());
     list.erase(std::unique(list.begin(), list.end()), list.end());
+    asked.clear();
     for (int32_t slot : list) {
         const Body& b = wd.bodies[size_t(slot)];
         if (!b.alive || b.type == BodyType::Static || b.shape < 0) continue;
         const Floater* old = oldOf(slot);
-        look(slot, old, b.awake >= 0);
+        asked.push_back({slot, old ? int32_t(old - floaters2.data()) : -1});
+    }
+    // Side by side, a few bodies in a piece; put together in their order.
+    constexpr int kTogether = 4;
+    const int pieces = (int(asked.size()) + kTogether - 1) / kTogether;
+    if (looked.size() < size_t(pieces)) looked.resize(size_t(pieces));
+    const auto lookAt = [&](int c, int from, int to, int) {
+        Looked& mine = looked[size_t(c)];
+        mine.columns.clear(); mine.visits.clear();
+        for (int q = from; q < to; ++q) look(asked[size_t(q)].first, asked[size_t(q)].second, wd.bodies[size_t(asked[size_t(q)].first)].awake >= 0, mine);
+    };
+    if (sea) for (int c = 0; c < pieces; ++c) lookAt(c, c * kTogether, std::min((c + 1) * kTogether, int(asked.size())), 0);   // it may ask the ground of the caller
+    else jobs->chunks(int(asked.size()), kTogether, lookAt, "water: columns of bodies");
+    for (int c = 0; c < pieces; ++c) {
+        const int32_t first = int32_t(columns.size());
+        columns.insert(columns.end(), looked[size_t(c)].columns.begin(), looked[size_t(c)].columns.end());
+        for (Visit v : looked[size_t(c)].visits) { v.first += first; v.last += first; visits.push_back(v); }
     }
     list.clear();
     clearLoads();
@@ -977,6 +1018,10 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
                 if (ax * ax + az * az > 1e-12 && ax * ax + az * az < 4.0 * double(u.reachX * u.reachX + u.reachZ * u.reachZ)) carryDip(was, v, 0.9f * deep / (deep + 0.3f * size) * (1 - round), g);
             }
         }
+    wetted.resize(visits.size());
+    jobs->chunks(int(visits.size()), kTogether, [&](int, int from, int to, int) {
+        for (int q = from; q < to; ++q) { wetted[size_t(q)].water = waterAt(visits[size_t(q)]); wet(visits[size_t(q)], wetted[size_t(q)]); }
+    }, "water: wetted faces");
     for (const Visit& v : visits) {
         forces(v);
         // a sleeper keeps the level it fell asleep with, and reports the forces that hold it there
