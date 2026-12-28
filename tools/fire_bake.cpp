@@ -43,23 +43,23 @@ struct Set {
 // When a frame of a film that does not go round is taken, s: close together at first.
 float when(const Set& s, int i) { return s.rate * std::pow(float(i) / float(s.n - 1), 1.7f) + 0.03f; }
 Set make(const std::string& n) {
-    Set s{"pool", 160, 320, 160, 0.0075f, 0.50f, 0.50f, 0.030f, 0.5f, 0, 0.5f, {}, {}, 0.15f};
-    s.look.thick = 8; s.look.smoke = 3; s.look.gain = 0.12f;
-    s.law.sootMake = 60;
-    if (n == "crate") { s.name = "crate"; s.wide = s.deep = 0.55f; s.flux = 0.020f; s.patches = 1;  }
+    Set s{"pool", 176, 352, 176, 0.0085f, 0.62f, 0.62f, 0.013f, 0.6f, 0, 0.5f, {}, {}, 0.0f};
+    s.look.thick = 9; s.look.smoke = 3; s.look.gain = 0.7f;
+    s.law.sootMake = 60; s.law.cool = 2600;
+    if (n == "crate") { s.name = "crate"; s.wide = s.deep = 0.62f; s.flux = 0.012f; s.patches = 1; }
     if (n == "pool4" || n == "pool8" || n == "crate4") {   // the grid lies along the wind
         s.nx = 256; s.ny = 224; s.nz = 128; s.dx = 0.0085f; s.at = 0.24f; s.w = 192; s.h = 160; s.before = 1.3f; s.wind = 4;
         if (n == "pool4") s.name = "pool4";
-        if (n == "crate4") { s.name = "crate4"; s.wide = s.deep = 0.55f; s.flux = 0.020f; s.patches = 1; }
+        if (n == "crate4") { s.name = "crate4"; s.wide = s.deep = 0.6f; s.flux = 0.014f; s.patches = 1; }
         if (n == "pool8") { s.name = "pool8"; s.wind = 8; s.rate = 30; }
     }
     if (n == "carpet") {   // a thin film of petrol on the ground
-        s.name = "carpet"; s.nx = 256; s.ny = 160; s.nz = 160; s.dx = 0.008f; s.wide = s.deep = 1.5f; s.flux = 0.011f; s.patches = 1; s.w = 192; s.h = 112; s.before = 1.2f;
+        s.name = "carpet"; s.nx = 256; s.ny = 160; s.nz = 160; s.dx = 0.008f; s.wide = s.deep = 1.5f; s.flux = 0.005f; s.patches = 1; s.w = 192; s.h = 112; s.before = 1.2f;
     }
     if (n == "gas") { s.name = "gas"; s.nx = 128; s.nz = 128; s.wide = s.deep = 0.45f; s.flux = 0.028f; s.patches = 0.9f; s.law.sootMake = 22; s.law.sootBurn = 300; s.ny = 256; s.h = 256; }
     if (n == "ball") {
-        s.name = "ball"; s.nx = 256; s.ny = 320; s.nz = 256; s.dx = 0.054f; s.ball = 2.8f; s.curl = 0.9f; s.wide = s.deep = 4.6f; s.patches = 1; s.flux = 0.035f;
-        s.look.thick = 6; s.look.smoke = 11; s.look.gain = 0.22f; s.w = 256; s.h = 320; s.rate = 5; s.law.sootBurn = 9; s.law.cool = 1300;
+        s.name = "ball"; s.nx = 288; s.ny = 352; s.nz = 288; s.dx = 0.049f; s.ball = 2.8f; s.curl = 0.9f; s.wide = s.deep = 4.6f; s.patches = 1; s.flux = 0.035f;
+        s.look.thick = 26; s.look.lean = 0.5f; s.look.smoke = 11; s.look.gain = 0.24f; s.w = 256; s.h = 320; s.rate = 5; s.law.sootBurn = 9; s.law.cool = 2300;
     }
     return s;
 }
@@ -90,8 +90,8 @@ struct Run {
             const float edge = r0 * (0.45f + 1.1f * ray), in = std::clamp((edge - r) / (6 * s.dx) + 0.5f, 0.0f, 1.0f);
             if (in <= 0) continue;
             V8& c = g.a[g.at(i, j, k)];
-            const float mid = noise(x * 1.9f + 60, y * 1.9f + 60, z * 1.9f + 60, 25), fine = noise(x * 4.5f + 90, y * 4.5f + 90, z * 4.5f + 90, 24), least = noise(x * 10 + 90, y * 10 + 90, z * 10 + 90, 26);
-            const float lump = std::max(0.0f, 0.45f * mid + 0.33f * fine + 0.22f * least - 0.18f) / 0.32f, fast = in * 32 * (r / edge) * (0.4f + 1.2f * ray) * (0.35f + 0.5f * fine + 0.8f * least);
+            const float mid = noise(x * 1.9f + 60, y * 1.9f + 60, z * 1.9f + 60, 25), fine = noise(x * 4.5f + 90, y * 4.5f + 90, z * 4.5f + 90, 24), least = 0.6f * noise(x * 8 + 90, y * 8 + 90, z * 8 + 90, 26) + 0.4f * noise(x * 5 + 30, y * 5 + 30, z * 5 + 30, 27);
+            const float lump = std::max(0.0f, 0.34f * mid + 0.33f * fine + 0.33f * least - 0.2f) / 0.3f, fast = in * 32 * (r / edge) * (0.4f + 1.2f * ray) * (0.2f + 0.6f * fine + 1.0f * least);
             c[MIX] = std::min(1.0f, in * kMist * std::pow(lump, 1.7f)); c[OLD] = g.law.air; c[LOSS] = g.law.rise(c[MIX]);
             c[VX] = u * fast; c[VY] = (0.2f + 1.15f * v) * fast; c[VZ] = w * fast;
         }
@@ -116,7 +116,7 @@ struct Run {
             v[MIX] += (1 - v[MIX]) * std::min(1.0f, b * s.flux * d / (4 * s.dx));
             // the gas comes off unevenly
             const float x = float(i) * s.dx, z = float(k) * s.dx;
-            v[VX] += (noise(x * 14, z * 14, t * 5, 11) - 0.5f) * 25 * d; v[VZ] += (noise(x * 14, z * 14, t * 5, 12) - 0.5f) * 25 * d; v[VY] += (noise(x * 14, z * 14, t * 5, 13) - 0.4f) * 4 * d;
+            v[VX] += (noise(x * 14, z * 14, t * 5, 11) - 0.5f) * 9 * d; v[VZ] += (noise(x * 14, z * 14, t * 5, 12) - 0.5f) * 9 * d; v[VY] += (noise(x * 14, z * 14, t * 5, 13) - 0.4f) * 4 * d;
         });
     }
     // How much light from the left, the right, above and the eye gets to each cell.
@@ -187,6 +187,23 @@ bool packOne(const Set& s, const std::string& dir, std::vector<uint8_t>& out) {
             g.push_back(f[size_t(best + i)]);
             const float m = float(i - (s.n - over) + 1) / float(over + 1);
             if (m > 0) for (size_t p = 0; p < px; ++p) { float* x = &g.back()[p].r; const float* y = &f[size_t(best + i - s.n)][p].r; const float e = m * m * (3 - 2 * m); for (size_t c = 0; c < sizeof(Dot) / 4; ++c) x[c] += (y[c] - x[c]) * e; }
+        }
+    }
+    // a camera leaves its shutter open for 1/50 s: what moves is drawn out along its way
+    for (auto& p : g) {
+        const std::vector<Dot> sharp = p; const float dot = float(s.nx) * s.dx / float(w);
+        #pragma omp parallel for
+        for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+            const size_t o = size_t(x + w * y); float u = 0, v = 0, m = 0;
+            for (int b = -2; b <= 2; ++b) for (int a = -2; a <= 2; ++a) { const int X = x + a, Y = y + b; if (X < 0 || Y < 0 || X >= w || Y >= h) continue; const Dot& d = sharp[size_t(X + w * Y)]; u += d.u; v += d.v; m += d.w; }
+            if (m < 1e-5f) continue;
+            const float mx = u / m * 0.02f / dot, my = v / m * 0.02f / dot; const int n = std::clamp(int(std::hypot(mx, my) * 1.5f) + 1, 1, 15) | 1;
+            Dot sum{};
+            for (int k = 0; k < n; ++k) {
+                const float f = (float(k) + 0.5f) / float(n) - 0.5f, X = std::clamp(float(x) + mx * f, 0.0f, float(w) - 1.001f), Y = std::clamp(float(y) + my * f, 0.0f, float(h) - 1.001f); const int i = int(X), j = int(Y); const float a = X - float(i), b = Y - float(j);
+                for (int q = 0; q < 4; ++q) { const float* e = &sharp[size_t(i + (q & 1) + w * (j + (q >> 1)))].r; const float c = (q & 1 ? a : 1 - a) * (q >> 1 ? b : 1 - b) / float(n); for (size_t z = 0; z < sizeof(Dot) / 4; ++z) (&sum.r)[z] += e[z] * c; }
+            }
+            p[o] = sum;
         }
     }
     float top = 0; for (const auto& p : g) for (const Dot& d : p) top = std::max(top, lum(d));

@@ -246,7 +246,11 @@ struct Grid {
             const int rim = std::min({i, k, nx - 1 - i, nz - 1 - k, ny - 1 - j});
             if (rim < 8) {   // the open sides swallow what comes: without it eddies that sit on them blow up
                 const float m = dt * 25 * float(8 - rim) / 8;
-                v[VX] += (wind((float(j) + 0.5f) * dx) - v[VX]) * m; v[VZ] -= v[VZ] * m; if (v[VY] < 0) v[VY] -= v[VY] * m;
+const float u0 = wind((float(j) + 0.5f) * dx);
+                // what goes out or along the side is slowed; what the fire draws in is left alone
+                if (i >= 8 || v[VX] < u0) v[VX] += (u0 - v[VX]) * (nx - 1 - i >= 8 || v[VX] > u0 ? m : 0);
+                if (!(k < 8 && v[VZ] > 0) && !(nz - 1 - k < 8 && v[VZ] < 0)) v[VZ] -= v[VZ] * m;
+                if (v[VY] < 0) v[VY] -= v[VY] * m;
             }
             c[o] = v;
         }
