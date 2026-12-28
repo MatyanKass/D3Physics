@@ -1173,6 +1173,7 @@ EX(demo_live) const float* demo_live(int look, float ex, float ey, float ez, dou
     float space[16]; pageLive.space(space); demo_live_space(space);
     return pageLive.passes.empty() ? nullptr : &pageLive.passes[0].prog;
 }
+EX(demo_live_fade) int demo_live_fade(int on) { return on ? pageLive.fade() : pageLive.fading = false; }   // before the cells change in size; 1: the films have taken over
 EX(demo_live_count) int demo_live_count(int views) { return int(views ? pageLive.views.size() : pageLive.passes.size()); }
 EX(demo_live_list) const float* demo_live_list(int box) { return pageLive.list[box]; }
 EX(demo_live_views) const float* demo_live_views() { return pageLive.views.empty() ? nullptr : pageLive.views[0].at; }   // 32 floats each (LiveView)

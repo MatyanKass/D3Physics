@@ -314,7 +314,7 @@ private:
     bool fractions_ = false;
     std::string card_;
     // time on the card: a ring of queries, read when they are ready
-    static constexpr int kSections = 7, kRing = 5;
+    static constexpr int kSections = 8, kRing = 5;
     void (*genQueries_)(GLsizei, GLuint*) = nullptr;
     void (*beginQuery_)(GLenum, GLuint) = nullptr;
     void (*endQuery_)(GLenum) = nullptr;
@@ -958,9 +958,11 @@ void GlRenderer::section(int which) {   // -1 ends the last one
 }
 
 void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
-    if (liveCan_ && s.fx) live_.step(*s.fx, s.fireLook, s.time, s.eye.x, s.eye.y, s.eye.z, &P[FlowP], noiseTex_, empty_);
-    { float space[16]; live_.fire.space(space); demo_live_space(space); }
-    if (s.flowOnly) return;
+    auto flow = [&] {
+        if (liveCan_ && s.fx) live_.step(*s.fx, std::min(s.fireLook, s.liveLook), s.time, s.eye.x, s.eye.y, s.eye.z, &P[FlowP], noiseTex_, empty_);
+        float space[16]; live_.fire.space(space); demo_live_space(space);
+    };
+    if (s.flowOnly) { flow(); return; }
     {   // at most two pictures on their way: more would only be older when they are seen
         const double t = seconds();
         std::swap(fence_[0], fence_[1]);
@@ -972,7 +974,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         ring_ = (ring_ + 1) % kRing;
         if (asked_[ring_]) {
             GLuint ready = 0; GLint broken = 0;
-            getQueryU_(query_[ring_][kSections - 1], kQueryReady, &ready);
+            getQueryU_(query_[ring_][6], kQueryReady, &ready);
             if (disjoint_) glGetIntegerv(kDisjoint, &broken);
             if (!ready) counting_ = false;   // never wait for it
             else {
@@ -980,7 +982,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
                 unsigned long long v[kSections] = {};
                 for (int k = 0; k < kSections; ++k) getQuery_(query_[ring_][k], kQueryResult, &v[k]);
                 if (!broken) {
-                    float* to[] = {&gpu_.water, &gpu_.shadow, &gpu_.solid, &gpu_.clear, &gpu_.spray, &gpu_.fire, &gpu_.last};
+                    float* to[] = {&gpu_.water, &gpu_.shadow, &gpu_.solid, &gpu_.clear, &gpu_.spray, &gpu_.fire, &gpu_.last, &gpu_.flow};
                     gpu_.all = 0; gpu_.known = true;
                     for (int k = 0; k < kSections; ++k) { *to[k] = float(double(v[k]) * 1e-6); gpu_.all += *to[k]; }
                 }
@@ -999,6 +1001,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kAtlas, kAtlas, GL_RED, GL_UNSIGNED_BYTE, h.atlas->data());
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4); atlasVersion_ = h.atlasVersion;
     }
+    section(7); flow();
     section(0);
     if (s.now) {
         target(s.width, s.height);
@@ -1163,7 +1166,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         glUseProgram(P[Last].id); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, tgt_.color); glUniform1i(P[Last]["uPic"], 0);
         glBindVertexArray(empty_); glDrawArrays(GL_TRIANGLES, 0, 3);
     } else {
-        for (int k = 1; k < kSections; ++k) section(k);
+        for (int k = 1; k < 7; ++k) section(k);
         glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(0, 0, windowW, windowH);
         glClearColor(0.125f, 0.149f, 0.169f, 1); glClear(GL_COLOR_BUFFER_BIT); glClearColor(0, 0, 0, 0);
         glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE);

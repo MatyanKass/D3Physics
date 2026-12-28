@@ -12,8 +12,10 @@ public:
     d3fire::LiveFire fire;
     // look: as Scene::fireLook; false: nothing burns live
     template <class P> bool step(const d3fire::FrameData& f, int look, double now, float ex, float ey, float ez, P* programs, GLuint noise, GLuint empty) {
-        const d3fire::LiveLevel level = d3fire::liveLevel(look);
-        if (level.boxes == 0) { if (made_.boxes) drop(); return false; }
+        d3fire::LiveLevel level = d3fire::liveLevel(look);
+        if (made_.boxes && std::memcmp(&level, &made_, sizeof level)) { if (fire.fade()) drop(); else level = made_; }   // the films take over first
+        else fire.fading = false;
+        if (level.boxes == 0) return false;
         if (std::memcmp(&level, &made_, sizeof level)) { drop(); made_ = level; }
         fire.step(f, level, now, ex, ey, ez);
         if (!fire.passes.empty()) {

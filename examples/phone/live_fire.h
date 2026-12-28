@@ -53,7 +53,10 @@ public:
         const int d = tex >= R0 && tex <= R1 ? 4 : tex >= Q0 ? 2 : 1, nz = l.n[2] / d, cols = l.cols;
         wh[0] = l.n[0] / d * std::min(cols, nz); wh[1] = l.n[1] / d * ((nz + cols - 1) / cols);
     }
-    void reset() { for (Box& b : box_) b = Box{}; last_ = -1; }
+    void reset() { for (Box& b : box_) b = Box{}; last_ = -1; fading = false; }
+    // Before the cells change in size: the boxes give way to the films first, so that no fire jumps. True once nothing shows any more.
+    bool fading = false;
+    bool fade() { fading = true; for (const Box& b : box_) if (b.on && b.show > 0) return false; return true; }
     // The fire at that place is shown live.
     float shows(float x, float y, float z) const {   // 0..1
         for (const Box& b : box_) if (b.on) for (int i = 0; i < b.fires; ++i) if (std::fabs(b.fireAt[i][0] - x) + std::fabs(b.fireAt[i][1] - y) + std::fabs(b.fireAt[i][2] - z) < 0.8f) return b.show;
@@ -72,7 +75,7 @@ public:
         if (dt < 0) dt = 1 / 60.0;
         if (dt < 1 / 130.0) return;
         last_ = now;
-        for (Box& b : box_) if (b.on) b.show = std::clamp(b.show + (b.leave ? -2.5f : b.age > 0.35f ? 2.0f : 0.0f) * float(dt), 0.0f, 1.0f), b.age += float(dt);   // the gas first has to come up to a flame, then the film gives way
+        for (Box& b : box_) if (b.on) b.show = std::clamp(b.show + (b.leave || fading ? -2.5f : b.age > 0.35f ? 2.0f : 0.0f) * float(dt), 0.0f, 1.0f), b.age += float(dt);   // the gas first has to come up to a flame, then the film gives way
         choose(f, ex, ey, ez);
         const int n = dt > 1 / 28.0 ? 2 : 1;   // a slow picture: two steps, the time beyond them is lost
         for (int i = 0; i < n; ++i) for (int b = 0; b < level.boxes; ++b) if (box_[b].on) run(f, b, std::min(float(dt) / float(n), 1 / 30.0f), now, i == 0);
@@ -136,7 +139,7 @@ private:
                 put(q, f, mine, taken); q.out = 0;
             } else if ((q.out += 1 / 60.0f) > 3.0f) q = Box{};   // burnt out: the last gas drifts off
         }
-        for (int b = 0; b < level_.boxes; ++b) if (!box_[b].on) {
+        for (int b = 0; b < level_.boxes; ++b) if (!box_[b].on && !fading) {
             int best = -1; for (int i = 0; i < n; ++i) if (!taken[i] && !held(at(i)[6], b) && wide(i) > 0.034f && (best < 0 || score(i) > score(best))) best = i;
             if (best < 0) break;
             Box& q = box_[b]; q = Box{}; q.on = true; q.key = at(best)[6]; q.kind = kindOf(at(best)); if (at(best)[4] > 2.5f) q.show = 1;   // a blast is there at once

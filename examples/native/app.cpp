@@ -1,4 +1,5 @@
 #include "app.h"
+#include "../phone/live_fire.h"
 
 #include <cstdarg>
 #include <cstdio>
@@ -342,7 +343,7 @@ void App::frame(const View2D& win, double now) {
     s.before = v.before; s.now = test_ == 1 || test_ == 2 ? nullptr : v.now; s.mix = mix;
     s.eye = eye_; s.at = at_; s.hulls = &events_.hulls; s.dots = &dots_; s.waterLook = waterLook; s.glide = glide_; s.coarser = waterLook == 0 || level_ < 2 || sizeof(void*) == 4;
     const float scale = forceScale > 0 ? forceScale : std::min(1.0f, float(kSides[level_]) / float(std::min(win.w, win.h)));
-    s.fx = test_ == 1 || test_ == 2 ? nullptr : fx_; s.fireLook = fireLook; s.haze = haze; s.flowOnly = flowOnly; s.time = v.now ? v.now->time : 0;
+    s.fx = test_ == 1 || test_ == 2 ? nullptr : fx_; s.fireLook = fireLook; { const GpuTimes g = gl_->times(); s.liveLook = byHand_ ? 3 : test_ == 3 ? testLive_ : liveGuard_.next(g.known ? g.fire + g.flow : -1, gl_->fireSeen() > 0.01f, dt, fireLook); } s.haze = haze; s.flowOnly = flowOnly; s.time = v.now ? v.now->time : 0;
     if (s.fx) {   // the shake of a blast, when its sound arrives
         const d3fire::Feel felt = d3fire::feel(s.fx->booms.data(), int(s.fx->booms.size() / 8), eye_.x, eye_.y, eye_.z, feel_);
         const V3 shake{felt.dx, felt.dy, felt.dz};
@@ -371,6 +372,14 @@ void App::startTest() {
     test_ = 1;
     sim_.bench();
 }
+constexpr double kFireTest = 16.5;   // s, when the test ends
+// What live fire costs with these cells, for the table and the log.
+std::string App::liveLine(int size) const {
+    const auto& q = pond_.live[size]; const double n = std::max(1, q.n); const d3fire::LiveLevel l = d3fire::liveLevel(size);
+    const std::string what = size ? "огонь, клеток " + std::to_string(l.n[0]) + "×" + std::to_string(l.n[1]) + "×" + std::to_string(l.n[2]) : std::string("огонь плёнками");
+    return what + ": " + (q.n ? "видеокарта " + num(float((q.fire + q.flow) / n), 2) + " мс (газ " + num(float(q.flow / n), 2) + ", картинка " + num(float(q.fire / n), 2) + "), худшее " + num(float(q.worst), 1) + ", весь кадр " + num(float(q.all / n), 1) : "часов видеокарты нет")
+         + ", кадр каждые " + num(float(1000 * q.frame / std::max(1, q.frames)), 1) + " мс";
+}
 void App::test(const Sim::View& v, float) {
     if (test_ == 1 && !sim_.benchState().running) {
         test_ = 2; testFrom_ = 0;
@@ -386,7 +395,17 @@ void App::test(const Sim::View& v, float) {
         const double t = last_ - testFrom_;
         if (t > 1.5 && !pond_.crates) { pond_.crates = true; sim_.send({Command::Crates, {50}}); }
         static double before = 0;
-        if (t > 1) {   // the first second does not count
+        if (t > 9 && t <= kFireTest) {   // then live fire near by, each size of its cells in turn, the last with films
+            if (testLive_ > 2) { testLook_ = fireLook; before = 0; }
+            fireLook = 2; testLive_ = 2 - std::min(2, int((t - 9) / 2.5)); eye_ = {-14.0f, 1.6f, -41.6f}; at_ = {-16, 0.8f, -38};
+            if (std::fmod(t - 9, 2.5) > 1.3) {   // films and new cells have changed places by then
+                auto& to = pond_.live[testLive_]; const GpuTimes g = gl_->times();
+                if (before > 0) { to.frame += last_ - before; ++to.frames; }
+                before = last_;
+                if (g.known) { ++to.n; to.fire += g.fire; to.flow += g.flow; to.all += g.all; to.worst = std::max(to.worst, double(g.fire + g.flow)); }
+            } else before = 0;
+        }
+        if (t > 1 && t <= 9) {   // the first second does not count
             if (before > 0) { const double d = last_ - before; ++pond_.frames; pond_.time += d; pond_.worst = std::max(pond_.worst, d); pond_.cpu += double(cpuMs_); pond_.own += double(cpuOwn_); frameTimes_.push_back(d); }
             before = last_;
             if (v.now->step != pond_.seen) {
@@ -402,12 +421,13 @@ void App::test(const Sim::View& v, float) {
             const GpuTimes g = gl_->times();
             if (g.known) {
                 ++pond_.gpuFrames;
-                pond_.gpu.water += g.water; pond_.gpu.shadow += g.shadow; pond_.gpu.solid += g.solid; pond_.gpu.clear += g.clear; pond_.gpu.spray += g.spray; pond_.gpu.fire += g.fire; pond_.gpu.last += g.last; pond_.gpu.all += g.all;
+                pond_.gpu.water += g.water; pond_.gpu.shadow += g.shadow; pond_.gpu.solid += g.solid; pond_.gpu.clear += g.clear; pond_.gpu.spray += g.spray; pond_.gpu.fire += g.fire; pond_.gpu.flow += g.flow; pond_.gpuWorst.fire = std::max(pond_.gpuWorst.fire, g.fire + g.flow); pond_.gpu.last += g.last; pond_.gpu.all += g.all;
                 pond_.gpuWorst.all = std::max(pond_.gpuWorst.all, g.all);
             }
         }
-        if (t > 9) {
-            before = 0; test_ = 4;
+        if (t > kFireTest) {
+            before = 0; test_ = 4; if (testLive_ < 3) fireLook = testLook_; testLive_ = 3;
+            for (int k = 2; k >= 0; --k) logLine("test: " + liveLine(k));
             sim_.send({Command::Quality, {-1}});
             sim_.pause(true);
             std::sort(frameTimes_.begin(), frameTimes_.end());
@@ -503,7 +523,7 @@ void App::buildHud(const Sim::View& v) {
                      g.known ? "видеокарта " + num(g.all, 1) + " мс" : "рисование " + num(cpuMs_, 1) + " мс",
                      "ход картинки " + num(evenLow_, 2) + "–" + num(evenHigh_, 2),   // the way of a picture against its time: 1 is even
                      say("тел %d, движутся %d", int(i[16]), int(i[17])), say("кусков %d", int(i[18])), "память " + num(i[20], 1) + " МБ",
-                     say("качество %d из 10", 10 - int(i[28])), say("вода %d×%d, вид %d из 3", v.now->waterN, v.now->waterN, waterLook + 1), say("огонь, вид %d из 3", fireLook + 1) + (g.known ? ", " + num(g.fire, 1) + " мс" : ""), say("модели: %d тыс. треугольников", gl_->triangles() / 1000), say("картинка %d×%d", picW_, picH_)}) if (!s.empty()) stat_.push_back(s);
+                     say("качество %d из 10", 10 - int(i[28])), say("вода %d×%d, вид %d из 3", v.now->waterN, v.now->waterN, waterLook + 1), say("огонь, вид %d из 3", fireLook + 1) + (g.known ? ", клетки " + say("%d", liveGuard_.size()) + ", " + num(g.fire + g.flow, 1) + " мс" : ""), say("модели: %d тыс. треугольников", gl_->triangles() / 1000), say("картинка %d×%d", picW_, picH_)}) if (!s.empty()) stat_.push_back(s);
             }
         }
         const float x = std::max(12.0f, win_.inset[0] / u + 6), size = low ? 11.0f : 12.0f, step = size * 1.35f;
@@ -555,7 +575,7 @@ void App::buildHud(const Sim::View& v) {
 void App::testTable() {
     const float u = win_.density, W = float(win_.w) / u, H = float(win_.h) / u;
     const auto b = sim_.benchState();
-    if (test_ == 3) { text(W / 2, H - 20 - win_.inset[3] / u, "Тест: пруд", 14, kInk, 0.5f, true); return; }
+    if (test_ == 3) { text(W / 2, H - 20 - win_.inset[3] / u, testLive_ < 3 ? "Тест: огонь" : "Тест: пруд", 14, kInk, 0.5f, true); return; }
     static const float dim[4] = {0.07f, 0.086f, 0.10f, 0.86f};
     box({-20, -20, W + 40, H + 40}, 0, dim, false);
     const float l = std::max(12.0f, win_.inset[0] / u + 8), r = W - std::max(12.0f, win_.inset[2] / u + 8), top = std::max(10.0f, win_.inset[1] / u + 6), bottom = H - std::max(10.0f, win_.inset[3] / u + 6);
@@ -563,6 +583,7 @@ void App::testTable() {
     if (test_ == 4) {
         const double n = std::max(1, pond_.steps), f = std::max(1, pond_.frames), g = std::max(1, pond_.gpuFrames);
         const double* p = pond_.part;
+        for (int k = 2; k >= 0; --k) notes.push_back(liveLine(k));
         notes.push_back("Пруд, машина и 50 ящиков, полное качество:");
         notes.push_back("физика " + num(pond_.step / n, 1) + " мс: вода " + num(p[3] / n, 2) + ", тела " + num(p[0] / n, 2) + ", мягкое " + num(p[7] / n, 2)
                         + ", воздух " + num(p[6] / n, 2) + ", разрушение " + num(p[1] / n, 2) + "; снимок " + num(pond_.copy / n, 2) + "; циклов на потоки " + num(pond_.loops / n, 0) + ", мелких " + num(pond_.alone / n, 0) + ", побудок " + num(pond_.wakes / n, 1));

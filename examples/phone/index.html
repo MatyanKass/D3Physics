@@ -405,7 +405,8 @@ function keepSolid() {
 // Fire and smoke go into a coarse field of light and what gets through, far ones first, clipped by the depths of the
 // scene; the field is then laid over a copy of the picture and the copy is given back.
 // Live fire (live_fire.h): boxes of burning gas that the graphics chip solves; this walks through the list of its passes.
-let live = null;   // { look, prog, at: [box][texture], fb, pair }
+let live = null, liveMost = 3;   // liveMost: how fine its cells may be on this device; ease() turns it down before the look of fire
+//   // { look, prog, at: [box][texture], fb, pair }
 function liveOff() { if (live) for (const b of live.boxes) { b.t.forEach(t => gl.deleteTexture(t)); b.fb.concat(b.pair).forEach(x => gl.deleteFramebuffer(x)); } live = live && { ...live, look: 0, boxes: [] }; }
 function liveStep() {
   if (!canDraw || !fx || live === false) return;
@@ -414,15 +415,17 @@ function liveStep() {
       P.live = prog('cloud.vert', 'live.frag'); live = { look: 0, boxes: [], prog: names.map(n => prog('full.vert', n + '.frag')) };
     } catch (e) { console.log('live fire: ' + e.message); live = false; return; }
   }
-  if (live.look !== fireLook) {
-    liveOff(); live.look = fireLook; const l = Array.from(F(ex.demo_live_level(fireLook), 64)); gl.activeTexture(gl.TEXTURE4);
+  const want = Math.min(fireLook, liveMost);
+  if (live.look !== want && (!live.look || ex.demo_live_fade(1))) {   // the films take over first, so that no fire jumps
+    liveOff(); live.look = want; const l = Array.from(F(ex.demo_live_level(want), 64)); gl.activeTexture(gl.TEXTURE4);
     for (let b = 0; b < l[0]; b++) {
       const box = { t: [], fb: [], pair: [] }; for (let i = 0; i < l[1]; i++) { box.t.push(tex(l[2 + 2 * i], l[3 + 2 * i], gl.RGBA, gl.HALF_FLOAT, gl.RGBA16F, gl.LINEAR)); box.fb.push(aim(box.t[i])); }
       box.pair = [aim(box.t[2], box.t[5]), aim(box.t[4], box.t[5])]; live.boxes.push(box);
       gl.disable(gl.SCISSOR_TEST); gl.clearColor(0, 0, 0, 0); for (const x of box.fb) { gl.bindFramebuffer(gl.FRAMEBUFFER, x); gl.clear(gl.COLOR_BUFFER_BIT); }
     }
   }
-  const at = ex.demo_live(fireLook, ...cam.eye, simTime), n = at ? ex.demo_live_count(0) : 0; if (!n) return;
+  if (live.look === want) ex.demo_live_fade(0);
+  const at = ex.demo_live(live.look, ...cam.eye, simTime), n = at ? ex.demo_live_count(0) : 0; if (!n) return;
   gl.disable(gl.BLEND); gl.disable(gl.SCISSOR_TEST); gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.depthMask(false); gl.bindVertexArray(null);
   gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_3D, hot.noise); const all = F(at, n * 48);
   for (let i = 0; i < n; i++) {
@@ -794,8 +797,8 @@ function ease(dt, rung) {
   for (const p of [pace, grain]) { p.back += dt; if (p.back > 120) p.wait = Math.max(8, p.wait - dt * .1); }
   pace.slow = fps < 42 ? pace.slow + dt : 0; pace.easy = fps > 55 ? pace.easy + dt : 0;
   const burning = hot.share > .01;   // only fire on the screen costs anything worth giving up
-  if (pace.slow > 2.5 && (burning && fireLook > 0 || near && waterQ > 0 || quality > .6)) { if (burning && fireLook > 0) { fireLook--; given.push('f'); } else if (near && waterQ > 0) { waterQ--; given.push('w'); } else { quality -= .15; given.push('q'); } again(pace); }
-  else if (pace.easy > pace.wait && given.length) { const k = given.pop(); if (k === 'f') fireLook++; else if (k === 'w') waterQ++; else quality += .15; pace.easy = 0; pace.back = 0; }
+  if (pace.slow > 2.5 && (burning && fireLook > 0 || near && waterQ > 0 || quality > .6)) { if (burning && live && Math.min(fireLook, liveMost) > 0) { liveMost = Math.min(fireLook, liveMost) - 1; given.push('l'); } else if (burning && fireLook > 0) { fireLook--; given.push('f'); } else if (near && waterQ > 0) { waterQ--; given.push('w'); } else { quality -= .15; given.push('q'); } again(pace); }
+  else if (pace.easy > pace.wait && given.length) { const k = given.pop(); if (k === 'l') liveMost++; else if (k === 'f') fireLook++; else if (k === 'w') waterQ++; else quality += .15; pace.easy = 0; pace.back = 0; }
   grain.slow = rung >= 4 ? grain.slow + dt : 0; grain.easy = rung <= 1 ? grain.easy + dt : 0;
   if (grain.slow > 3 && pond.W > 128) { ex.demo_pond(.25); pondSetup(pond); again(grain); }
   else if (grain.easy > grain.wait && pond.W < 256 && canDraw) { ex.demo_pond(.125); pondSetup(pond); grain.easy = 0; grain.back = 0; }

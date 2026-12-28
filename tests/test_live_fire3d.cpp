@@ -3,6 +3,7 @@
 #include <cmath>
 #include <vector>
 
+#include "../examples/native/pace.h"
 #include "../examples/phone/fire_cards.h"
 #include "check.h"
 
@@ -90,7 +91,37 @@ static void films_give_way() {
     YES(cards(f, films, 3, 1, 3, 0, c, kCards, &a) == 0);
 }
 
+// Cells of another size begin only when the films have taken over, step by step.
+static void new_cells_wait_for_the_films() {
+    LiveFire a; FrameData f; f.weather[4] = 293; put(f, 0, 0.35f, 0, 0, 7); double t = 0; const LiveLevel l = liveLevel(2);
+    for (int k = 0; k < 90; ++k) a.step(f, l, t += 1 / 60.0, 3, 1, 3);
+    YES(a.shows(0, 0.35f, 0) == 1);
+    float was = 1; int steps = 0;
+    while (!a.fade() && steps < 200) { a.step(f, l, t += 1 / 60.0, 3, 1, 3); const float s = a.shows(0, 0.35f, 0); CHECK(s <= was && was - s < 0.06f, "from %g to %g", double(was), double(s)); was = s; ++steps; }
+    YES(steps > 15 && steps < 40);
+    a.reset(); YES(!a.fading);
+    for (int k = 0; k < 90; ++k) a.step(f, liveLevel(1), t += 1 / 60.0, 3, 1, 3);
+    YES(a.shows(0, 0.35f, 0) == 1);
+}
+
+// A card of which each size of cells takes a time of its own: the guard ends at the dearest that fits, and hardly ever changes its mind.
+static void the_guard_finds_what_the_card_can_do() {
+    const float cost[3][3] = {{0.3f, 0.8f, 1.6f}, {0.5f, 2.0f, 5.0f}, {1.0f, 6.0f, 15.0f}}; const int ends[3] = {2, 1, 0};
+    for (int c = 0; c < 3; ++c) {
+        app::LiveGuard g; int size = 2, changes = 0, wrong = 0; const float dt = 1 / 60.0f;
+        for (int k = 0; k < 60 * 600; ++k) {
+            const float ms = cost[c][size] * (1 + 0.15f * std::sin(0.7f * float(k)));
+            const int next = g.next(ms, true, dt, 2); changes += next != size; size = next; wrong += k > 300 && size != ends[c];
+        }
+        CHECK(changes <= 12 && wrong < 60 * 600 / 20, "card %d: %d changes, %d pictures at another size than %d", c, changes, wrong, ends[c]);
+    }
+    app::LiveGuard g; YES(g.next(-1, true, 0.016f, 2) == 2);          // no clock on the card: left to the pace of the pictures
+    app::LiveGuard h; for (int k = 0; k < 600; ++k) YES(h.next(9, false, 0.016f, 2) == 2);   // what is not seen is not judged
+}
+
 int main() {
+    new_cells_wait_for_the_films();
+    the_guard_finds_what_the_card_can_do();
     no_pass_reads_what_it_writes();
     the_box_follows_and_takes_its_gas_along();
     fires_come_and_go_softly();
