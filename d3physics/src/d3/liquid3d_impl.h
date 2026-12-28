@@ -83,6 +83,7 @@ struct Hull1 {                      // one convex shape, in cells relative to th
     const Vec3* normals = nullptr; const float* offsets = nullptr; int faces = 0;  // in metres
     Vec3 lo, hi;                    // bounds, cells
     Vec3 p0; Mat3 R0;               // pose in the body, cells
+    Vec3 lo0, hi0;                  // bounds there
 };
 // A wall thinner than two cells: its middle surface divides the cells. What it crosses between the middles of two cells is
 // shut, however little of the face it fills.
@@ -211,7 +212,8 @@ struct Liquid::Data {
     void besideCells();
     void fillBeside();
     void airBeside();
-    float seen(Vec3 x, int axis, uint64_t which, int32_t* node, float* weight) const;
+    uint64_t nearOnly(Vec3 x, uint64_t which) const;
+    float seen(Vec3 x, int axis, uint64_t near, uint64_t which, int32_t* node, float* weight) const;
     void giveCut(const liq::Grain& g, uint64_t which);
     Vec3 takeCut(const liq::Grain& g, uint64_t which, Vec3& way) const;     // new velocity; way: the flow that carries it
     void capture();

@@ -329,7 +329,7 @@ void Liquid::Data::toGridPass(float fall) {
                 alignas(16) float f[4], m[4], fi[4], mi[4];
                 store(f, x - ix); store(m, y - iy); store(fi, ix); store(mi, iy);
                 const int ci = int(fi[0]), cj = int(fi[1]), ck = int(fi[2]), mx = int(mi[0]), my = int(mi[1]), mz = int(mi[2]);
-                if (nearby[size_t(ci + sx * cj + sxy * ck)] & 4) { giveCut(g, cellPlates[size_t(ci + sx * cj + sxy * ck)]); continue; }
+                if (const size_t c0 = size_t(ci + sx * cj + sxy * ck); (nearby[c0] & 4) && nearOnly({g.x, g.y, g.z}, cellPlates[c0])) { giveCut(g, cellPlates[c0]); continue; }
                 auto give = [&](float* p, int c, float vel1, float wx, float wy, float wz) {
                     const F4 v = set((1.0f - wx) * vel1, 1.0f - wx, wx * vel1, wx);
                     const F4 near = v * splat(1.0f - wz), far = v * splat(wz);
@@ -420,7 +420,7 @@ void Liquid::Data::toGrainsPass(float dt) {
                 return a0 + gz * fz;
             };
             F4 to;
-            if (const int c0 = ci + sx * cj + sxy * ck; nearby[size_t(c0)] & 4) {
+            if (const int c0 = ci + sx * cj + sxy * ck; (nearby[size_t(c0)] & 4) && nearOnly({g.x, g.y, g.z}, cellPlates[size_t(c0)])) {
                 Vec3 way;
                 const Vec3 v = takeCut(g, cellPlates[size_t(c0)], way);
                 g.u = v.x; g.v = v.y; g.w = v.z;

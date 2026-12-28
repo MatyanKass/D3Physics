@@ -196,7 +196,7 @@ struct LiquidZone::Data {
     void countColumns();
     void findDepths();
     void exchangeDrops();
-    struct Hollow { int32_t vessel = -1; Vec3 at; Mat3 turn; Vec3 half; Vec3 middle; int64_t room = 0; };   // cells; middle: from the middle of the vessel to `at`, m
+    struct Hollow { int32_t vessel = -1; Vec3 at; Mat3 turn; Vec3 half; Vec3 middle; Vec3 reach; int64_t room = 0; };   // cells; middle: from the middle of the vessel to `at`, m
     std::vector<Hollow> hollows;
     struct Leaver { int32_t grain, to; };
     std::vector<int64_t> pocket;               // per column of the box: units that fell there and are no whole particle yet
@@ -353,7 +353,9 @@ void LiquidZone::Data::exchangeDrops() {
     const float touch = 0.5f;   // cells
     auto over = [&](size_t v, const Grain& g) {   // the liquid that lies on this hollow
         const Hollow& b = hollows[v];
-        const Vec3 r = Vec3{g.x, g.y, g.z} - b.at, q = tmul(b.turn, r);
+        const Vec3 r = Vec3{g.x, g.y, g.z} - b.at;
+        if (std::fabs(r.x) > b.reach.x || std::fabs(r.y) > b.reach.y || std::fabs(r.z) > b.reach.z) return false;
+        const Vec3 q = tmul(b.turn, r);
         return std::fabs(q.x) < b.half.x && std::fabs(q.z) < b.half.z && q.y > -b.half.y && q.y < b.half.y + touch;
     };
     auto way = [&](const Grain& g) {
@@ -487,6 +489,8 @@ void LiquidZone::Data::findHollows() {
             o.turn = toMat3(b.q * q.turn);
             o.half = q.half * (1 / l.h);
             o.middle = mul(o.turn, Vec3{0, q.half.y - v.def.half.y - (q.hull ? 0.0f : 0.01f), 0});
+            const Vec3 e = o.half + Vec3{0, 0.5f, 0};
+            o.reach = vabs(o.turn.cx) * e.x + vabs(o.turn.cy) * e.y + vabs(o.turn.cz) * e.z;
             o.room = int64_t(double(v.capacity) / s.unitVolume()) - v.units;
             hollows.push_back(o);
         }

@@ -236,6 +236,15 @@ void Liquid::Data::pose(World* world) {
                 e = vabs(u.R.cx) * half.x + vabs(u.R.cy) * half.y + vabs(u.R.cz) * half.z + Vec3{r, r, r};
             }
             u.lo = mid - e; u.hi = mid + e;
+            {
+                Vec3 half = u.half, mid0 = u.p0;
+                if (u.type == ShapeType::Hull) { const Aabb& hb = sh.hull->bounds; half = (hb.hi - hb.lo) * (0.5f / h); mid0 += mul(u.R0, center(hb)) * (1.0f / h); }
+                else if (u.type == ShapeType::Sphere) half = Vec3{};
+                else if (u.type == ShapeType::Capsule) half = {0, half.y, 0};
+                const float r = u.type == ShapeType::Box || u.type == ShapeType::Hull ? 0.01f : u.radius + 0.01f;
+                const Vec3 e0 = vabs(u.R0.cx) * half.x + vabs(u.R0.cy) * half.y + vabs(u.R0.cz) * half.z + Vec3{r, r, r};
+                u.lo0 = mid0 - e0; u.hi0 = mid0 + e0;
+            }
             lo = vmin(lo, u.lo); hi = vmax(hi, u.hi);
             hulls.push_back(u);
         }
@@ -251,6 +260,8 @@ void Liquid::Data::pose(World* world) {
             if (l.hull) { const HullView v = viewOf(*l.hull); u.normals = v.normals; u.offsets = v.offsets; u.faces = v.faceCount; }
             const Vec3 e = vabs(u.R.cx) * u.half.x + vabs(u.R.cy) * u.half.y + vabs(u.R.cz) * u.half.z;
             u.lo = u.p - e; u.hi = u.p + e;
+            const Vec3 e0 = vabs(u.R0.cx) * u.half.x + vabs(u.R0.cy) * u.half.y + vabs(u.R0.cz) * u.half.z + Vec3{0.01f, 0.01f, 0.01f};
+            u.lo0 = u.p0 - e0; u.hi0 = u.p0 + e0;
             lo = vmin(lo, u.lo); hi = vmax(hi, u.hi);
             hulls.push_back(u);
         }
@@ -288,21 +299,45 @@ void Liquid::Data::cutCells() {
             mine.clear();
             const size_t need = size_t(s.box[3] - s.box[0] + 1) * size_t(s.box[4] - s.box[1] + 1) * 6;
             if (mine.capacity() < need) mine.reserve(2 * need);  // it turns and grows: not every step anew
+            constexpr int kMost = 256;
+            constexpr float kFar = 1.8f;    // cells: what is further from the middle of a cell than this changes nothing
+            int32_t row[kMost], here[kMost];
             for (int k = s.box[2] + k0; k < s.box[2] + k1; ++k)
-              for (int j = s.box[1]; j <= s.box[4]; ++j)
+              for (int j = s.box[1]; j <= s.box[4]; ++j) {
+                // the hulls whose bounds come near this row of cells, and in it near this cell; too many: all of them
+                const bool all = s.hull1 - s.hull0 > kMost;
+                int inRow = 0;
+                if (!all)
+                    for (int u = s.hull0; u < s.hull1; ++u) {
+                        const Hull1& q = hulls[size_t(u)];
+                        const float y = float(j) + 0.5f, z = float(k) + 0.5f;
+                        if (y > q.lo.y - kFar && y < q.hi.y + kFar && z > q.lo.z - kFar && z < q.hi.z + kFar) row[inRow++] = u;
+                    }
+                if (!all && inRow == 0 && !s.thin) continue;
                 for (int i = s.box[0]; i <= s.box[3]; ++i) {
+                    int count1 = 0;
+                    if (!all) {
+                        for (int q = 0; q < inRow; ++q) {
+                            const Hull1& p = hulls[size_t(row[q])];
+                            if (float(i) + 0.5f > p.lo.x - kFar && float(i) + 0.5f < p.hi.x + kFar) here[count1++] = row[q];
+                        }
+                        if (count1 == 0 && !(nearby[size_t(at(i, j, k))] & 4)) continue;
+                    }
+                    const int many = all ? s.hull1 - s.hull0 : count1;
+                    const auto hullAt = [&](int q) { return all ? s.hull0 + q : here[q]; };
                     const int c = at(i, j, k);
                     // one question for the middle: far from the skin the answer holds for the faces too
                     float mid = 1e9f;
                     Vec3 n;
-                    for (int u = s.hull0; u < s.hull1; ++u) mid = minf(mid, distanceTo(hulls[size_t(u)], Vec3{float(i), float(j), float(k)} + off[3], h, n));
+                    for (int q = 0; q < many; ++q) mid = minf(mid, distanceTo(hulls[size_t(hullAt(q))], Vec3{float(i), float(j), float(k)} + off[3], h, n));
                     if (mid < 1.8f) nearby[size_t(c)] |= 2;
                     if (nearby[size_t(c)] & 4) nearby[size_t(c)] |= 2;
                     if (mid > 1.5f) continue;
                     for (int a = 0; a < 4; ++a) {
                         float part = mid < -1.5f ? 1.0f : 0.0f;
                         if (part == 0.0f)
-                            for (int u = s.hull0; u < s.hull1; ++u) {
+                            for (int q = 0; q < many; ++q) {
+                                const int u = hullAt(q);
                                 const Vec3 x = Vec3{float(i), float(j), float(k)} + off[a];
                                 if (thinOf[size_t(u)].on) { part = maxf(part, thinShare(hulls[size_t(u)], thinOf[size_t(u)], x, h)); continue; }
                                 const float d = distanceTo(hulls[size_t(u)], x, h, n);
@@ -331,6 +366,7 @@ void Liquid::Data::cutCells() {
                         if (a < 3 && part > 0) mine.push_back(SkinFace{c, a, part});
                     }
                 }
+              }
         }, "liquid solid.cutCells");
         for (int q = 0; q < (layers + 1) / 2; ++q) skin.insert(skin.end(), skinParts[size_t(q)].begin(), skinParts[size_t(q)].end());
         s.face1 = int32_t(skin.size());
