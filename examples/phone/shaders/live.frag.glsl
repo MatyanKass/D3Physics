@@ -15,10 +15,39 @@ vec4 field(sampler2D t, vec3 p, vec3 n){
   p = clamp(p, vec3(0.5), n - 0.5); float z = p.z - 0.5, k = floor(z), k1 = min(k + 1.0, n.z - 1.0), c = uBoxN.w; vec2 s = 1.0 / vec2(textureSize(t, 0));
   return mix(textureLod(t, (vec2(mod(k, c), floor(k / c)) * n.xy + p.xy) * s, 0.0), textureLod(t, (vec2(mod(k1, c), floor(k1 / c)) * n.xy + p.xy) * s, 0.0), z - k);
 }
+// Wood, gas and pools: cells fine enough to carry the shape. Soot glows where fuel meets air, in a skin of millimetres: thinner than any
+// step. So what a step crosses is summed exactly along the mixture from one end to the other: no layers, and the skin is bright where it is seen along.
+float skin(float f, float w){ return w * tanh((f - 1.15) / w); }
+vec4 flame(vec3 rd, float t0, float t1, float jit, out float thin){
+  float dx = uBoxAt.w, day = daylight().r, ds = dx * 0.9, trans = 1.0, t = t0 + jit * ds, was = 0.0; vec3 light = vec3(0.0); thin = 0.0; bool first = true;
+  for (int i = 0; i < 260 && t < t1; i++) {
+    vec3 p = uEye + rd * t, q = (p - uBoxAt.xyz) / dx; vec4 m = field(uField, q, uBoxN.xyz);
+    if (m.w < uAirK.x + 8.0 && m.z < 0.004) { t += ds * 1.6; was = m.x / ZST; first = false; continue; }
+    float f = m.x / ZST, T = uAirK.x + max(0.0, rise(clamp(m.x, 0.0, 1.0)) - 0.7 * m.y), w = 0.28, d = f - was;
+    if (first) d = 0.0, first = false;
+    float g = abs(d) > 0.02 ? (skin(f, w) - skin(was, w)) / d : 1.0 - pow(tanh((f - 1.15) / w), 2.0); was = f;
+    thin += (1.0 - uAirK.x / max(m.w, uAirK.x)) * ds * trans;
+    float side = min(min(min(q.x, uBoxN.x - q.x), min(q.z, uBoxN.z - q.z)), uBoxN.y - q.y), edge = smoothstep(0.0, 0.12 * uBoxN.x, side) * uGo.w;
+    float hot = smoothstep(1300.0, 1700.0, T), sheet = m.z * (g + 0.12 * smoothstep(1.0, 1.6, f)) * hot * edge, ks = m.z * uLook.y * 0.6 * smoothstep(1250.0, 900.0, T) * edge, kf = sheet * uLook.x * 3.3, k = kf + ks;
+    if (k > 0.001) {
+      float cut = 1.0 - exp(-k * ds), mean = trans * (1.0 - 0.5 * cut), h = clamp((T - 1450.0) / 550.0, 0.0, 1.0);
+      light += mean * sheet * ds * 120.0 * uLook.z * mix(0.05, 1.0, h * h) * mix(vec3(1.0, 0.16, 0.01), vec3(1.0, 0.31, 0.035), h);
+      if (ks > 0.0) {
+        vec4 l = field(uShade, q * 0.5, uBoxN.xyz * 0.5);
+        vec3 lit = (vec3(1.55, 1.38, 1.12) * l.x + vec3(0.36, 0.44, 0.56) * l.y + vec3(0.06)) * day + vec3(1.0, 0.36, 0.08) * l.z * 0.4;
+        light += trans * cut * ks / k * uTone.rgb * lit;
+      }
+      trans *= 1.0 - cut; if (trans < 0.01) { trans = 0.0; break; }
+    }
+    t += ds;
+  }
+  return vec4(light, trans);
+}
 void main(){
   vec3 rd = normalize(vW - uEye), inv = 1.0 / (rd + vec3(1e-5)), size = uBoxN.xyz * uBoxAt.w, ta = (uBoxAt.xyz - uEye) * inv, tb = (uBoxAt.xyz + size - uEye) * inv, tn = min(ta, tb), tf = max(ta, tb);
   float t0 = max(max(max(tn.x, tn.y), tn.z), uLens.x), end = min(min(tf.x, tf.y), tf.z), t1 = min(end, sceneFar(rd)); if (t1 <= t0) discard;
   float dx = uBoxAt.w, ds = dx * uAirK.w, jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  if (uTone.w == 0.0) { float thin; o = flame(rd, t0, t1, jit, thin); oBend = vec4(thin, 0.0, 0.0, 1.0); if (o.a > 0.998 && thin < 1e-4 && o.r < 0.002) discard; return; }
   vec3 light = vec3(0.0); float trans = 1.0, thin = 0.0, day = daylight().r;
   vec3 axis = normalize(uGo.xyz + vec3(0.0, 1e-3, 0.0)); float blur = 0.25 * length(uGo.xyz) * 0.018 / dx, t = t0 + jit * ds;
   for (int i = 0; i < 260 && t < t1; i++) {

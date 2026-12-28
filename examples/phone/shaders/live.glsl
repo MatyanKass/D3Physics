@@ -24,3 +24,10 @@ bool beyond(vec3 p, vec3 n){ return any(lessThan(p.xz, vec2(0.0))) || any(greate
 vec3 windAt(float y){ return uP[3].xyz * pow(clamp((y - uP[5].x) / 10.0, 0.002, 2.0), 0.14); }
 // K above the air of a mixture that has lost no heat
 float rise(float z){ float f = z / ZST; return uP[4].w * (f <= 1.0 ? f * (2.0 - f) * 0.5 + f * 0.5 : max((1.0 - z) / (1.0 - ZST) * 0.22, 1.0 / (1.0 + 0.42 * (f - 1.0) + 0.10 * (f - 1.0) * (f - 1.0)))); }
+// Velocity uV (cells twice as wide) at x, in cells of what burns, with the eddies that it is too coarse for: as strong as the gas turns there (.w).
+vec3 gasAt(sampler2D uV, vec3 x, vec3 n){
+  vec4 v = field(uV, x * 0.5, n * 0.5); if (v.w < 0.02) return v.xyz;
+  float dx = uP[1].w, a = 0.25 / (dx * 5.0), e = 0.06, t = uP[3].w; vec3 w = uP[1].xyz + x * dx - vec3(uP[3].x * 0.5, 2.2, uP[3].z * 0.5) * t; w = w * a;
+  vec3 A = textureLod(uNoise, w, 0.0).rba, X = textureLod(uNoise, w + vec3(e, 0.0, 0.0), 0.0).rba - A, Y = textureLod(uNoise, w + vec3(0.0, e, 0.0), 0.0).rba - A, Z = textureLod(uNoise, w + vec3(0.0, 0.0, e), 0.0).rba - A;
+  return v.xyz + v.w * vec3(Y.z - Z.y, Z.x - X.z, X.y - Y.x) * 4.0;
+}

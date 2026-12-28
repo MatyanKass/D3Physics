@@ -25,16 +25,18 @@ constexpr int kSolidFloats = 20, kSolids = 48, kBoxSolids = 14, kSources = 6;
 // How much the glowing soot of a wood fire hides of what is behind it, 1/m at full soot. The one number for how dense a flame looks.
 constexpr float kSootHides = 6.5f;
 
+// n: cells of the velocity. What burns (fuel, soot, heat) has cells half as wide, 2 n: that is what is seen, and it costs far less than a
+// finer velocity, for the pressure is solved on n. What so coarse a velocity lacks is stirred in on the way (Kim and others, Wavelet turbulence, 2008).
 struct LiveLevel { int boxes, n[3], cols; };
 inline LiveLevel liveLevel(int look) {   // by the look of fire; none: films
-    const LiveLevel l[4] = {{0, {0, 0, 0}, 1}, {1, {48, 64, 48}, 8}, {2, {64, 96, 64}, 8}, {2, {96, 128, 96}, 12}};
+    const LiveLevel l[4] = {{0, {0, 0, 0}, 1}, {1, {32, 44, 32}, 8}, {2, {48, 72, 48}, 12}, {2, {64, 96, 64}, 16}};
     return l[std::clamp(look, 0, 3)];
 }
 
-enum LiveTex { V0, V1, S0, S1, S2, Grow, Curl, Solid, P0, P1, Q0, Q1, R0, R1, L0, L1, kLiveTex };
-enum LiveProg { SolidPass, CarryPass, BurnPass, CurlPass, PushPass, DivPass, RelaxPass, DownPass, UpPass, FreePass, ShadePass, kLivePasses };
+enum LiveTex { V0, V1, S0, S1, S2, Grow, Curl, Solid, P0, P1, Q0, Q1, R0, R1, L0, L1, Heat, Walls, kLiveTex };
+enum LiveProg { SolidPass, CarryPass, BurnPass, CurlPass, PushPass, DivPass, RelaxPass, DownPass, UpPass, FreePass, ShadePass, GatherPass, kLivePasses };
 inline const char* liveProgram(int i) {
-    const char* n[kLivePasses] = {"live_solid", "live_carry", "live_burn", "live_curl", "live_push", "live_div", "live_relax", "live_down", "live_up", "live_free", "live_shade"};
+    const char* n[kLivePasses] = {"live_solid", "live_carry", "live_burn", "live_curl", "live_push", "live_div", "live_relax", "live_down", "live_up", "live_free", "live_shade", "live_gather"};
     return n[i];
 }
 struct LivePass { float prog, box, dst, dst2, w, h, tex[4], list, spare, p[36]; };   // 48 floats; tex < 0: none; list: 1 = set uList from the box
@@ -50,8 +52,8 @@ public:
 
     // The size of the textures of a box, dots.
     static void size(const LiveLevel& l, int tex, int* wh) {
-        const int d = tex >= R0 && tex <= R1 ? 4 : tex >= Q0 ? 2 : 1, nz = l.n[2] / d, cols = l.cols;
-        wh[0] = l.n[0] / d * std::min(cols, nz); wh[1] = l.n[1] / d * ((nz + cols - 1) / cols);
+        const int d = tex >= R0 && tex <= R1 ? 4 : tex >= Q0 && tex <= Q1 ? 2 : 1, m = (tex >= S0 && tex <= Grow) || tex == Solid ? 2 : 1, nz = l.n[2] * m / d, cols = l.cols;
+        wh[0] = l.n[0] * m / d * std::min(cols, nz); wh[1] = l.n[1] * m / d * ((nz + cols - 1) / cols);
     }
     void reset() { for (Box& b : box_) b = Box{}; last_ = -1; fading = false; }
     // Before the cells change in size: the boxes give way to the films first, so that no fire jumps. True once nothing shows any more.
@@ -87,8 +89,8 @@ public:
         views.clear();
         for (int i = 0; i < level_.boxes; ++i) {
             const Box& b = box_[i]; if (!b.on) continue;
-            LiveView v{}; const float w = b.dx;
-            for (int k = 0; k < 3; ++k) { v.at[k] = float(b.at[k]) * w; v.n[k] = float(level_.n[k]); v.mid[k] = v.at[k] + 0.5f * v.n[k] * w; }
+            LiveView v{}; const float w = 0.5f * b.dx;
+            for (int k = 0; k < 3; ++k) { v.at[k] = float(b.at[k]) * b.dx; v.n[k] = float(2 * level_.n[k]); v.mid[k] = v.at[k] + 0.5f * v.n[k] * w; }
             v.at[3] = w; v.n[3] = float(level_.cols);
             const Mix m = mix(b.kind);
             v.look[0] = m.thick; v.look[1] = m.smoke; v.look[2] = b.ballBox ? (0.30f + 0.20f * smooth((b.ball - 0.3f) / 1.0f)) * m.gain : m.gain; v.look[3] = m.lean;
@@ -227,7 +229,7 @@ private:
         for (size_t i = 0; i + kFireFloats <= f.fires.size(); i += kFireFloats) if (f.fires[i + 4] > 2.5f && f.fires[i + 12] < 1.0f) { for (int k = 0; k < 3; ++k) P[24 + k] = f.fires[i + size_t(k)] - at[k]; P[24 + 1] -= 0.3f; }
         P[35] = first && !b.fresh && b.old > 0 ? dx / b.old : 1.0f; P[30] = b.ballBox ? 45.0f : -std::max(b.fast - 3, 0.0f); P[31] = b.kind == 4 ? 0.7f : 0.0f;
         if (first) for (int k = 0; k < 3; ++k) P[8 + k] = b.fresh ? 1e4f : P[35] == 1 ? float(b.at[k] - b.was[k]) : float(double(b.at[k]) * P[35] - double(b.was[k]));   // a new box begins with air: nothing of what the textures hold lies in it
-        b.fresh = false;
+        const bool b0 = b.fresh; b.fresh = false;
         std::copy(b.at, b.at + 3, b.was); b.old = dx;
         for (size_t i = 0; i + size_t(kShockFloats) <= f.shocks.size(); i += size_t(kShockFloats)) {   // the gas behind the front of a blast, from its overpressure x (atm): c x / (1.4 sqrt(1 + 6/7 x))
             const float* s = &f.shocks[i]; const float x = s[4] / 101325, r[3] = {s[0] - at[0], s[1] - at[1], s[2] - at[2]};
@@ -240,30 +242,33 @@ private:
         { float D = 0.9f; for (size_t i = 0; i + kFireFloats <= f.fires.size(); i += kFireFloats) if (f.fires[i + 6] == b.key) D = std::max(f.fires[i + 3], 0.3f);
           b.beat += dt * 1.5f / std::sqrt(D); const float w = std::sqrt(f.weather[0] * f.weather[0] + f.weather[2] * f.weather[2]); P[34] = 1 + 0.45f * std::sin(6.2831853f * b.beat) / (1 + 0.3f * w); }
         if (b.kind == 4) P[34] = 420 * std::exp(-b.ball / 0.09f);   // m/s2, how the clods drag the gas along
-        auto pass = [&](int prog, int dst, std::initializer_list<int> tex, float own = 0, int dst2 = -1, int divide = 1, float own2 = 0) {
+        auto pass = [&](int prog, int dst, std::initializer_list<int> tex, float own = 0, int dst2 = -1, int divide = 1, float own2 = 0, bool fine = false) {
             LivePass q{}; int wh[2]; size(level_, dst, wh);
             q.prog = float(prog); q.box = float(which); q.dst = float(dst); q.dst2 = float(dst2); q.w = float(wh[0]); q.h = float(wh[1]);
             int k = 0; for (int t : tex) q.tex[k++] = float(t);
             for (; k < 4; ++k) q.tex[k] = -1;
             q.list = prog == SolidPass; std::copy(P, P + 36, q.p); q.p[32] = own; q.p[33] = own2;
+            if (fine) { for (int e = 0; e < 3; ++e) q.p[e] *= 2, q.p[8 + e] = b0 ? 2e4f : 2 * q.p[8 + e]; q.p[7] *= 0.5f; }
             for (int e = 0; e < 3; ++e) q.p[e] /= float(divide);
             passes.push_back(q);
         };
         const int s = b.s, s2 = s == S0 ? S2 : S0, v = b.v, v2 = v == V0 ? V1 : V0;
-        pass(SolidPass, Solid, {});
-        pass(CarryPass, S1, {s, v});
-        pass(BurnPass, s2, {s, v, S1, Solid}, 0, Grow);
+        pass(SolidPass, Solid, {}, 0, -1, 1, 0, true);
+        pass(CarryPass, S1, {s, v}, 0, -1, 1, 0, true);
+        pass(BurnPass, s2, {s, v, S1, Solid}, 0, Grow, 1, 0, true);
+        pass(SolidPass, Walls, {});
+        pass(GatherPass, Heat, {s2, Grow});
         pass(CurlPass, Curl, {v});
-        pass(PushPass, v2, {v, s2, Curl, Solid}, 0.7f, -1, 1, 18.0f * std::sqrt(dx / 0.035f) * (b.kind == 4 ? 1 + 3 * std::exp(-b.ball / 0.25f) : 1.0f));
-        int p = b.p == P0 ? P1 : P0; pass(DivPass, p, {v2, Grow, Solid, b.p});
+        pass(PushPass, v2, {v, Heat, Curl, Walls}, 0.7f, -1, 1, 18.0f * std::sqrt(dx / 0.035f) * (b.kind == 4 ? 1 + 3 * std::exp(-b.ball / 0.25f) : 1.0f));
+        int p = b.p == P0 ? P1 : P0; pass(DivPass, p, {v2, Heat, Walls, b.p});
         auto relax = [&](int& t, int a, int c, int times, int divide) { for (int i = 0; i < times; ++i) { const int to = t == a ? c : a; pass(RelaxPass, to, {t}, i & 1 ? 0.56f : 1.39f, -1, divide); t = to; } };
         relax(p, P0, P1, 2, 1);
         int q = Q0; pass(DownPass, q, {p}, 0, -1, 2); relax(q, Q0, Q1, 4, 2);
         int r = R0; pass(DownPass, r, {q}, 0, -1, 4); relax(r, R0, R1, 16, 4);
         { const int to = q == Q0 ? Q1 : Q0; pass(UpPass, to, {q, r}, 0, -1, 2); q = to; } relax(q, Q0, Q1, 4, 2);
         { const int to = p == P0 ? P1 : P0; pass(UpPass, to, {p, q}); p = to; } relax(p, P0, P1, 2, 1);
-        pass(FreePass, v, {v2, p, Solid});   // back where the old velocity was
-        const int l2 = b.l == L0 ? L1 : L0; pass(ShadePass, l2, {s2, b.l}, m.smoke, -1, 2);
+        pass(FreePass, v, {v2, p, Walls});   // back where the old velocity was
+        const int l2 = b.l == L0 ? L1 : L0; pass(ShadePass, l2, {s2, b.l}, m.smoke, -1, 2, 0, true);
         b.s = s2; b.p = p; b.l = l2;
     }
 };
