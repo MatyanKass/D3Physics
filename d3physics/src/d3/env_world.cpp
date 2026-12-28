@@ -292,7 +292,15 @@ void Environment::Data::airToBodies(World& world, float dt) {
         if (dragArea > 0.05f) wakes.push_back({b.x, b.v, dragArea, w.bodyId(slot)});
     }
     if (wakes.size() > kMost) {
-        std::stable_sort(wakes.begin(), wakes.end(), [](const Wake& a, const Wake& b) { return a.area * lengthSq(a.v) > b.area * lengthSq(b.v); });
+        // the strongest first, the earlier one first among equals; std::stable_sort would take memory
+        const auto force = [](const Wake& a) { return a.area * lengthSq(a.v); };
+        for (size_t i = 1; i < wakes.size(); ++i) {
+            const Wake one = wakes[i];
+            size_t at = std::min(i, size_t(kMost));
+            if (i >= size_t(kMost) && !(force(one) > force(wakes[at - 1]))) continue;
+            for (; at > 0 && force(one) > force(wakes[at - 1]); --at) if (at < size_t(kMost)) wakes[at] = wakes[at - 1];
+            wakes[at] = one;
+        }
         wakes.resize(kMost);
     }
     if (!use.pushBodies || cd <= 0) return;

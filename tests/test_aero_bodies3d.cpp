@@ -17,6 +17,7 @@ using namespace d3::phys::dim3;
 
 static size_t allocations = 0;
 void* operator new(size_t n) { ++allocations; if (void* p = std::malloc(n)) return p; throw std::bad_alloc(); }
+void* operator new(size_t n, const std::nothrow_t&) noexcept { ++allocations; return std::malloc(n ? n : 1); }   // std::stable_sort asks here
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, size_t) noexcept { std::free(p); }
 
@@ -294,6 +295,7 @@ int main() {
         still.params.gravity = {};
         BodyDef b; b.density = 100;
         for (int i = 0; i < 40; ++i) { b.position = {2.0 * i, 0, 0}; i % 2 ? still.addBox(b, {0.2f, 0.004f, 0.15f}) : still.addSphere(b, 0.1f); }
+        for (int i = 0; i < 60; ++i) { b.position = {3.0 * i, 20, 0}; b.linearVelocity = {0, 0, 10 + 0.5f * float(i % 7)}; still.addBox(b, {0.5f, 0.5f, 0.5f}); }   // more wakes than are kept
         for (int i = 0; i < 30; ++i) e.step(kDt, &still);
         const size_t was = allocations;
         for (int i = 0; i < 60; ++i) e.step(kDt, &still);
