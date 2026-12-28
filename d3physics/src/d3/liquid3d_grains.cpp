@@ -38,7 +38,7 @@ void Liquid::Data::sort() {
             if (!keyed) keys[size_t(a)] = at(int(g.x), int(g.y), int(g.z));
             ++count[keys[size_t(a)] / slabCells];
         }
-    });
+    }, "liquid grains.sort 1");
     int32_t sum = 0;
     for (int s = 0; s < slabs; ++s) {
         slabStart[size_t(s)] = sum;
@@ -53,13 +53,13 @@ void Liquid::Data::sort() {
     jobs->chunks(n, kChunk, [&](int chunk, int b, int e, int) {
         int32_t* put = &counts[size_t(chunk) * size_t(slabs)];
         for (int a = b; a < e; ++a) order[size_t(put[keys[size_t(a)] / slabCells]++)] = a;
-    });
+    }, "liquid grains.sort 2");
     // how many in every cell
     jobs->chunks(slabs, 1, [&](int, int s, int, int) {
         const int first = s * slabCells, last = std::min(first + slabCells, int(cells()));
         std::fill(cellStart.begin() + first, cellStart.begin() + last, 0);
         for (int a = slabStart[size_t(s)]; a < slabStart[size_t(s) + 1]; ++a) ++cellStart[size_t(keys[size_t(order[size_t(a)])])];
-    });
+    }, "liquid grains.sort 3");
     findBand();
     // how many there will be: deep cells need none, the innermost layer of the band is kept exactly full
     const int B = band;
@@ -95,7 +95,7 @@ void Liquid::Data::sort() {
         }
         fresh[size_t(s) + 1] = total;
         owed[size_t(s)] = given;
-    });
+    }, "liquid grains.sort 4");
     for (int s = 0; s < slabs; ++s) { fresh[size_t(s) + 1] += fresh[size_t(s)]; ledger += owed[size_t(s)]; }
     if (rim.on) ledger = 0;  // flow through the sides of deep cells is in no particle count: LiquidZone keeps the books by itself
     const int32_t m = fresh[size_t(slabs)];
@@ -142,7 +142,7 @@ void Liquid::Data::sort() {
         }
         for (int c = first; c < last; ++c)
             if (const int32_t e = c + 1 < last ? cellStart[size_t(c) + 1] : end; put[size_t(c - first)] < e) refill(c, cellStart[size_t(c)], put[size_t(c - first)], e);
-    });
+    }, "liquid grains.sort 5");
     cellStart[cells()] = m;
     slabStart = fresh;
     grains.swap(sorted);
@@ -161,7 +161,7 @@ void Liquid::Data::findBand() {
             marks[size_t(c)] = empty || (nearby[size_t(c)] & 2) ? 1 : 0;
             dist[size_t(c)] = marks[size_t(c)] ? 0 : 1;
         }
-    });
+    }, "liquid grains.findBand 1");
     for (int r = 0; r < band; ++r) {
         // grow by one cell along x and y, then z
         jobs->chunks(sz, 4, [&](int, int k0, int k1, int) {
@@ -175,7 +175,7 @@ void Liquid::Data::findBand() {
                 for (; c < sxy - sx - 1; ++c)
                     to[c] = uint8_t(m[c] | m[c - 1] | m[c + 1] | m[c - sx] | m[c - sx - 1] | m[c - sx + 1] | m[c + sx] | m[c + sx - 1] | m[c + sx + 1]);
             }
-        });
+        }, "liquid grains.findBand 2");
         jobs->chunks(sz - 2, 4, [&](int, int k0, int k1, int) {
             for (int k = k0 + 1; k < k1 + 1; ++k) {
                 uint8_t* to = &marks[size_t(k) * size_t(sxy)];
@@ -193,7 +193,7 @@ void Liquid::Data::findBand() {
                 }
                 for (c = (kPad + ny) * sx; c < sxy; ++c) { to[c] = 1; d[c] = 0; }  // the open top
             }
-        });
+        }, "liquid grains.findBand 3");
     }
     std::memset(marks.data(), 0, marks.size());
 }
@@ -295,7 +295,7 @@ void Liquid::Data::driftPass(float dt) {
                 for (int q = 0; q < 4; ++q) to[i + q] = in >> q & 1 ? t[q] : n[q];
             }
         }
-    });
+    }, "liquid grains.driftPass");
 }
 
 float Liquid::Data::mixed(const float* f, float x, float y, float z) const {  // trilinear, at a place in units of the array
@@ -312,7 +312,7 @@ void Liquid::Data::toGridPass(float fall) {
     const int slabs = (sz + kSlab - 1) / kSlab, sxy = sx * sy;
     eachRow([&](int c0, int) {
         for (auto& p : pair) std::memset(&p[size_t(c0) * 2], 0, size_t(sx) * 2 * sizeof(float));
-    });
+    }, "liquid grains.toGridPass 1");
     for (int colour = 0; colour < 2; ++colour)
         jobs->chunks((slabs + 1 - colour) / 2, 1, [&](int, int half, int, int) {
             const int s = half * 2 + colour;
@@ -345,7 +345,7 @@ void Liquid::Data::toGridPass(float fall) {
                 give(pv, mx + sx * cj + sxy * mz, g.v, m[0], f[1], m[2]);
                 give(pw, mx + sx * my + sxy * ck, g.w, m[0], m[1], f[2]);
             }
-        });
+        }, "liquid grains.toGridPass 2");
     // momentum -> velocity; next to deep water the grid itself is the missing neighbours
     eachRow([&](int c0, int) {
         const F4 eight = splat(8.0f);
@@ -372,7 +372,7 @@ void Liquid::Data::toGridPass(float fall) {
                 storeu(v + i, maskz(w > zero(), old + g));
             }
         }
-    });
+    }, "liquid grains.toGridPass 3");
 }
 
 float Liquid::Data::fastest() {
@@ -381,7 +381,7 @@ float Liquid::Data::fastest() {
         F4 m = zero();
         for (int a = b; a < e; ++a) m = max(m, abs(load(&grains[size_t(a)].u)));
         tops[size_t(chunk)] = hmax(m);
-    });
+    }, "liquid grains.fastest");
     float top = 0;
     for (float t : tops) top = maxf(top, t);
     return top;
@@ -463,7 +463,7 @@ void Liquid::Data::toGrainsPass(float dt) {
             g.x = q[0]; g.y = q[1]; g.z = q[2];
             keys[size_t(a)] = c;
         }
-    });
+    }, "liquid grains.toGrainsPass");
     keyed = true;
     if (thinWalls) dropCrushed();
 }

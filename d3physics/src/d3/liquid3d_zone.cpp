@@ -56,7 +56,7 @@ void Liquid::Data::rimUnder() {
             rim.under[3 * o + 1] = sinh1(minf(rim.bendU[o] + rim.bendW[o], 12.0f));
             rim.under[3 * o + 2] = sinh1(rim.bendW[o]);
         }
-    });
+    }, "liquid zone.rimUnder");
 }
 Vec3 Liquid::Data::rimFlow(size_t o, float y) const {
     const float depth = maxf(rim.level[o] - rim.bed[o], 0.5f), s = clampf((y - rim.bed[o]) / depth, 0.0f, 1.0f), s2 = s * s;
@@ -105,7 +105,7 @@ void Liquid::Data::rimPass() {
             const Vec3 f = rimFlow(o, g.y);
             g.u += l * (f.x - g.u); g.v += l * (f.y - g.v); g.w += l * (f.z - g.w);
         }
-    });
+    }, "liquid zone.rimPass 1");
     if (band >= 250) return;
     eachRow([&](int c0, int k) {
         const int j = (c0 / sx) % sy;
@@ -118,7 +118,7 @@ void Liquid::Data::rimPass() {
             drift[1][size_t(c0 + i)] += l * (f0.y - drift[1][size_t(c0 + i)]);
             drift[2][size_t(c0 + i)] += l * (f.z - drift[2][size_t(c0 + i)]);
         }
-    });
+    }, "liquid zone.rimPass 2");
 }
 
 void Liquid::Data::shift(int di, int dk) {
@@ -272,7 +272,7 @@ void LiquidZone::Data::lead(float dt) {
                 l.rim.bendU[o] = number(s.u, nu, 1);
                 l.rim.bendW[o] = nw >= 3 * row && nw + 3 * row < s.w.size() ? number(s.w, nw, row) : 0.0f;
             }
-    });
+    }, "liquid zone.lead");
     l.rimUnder();
 }
 
@@ -290,7 +290,7 @@ void LiquidZone::Data::countColumns() {
             const Grain& g = l.grains[size_t(a)];
             ++to[place[size_t(int(g.x))] + ni * place[size_t(int(g.z))]];
         }
-    });
+    }, "liquid zone.countColumns 1");
     if (l.band < 250)
         l.jobs->range(nk, 1, [&](int b, int e, int) {
             for (int k = b * part + kPad; k < e * part + kPad; ++k)
@@ -299,7 +299,7 @@ void LiquidZone::Data::countColumns() {
                     const int c0 = l.at(kPad, j, k);
                     for (int i = 0; i < l.nx; ++i) if (l.deep[size_t(c0 + i)]) column[size_t(i / part + ni * ((k - kPad) / part))] += l.units[size_t(c0 + i)];
                 }
-        });
+        }, "liquid zone.countColumns 2");
     for (const auto& v : counted) for (size_t q = 0; q < n; ++q) column[q] += v[q];
 }
 
@@ -352,7 +352,7 @@ void LiquidZone::Data::exchangeDrops() {
     leaving.assign(size_t(l.count / 8192 + 1), -1);
     l.jobs->chunks(l.count, 8192, [&](int chunk, int b, int e, int) {
         for (int a = b; a < e; ++a) if (leaves(l.grains[size_t(a)])) { leaving[size_t(chunk)] = a; return; }
-    });
+    }, "liquid zone.exchangeDrops");
     int32_t left1 = l.count;
     for (int32_t a : leaving) if (a >= 0) { left1 = a; break; }
     for (int32_t a = left1; a < l.count; ++a) {
@@ -421,7 +421,7 @@ void LiquidZone::Data::findDepths() {
                 // No sudden change between them: it would be a step in calm water.
                 depths[o] = seen + clampf(std::fabs(seen - counted1) - 0.5f, 0.0f, 1.0f) * (counted1 - seen);
             }
-    });
+    }, "liquid zone.findDepths");
 }
 
 // The height field in the core becomes what the liquid is: depth and mean flow of its columns.
@@ -452,7 +452,7 @@ void LiquidZone::Data::copyBack() {
                 if (k >= rim) s.u[c] = through(0, i, k, area);
                 if (i >= rim) s.w[c] = through(2, i, k, area);
             }
-    });
+    }, "liquid zone.copyBack");
 }
 
 // Mean velocity of the liquid through the upper face of column (i, k) of the height field along axis a, and the wet area, m^2.

@@ -159,7 +159,7 @@ void Liquid::Data::convolveRoom(const int* b) {
                     }
                     full[size_t(c)] = s;
                 }
-    });
+    }, "liquid solid.convolveRoom");
 }
 
 void Liquid::Data::gather(World* world) {
@@ -316,7 +316,7 @@ void Liquid::Data::cutCells() {
                         if (a < 3 && part > 0) mine.push_back(SkinFace{c, a, part});
                     }
                 }
-        });
+        }, "liquid solid.cutCells");
         for (int q = 0; q < (layers + 1) / 2; ++q) skin.insert(skin.end(), skinParts[size_t(q)].begin(), skinParts[size_t(q)].end());
         s.face1 = int32_t(skin.size());
     }

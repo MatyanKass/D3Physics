@@ -300,12 +300,12 @@ struct Liquid::Data {
     void pushAbove(float fall);
     void toPairs();
     void findRows();
-    template <class F> void eachRow(F&& fn) {     // fn(first cell, k) for the rows with work in them
+    template <class F> void eachRow(F&& fn, const char* what) {     // fn(first cell, k) for the rows with work in them
         jobs->chunks(sz, 2, [&](int, int b, int e, int) {
             for (int k = b; k < e; ++k)
                 for (int j = 1; j < sy - 1; ++j)
                     if (rowOn[size_t(j + sy * k)]) fn(at(0, j, k), k);
-        });
+        }, what);
     }
     liq::F4 stretch(liq::F4 in, int c) const;
     float alongWall(int axis, int i, int j, int k, float old) const;
