@@ -497,11 +497,42 @@ static void within() {
     std::printf("born inside: %d, inside after a step: %d\n", born, left);
 }
 
+// ---- what falls in raises a crown: its drops rise no higher than their first speed carries them, faster is higher, it stands
+// in a ring outside the body, and no water comes or goes. Below the Weber number of 140 nothing is thrown (Peters, van der Meer
+// and Gordillo 2013).
+static double crown(double v, double half) {
+    WaterSurface s = pool(96, 0.125f, 1.5f);
+    s.params.quality = 1;
+    World w;
+    BodyDef b; b.position = {0, half + 0.05, 0}; b.linearVelocity = {0, -float(v), 0}; b.density = 700;
+    w.addBox(b, {float(half), float(half), float(half)});
+    double top = 0, inside = 0, all = 0, fastest = 0;
+    for (int i = 0; i < 40; ++i) {
+        s.step(kDt, &w);
+        if (i < 12) for (const SprayDrop& d : s.drops()) if (d.velocity.y > 0.5f && d.age < 0.05f) {
+            all += d.units; fastest = std::max(fastest, double(d.velocity.y));
+            if (std::fabs(d.position.x) < 0.8 * half && std::fabs(d.position.z) < 0.8 * half) inside += d.units;
+        }
+        for (const SprayDrop& d : s.drops()) if (d.units > 0 && d.mist == 0) top = std::max(top, d.position.y);
+        w.step(kDt);
+        CHECK(s.volumeUnits() == s.inflowUnits(), "crown: volume after %d", i);
+    }
+    std::printf("crown of %.1f m at %.1f m/s: up to %.2f m, first %.1f m/s, %.0f%% above the body\n", 2 * half, v, top, fastest, all > 0 ? 100 * inside / all : 0);
+    CHECK(all == 0 || inside < 0.05 * all, "crown: %.0f of %.0f units rise through the body", inside, all);
+    CHECK(top < 1.05 * fastest * fastest / 19.62 + 0.3, "crown: %.2f m high out of %.2f m/s", top, fastest);
+    return top;
+}
+static void crowns() {
+    const double slow = crown(4, 0.4), mid = crown(7, 0.4), quick = crown(10, 0.4);
+    CHECK(slow < mid && mid < quick, "a faster fall, a lower crown: %.2f %.2f %.2f m", slow, mid, quick);
+    CHECK(crown(0.3, 0.4) < 0.3, "a crown out of 0.3 m/s");
+}
+
 static void bits() {
     long news = 0; float ms = 0; int count = 0;
     const uint64_t one = scene(1, 1, 24, &news, &ms, &count);
     std::printf("spray hash 0x%016" PRIx64 ": %d drops, %.2f ms\n", one, count, double(ms));
-    CHECK(one == 0xf99fd4a17bab31f2ULL, "golden hash changed: 0x%016" PRIx64, one);   // the same with gcc on x64 and clang on WebAssembly
+    CHECK(one == 0xde23ae39eaf4411bULL, "golden hash changed: 0x%016" PRIx64, one);   // the same with gcc on x64 and clang on WebAssembly
     CHECK(one == scene(2, 1, 24) && one == scene(4, 1, 24), "the number of threads changes the drops");
     CHECK(one == scene(1, 1, 24, nullptr, nullptr, nullptr, true), "a snapshot does not continue like the original");
     CHECK(news == 0, "%ld allocations in 90 steps", news);
@@ -511,7 +542,7 @@ static void bits() {
 }
 
 int main(int argc, char** argv) {
-    struct { const char* name; void (*run)(); } all[] = {{"air", air}, {"balance", balance}, {"slope", slope}, {"jet", jet}, {"sheet", sheet}, {"bow", bow}, {"wheel", wheel}, {"shot", shot}, {"blast", charge}, {"tearing", tearing}, {"crest", crest}, {"objects", objects}, {"within", within}, {"bits", bits}};
+    struct { const char* name; void (*run)(); } all[] = {{"air", air}, {"balance", balance}, {"slope", slope}, {"jet", jet}, {"sheet", sheet}, {"bow", bow}, {"wheel", wheel}, {"shot", shot}, {"blast", charge}, {"tearing", tearing}, {"crest", crest}, {"objects", objects}, {"within", within}, {"crowns", crowns}, {"bits", bits}};
     for (auto& t : all) if (argc < 2 || std::strcmp(argv[1], t.name) == 0) t.run();
     return finish("water3d_spray");
 }
