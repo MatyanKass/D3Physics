@@ -38,16 +38,16 @@ void main(){
     float R = 0.5 * D * max(1.05 - 0.62 * zr, 0.2) * neck, rr = length(p.xz + sway) / R;
     // f: fuel over what the air can burn, as a distance in radii of the foot; 0 on the sheet
     float f = (1.0 - rr) * (R / (0.5 * D)) + (n.g - 0.53) * (0.5 + 2.3 * zr) + (m.g - 0.53) * (0.45 + 1.1 * zr) - max(zr - 0.30, 0.0) * 1.25;
-    f -= smoothstep(0.02, -0.04, p.y) * 4.0;
+    f -= smoothstep(0.02, -0.04, p.y) * 4.0 + smoothstep(0.12, 0.0, p.y - 0.25 * m.a) * 0.5;
     float sheet = exp(-f * f / (thin * thin)), in_ = smoothstep(0.0, 0.3, f);
     // folds of the sheet inside, where air was rolled in
     float w = (m.r - 0.5) * 1.6 + (n.a - 0.5) * 1.2, fold = exp(-w * w / (0.02 + 0.6 * thin * thin)) * in_;
     float k = (sheet + 0.75 * fold + (0.10 + 0.45 * oil) * in_) * smoothstep(0.05, 0.6, along);
     if (k > 0.004) {
       float hot = clamp(1.0 - 0.75 * zr, 0.0, 1.0) * 0.6 + 0.4 * clamp(m.b * 1.6 - 0.3, 0.0, 1.0);
-      float T = mix(1180.0, 1560.0, hot) - 190.0 * smoothstep(0.0, 1.5 * thin, -f) - oil * 90.0;
+      float T = mix(1180.0, 1560.0, hot) - 190.0 * smoothstep(0.0, 1.5 * thin, -f) ;
       float len = ds / (0.10 * wide);
-      vec3 glow = blackbody(T) * k * len * mix(1.05, 1.5, uNight) * (1.0 - 0.55 * gas);
+      vec3 glow = blackbody(T) * k * len * mix(1.05, 1.5, uNight) * (1.0 - 0.55 * gas) * (1.0 + 1.7 * oil);
       // blue at the foot, where there is no soot yet: all round a gas flame, a trace of it on wood
       glow += (0.10 + gas) * vec3(0.05, 0.14, 0.55) * sheet * smoothstep(0.30, 0.03, zr) * len * 0.9;
       light += trans * glow; trans *= exp(-k * len * (0.16 + 0.9 * oil));

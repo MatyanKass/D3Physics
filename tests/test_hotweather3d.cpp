@@ -228,7 +228,47 @@ static void cost() {
     }
 }
 
+// A fire of damp wood is weaker, by the heat its water takes and its slower gas, and its smoke is thicker and white.
+// The light of a fire swells with its puffs, 1.5 / sqrt(D) a second.
+static void fires() {
+    struct Seen { float power, height; double smoke, white, low = 1e9, high = 0; int swells = 0; };
+    auto burn = [](float wet, int fuel) {
+        HotGas h(on(0.1f, wet));
+        Seen s{};
+        float before = 0; bool up = false;
+        for (int k = 0; k < 600; ++k) {
+            h.burner({1, {0, 0, 0}, 0.75f, 90000, fuel});
+            h.step(kDt);
+            HotLight l[4];
+            if (h.lights(l, 4) < 1 || k < 60) continue;
+            s.low = std::min(s.low, double(l[0].power)); s.high = std::max(s.high, double(l[0].power));
+            const bool now = l[0].power > before;
+            s.swells += now && !up; up = now; before = l[0].power;
+        }
+        HotFlame f[4];
+        CHECK(h.flames(f, 4) == 1, "one flame");
+        s.power = f[0].power; s.height = f[0].height;
+        std::vector<HotPuff> v(1200);
+        v.resize(size_t(h.puffs(v.data(), 1200)));
+        for (const HotPuff& q : v) { const double m2 = double(q.extinction) * std::pow(double(q.radius), 3) * 4.18879; s.smoke += m2; s.white += m2 * double(q.mist); }
+        return s;
+    };
+    const Seen dry = burn(0, 0), wet = burn(1, 0), petrol = burn(0, 2), gas = burn(0, 1);
+    std::printf("90 kW: dry wood %.1f kW, flame %.2f m, smoke %.1f m^2 (white %.2f); wet %.1f kW, %.2f m, %.1f m^2 (%.2f); petrol %.1f m^2 (%.2f); gas %.1f m^2; light swells %d times in 9 s\n",
+                double(dry.power) / 1e3, double(dry.height), dry.smoke, dry.white / dry.smoke, double(wet.power) / 1e3, double(wet.height), wet.smoke, wet.white / wet.smoke, petrol.smoke, petrol.white / petrol.smoke, gas.smoke, dry.swells);
+    const double byHand = (18.5 - 4 * 0.6) / 18.1 * 1.25 / 2.5;   // 0.6 kg of water a kg of wood
+    CHECK(std::fabs(double(dry.power) - 90000) < 100, "dry wood: %g W", double(dry.power));
+    CHECK(std::fabs(double(wet.power) / 90000 - byHand) < 0.002, "wet wood: %g, by hand %g", double(wet.power) / 90000, byHand);
+    CHECK(std::fabs(double(wet.height) - std::max(0.0, 0.235 * std::pow(90 * byHand, 0.4) - 1.02 * 0.75)) < 0.01, "wet flame %g m", double(wet.height));
+    // of each kg burnt: dry 0.015 kg of soot and next to no tar, wet 0.1 kg of tar at 4400 m^2/kg
+    CHECK(wet.smoke / double(wet.power) > 2 * dry.smoke / double(dry.power) && wet.white > 0.8 * wet.smoke, "wet wood: %g of smoke, dry %g, white %g", wet.smoke, dry.smoke, wet.white);
+    CHECK(petrol.white < 0.2 * petrol.smoke && gas.smoke < 0.5 * dry.smoke, "petrol: white %g of %g, gas %g", petrol.white, petrol.smoke, gas.smoke);
+    CHECK(std::abs(dry.swells - 1.5 / std::sqrt(0.75) * 9) < 1.5, "%d swells", dry.swells);
+    CHECK(dry.high / dry.low > 1.8 && dry.high / dry.low < 1.9, "light goes %g .. %g", dry.low, dry.high);   // 1.3 / 0.7
+}
+
 int main() {
+    fires();
     cost();
     wind();
     fog();

@@ -149,7 +149,7 @@ struct HotGas::Data {
     // m^2 of fog in a parcel: what its water is above saturation, and what the grains of its smoke have taken up. Their
     // cross section grows with the humidity as (1 - RH)^-g (F. Kasten, Tellus 21, 1969).
     float mist(const Parcel& k) const {
-        const float white = tuned::kDroplets * 10 * k.tar;   // 0.5 um
+        const float white = 4400 * k.tar;   // m^2/kg, smoke without flame (Mulholland)
         if (!(k.water > 0) || k.T > 372) return white;
         const float full = mixingRatio(saturation(k.T), params.pressure) * float(k.mass), more = k.water - full, humid = minf(k.water / maxf(full, 1e-9f), 0.98f);
         const float grown = humid > 0.4f ? (kExtinctionPerSoot * k.soot + k.soil) * (det::pow((1 - humid) / 0.6f, -tuned::kSwell) - 1) : 0.0f;
@@ -813,7 +813,7 @@ void HotGas::Data::stepBurners(float dt, const Environment* air) {
         b.phase -= std::floor(b.phase);
         const float sooty = b.gas == 1 ? 0.003f : b.gas == 2 ? 0.06f : 0.015f;          // kg of soot per kg of fuel
         const double fuelHeat = b.gas == 1 ? 50e6 : b.gas == 2 ? 44e6 : 16e6;          // J/kg: methane, petrol, wood
-        const float damp = b.gas ? 0.0f : b.damp, tar = 0.0015f + 0.03f * damp;   // kg of white smoke per kg of wood: tuned
+        const float damp = b.gas ? 0.0f : b.damp, tar = 0.0015f + 0.10f * damp;   // kg of white smoke per kg of wood; smouldering wood gives 0.025..0.17 (G. Mulholland, SFPE Handbook, Smoke production)
         const float rise = 1.9f * det::pow(power * 1e-3f, 0.2f);  // McCaffrey's plume at the tip, m/s
         for (int quarter = before + 1; quarter <= now; ++quarter) {
             const double swing[4] = {1.6, 1.0, 0.4, 1.0};

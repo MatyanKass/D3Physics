@@ -98,8 +98,8 @@ struct Demo;
 void takeWeather(Demo& d);
 void feedFires(Demo& d);
 
-struct Wood { int body; float lit = 0, charred = 0; };   // s since it caught fire, 0: it does not burn; 0..1
-struct Spill { uint32_t key; DVec3 at; float wide, left; };   // m; kg
+struct Wood { int body; float lit = 0, charred = 0, dose = 0, power = 0; DVec3 at{}; };   // s since it caught fire, 0: it does not burn; 0..1; (W/m^2)^2 s; W; m
+struct Spill { uint32_t key; DVec3 at; float wide, left, wait = 0.8f; };   // m; kg; s until the fireball has gone up
 struct Demo {
     Simulation sim;
     World& w = sim.world;
@@ -115,7 +115,7 @@ struct Demo {
     std::vector<int> boxes;  // what the buttons threw in, the oldest go first
     std::vector<Wood> wood;  // crates that can burn
     uint32_t spilt = 0;
-    std::vector<Spill> spills;   // petrol on the ground, the last four
+    std::vector<Spill> spills;   // petrol on the ground, of the last blast
 };
 std::unique_ptr<Demo> demo;
 std::vector<float> items, hullOut, info(32), terrain, sparks;
@@ -364,8 +364,28 @@ namespace {
 void feedFires(Demo& d) {
     HotGas& gas = d.blaze.gas;
     gas.burner({1, {kFireX, 0.05, kFireZ}, 0.7f, std::min(d.sim.air().stats().heatRelease, 90000.0f), 0});
+    // Fire goes over by heat: radiation, 0.3 of the power over a sphere, and the flame itself (25 kW/m^2) where the wind lays
+    // it on the next crate. Wood lights when the integral of q^2 has reached pi/4 k rho c (Tig - T0)^2 and q is above
+    // 12 kW/m^2 (J. Quintiere, Fundamentals of Fire Phenomena, ch. 7); k rho c 0.2e6 dry, more with its water.
+    const float damp = std::max(weather.wet, 0.0f), need = 0.785f * 0.2e6f * (1 + 4 * damp) * 330 * 330;
+    const Vec3 blow = Vec3{det::cos(weather.from), 0, det::sin(weather.from)} * weather.speed;
+    for (Wood& c : d.wood) {
+        if (c.lit > 0 || !d.w.alive(c.body)) continue;
+        const Vec3 p = d.w.position(c.body);
+        const auto from = [&](const DVec3& at, float power) {
+            const float x = p.x - float(at.x), y = p.y - float(at.y), z = p.z - float(at.z), r2 = std::max(0.25f, x * x + y * y + z * z);
+            const float along = x * blow.x + z * blow.z, v2 = blow.x * blow.x + blow.z * blow.z;
+            const bool laid = v2 > 9 && along > 0 && r2 < 2.2f && along * along > 0.6f * r2 * v2;
+            return 0.3f * power / (12.566f * r2) + (laid ? 25000.0f : 0.0f);
+        };
+        float q = from({kFireX, 0.4, kFireZ}, std::min(d.sim.air().stats().heatRelease, 90000.0f));
+        for (const Wood& o : d.wood) if (o.lit > 0 && o.power > 1000) q += from(o.at, o.power);
+        c.dose = q > 12000 ? c.dose + q * q * kDt : std::max(0.0f, c.dose - 2e6f * kDt);
+        if (c.dose > need) c.lit = kDt;
+    }
     for (size_t i = 0; i < d.wood.size(); ++i) {
         Wood& c = d.wood[i];
+        c.power = 0;
         const uint32_t key = 100 + uint32_t(i);
         if (!d.w.alive(c.body)) { if (c.lit > 0) gas.burner({key, {}, 1, 0, 0}); c.lit = 0; continue; }
         const Vec3 p = d.w.position(c.body);
@@ -375,13 +395,15 @@ void feedFires(Demo& d) {
         if (c.lit <= 0) continue;
         c.charred = std::max(c.charred, 1 - det::exp(-c.lit / 25));
         const float area = std::min(1.0f, 0.2f + 0.02f * c.lit), left = std::max(0.0f, 1 - c.lit / 1850);   // 20 mm boards
-        gas.burner({key, {p.x, double(p.y) + 0.05, p.z}, 0.75f, 87000 * area * left, 0});
+        c.power = 87000 * area * left; c.at = {p.x, double(p.y), p.z};
+        gas.burner({key, {p.x, double(p.y) + 0.05, p.z}, 0.75f, c.power, 0});
     }
     for (Spill& s : d.spills) {
-        if (s.left <= 0) continue;
-        // a pool of petrol burns 0.055 kg/(m^2 s) (V. Babrauskas, Fire Technology 19, 1983), 44 MJ/kg, 70 % of it burnt
-        const float area = 0.785f * s.wide * s.wide, rate = 0.055f * area;
-        gas.burner({s.key, s.at, s.wide * std::min(1.0f, 0.4f + s.left / (rate * 1.5f)), rate * 44e6f * 0.7f * std::min(1.0f, s.left / (rate * 1.0f)), 2});
+        if (s.left <= 0 || (s.wait -= kDt) > 0) continue;
+        // a deep pool of petrol burns 0.055 kg/(m^2 s) (V. Babrauskas, Fire Technology 19, 1983); a film that soaks into
+        // the ground much less, here 0.015 (tuned to flames of 1..2 m, as in films). 44 MJ/kg, 70 % of it burnt.
+        const float area = 0.785f * s.wide * s.wide, rate = 0.015f * area;
+        gas.burner({s.key, s.at, s.wide, rate * 44e6f * 0.7f * std::min(1.0f, s.left / (rate * 1.5f)), 2});
         s.left -= rate * kDt;
         if (s.left <= 0) gas.burner({s.key, s.at, 1, 0, 2});
     }
@@ -787,8 +809,12 @@ EX(demo_blast) void demo_blast() {
             q.y = blastKind == 1 ? bed + 0.4f : bed + 0.1f; q.high = q.y - bed;   // the pushes start at the height of the car, the charge lies on the ground
             d.blaze.gas.blast({{at.x, double(q.y), at.z}, q.fuelKg, q.chargeKg, q.depth});
             if (blastKind == 1) {   // a tenth of the petrol never flies: it burns where it fell, for some seconds
-                if (d.spills.size() >= 4) { d.blaze.gas.burner({d.spills[0].key, d.spills[0].at, 1, 0, 2}); d.spills.erase(d.spills.begin()); }
-                d.spills.push_back({200 + d.spilt++ % 16, {at.x, double(bed) + 0.02, at.z}, 1.3f, 0.3f});
+                for (const Spill& old : d.spills) d.blaze.gas.burner({old.key, old.at, 1, 0, 2});
+                d.spills.clear();
+                for (int k = 0; k < 3; ++k) {
+                    const float turn = 2.1f * float(k) + 0.7f * float(d.spilt), wide = 1.5f - 0.3f * float(k), sx = float(at.x) + 1.1f * det::cos(turn), sz = float(at.z) + 1.1f * det::sin(turn);
+                    d.spills.push_back({200 + d.spilt++ % 24, {sx, double(bed) + 0.02, sz}, wide, 0.015f * 0.785f * wide * wide * (3.0f + 1.2f * float(k))});
+                }
             }
         }
         d.blaze.after.blast(q);
