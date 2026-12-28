@@ -114,6 +114,7 @@ std::vector<std::string> modelNames();
 
 // Cheap: a load of what the bake tool wrote. false: not such a file or damaged.
 std::vector<uint8_t> save(const Library& l);
+inline constexpr uint32_t kFileVersion = 2;   // of save(); an older file does not load, and models_in.cpp does not compile with it
 bool load(Library& out, const uint8_t* bytes, size_t size);
 
 Texture texture(TextureId id);                // made on the spot, some ms each; may run on any thread; TreeCards: empty
