@@ -134,8 +134,8 @@ let shadow, dots, spray;
 const MAXDROPS = 4200;
 const MAXDOTS = 1500, SH = Math.min(screen.width, screen.height) < 700 ? 1024 : 2048, SHR = 30;
 function setup() {
-  P = { thing: prog('thing.vert', 'thing.frag'), land: prog('land.vert', 'land.frag'), glass: prog('thing.vert', 'glass.frag'), shadow: prog('thing.vert', 'none.frag'), dot: prog('dot.vert', 'dot.frag'), sky: prog('full.vert', 'sky.frag'), last: prog('full.vert', 'last.frag'), pond: prog('pond.vert', 'pond.frag'), bed: prog('bed.vert', 'bed.frag'), fill: prog('full.vert', 'fill.frag'), wave: prog('full.vert', 'wave.frag'), tile: prog('full.vert', 'tile.frag'), splat: prog('spray.vert', 'splat.frag'), streak: prog('spray.vert', 'streak.frag'), mote: prog('mote.vert', 'mote.frag'), spray: prog('full.vert', 'spray.frag'), near: prog('full.vert', 'near.frag') };
-  { const vao = gl.createVertexArray(), b = gl.createBuffer(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, MAXDROPS * 80, gl.DYNAMIC_DRAW); for (let k = 0; k < 5; k++) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, 4, gl.FLOAT, false, 80, k * 16); gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null); spray = { vao, b, n: 0 }; }
+  P = { thing: prog('thing.vert', 'thing.frag'), land: prog('land.vert', 'land.frag'), basin: prog('basin.vert', 'basin.frag'), glass: prog('thing.vert', 'glass.frag'), shadow: prog('thing.vert', 'none.frag'), dot: prog('dot.vert', 'dot.frag'), sky: prog('full.vert', 'sky.frag'), last: prog('full.vert', 'last.frag'), pond: prog('pond.vert', 'pond.frag'), bed: prog('bed.vert', 'bed.frag'), fill: prog('full.vert', 'fill.frag'), wave: prog('full.vert', 'wave.frag'), tile: prog('full.vert', 'tile.frag'), splat: prog('spray.vert', 'splat.frag'), streak: prog('spray.vert', 'streak.frag'), mote: prog('mote.vert', 'mote.frag'), spray: prog('full.vert', 'spray.frag'), near: prog('full.vert', 'near.frag') };
+  { const vao = gl.createVertexArray(), b = gl.createBuffer(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, MAXDROPS * 96, gl.DYNAMIC_DRAW); for (let k = 0; k < 6; k++) { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, 4, gl.FLOAT, false, 96, k * 16); gl.vertexAttribDivisor(k, 1); } gl.bindVertexArray(null); spray = { vao, b, n: 0 }; }
   geo = [mesh(cube()), mesh(ball()), mesh(ball(true)), null, mesh(wheel()), mesh(cube(0.32)), mesh(cube(0.4, true))];
   const st = tex(SH, SH, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.DEPTH_COMPONENT24, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
   const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, st, 0); gl.drawBuffers([gl.NONE]);
@@ -152,7 +152,20 @@ function setup() {
   cloth = mesh([]); put(cloth, [[0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 11, 0]]);
   gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE);
 }
-let pond, cloth;
+let pond, cloth, carWetTex;
+// Water on the car: demo_car_wet() and demo_car_wet_info() in demo.cpp, shaders/wet.glsl. Nothing is uploaded while it is dry.
+function wetUse(pr) {
+  if (!pr.u.uCarWet) return;
+  const map = ex.demo_car_wet(), at = map ? F(ex.demo_car_wet_info(), 16) : [0, 0, 0];
+  gl.activeTexture(gl.TEXTURE7);
+  if (!carWetTex) carWetTex = tex(96, 296, gl.RGBA, gl.UNSIGNED_BYTE, gl.RGBA8, gl.LINEAR); else gl.bindTexture(gl.TEXTURE_2D, carWetTex);
+  gl.uniform1i(pr.u.uCarWet, 7); gl.uniform4f(pr.u.uWetPos, at[0], at[1], at[2], map ? 1 : 0);
+  if (map) {
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 96, 296, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(mem(), map, 4 * 96 * 296));
+    gl.uniform4f(pr.u.uWetRot, at[3], at[4], at[5], at[6]); gl.uniform3f(pr.u.uWetMid, at[7], at[8], at[9]); gl.uniform3f(pr.u.uWetHalf, at[10], at[11], at[12]); gl.uniform3f(pr.u.uWetDown, at[13], at[14], at[15]);
+  }
+  gl.activeTexture(gl.TEXTURE0);
+}
 const PONDX = 34, PONDZ = -38, PONDS = 32, PONDY = -0.3;
 function grid(w) { const pi = new Uint32Array((w - 1) * (w - 1) * 6); let k = 0; for (let z = 0; z < w - 1; z++) for (let x = 0; x < w - 1; x++) { const a = z * w + x; pi.set([a, a + w, a + 1, a + 1, a + w, a + w + 1], k); k += 6; }
   const v = gl.createVertexArray(); gl.bindVertexArray(v); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, pi, gl.STATIC_DRAW); gl.bindVertexArray(null); return { vao: v, n: k }; }
@@ -190,6 +203,28 @@ function pondPass() {
   gl.bindFramebuffer(gl.FRAMEBUFFER, pond.fbWave); gl.useProgram(P.wave.p); bind(P.wave, [['uFill', pond.fill], ['uField', pond.field]]); gl.uniform1f(P.wave.u.uCell, PONDS / W); gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE);
 }
+let wetTex = null, wetIs = -1;
+function vessels() {   // the nearest twenty, see hollows.glsl
+  const p = ex.demo_vessels(), all = ex.demo_vessel_count(), v = F(p, all * 20), data = new Float32Array(400), wet = [];
+  const near = [...Array(all).keys()].filter(a => v[a * 20 + 16] > 0 || v[a * 20 + 1] - Math.hypot(v[a * 20 + 7], v[a * 20 + 8], v[a * 20 + 9]) * Math.max(1, v[a * 20 + 10], v[a * 20 + 11]) < 1.5).sort((a, b) => Math.hypot(v[a * 20] - cam.eye[0], v[a * 20 + 2] - cam.eye[2]) - Math.hypot(v[b * 20] - cam.eye[0], v[b * 20 + 2] - cam.eye[2])).slice(0, 20);
+  near.forEach((a, k) => { const o = v.subarray(a * 20, a * 20 + 18); data.set([o[0], o[1], o[2], o[10], o[3], o[4], o[5], o[6], o[7], o[8], o[9], o[11], o[12], o[13], o[14], o[15], o[16], o[17], 0, 0], k * 20); if (o[16] > .002 * 4 * o[7] * o[9]) wet.push(k); });
+  return { data, wet, n: near.length };
+}
+// Water in open vessels, see basin.glsl: the nearest eight, 20 floats each, their columns in the texture.
+const basin = { tex: null, field: new Float32Array(1600) };
+function basins() {
+  const all = ex.demo_vessel_count(), v = F(ex.demo_vessels(), all * 20).slice(), out = [], far = a => Math.hypot(v[a * 20] - cam.eye[0], v[a * 20 + 2] - cam.eye[2]);
+  const near = [...Array(all).keys()].filter(a => v[a * 20 + 18] >= 0 && far(a) < 120).sort((a, b) => far(a) - far(b)).slice(0, 8); if (!near.length) return out;
+  if (!basin.tex) basin.tex = tex(20, 160, gl.RGBA, gl.HALF_FLOAT, gl.RGBA16F, gl.LINEAR);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, basin.tex);
+  near.forEach((a, k) => {
+    const o = v.subarray(a * 20, a * 20 + 20), code = o[18] | 0, c = F(ex.demo_vessel_cells() + (code & 7) * 4096, 1024), clamp = q => Math.min(15, Math.max(0, q - 2));
+    for (let j = 0; j < 20; ++j) for (let i = 0; i < 20; ++i) for (let q = 0; q < 4; ++q) basin.field[(j * 20 + i) * 4 + q] = c[(clamp(j) * 16 + clamp(i)) * 4 + q];
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 20 * k, 20, 20, gl.RGBA, gl.FLOAT, basin.field);
+    const shut = code >> 3; out.push({ b: new Float32Array([o[0], o[1], o[2], o[10], o[3], o[4], o[5], o[6], o[7], o[8], o[9], o[11], 0, 0, 0, 0, shut, o[17], k, o[19]]), shut: [shut & 1, shut >> 1 & 1, shut >> 2 & 1, shut >> 3 & 1] });
+  });
+  gl.bindTexture(gl.TEXTURE_2D, shadow.tex); return out;
+}
 function pondUse(pr) {
   bind(pr, [['uBehind', tgt.copy], ['uDepth', tgt.below], ['uFill', pond.fill], ['uWave', pond.wave], ['uGo', pond.go[pond.turn]], ['uTile', pond.tile], ['uRipple', pond.ripple], ['uLook', pond.look]]);
   gl.uniform4f(pr.u.uGrid, PONDX - PONDS / 2, PONDZ - PONDS / 2, PONDS, PONDY); gl.uniform4f(pr.u.uPhase, 0, 0, pond.weight, 0); if (pr.u.uTime) gl.uniform1f(pr.u.uTime, simTime % 1000); if (pr.u.uQ) gl.uniform1i(pr.u.uQ, waterQ); if (pr.u.uLens) gl.uniform2f(pr.u.uLens, (FAR + NEAR) / (NEAR - FAR), 2 * FAR * NEAR / (NEAR - FAR));
@@ -222,9 +257,9 @@ function airField(k) { // k: dots of the picture to one of the field
 }
 function drops(pv, common, f, s, u, t, asp) {
   const p = ex.demo_drops(), n = spray.n = Math.min(F(ex.demo_info(), 32)[27], MAXDROPS); spray.touched = 0; if (!n || spray.off) return;
-  const a = F(p, n * 20), { w, h } = tgt; gl.bindBuffer(gl.ARRAY_BUFFER, spray.b); gl.bufferSubData(gl.ARRAY_BUFFER, 0, a);
+  const a = F(p, n * 24), { w, h } = tgt; gl.bindBuffer(gl.ARRAY_BUFFER, spray.b); gl.bufferSubData(gl.ARRAY_BUFFER, 0, a);
   let x0 = 1, x1 = -1, y0 = 1, y1 = -1; // what they cover of the picture
-  for (let i = 0; i < n * 20; i += 20) for (let k = 0; k < (waterQ ? 2 : 1); k++) { const o = k * Math.max(0, a[i + 1] - PONDY), X = a[i] - .48029 / .72043 * o, Y = a[i + 1] - o, Z = a[i + 2] + .5003 / .72043 * o, /* its shadow, too */ W = pv[3] * X + pv[7] * Y + pv[11] * Z + pv[15]; if (W < .2) continue; const m = (a[i + 11] === 1 ? .7 : a[i + 11] === 4 ? .3 : a[i + 11] === 0 && a[i + 12] > 0 ? 2.4 * a[i + 12] + .05 + .0084 * Math.hypot(a[i + 4], a[i + 5], a[i + 6]) : a[i + 11] ? 2.1 * (Math.hypot(a[i + 12], a[i + 13], a[i + 14]) + Math.hypot(a[i + 16], a[i + 17], a[i + 18])) + .02 : .12 + .012 * Math.hypot(a[i + 4], a[i + 5], a[i + 6])) / (W * t) + .01, q = (pv[0] * X + pv[4] * Y + pv[8] * Z + pv[12]) / W, r = (pv[1] * X + pv[5] * Y + pv[9] * Z + pv[13]) / W; x0 = Math.min(x0, q - m); x1 = Math.max(x1, q + m); y0 = Math.min(y0, r - m); y1 = Math.max(y1, r + m); }
+  for (let i = 0; i < n * 24; i += 24) for (let k = 0; k < (waterQ ? 2 : 1); k++) { const o = k * Math.max(0, a[i + 1] - PONDY), X = a[i] - .48029 / .72043 * o, Y = a[i + 1] - o, Z = a[i + 2] + .5003 / .72043 * o, /* its shadow, too */ W = pv[3] * X + pv[7] * Y + pv[11] * Z + pv[15]; if (W < .2) continue; const m = (a[i + 11] === 1 ? .7 : a[i + 11] === 4 ? .3 : a[i + 11] === 0 && a[i + 12] > 0 ? 2.4 * a[i + 12] + .05 + .0084 * Math.hypot(a[i + 4], a[i + 5], a[i + 6]) : a[i + 11] ? 2.1 * (Math.hypot(a[i + 12], a[i + 13], a[i + 14]) + Math.hypot(a[i + 16], a[i + 17], a[i + 18])) + .02 : .12 + .012 * Math.hypot(a[i + 4], a[i + 5], a[i + 6])) / (W * t) + .01, q = (pv[0] * X + pv[4] * Y + pv[8] * Z + pv[12]) / W, r = (pv[1] * X + pv[5] * Y + pv[9] * Z + pv[13]) / W; x0 = Math.min(x0, q - m); x1 = Math.max(x1, q + m); y0 = Math.min(y0, r - m); y1 = Math.max(y1, r + m); }
   x0 = Math.max(-1, x0); y0 = Math.max(-1, y0); x1 = Math.min(1, x1); y1 = Math.min(1, y1); if (x1 <= x0 || y1 <= y0) return;
   const cut = (W, H) => { const a = Math.floor((x0 * .5 + .5) * W), b = Math.floor((y0 * .5 + .5) * H), c = Math.ceil((x1 * .5 + .5) * W), d = Math.ceil((y1 * .5 + .5) * H); gl.scissor(a, b, c - a, d - b); return (c - a) * (d - b); };
   gl.enable(gl.BLEND); gl.depthMask(false); gl.disable(gl.CULL_FACE); gl.enable(gl.SCISSOR_TEST);
@@ -238,11 +273,11 @@ function drops(pv, common, f, s, u, t, asp) {
     for (const pass of canDraw ? [[0], [0, 2], [0, 2, 3]][waterQ] : [0]) { gl.uniform1f(S.u.uPass, pass); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); } /* itself, its shadow and its mirror picture on the water: these need numbers below 0 */
     gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); gl.viewport(0, 0, w, h); spray.touched += cut(w, h);
-    const C = P.spray; common(C); gl.uniform3fv(C.u.uF, f); gl.uniform3fv(C.u.uS, V.mul(s, t * asp)); gl.uniform3fv(C.u.uU, V.mul(u, t)); gl.uniform1f(C.u.uPx, A.h / (2 * t)); gl.uniform1f(C.u.uGain, gain); gl.uniform1i(C.u.uQ, waterQ); bind(C, [['uField', A.t], ['uBehind', A.back]]); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.enable(gl.DEPTH_TEST);
+    const C = P.spray; common(C); gl.uniform3fv(C.u.uF, f); gl.uniform3fv(C.u.uS, V.mul(s, t * asp)); gl.uniform3fv(C.u.uU, V.mul(u, t)); gl.uniform1f(C.u.uPx, A.h / (2 * t)); gl.uniform1f(C.u.uGain, gain); gl.uniform1i(C.u.uQ, waterQ); bind(C, [['uField', A.t], ['uBehind', A.back]]); gl.uniform2f(C.u.uLens, .15, 900); gl.enable(gl.DEPTH_TEST); /* the edges of things, dot by dot */ gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
   gl.disable(gl.SCISSOR_TEST); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   common(P.streak); gl.uniform1f(P.streak.u.uPass, 1); gl.bindVertexArray(spray.vao); if (waterQ > 0) gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
-  const M = P.mote; common(M); gl.uniform3fv(M.u.uVel, cam.v || [0, 0, 0]); gl.uniform1f(M.u.uPx, h / (2 * t)); gl.uniform1i(M.u.uQ, waterQ); gl.drawArraysInstanced(gl.POINTS, 0, [5, 14, 32][waterQ], n);
+  const M = P.mote; common(M); bind(M, [['uBehind', tgt.air.back]]); gl.uniform2f(M.u.uDots, 1 / w, 1 / h); gl.uniform3fv(M.u.uVel, cam.v || [0, 0, 0]); gl.uniform1f(M.u.uPx, h / (2 * t)); gl.uniform1i(M.u.uQ, waterQ); gl.drawArraysInstanced(gl.POINTS, 0, [5, 14, 32][waterQ], n);
   gl.depthMask(true); gl.enable(gl.CULL_FACE); gl.disable(gl.BLEND);
 }
 const cam = { eye: [0, 5, -62], at: [0, 1, -52], yaw: 0, orbit: 0, lift: 0, mode: 0 };
@@ -297,14 +332,31 @@ function draw() {
   gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); gl.viewport(0, 0, w, h); gl.clear(gl.DEPTH_BUFFER_BIT | gl.COLOR_BUFFER_BIT);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, shadow.tex);
   const common = pr => { gl.useProgram(pr.p); gl.uniformMatrix4fv(pr.u.uMat, false, pv); gl.uniformMatrix4fv(pr.u.uSunMat, false, sun); gl.uniform3fv(pr.u.uEye, cam.eye); gl.uniform1i(pr.u.uShadow, 0); gl.uniform4f(pr.u.uFire, fire.x, fire.y, fire.z, fire.w); };
-  common(P.thing); things(bag, P.thing); cloths(P.thing);
-  common(P.land); gl.bindVertexArray(geo.land.vao); gl.drawElements(gl.TRIANGLES, geo.land.n, gl.UNSIGNED_INT, 0);
+  common(P.thing); wetUse(P.thing); things(bag, P.thing); cloths(P.thing);
+  common(P.land); { const a = ex.demo_wet(), at = F(ex.demo_wet_at(), 3);
+    if (a) {
+      gl.activeTexture(gl.TEXTURE1);
+      if (!wetTex) { wetTex = tex(256, 256, gl.RED, gl.UNSIGNED_BYTE, gl.R8, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT); }
+      gl.bindTexture(gl.TEXTURE_2D, wetTex); if (wetIs !== at[2]) { wetIs = at[2]; gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 256, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array(mem(), a, 65536)); }
+    }
+    bind(P.land, [['uWet', a ? wetTex : pond.tile]]); gl.uniform3f(P.land.u.uWetAt, at[0], at[1], a ? 1 : 0); }
+  gl.bindVertexArray(geo.land.vao); gl.drawElements(gl.TRIANGLES, geo.land.n, gl.UNSIGNED_INT, 0);
   common(P.bed); pondUse(P.bed); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-1, -2); gl.bindVertexArray(pond.bed.vao); gl.drawElements(gl.TRIANGLES, pond.bed.n, gl.UNSIGNED_INT, 0); gl.disable(gl.POLYGON_OFFSET_FILL);
   gl.useProgram(P.sky.p); gl.uniform3fv(P.sky.u.uF, f); gl.uniform3fv(P.sky.u.uS, V.mul(s, t * asp)); gl.uniform3fv(P.sky.u.uU, V.mul(u, t)); gl.depthFunc(gl.LEQUAL); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.depthFunc(gl.LESS);
   const seePond = Math.hypot(cam.eye[0] - PONDX, cam.eye[2] - PONDZ) < 160;
   if (seePond) {
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT | (waterQ > 0 ? gl.DEPTH_BUFFER_BIT : 0), gl.NEAREST);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); common(P.pond); pondUse(P.pond); gl.uniform3f(P.pond.u.uRise, f[1], s[1] * t * asp, u[1] * t); gl.bindVertexArray(pond.vao); gl.drawElements(gl.TRIANGLES, pond.n, gl.UNSIGNED_INT, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); common(P.pond); pondUse(P.pond); gl.uniform3f(P.pond.u.uRise, f[1], s[1] * t * asp, u[1] * t); const ves = vessels();
+    gl.uniform4fv(P.pond.u['uVes[0]'], ves.data); gl.uniform2i(P.pond.u.uIn, ves.n, -1); gl.bindVertexArray(pond.vao); gl.drawElements(gl.TRIANGLES, pond.n, gl.UNSIGNED_INT, 0);
+    gl.bindVertexArray(null); for (const k of ves.wet) { gl.uniform2i(P.pond.u.uIn, ves.n, k); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+  }
+  const open = basins();
+  if (open.length) {
+    const b = P.basin;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT | (waterQ > 0 ? gl.DEPTH_BUFFER_BIT : 0), gl.NEAREST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); common(b); bind(b, [['uBehind', tgt.copy], ['uDepth', tgt.below], ['uTile', pond.tile], ['uRipple', pond.ripple], ['uColumns', basin.tex]]);
+    gl.uniform4f(b.u.uPhase, 0, 0, 1, 0); gl.uniform1f(b.u.uTime, simTime % 1000); gl.uniform1i(b.u.uQ, waterQ); gl.uniform2f(b.u.uLens, (FAR + NEAR) / (NEAR - FAR), 2 * FAR * NEAR / (NEAR - FAR)); gl.bindVertexArray(null);
+    for (const o of open) { gl.uniform4fv(b.u['uB[0]'], o.b); gl.uniform4fv(b.u.uShut, o.shut); gl.drawArrays(gl.TRIANGLES, 0, 9600); }
   }
   drops(pv, common, f, s, u, t, asp);
   const n = smokeOut(); if (n) { gl.useProgram(P.dot.p); gl.uniformMatrix4fv(P.dot.u.uMat, false, pv); gl.uniform1f(P.dot.u.uH, h / t); gl.bindVertexArray(dots.vao); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.drawArrays(gl.POINTS, 0, n); gl.depthMask(true); gl.disable(gl.BLEND); }

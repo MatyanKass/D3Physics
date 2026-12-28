@@ -58,6 +58,60 @@ int fitCar(World& w, VehicleDef& def, int preset, const BodyDef& at) {
     for (models::Hull& h : m.hulls) for (size_t i = 1; i < h.points.size(); i += 3) h.points[i] += lift;
     return models::makeBody(w, m, def.chassis, at);
 }
+// Where a car takes in water: the bed of the pickup over its sides, and slowly what its two closed shapes stand for.
+std::vector<VesselDef> fitHollows(int preset) {
+    std::vector<VesselDef> out;
+    const int model = shapes.find(preset == kPickup ? "pickup" : preset <= 2 || preset == 4 ? "coupe" : "none");
+    if (model < 0) return out;
+    const float lift = preset == kPickup ? 0.0f : vehiclePreset(VehiclePreset(preset)).chassis.offset.y - ChassisDef{}.offset.y;
+    for (size_t k = 0; k < 2 && k < shapes.l->models[size_t(model)].hulls.size(); ++k) {
+        const auto h = shapes.hull(model, k, 1, {-2, 1});
+        if (!h) continue;
+        const Vec3 half = (h->bounds.hi - h->bounds.lo) * 0.5f, at = center(h->bounds) + Vec3{0, lift, 0};
+        VesselDef v; v.enclosed = true;
+        // Nearly as long and wide as the shell, so that below the waterline it holds what the shell displaces, and as high as
+        // 0.94 of the shell's volume makes it: the rest is sheet metal, seats and engine.
+        const float x = 0.95f * half.x, z = 0.95f * half.z, high = minf(0.94f * h->volume / (4 * x * z), 1.9f * half.y);
+        const float low = at.y - half.y + 0.02f;
+        v.centre = {at.x, low + 0.5f * high, at.z}; v.half = {x, 0.5f * high, z};
+        for (int i = 0; i < 4; ++i) v.leaks[i] = {{at.x + (i & 1 ? 1 : -1) * x, low, at.z + (i & 2 ? 0.8f : -0.8f) * z}, 0.012f, 0};   // gaps around doors and hoods
+        out.push_back(v);
+    }
+    if (preset == kPickup) {
+        // the floor of the bed is a box of sheet metal: it floods too, or its solid collision shape would float a ton
+        VesselDef f; f.enclosed = true; f.centre = {0, 0.585f, -1.71f}; f.half = {0.88f, 0.075f, 0.82f};
+        for (int i = 0; i < 2; ++i) f.leaks[i] = {{i ? 0.88f : -0.88f, 0.52f, -2.4f}, 0.012f, 0};
+        out.push_back(f);
+        VesselDef v; v.centre = {0, 0.9035f, -1.71f}; v.half = {0.795f, 0.2465f, 0.805f};   // as the drawn liner
+        for (int i = 0; i < 2; ++i) v.blocks[i] = {i ? 0.70f : -0.70f, 0.15f, 0.125f, 0.545f, 0.408f};        // the wheel boxes
+        v.rim[3] = 9;                                                                    // the cab
+        v.leaks[0] = {{-0.4f, 0.659f, -2.58f}, 0.005f, 0.7f}; v.leaks[1] = {{0.4f, 0.659f, -2.58f}, 0.005f, 0.7f};   // under the tailgate
+        out.push_back(v);
+    }
+    return out;
+}
+// The inside of the drawn shells, about 3 cm within the paint (measured on the drawn triangles); the wheel arches are left
+// out, real ones flood. The last number names the hollow of fitHollows whose water stands there.
+std::vector<DryBox> fitDry(int preset) {
+    if (preset == kPickup) return {
+        {{0, 0.825f, -1.73f}, {0.92f, 0.345f, 0.87f}, 1, 1, 3},        // the bed, to the tops of its sides
+        {{0, 0.65f, 0.74f}, {0.56f, 0.20f, 1.60f}, 1, 1, 0},           // between the front wheels
+        {{0, 0.65f, 0.05f}, {0.90f, 0.20f, 0.90f}, 1, 1, 0},           // between the sills
+        {{0, 1.00f, 0.69f}, {0.90f, 0.17f, 1.56f}, 1, 1, 0},           // bonnet and doors
+        {{0, 1.46f, -0.28f}, {0.73f, 0.33f, 0.58f}, 1.17f, 1, 1},      // cab
+        {{0, 1.32f, 0.56f}, {0.77f, 0.17f, 0.30f}, 1.1f, 1.4f, 1},     // behind the windscreen
+    };
+    if (preset > 2 && preset != 4) return {};
+    const float lift = vehiclePreset(VehiclePreset(preset)).chassis.offset.y - ChassisDef{}.offset.y;
+    std::vector<DryBox> out{
+        {{0, 0.49f, -0.12f}, {0.53f, 0.27f, 1.85f}, 1, 1, 0},          // between the wheels, nose to tail
+        {{0, 0.49f, 0.0f}, {0.84f, 0.27f, 0.85f}, 1, 1, 0},            // between the sills
+        {{0, 0.78f, -0.15f}, {0.84f, 0.18f, 1.75f}, 1, 1, 0},          // above the wheels
+        {{0, 1.09f, -0.30f}, {0.55f, 0.18f, 0.62f}, 1.22f, 1.55f, 1},  // under the roof, wider and longer at the foot
+    };
+    for (DryBox& b : out) b.centre.y += lift;
+    return out;
+}
 std::shared_ptr<const Hull> fitHull(const char* what, float size) {
     std::string name = what;
     if (name == "stone") { name += " " + std::to_string(shapes.stones % 5 + 1); ++shapes.stones; }
@@ -146,7 +200,7 @@ void fitShapes(const models::Library* l) {
     if (!l) { fit = {}; return; }
     shapes.crate[0] = shapes.find("crate"); shapes.crate[1] = shapes.find("crate 2"); shapes.crate[2] = shapes.find("chest"); shapes.crate[3] = shapes.find("carton"); shapes.plank = shapes.find("plank"); shapes.raft = shapes.find("raft"); shapes.pole = shapes.find("flag pole");
     for (int i = 0; i < 4; ++i) shapes.brick[i] = shapes.find("brick " + std::to_string(i + 1));
-    fit.car = fitCar; fit.hull = fitHull;
+    fit.car = fitCar; fit.hull = fitHull; fit.hollows = fitHollows; fit.dry = fitDry;
 }
 void standScenery(World& w, const std::vector<Decor>& all) {
     for (const Decor& d : all) {

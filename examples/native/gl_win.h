@@ -26,7 +26,7 @@ using GLchar = char; using GLsizeiptr = std::ptrdiff_t; using GLintptr = std::pt
     X(void, GetProgramiv, (GLuint, GLenum, GLint*)) X(void, GetShaderInfoLog, (GLuint, GLsizei, GLsizei*, GLchar*)) X(void, GetShaderiv, (GLuint, GLenum, GLint*)) \
     X(const GLubyte*, GetStringi, (GLenum, GLuint)) X(GLint, GetUniformLocation, (GLuint, const GLchar*)) X(void, InvalidateFramebuffer, (GLenum, GLsizei, const GLenum*)) \
     X(void, LinkProgram, (GLuint)) X(void, RenderbufferStorage, (GLenum, GLenum, GLsizei, GLsizei)) X(void, ShaderSource, (GLuint, GLsizei, const GLchar* const*, const GLint*)) \
-    X(void, Uniform1f, (GLint, GLfloat)) X(void, Uniform1i, (GLint, GLint)) X(void, Uniform2f, (GLint, GLfloat, GLfloat)) X(void, Uniform3f, (GLint, GLfloat, GLfloat, GLfloat)) \
+    X(void, Uniform1f, (GLint, GLfloat)) X(void, Uniform1i, (GLint, GLint)) X(void, Uniform2f, (GLint, GLfloat, GLfloat)) X(void, Uniform2i, (GLint, GLint, GLint)) X(void, Uniform3f, (GLint, GLfloat, GLfloat, GLfloat)) \
     X(void, Uniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat)) X(void, Uniform4fv, (GLint, GLsizei, const GLfloat*)) X(void, UniformMatrix4fv, (GLint, GLsizei, GLboolean, const GLfloat*)) \
     X(void, UseProgram, (GLuint)) X(void, VertexAttrib2fv, (GLuint, const GLfloat*)) X(void, VertexAttrib3fv, (GLuint, const GLfloat*)) X(void, VertexAttrib4fv, (GLuint, const GLfloat*)) \
     X(void, VertexAttribDivisor, (GLuint, GLuint)) X(void, VertexAttribPointer, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void*))
@@ -37,7 +37,7 @@ D3_GL_FUNCTIONS(D3_GL_DECLARE)
 enum : GLenum {
     GL_ACTIVE_UNIFORMS = 0x8B86, GL_ARRAY_BUFFER = 0x8892, GL_CLAMP_TO_EDGE = 0x812F, GL_COLOR_ATTACHMENT0 = 0x8CE0, GL_COMPARE_REF_TO_TEXTURE = 0x884E, GL_COMPILE_STATUS = 0x8B81,
     GL_DEPTH_ATTACHMENT = 0x8D00, GL_DEPTH_COMPONENT24 = 0x81A6, GL_DRAW_FRAMEBUFFER = 0x8CA9, GL_ELEMENT_ARRAY_BUFFER = 0x8893, GL_FRAGMENT_SHADER = 0x8B30, GL_FRAMEBUFFER = 0x8D40,
-    GL_FRAMEBUFFER_COMPLETE = 0x8CD5, GL_FUNC_ADD = 0x8006, GL_MAX = 0x8008, GL_HALF_FLOAT = 0x140B, GL_LINK_STATUS = 0x8B82, GL_NUM_EXTENSIONS = 0x821D, GL_R32F = 0x822E, GL_R8 = 0x8229, GL_READ_FRAMEBUFFER = 0x8CA8,
+    GL_FRAMEBUFFER_COMPLETE = 0x8CD5, GL_FUNC_ADD = 0x8006, GL_MAX = 0x8008, GL_HALF_FLOAT = 0x140B, GL_LINK_STATUS = 0x8B82, GL_NUM_EXTENSIONS = 0x821D, GL_R32F = 0x822E, GL_R8 = 0x8229, GL_RG = 0x8227, GL_RG8 = 0x822B, GL_READ_FRAMEBUFFER = 0x8CA8,
     GL_RENDERBUFFER = 0x8D41, GL_RGBA16F = 0x881A, GL_RGBA32F = 0x8814, GL_STATIC_DRAW = 0x88E4, GL_STREAM_DRAW = 0x88E0, GL_SYNC_FLUSH_COMMANDS_BIT = 1, GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117,
     GL_TEXTURE0 = 0x84C0, GL_TEXTURE1 = 0x84C1, GL_TEXTURE_MAX_LEVEL = 0x813D, GL_TEXTURE_COMPARE_FUNC = 0x884D, GL_TEXTURE_COMPARE_MODE = 0x884C, GL_VERTEX_SHADER = 0x8B31
 };

@@ -31,7 +31,7 @@ public:
 private:
     struct Piece { GLuint vao = 0; };                  // of one level of one part
     struct Shape { GLuint vb = 0, ib = 0; std::vector<std::vector<Piece>> parts; };
-    struct Group { int model, part, lod, first, count; bool mirror, seen; };
+    struct Group { int model, part, lod, first, count; bool mirror, seen, car; };
     struct Key { int model, part, lod; bool mirror, seen; const MeshItem* item; };
     void attributes(size_t first) const;
     struct Paint;                                      // one texture: its bytes outlive a lost context

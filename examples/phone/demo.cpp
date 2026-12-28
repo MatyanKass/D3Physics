@@ -12,6 +12,7 @@
 #include "d3/physics/d3/simulation.h"
 #include "d3/physics/d3/ragdoll.h"
 #include "d3/physics/d3/vehicle.h"
+#include "d3/physics/d3/wet3d.h"
 #include "d3/physics/d3/world.h"
 
 #define EX(name) extern "C" __attribute__((export_name(#name)))
@@ -57,26 +58,37 @@ float bedAt(double x, double z) {
     return (h(x0, z0) * (1 - u) + h(x0 + 1, z0) * u) * (1 - v) + (h(x0, z0 + 1) * (1 - u) + h(x0 + 1, z0 + 1) * u) * v;
 }
 
+// A place inside a car where the pond is not drawn: a box in the frame of the body, its floor floorX, floorZ times as wide
+// as its top (more than 1: wider, as under a greenhouse). vessel: whose water stands there instead, an index into the car's
+// list of hollows, -1: none. For the picture only, the physics does not know of them.
+struct DryBox { Vec3 centre, half; float floorX = 1, floorZ = 1; int vessel = -1; };
+
 struct Demo {
     Simulation sim;
     World& w = sim.world;
     Fracture* f = nullptr;
     std::vector<int> cloths;
     double tide = 0;         // s, of the wave maker
-    float flood = 0;         // share of the car's buoyancy that is gone: water runs in
     Vehicle car;
+    Wetness wet;             // water on the car, for the picture
+    bool wetFits = false;    // its map lies on this car
+    std::vector<int> hollows;   // vessels of the car
     std::vector<Ragdoll> dolls;
     std::vector<uint8_t> down;
     int preset = 0;
     std::vector<int> boxes;  // what the buttons threw in, the oldest go first
 };
 std::unique_ptr<Demo> demo;
+uint64_t demoSteps = 0;
 std::vector<float> items, hullOut, info(32), terrain, sparks;
 
 // The program around this file may have shapes that fit its drawings better (examples/native/fit.h). Empty in the browser.
 struct Fit {
     std::function<int(World&, VehicleDef&, int preset, const BodyDef&)> car;            // the body, -1: the usual boxes
     std::function<std::shared_ptr<const Hull>(const char* what, float size)> hull;      // null: the usual one
+    std::function<std::vector<VesselDef>(int preset)> hollows;                          // of its cars; none: the usual ones
+    std::function<std::vector<DryBox>(int preset)> dry;                                 // inside the drawn shell; none: the usual boxes
+    std::function<std::vector<std::pair<int, int>>()> others;                           // body and preset of the other cars
 } fit;
 std::shared_ptr<const Hull> fitted(const char* what, float size, std::shared_ptr<const Hull> usual) {
     auto h = fit.hull ? fit.hull(what, size) : nullptr;
@@ -92,6 +104,27 @@ int add(Demo& d, BodyType type, Vec3 p, Vec3 half, Look look, float density, flo
     return d.w.addBox(b, half);
 }
 
+// Cabin, engine and boot take in water through the gaps around the doors; a car floats at first and then goes down.
+void fillCar(Demo& d) {
+    if (!d.sim.has(Part::Water)) return;
+    WaterSurface& water = d.sim.water();
+    for (int v : d.hollows) water.removeVessel(v);
+    d.hollows.clear();
+    std::vector<VesselDef> list;
+    if (fit.hollows) list = fit.hollows(d.preset);
+    if (list.empty()) {
+        const ChassisDef& c = d.car.def.chassis;
+        const auto room = [&](Vec3 at, Vec3 half) {
+            VesselDef v; v.centre = at; v.half = half * 0.95f; v.enclosed = true;
+            for (int i = 0; i < 4; ++i) v.leaks[i] = {at + Vec3{(i & 1 ? 1 : -1) * half.x, -half.y, (i & 2 ? 0.5f : -0.5f) * half.z}, 0.05f, 0};
+            list.push_back(v);
+        };
+        room(c.offset, c.half);
+        if (c.cabinHalf.x > 0) room(c.cabinOffset, c.cabinHalf);
+    }
+    for (VesselDef& v : list) { v.body = d.car.body(); d.hollows.push_back(water.addVessel(v)); }
+}
+
 void placeCar(Demo& d, int preset, Vec3 at, Quat turn) {
     if (d.car.body() >= 0) d.w.destroyBody(d.car.body());
     VehicleDef def = vehiclePreset(VehiclePreset(std::min(preset, 6)));
@@ -102,15 +135,19 @@ void placeCar(Demo& d, int preset, Vec3 at, Quat turn) {
     def.surfaces = surfaces;
     d.car = body >= 0 ? Vehicle(d.w, def, body) : Vehicle(d.w, def, at, turn);
     d.preset = preset;
+    d.wetFits = false;
+    fillCar(d);
 }
 
 // The water over the terrain and the fixed stones. A device that cannot keep up gets larger cells.
 // The water that is there goes over into the new grid: level and current.
 void makePond(Demo& d, float cell) {
     std::vector<float> old;
+    std::vector<Vessel> vessels;
     int was = 0;
     if (d.sim.has(Part::Water)) {
         const WaterSurface& w = d.sim.water();
+        vessels = w.vessels();
         was = w.nx(); w.copyFlow(old);
         for (int j = 0; j < was; ++j) for (int i = 0; i < was; ++i) {   // the water itself, without what bodies displace
             float* o = &old[size_t(j * was + i) * 4];
@@ -162,6 +199,28 @@ void makePond(Demo& d, float cell) {
     water.params.livingSpray = true;
     water.params.bowSpray = 0.25f;
     water.params.damping = 0.08f;
+    std::vector<int> cars;
+    for (size_t i = 0; i < vessels.size(); ++i) {   // with the water in them
+        const int v = vessels[i].alive ? water.addVessel(vessels[i].def) : -1;
+        if (v < 0) continue;
+        water.giveVessel(v, int64_t(double(vessels[i].volume) / water.unitVolume()));
+        if (std::find(d.hollows.begin(), d.hollows.end(), int(i)) != d.hollows.end()) cars.push_back(v);
+    }
+    d.hollows = cars;
+}
+
+// An open boat of boards.
+void addBoat(Demo& d, Vec3 at, float turn) {
+    const Vec3 half{0.5f, 0.2f, 1.2f};   // of the hollow
+    const float t = 0.025f;
+    BodyDef b; b.position = at; b.rotation = axisAngle({0, 1, 0}, turn); b.material = kBox;
+    const int body = d.w.createBody(b);
+    ShapeDef s; s.density = 550; s.material = kBox;
+    const auto board = [&](Vec3 p, Vec3 h) { s.position = p; d.w.attachBox(body, s, h); };
+    board({0, -half.y - t, 0}, {half.x + 2 * t, t, half.z + 2 * t});
+    for (float q : {-1.0f, 1.0f}) { board({q * (half.x + t), 0, 0}, {t, half.y, half.z + 2 * t}); board({0, 0, q * (half.z + t)}, {half.x, half.y, t}); }
+    VesselDef v; v.body = body; v.half = half;
+    d.sim.water().addVessel(v);
 }
 
 void build(int preset) {
@@ -248,6 +307,7 @@ void build(int preset) {
         d.w.addHull(b, ramp);
         for (int i = 0; i < 5; ++i) add(d, BodyType::Dynamic, {kPondX + 1.6f * float(i) - 1, 0.4f, kPondZ + 6 - float(i % 2)}, {0.4f, 0.4f, 0.4f}, kBox, 300, 0.4f * float(i));
         add(d, BodyType::Dynamic, {kPondX + 5, 0.2f, kPondZ - 4}, {1.5f, 0.15f, 1}, kBox, 450, 0.3f);
+        addBoat(d, {kPondX + 1, 0.05f, kPondZ - 8.5f}, 1.1f);
     }
     // a camp fire: a gas burner with crates around it that catch fire
     {
@@ -317,17 +377,13 @@ EX(demo_input) void demo_input(float throttle, float brake, float steer, float h
 }
 
 EX(demo_step) void demo_step() {
+    ++demoSteps;
     Demo& d = *demo;
     d.car.update(d.w, kDt);
     for (size_t i = 0; i < d.dolls.size(); ++i) {
         Ragdoll& g = d.dolls[i];
         if (!d.down[i] && (length(g.state().velocity) > 0.7f || g.state().error > 0.35f)) { d.down[i] = 1; g.fade(0.08f, 0, 0.15f); }
         g.update(d.w, kDt);
-    }
-    {   // a car floats at first, then fills
-        const WaterSurface::BodyWater in = d.sim.water().bodyWater(d.car.body());
-        d.flood = std::clamp(d.flood + kDt * (in.submerged > 0.05f ? in.submerged * 0.35f : -0.5f), 0.0f, 0.9f);
-        if (in.submerged > 0) d.w.applyForce(d.car.body(), in.buoyancy * -d.flood);
     }
     if (d.sim.stats().steps % 120 == 0) d.sim.air().ignite({kFireX, 0.35, kFireZ}, 0.5f);   // should somebody drive over it
     // the wave maker: air pressure over the deep end, two periods that are never quite in step
@@ -345,6 +401,15 @@ EX(demo_step) void demo_step() {
         if (lengthSq(f) > 0) d.w.applyForce(d.car.body(), f, hub);
     }
     d.sim.step(kDt);
+    if (d.sim.has(Part::Water)) {
+        if (!d.wetFits) {
+            const WetDef box = Wetness::around(d.w, d.car.body());
+            if (!d.wet.size()) d.wet.add(box); else d.wet.rebind(0, box);
+            d.wet.fit(0, d.w);
+            d.wetFits = true;
+        }
+        d.wet.step(kDt, d.w, &d.sim.water());
+    }
     for (const EnvEvent& e : d.sim.air().events()) if (e.kind == EnvEvent::BodyBurnedOut && d.w.alive(e.body)) {
         const float v[] = {float(e.position.x), float(e.position.y), float(e.position.z), 0, 0, 0, 6};
         sparks.insert(sparks.end(), v, v + 7);
@@ -453,6 +518,109 @@ EX(demo_skids) int demo_skids(float* out) {
     return n;
 }
 // The pond: nx * nz cells of 4 floats: height of the water (or the ground), depth, velocity x and z. info[28] = quality rung, [24] = nx.
+// The hollows the pond is not drawn in, 20 floats each: middle, turn, half size, width of the floor against the top (x, z),
+// the plane of its water (normal, distance from the middle), m^3 in it, foam (-1 - foam: closed, no water of LiquidZone is
+// drawn in it either), the number of its columns in demo_vessel_cells() + 8 for each closed side (-x, +x, -z, +z: 1, 2, 4, 8), -1:
+// none, and its lowest rim over its middle. With columns the foam is 1 as long as any floor is wet. First the insides of the cars, then the other
+// open vessels. Places and turns are of the bodies as they are now, after
+// the step (the water was moved before them), so that a hole goes with the drawn car at any speed.
+std::vector<float> vesselOut, cellsOut;
+std::vector<DryBox> dryOf(int preset) {
+    if (fit.dry) { auto list = fit.dry(preset); if (!list.empty()) return list; }
+    const ChassisDef c = vehiclePreset(VehiclePreset(std::min(preset, 6))).chassis;
+    std::vector<DryBox> out{{c.offset, c.half * 0.98f, 1, 1, 0}};
+    if (c.cabinHalf.x > 0) out.push_back({c.cabinOffset, c.cabinHalf * 0.98f, 1, 1, 1});
+    return out;
+}
+void hollowOut(Vec3 c, Quat q, Vec3 h, float floorX, float floorZ, Vec3 n, float level, float volume, float foam, float cells = -1, float rim = 0) {
+    const float o[20] = {c.x, c.y, c.z, q.x, q.y, q.z, q.w, h.x, h.y, h.z, floorX, floorZ, n.x, n.y, n.z, level, volume, foam, cells, rim};
+    vesselOut.insert(vesselOut.end(), o, o + 20);
+}
+// The water of an open vessel, for pictures: 4 floats a column, the height of its surface over the middle of the hollow, its
+// depth, white by air (-3: in a block), wet floor. Under a block of the floor the water around it goes on, so that it ends at the drawn block.
+void waterOut(const Vessel& v, Vec3 at, Quat turn) {
+    constexpr int kN = Vessel::kCells;
+    float damp = 0, rim = 2 * v.def.half.y; int shut = 0;
+    for (float d : v.damp) damp = std::max(damp, d);
+    for (int s = 0; s < 4; ++s) if (v.def.rim[s] > 2 * v.def.half.y * 1.001f) shut |= 1 << s; else rim = std::min(rim, v.def.rim[s]);
+    const size_t slot = cellsOut.size() / (kN * kN * 4);
+    const Vec3 n = rotate(turn * conj(v.rotation), v.normal);
+    const bool shown = damp > 0 && slot < 8;
+    hollowOut(at + rotate(turn, v.def.centre), turn, v.def.half, v.def.floorX, v.def.floorZ, n, -10, v.volume, shown ? 1.0f : 0.0f, shown ? float(slot) + 8 * float(shut) : -1.0f, rim - v.def.half.y);
+    if (!shown) return;
+    cellsOut.resize((slot + 1) * kN * kN * 4);
+    float* o = &cellsOut[slot * kN * kN * 4];
+    bool known[kN * kN];
+    for (int k = 0; k < kN * kN; ++k) {
+        const float x = (float(k % kN) + 0.5f) * (2 * v.def.half.x / kN) - v.def.half.x, z = (float(k / kN) + 0.5f) * (2 * v.def.half.z / kN) - v.def.half.z;
+        known[k] = true;
+        for (const VesselBlock& b : v.def.blocks) if (b.high > 0 && std::fabs(x - b.x) < b.halfX && std::fabs(z - b.z) < b.halfZ) known[k] = false;
+        const size_t q = size_t(k);
+        const float c[4] = {v.floor[q] + v.deep[q] - v.def.half.y, v.deep[q], v.stir[q], v.damp[q]};
+        for (int a = 0; a < 4; ++a) o[4 * k + a] = known[k] ? c[a] : a ? 0 : -v.def.half.y;
+    }
+    for (int turnOf = 0; turnOf < 4; ++turnOf) {
+        bool next[kN * kN];
+        std::copy(known, known + kN * kN, next);
+        for (int j = 0; j < kN; ++j) for (int i = 0; i < kN; ++i) {
+            const int k = i + kN * j;
+            if (known[k]) continue;
+            float sum[4] = {}; int m = 0;
+            for (int b = -1; b < 2; ++b) for (int a = -1; a < 2; ++a) {
+                if (i + a < 0 || i + a >= kN || j + b < 0 || j + b >= kN || !known[k + a + kN * b]) continue;
+                ++m; for (int q = 0; q < 4; ++q) sum[q] += o[4 * (k + a + kN * b) + q];
+            }
+            if (m) { next[k] = true; for (int q = 0; q < 4; ++q) o[4 * k + q] = sum[q] / float(m); }
+        }
+        std::copy(next, next + kN * kN, known);
+    }
+    for (int k = 0; k < kN * kN; ++k) {   // but not far: a wheel box is open from below
+        const float x = (float(k % kN) + 0.5f) * (2 * v.def.half.x / kN) - v.def.half.x, z = (float(k / kN) + 0.5f) * (2 * v.def.half.z / kN) - v.def.half.z;
+        for (const VesselBlock& b : v.def.blocks) if (b.high > 0 && std::fabs(x - b.x) < b.halfX && std::fabs(z - b.z) < b.halfZ) o[4 * k + 2] = -3;
+    }
+}
+EX(demo_vessels) const float* demo_vessels() {
+    vesselOut.clear(); cellsOut.clear();
+    if (!demo->sim.has(Part::Water)) return vesselOut.data();
+    const std::vector<Vessel>& all = demo->sim.water().vessels();
+    // the insides of one car; mine: its vessels, or none
+    const auto car = [&](int body, int preset, const std::vector<int>* mine) {
+        const Vec3 at = demo->w.position(body);
+        const Quat turn = demo->w.rotation(body);
+        for (const DryBox& box : dryOf(preset)) {
+            const Vec3 c = at + rotate(turn, box.centre);
+            Vec3 n{0, 1, 0};
+            float level = -10, volume = 0, foam = 0;
+            if (mine && box.vessel >= 0 && box.vessel < int(mine->size())) {
+                const Vessel& v = all[size_t((*mine)[size_t(box.vessel)])];
+                if (!v.def.enclosed) {   // an open bed: its water within its own walls and above its floor. The box of the shell is larger, water would show under and behind the tailgate
+                    hollowOut(c, turn, box.half, box.floorX, box.floorZ, n, level, 0, 0);
+                    if (v.alive) waterOut(v, at, turn);
+                    continue;
+                }
+                if (v.alive && v.volume > 0) {
+                    const Quat since = turn * conj(v.rotation);   // the water goes with the body
+                    n = rotate(since, v.normal);
+                    const Vec3 surface = at + rotate(turn, v.def.centre) + rotate(since, between(v.centre, v.surface));
+                    level = dot(n, surface - c); volume = v.volume; foam = v.foam;
+                }
+            }
+            hollowOut(c, turn, box.half, box.floorX, box.floorZ, n, level, volume, box.vessel >= 0 && mine && all[size_t((*mine)[size_t(std::min(box.vessel, int(mine->size()) - 1))])].def.enclosed ? -1 - foam : foam);
+        }
+    };
+    car(demo->car.body(), demo->preset, &demo->hollows);
+    if (fit.others) for (const auto& o : fit.others()) car(o.first, o.second, nullptr);
+    for (size_t i = 0; i < all.size(); ++i) {
+        const Vessel& v = all[i];
+        if (!v.alive || v.def.enclosed || std::find(demo->hollows.begin(), demo->hollows.end(), int(i)) != demo->hollows.end()) continue;
+        const Vec3 at = demo->w.position(v.def.body);
+        waterOut(v, at, demo->w.rotation(v.def.body));
+    }
+    return vesselOut.data();
+}
+EX(demo_vessel_count) int demo_vessel_count() { return int(vesselOut.size() / 20); }   // of the last call
+EX(demo_vessel_cells) const float* demo_vessel_cells() { return cellsOut.data(); }   // of the last call, 1024 floats for each that has them
+
 EX(demo_water) const float* demo_water() {
     static std::vector<float> out;
     const WaterSurface& w = demo->sim.water();
@@ -527,6 +695,10 @@ EX(demo_place) void demo_place(float x, float y, float z, float turn, float spee
     placeCar(*demo, demo->preset, {x, y, z}, axisAngle({0, 1, 0}, turn));
     demo->w.setLinearVelocity(demo->car.body(), rotate(axisAngle({0, 1, 0}, turn), {0, 0, speed}));
 }
+EX(demo_fill) void demo_fill(float cubic) {   // for pictures: so many m^3 into every open vessel
+    WaterSurface& w = demo->sim.water();
+    for (size_t k = 0; k < w.vessels().size(); ++k) if (w.vessels()[k].alive && !w.vessels()[k].def.enclosed) w.giveVessel(int(k), int64_t(double(cubic) / w.unitVolume()));
+}
 // For pictures: a sheet of water `wide` m along z, thrown along +x as from a crest that breaks, for one step.
 EX(demo_sheet) void demo_sheet(float x, float y, float z, float wide, float ahead, float up, float white) {
     WaterSurface& w = demo->sim.water();
@@ -541,24 +713,141 @@ EX(demo_sheet) void demo_sheet(float x, float y, float z, float wide, float ahea
     }
 }
 // Drops in the air: 20 floats each: place, radius of a ball of its water; velocity, crowd (0 alone, 1 in a blob; of a piece half its length in its sheet); white by air,
-// a number of its own 0..1, age in s, kind (0 drop, 1 mist, 2 .. 3 piece of a sheet, whole .. torn, 4 a ring on the water); of a piece the half edges and
+// a number of its own 0..1, age in s, kind (0 drop, 1 mist, 2 .. 3 piece of a sheet, whole .. torn, 4 a ring on the water, 5 a splash on the ground); of a piece the half edges and
 // where it is in its sheet: wide, s; long, t (m). Of a cloud of droplets: its radius, theirs (else 0). info[27] = how many.
+// The ground that drops have wetted, for pictures: cells of 0.2 m around the car, x and z modulo kWetN. In 1/256 of a full
+// wetting of 0.2 mm; more than that runs on to the cells beside it. All of it dries within about a minute.
+constexpr int kWetN = 256; constexpr float kWetCell = 0.2f;
+struct WetGround { std::vector<uint16_t> deep; std::vector<uint8_t> out; int x0 = 0, z0 = 0, row = 0; float at[3] = {}; uint64_t step = 0; bool any = false; } wetGround;
+void wetten(const WaterSurface& w) {
+    WetGround& g = wetGround;
+    if (g.step == demoSteps) return;
+    g.step = demoSteps;
+    static const Demo* of = nullptr;
+    if (of != demo.get()) { of = demo.get(); g.deep.clear(); g.any = false; }
+    if (g.deep.empty()) { g.deep.assign(size_t(kWetN * kWetN), 0); g.out.assign(g.deep.size(), 0); }
+    const DVec3 car = demo->w.position(demo->car.body());
+    const int x0 = int(std::floor(car.x / double(kWetCell))) - kWetN / 2, z0 = int(std::floor(car.z / double(kWetCell))) - kWetN / 2;
+    const auto cellAt = [](int x, int z) { return size_t((x & (kWetN - 1)) + kWetN * (z & (kWetN - 1))); };
+    const auto clear = [&](int x, int z) { g.deep[cellAt(x, z)] = 0; g.out[cellAt(x, z)] = 0; };
+    if (x0 != g.x0 || z0 != g.z0) {   // what comes in on the far side is dry
+        if (std::abs(x0 - g.x0) >= kWetN || std::abs(z0 - g.z0) >= kWetN) { std::fill(g.deep.begin(), g.deep.end(), uint16_t(0)); std::fill(g.out.begin(), g.out.end(), uint8_t(0)); }
+        else {
+            for (int x = x0 > g.x0 ? g.x0 + kWetN : x0; x < (x0 > g.x0 ? x0 + kWetN : g.x0); ++x) for (int z = 0; z < kWetN; ++z) clear(x, z);
+            for (int z = z0 > g.z0 ? g.z0 + kWetN : z0; z < (z0 > g.z0 ? z0 + kWetN : g.z0); ++z) for (int x = 0; x < kWetN; ++x) clear(x, z);
+        }
+        g.x0 = x0; g.z0 = z0; g.at[2] += 1;
+    }
+    g.at[0] = float((double(x0) + kWetN / 2) * double(kWetCell)); g.at[1] = float((double(z0) + kWetN / 2) * double(kWetCell));
+    const float full = float(256 / (double(kWetCell * kWetCell) * 0.0002));   // a m^3
+    for (const SprayDrop& q : w.drops()) {
+        if (q.velocity.y > 0.2f || q.held > 0.02f || q.mist) continue;
+        const float x = float(q.position.x), z = float(q.position.z), high = float(q.position.y) - groundAt(x, z).height;
+        if (high > 0.05f + 0.01f * std::fabs(q.velocity.y) || high < -0.3f) continue;
+        float more = std::min(float(double(q.units) * w.unitVolume()) * full, 3000.0f);
+        const float fx = x / kWetCell - 0.5f, fz = z / kWetCell - 0.5f; const int i = int(std::floor(fx)), j = int(std::floor(fz));
+        if (i < x0 + 1 || j < z0 + 1 || i > x0 + kWetN - 3 || j > z0 + kWetN - 3) continue;
+        for (int k = 0; k < 4; ++k) {
+            const float a = fx - float(i), b = fz - float(j), m = (k & 1 ? a : 1 - a) * (k & 2 ? b : 1 - b) * more;
+            const size_t c = cellAt(i + (k & 1), j + (k >> 1));
+            g.deep[c] = uint16_t(std::min(4000.0f, float(g.deep[c]) + m + 0.5f)); g.out[c] = uint8_t(std::min<int>(g.deep[c], 255));
+        }
+        g.any = true; g.at[2] += 1;
+    }
+    if (!g.any) return;
+    static bool left = false;
+    if (g.row == 0) left = false;
+    for (int z = g.row; z < g.row + 16; ++z) for (int x = 0; x < kWetN; ++x) {
+        uint16_t& v = g.deep[size_t(x + kWetN * z)];
+        if (!v) continue;
+        left = true;
+        if (v > 288) { const int each = (v - 256) / 8; v = uint16_t(v - 4 * each); for (const auto& s : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) { const size_t c = cellAt(x + s.first, z + s.second); g.deep[c] = uint16_t(std::min(4000, g.deep[c] + each)); g.out[c] = uint8_t(std::min<int>(g.deep[c], 255)); } }
+        --v; g.out[size_t(x + kWetN * z)] = uint8_t(std::min<int>(v, 255));
+    }
+    g.row = (g.row + 16) % kWetN; g.at[2] += 1;
+    if (g.row == 0 && !left) g.any = false;
+}
+EX(demo_wet) const uint8_t* demo_wet() { return wetGround.any ? wetGround.out.data() : nullptr; }   // as of the last demo_drops(); null: all dry
+EX(demo_wet_at) const float* demo_wet_at() { return wetGround.at; }                                   // x and z of its middle; changes with it
+
+// Where drops have just hit the ground, for pictures: a crown of droplets for a sixth of a second.
+struct Crown { float x, y, z, size; uint64_t step; };
+std::vector<Crown> crowns;
+uint64_t crownStep = 0;
+// How much of a drop is still to be seen beside the ground: what has come down is a wet mark, and nothing lies or slides there.
+float landing(const SprayDrop& q, const WaterSurface& w, bool fresh) {
+    if (q.span > 0 || q.mist) return 1;
+    const float x = float(q.position.x), z = float(q.position.z), ground = groundAt(x, z).height, high = float(q.position.y) - ground - std::min(q.radius, 0.02f);
+    if (high > 0.10f || high < -0.3f) return 1;
+    if (fresh && q.velocity.y < -0.6f && high + q.velocity.y * kDt < 0.01f && high > -0.03f && crowns.size() < 256)
+        crowns.push_back({x, ground, z, std::min(0.03f, det::cbrt(float(double(q.units) * w.unitVolume())) * std::sqrt(-q.velocity.y)), demoSteps});
+    if (high > 0.02f || q.velocity.y < -0.4f) return 1;
+    return 0;
+}
+
 EX(demo_drops) const float* demo_drops() {
     static std::vector<float> out;
     out.clear();
     const WaterSurface& w = demo->sim.water();
+    wetten(w);
+    const bool fresh = crownStep != demoSteps;
+    crownStep = demoSteps;
+    crowns.erase(std::remove_if(crowns.begin(), crowns.end(), [](const Crown& c) { return demoSteps - c.step > 10 || demoSteps < c.step; }), crowns.end());
     for (const SprayDrop& q : w.drops()) {
-        const float r = det::cbrt(float(double(q.units) * w.unitVolume() * 0.2387324146));
+        const float seen = landing(q, w, fresh);
+        if (seen <= 0) continue;
+        const float still = q.span > 0 ? 1.0f : std::max(0.0f, 1 - q.held / 0.35f) * (q.fine > 0 && q.face > 0 && q.wall.y > 0.5f ? clampf(q.gap / 0.10f, 0.15f, 1.0f) : 1.0f);   // what lies on a floor or a roof is a wet film, no foam
+        // what splashes about on ground that is wet already is lost to the eye in the film
+        float low = 1;
+        if (wetGround.any && q.span <= 0) {
+            const float x = float(q.position.x), z = float(q.position.z);
+            if (wetGround.out[size_t((int(std::floor(x / kWetCell)) & (kWetN - 1)) + kWetN * (int(std::floor(z / kWetCell)) & (kWetN - 1)))] > 150) low = clampf((float(q.position.y) - groundAt(x, z).height) / 0.12f, 0.35f, 1);
+        }
+        const float r = low * still * seen * det::cbrt(float(double(q.units) * w.unitVolume() * 0.2387324146));
         const float v[] = {float(q.position.x), float(q.position.y), float(q.position.z), r, q.velocity.x, q.velocity.y, q.velocity.z, q.span > 0 ? q.grain[2] : q.crowd, q.air, float(uint32_t(q.units) * 2654435761u >> 16) / 65535.0f, q.age, q.mist ? 1.0f : q.span > 0 ? 2.0f + std::min(1.0f, q.torn) : 0.0f,
-            q.span > 0 ? q.wide.x : q.fine > 0 && !q.mist ? q.spread : 0.0f, q.span > 0 ? q.wide.y : q.fine, q.wide.z, q.grain[0], q.along.x, q.along.y, q.along.z, q.grain[1]};
-        out.insert(out.end(), v, v + 20);
+            q.span > 0 ? q.wide.x : q.fine > 0 || q.mist ? q.spread * still * seen : 0.0f, q.span > 0 ? q.wide.y : q.fine, q.wide.z, q.grain[0], q.along.x, q.along.y, q.along.z, q.grain[1], q.wall.x, q.wall.z, q.wall.y < 0 ? -1 - q.gap : 1 + q.gap, q.face};   // the wall next to it: face 0, none
+        out.insert(out.end(), v, v + 24);
     }
     for (const DropRing& q : w.rings()) {
-        const float v[20] = {float(q.position.x), float(q.position.y), float(q.position.z), q.size, 0, 0, 0, 0, 0, 0, q.age, 4};
-        out.insert(out.end(), v, v + 20);
+        const float v[24] = {float(q.position.x), float(q.position.y), float(q.position.z), q.size, 0, 0, 0, 0, 0, 0, q.age, 4};
+        out.insert(out.end(), v, v + 24);
     }
-    info[27] = float(out.size() / 20);
+    for (const Crown& c : crowns) {
+        const float v[24] = {c.x, c.y, c.z, c.size, 0, 0, 0, 0, 0, det::sin(c.x * 91.0f + c.z * 57.0f) * 0.5f + 0.5f, float(demoSteps - c.step) * kDt, 5};
+        out.insert(out.end(), v, v + 24);
+    }
+    info[27] = float(out.size() / 24);
     return out.data();
+}
+// The water on the car, for the picture (shaders/wet.glsl). demo_car_wet(): 96 x 296 cells of 4 bytes: film, drops and how far
+// the car lies below the face of its box (255: all through it), for six faces of 16 x 8 side by side; then the trails, 48 rows a face; null while it is dry. demo_car_wet_info(): 16 floats:
+// place and turn of the body, middle and half size of the box in its frame, and where water on it is pulled to there, wind
+// included, in g.
+constexpr int kCarWet = 96 * 296 * 4;
+EX(demo_car_wet) const uint8_t* demo_car_wet() {
+    static uint8_t out[kCarWet], film[kWetCells], beads[kWetCells];
+    const Wetness& w = demo->wet;
+    if (!w.size() || !w.body(0).wet) return nullptr;
+    w.copy(0, film, beads);
+    for (int c = 0; c < kWetCells; ++c) {
+        const int f = c / (kWetU * kWetV), k = c % (kWetU * kWetV), o = 4 * (k / kWetU * 96 + f * kWetU + k % kWetU);
+        const WetBody& b = w.body(0);
+        const Vec3 deep = b.spot[c] - b.def.centre;
+        const int a = f / 2;
+        const float in = a == 0 ? std::fabs(deep.x) / b.def.half.x : a == 1 ? std::fabs(deep.y - (f & 1 ? -1 : 1) * b.def.half.y) / b.def.half.y : std::fabs(deep.z) / b.def.half.z;
+        out[o] = film[c]; out[o + 1] = beads[c]; out[o + 2] = uint8_t(std::min(255.0f, 127.5f * (a == 1 ? in : 1 - in)));
+    }
+    std::copy(w.trail(0), w.trail(0) + kWetTrailBytes, out + 4 * 96 * 8);
+    return out;
+}
+EX(demo_car_wet_info) const float* demo_car_wet_info() {
+    static float at[16];
+    const WetBody& b = demo->wet.body(0);
+    const Vec3 p = demo->w.position(b.def.body), down = b.pull * (1.0f / 9.81f) + b.air * (length(b.air) / 324.0f);
+    const Quat q = demo->w.rotation(b.def.body);
+    const float v[] = {p.x, p.y, p.z, q.x, q.y, q.z, q.w, b.def.centre.x, b.def.centre.y, b.def.centre.z, b.def.half.x, b.def.half.y, b.def.half.z, down.x, down.y, down.z};
+    std::copy(v, v + 16, at);
+    return at;
 }
 // Flames and smoke: 6 floats each: place, flame 0..1, darkness 0..1, size. The first one is the light of the
 // strongest fire: place, W, 0, 0. info[25] = how many, with it.

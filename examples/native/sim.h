@@ -70,7 +70,13 @@ struct Frame {
     std::vector<Skin> skins;
     std::vector<float> cloth;       // 7 floats a corner
     std::vector<float> fire;        // demo_fire()
-    std::vector<float> drops;       // demo_drops(): 20 floats each, water in the air
+    std::vector<float> drops;       // demo_drops(): 24 floats each, water in the air
+    std::vector<float> vessels;     // demo_vessels(): 20 floats each, hollows with water of their own
+    std::vector<float> cells;       // demo_vessel_cells(): 1024 floats each, the water of the open ones
+    std::vector<uint8_t> wet;       // demo_wet(), empty: the ground is dry
+    std::array<float, 3> wetAt{};
+    std::vector<uint8_t> carWet;    // demo_car_wet(), empty: the car is dry
+    std::array<float, 16> carWetAt{};   // demo_car_wet_info()
     bool water = false;             // the two below are filled
     int waterN = 0;                 // cells along a side
     std::vector<float> flow;        // 4 a cell
@@ -99,7 +105,7 @@ struct Events {            // since the last look
 struct Input { float gas = 0, brake = 0, steer = 0, hand = 0, nitro = 0; };
 
 struct Command {
-    enum Kind { World, Car, Upright, Reset, Ball, Blast, Crates, Slow, Pond, Place, Quality, Volume, Fire } kind;   // Volume: real liquid around the car, 0 off, 1 a box of 5 m, 2 one of 7.5 m
+    enum Kind { World, Car, Upright, Reset, Ball, Blast, Crates, Slow, Pond, Place, Quality, Volume, Fire, Fill } kind;   // Fill: so many m^3 into every open vessel, for pictures. Volume: real liquid around the car, 0 off, 1 a box of 5 m, 2 one of 7.5 m
     float a[6] = {};
 };
 

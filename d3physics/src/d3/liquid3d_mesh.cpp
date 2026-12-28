@@ -54,7 +54,7 @@ void Liquid::Data::drawnField() {
             }
             storeu(&fieldTmp[size_t(c)], f);
         }
-    });
+    }, "liquid mesh.drawnField 1");
     eachRow([&](int c0, int k) {
         if (k < 1 || k > sz - 2) return;
         const float* f = fieldTmp.data();
@@ -67,7 +67,7 @@ void Liquid::Data::drawnField() {
             const F4 v = m + body * splat(0.4f) * (sides * splat(1.0f / 6.0f) - m);
             storeu(&field[size_t(c)], v - levelFor(most));
         }
-    });
+    }, "liquid mesh.drawnField 2");
 }
 
 void Liquid::surface(LiquidMesh& out) { d_->mesh(out); }
@@ -152,7 +152,7 @@ void Liquid::Data::mesh(LiquidMesh& out) {
                 }
             }
         }
-    });
+    }, "liquid mesh.mesh 1");
     layerFirst.assign(size_t(sz) + 1, 0);
     for (int k = k0; k <= k1; ++k) layerFirst[size_t(k) + 1] = layerFirst[size_t(k)] + int32_t(layerVerts[size_t(k)].size() / LiquidMesh::kFloats);
     // one quad around every edge between two cell middles that crosses the surface; edges in walls need none
@@ -183,7 +183,7 @@ void Liquid::Data::mesh(LiquidMesh& out) {
                 }
             }
         }
-    });
+    }, "liquid mesh.mesh 2");
     size_t nv = 0, ni = 0;
     for (int k = k0; k <= k1; ++k) { nv += layerVerts[size_t(k)].size(); ni += layerIndex[size_t(k)].size(); }
     out.vertices.resize(nv);
@@ -210,7 +210,7 @@ void Liquid::Data::mesh(LiquidMesh& out) {
                 const Vec3 n = cross(Vec3{b[0] - a[0], b[1] - a[1], b[2] - a[2]}, Vec3{c[0] - a[0], c[1] - a[1], c[2] - a[2]});
                 for (int o = 0; o < 3; ++o) turned[i[o]] += n;
             }
-        });
+        }, "liquid mesh.mesh 3");
     jobs->range(int(turned.size()), 4096, [&](int b, int e, int) {
         for (int v = b; v < e; ++v) {
             const float len = length(turned[size_t(v)]);
@@ -219,7 +219,7 @@ void Liquid::Data::mesh(LiquidMesh& out) {
             float* p = V + size_t(v) * F;
             p[3] = n.x; p[4] = n.y; p[5] = n.z;
         }
-    });
+    }, "liquid mesh.mesh 4");
     out.origin = desc.origin;
     out.time = time;
 }
