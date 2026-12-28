@@ -341,7 +341,7 @@ void Wetness::step(float dt, const World& world, WaterSurface* water) {
             s.position = x + arm;
             s.velocity = v + cross(spin, x + arm - toVec3(world.centerOfMass(body)));
             s.units = int32_t(each * many);
-            if (many > 1) { s.fine = det::cbrt(float(double(one) * kWetUnit * 0.2387)); s.spread = 0.03f; s.loose = 0.05f; }
+            if (many > 1) { s.fine = det::cbrt(float(double(one) * kWetUnit * 0.2387)); s.spread = 0.012f; s.loose = 0.01f; }
             water->addDrop(s);
         };
         for (int n = 0, k = int(steps_ * 7 % 64); n < 64 && drips < params.drips * size(); ++n, k = (k + 23) % 64) {

@@ -12,6 +12,7 @@ void main(){
   gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 1.0; vC = vS = vec4(0.0); vD = 0.0;
   float kind = aL.w, torn = kind - 2.0; bool film = kind > 1.5 && kind < 3.5, cloud = kind < 0.5 && aW.x > 0.0, crown = kind > 4.5; if ((kind > 3.5 && !crown) || (kind > 0.5 && !film && !crown)) return;
   if (!film && !cloud && gl_VertexID > (crown ? 11 : 0)) return;
+  if (cloud && float(gl_VertexID) > 1.0 + 1.3 * pow(aP.w / clamp(aW.y, 0.0012, 0.006), 3.0)) return;   // no more drops than its water makes: a trickle is a string of a few
   uint id = uint(aL.y * 65535.0) * 64u + uint(gl_VertexID); vec4 a = rnd(id), b = rnd(id + 4194304u);
   vec3 p = aP.xyz; float r = min(aP.w, 0.0045), share = 1.0; vec3 v = aV.xyz; float speed = max(length(v), 0.1);
   if (cloud) {
