@@ -115,7 +115,7 @@ Vec3 from(float deg, float speed) {
 }
 
 // A car coasting in neutral at 30 m/s through a side wind: place and nose after 3 s.
-void crossWind(float wind, double& x, float& nose) {
+void crossWind(float wind, double& x, float& nose, bool openDiffs = false) {
     World w = flat();
     EnvParams ep;
     ep.wind = {wind, 0, 0}; ep.windProfile = 0;
@@ -123,10 +123,40 @@ void crossWind(float wind, double& x, float& nose) {
     VehicleDef d = vehiclePreset(VehiclePreset::Arcade);
     d.aero = yawAero(VehiclePreset::Arcade);
     d.gearbox.automatic = false;
+    if (openDiffs) d.axleDiff.type = d.centerDiff.type = DiffType::Open;
     Vehicle c(w, d, {0, 0, 0}, {}, {0, 0, 30});
     for (int i = 0; i < 180; ++i) { c.input.gear = 0; c.update(w, kDt); env.step(kDt, &w); w.step(kDt); }
     x = w.position(c.body()).x;
     nose = rotate(w.rotation(c.body()), {0, 0, 1}).x;
+}
+
+// The same drive by the textbook linear single-track car, written apart from the library: two axles whose side
+// force is 3 mu N / peakAngle per tyre (the brush model at small slip), the air from the rows of the DrivAer
+// table with the point of yawAero (0.25 wheelbases where the table has 0.40). No roll, no relaxation.
+void bicycle(double wind, double& x, double& yaw) {
+    const double m = 1250, Iz = 2100, L = 2.7, zc = 0.05, a = 1.35 - zc, b = 1.35 + zc, dt = 1.0 / 600;
+    const double Cf = 3 * 1.6 * m * 9.81 * b / L / 0.15, Cr = 3 * 1.6 * m * 9.81 * a / L / 0.15;
+    const double deg[7] = {0, 10, 20, 30, 45, 60, 90}, cfx[7] = {-.114, -.120, -.134, -.148, -.175, -.129, .068};
+    const double cfy[7] = {.007, .141, .275, .393, .489, .459, .440}, cmz[7] = {.004, .056, .102, .118, .116, .092, -.025};
+    double u = 30, v = 0, r = 0, psi = 0;
+    x = 0;
+    for (int k = 0; k < 1800; ++k) {
+        const double ax = wind - (u * std::sin(psi) + v * std::cos(psi)), az = -(u * std::cos(psi) - v * std::sin(psi));
+        const double along = ax * std::sin(psi) + az * std::cos(psi), side = ax * std::cos(psi) - az * std::sin(psi);
+        const double beta = std::atan2(std::fabs(side), -along) * 180 / 3.14159265358979, q = 0.6 * (along * along + side * side), sg = side > 0 ? 1 : -1;
+        int i = 1;
+        while (i < 6 && beta > deg[i]) ++i;
+        const double t = (beta - deg[i - 1]) / (deg[i] - deg[i - 1]);
+        auto at = [&](const double* c) { return c[i - 1] + t * (c[i] - c[i - 1]); };
+        const double Fx = q * 5 * at(cfx), Fy = sg * q * 5 * at(cfy), N = sg * q * 5 * L * at(cmz) * (0.25 / 0.40) - zc * Fy;
+        const double Ff = -Cf * std::atan2(v + a * r, u), Fr = -Cr * std::atan2(v - b * r, u);
+        v += ((Fy + Ff + Fr) / m - u * r) * dt;
+        u += (Fx / m - 0.012 * 9.81 + v * r) * dt;
+        r += (N + a * Ff - b * Fr) / Iz * dt;
+        psi += r * dt;
+        x += (u * std::sin(psi) + v * std::cos(psi)) * dt;
+    }
+    yaw = psi;
 }
 
 // Twenty cars with side forces in a gusty side wind, close enough to sit in each other's wake.
@@ -233,6 +263,17 @@ int main() {
         std::printf("side wind 20 m/s at 30 m/s, 3 s: %.2f m, nose %.2f deg\n", a, double(det::atan2(na, 1) * 180 / kPiF));
         CHECK(a > 0.2 && na > 0.001f, "moved %g m, nose %g", a, na);
         CHECK(std::fabs(a + b) < 0.02 * a && std::fabs(na + nb) < 0.02f * na, "not mirrored: %g and %g m, nose %g and %g", a, b, na, nb);
+    }
+    // T8. The whole car against the single-track formula. With open differentials: the preset's limited-slip ones
+    // hold the car against turning (2.3 m and 2.8 deg instead of 3.4 m and 4.3 deg in this wind).
+    {
+        double x, ref, yaw;
+        float nose;
+        crossWind(20, x, nose, true);
+        bicycle(20, ref, yaw);
+        std::printf("open differentials: %.2f m and %.2f deg, single-track formula %.2f m and %.2f deg\n", x, std::asin(double(nose)) * 180 / 3.14159265, ref, yaw * 180 / 3.14159265);
+        CHECK(std::fabs(x / ref - 1) < 0.08, "%g m, formula %g m", x, ref);
+        CHECK(std::fabs(std::asin(double(nose)) / yaw - 1) < 0.08, "%g rad, formula %g rad", std::asin(double(nose)), yaw);
     }
     // T9. One and three threads, the same bits.
     {
