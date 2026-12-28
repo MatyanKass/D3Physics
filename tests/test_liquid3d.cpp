@@ -272,7 +272,7 @@ static void sameBits() {
     const uint64_t a = scene(1);
     CHECK(a == scene(2), "two threads give other bits");
     CHECK(a == scene(4), "four threads give other bits");
-    const uint64_t golden = 0xdfc6c758ca4b4ea8ull;  // x64 (gcc, clang), arm64 and WASM
+    const uint64_t golden = 0x89ff57a34a30237eull;  // x64 (gcc, clang), arm64 and WASM
     std::printf("liquid hash %016" PRIx64 "\n", a);
     CHECK(a == golden, "other bits than the golden hash: %016" PRIx64, a);
 }
@@ -303,6 +303,27 @@ static void surface() {
     CHECK(std::fabs(volume / 0.9048 - 1) < 0.06, "volume inside the skin %g, not 0.905 m^3", volume);
     CHECK(std::fabs(area / 4.5239 - 1) < 0.06, "area %g, not 4.52 m^2", area);
     CHECK(far < 0.05 && wrong == 0, "a vertex is %g m off the ball, %d normals are wrong", far, wrong);
+}
+
+// How much water is behind the surface: of a sheet thinner than a cell that of its particles, of a pool at most 16 cells.
+static void thickness() {
+    for (const double t : {0.03, 0.06, 0.12}) {
+        Liquid l(box(32, 32, 32, 0.0625f));
+        l.params.gravity = 0;
+        l.fill({0, 1, 0}, {2, 1 + t, 2});
+        l.step(1e-4f);
+        LiquidMesh m;
+        l.surface(m);
+        double sum = 0;
+        int n = 0;
+        for (size_t v = 0; v < m.vertices.size(); v += LiquidMesh::kFloats) {
+            const float* p = &m.vertices[v];
+            if (p[0] < 0.3f || p[0] > 1.7f || p[2] < 0.3f || p[2] > 1.7f) continue;
+            sum += double(p[9]); ++n;
+        }
+        const double real = l.volume() / 4;   // m^3 over 2 x 2 m
+        CHECK(n > 100 && std::fabs(sum / n / real - 1) < 0.2, "a sheet of %g m is drawn as one of %g m", real, sum / std::max(n, 1));
+    }
 }
 
 static void noAllocations() {
@@ -388,7 +409,7 @@ static void film() {
 
 int main(int argc, char** argv) {
     struct { const char* name; void (*run)(); } all[] = {{"rest", rest}, {"wave", standingWave}, {"dam", damBreak}, {"solitary", solitaryWaves}, {"breaker", overturning}, {"floating", floating},
-        {"jet", jet}, {"balance", balance}, {"everywhere", everywhere}, {"surface", surface}, {"allocations", noAllocations}, {"film", film}, {"bits", sameBits}};
+        {"jet", jet}, {"balance", balance}, {"everywhere", everywhere}, {"surface", surface}, {"thickness", thickness}, {"allocations", noAllocations}, {"film", film}, {"bits", sameBits}};
     for (auto& t : all) if (argc < 2 || std::strcmp(argv[1], t.name) == 0) t.run();
     return finish("liquid3d");
 }

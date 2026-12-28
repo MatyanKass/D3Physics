@@ -164,6 +164,8 @@ void Liquid::Data::makePlates() {
             p.half = t.half / h;
             p.margin = 0.75f * t.half / h + 0.02f;
             p.swimmer = int32_t(q);
+            p.down = minf(p.n.x, 0) + minf(p.n.y, 0) + minf(p.n.z, 0);
+            p.up = maxf(p.n.x, 0) + maxf(p.n.y, 0) + maxf(p.n.z, 0);
             plates.push_back(p);
         }
     }
@@ -190,14 +192,22 @@ void Liquid::Data::makePlates() {
     }
 }
 
+// Surely inside of a box, asked before the dearer distance: most ways through a wall cross it far from its edges.
+static D3_INLINE bool insideBox(const Hull1& u, Vec3 x) {
+    if (u.type != ShapeType::Box) return false;
+    const Vec3 l = vabs(tmul(u.R, x - u.p));
+    return l.x < u.half.x && l.y < u.half.y && l.z < u.half.z;
+}
+
 bool Liquid::Data::parted(uint64_t which, Vec3 a, Vec3 b) const {
     for (size_t q = 0; which; ++q, which >>= 1) {
         if (!(which & 1)) continue;
         const Plate& p = plates[q];
         const float da = dot(p.n, a) - p.mid, db = dot(p.n, b) - p.mid;
         if ((da >= 0) == (db >= 0)) continue;
+        const Vec3 x = a + (b - a) * (da / (da - db));
         Vec3 n;
-        if (distanceTo(p.u, a + (b - a) * (da / (da - db)), h, n) <= p.margin) return true;
+        if (insideBox(p.u, x) || distanceTo(p.u, x, h, n) <= p.margin) return true;
     }
     return false;
 }
@@ -225,7 +235,8 @@ float Liquid::Data::ownRoom(int c, Vec3 from, Vec3 m, uint64_t which) const {
         const float side = here >= 0 ? there : -there;         // of the middle: negative across the wall
         if (side >= 0.5f * wide + p.half) continue;            // the wall does not reach into the cell
         Vec3 n;
-        if (distanceTo(p.u, m - p.n * there, h, n) > p.margin) continue;   // past its edge
+        const Vec3 x = m - p.n * there;
+        if (!insideBox(p.u, x) && distanceTo(p.u, x, h, n) > p.margin) continue;   // past its edge
         const Vec3 n2 = vabs(p.n);
         float& mine = part[n2.x >= n2.y && n2.x >= n2.z ? 0 : (n2.y >= n2.z ? 1 : 2)];
         mine = minf(mine, clampf((side - p.half) / wide + 0.5f, 0.0f, 1.0f));
@@ -253,9 +264,18 @@ void Liquid::Data::besideCells() {
                 const Vec3 middle{float(i) + 0.5f, float(j) + 0.5f, float(k) + 0.5f};
                 // which of the 27 around are on this side
                 float free[27];
+                uint64_t cuts[27] = {};    // the walls that reach into it, and some that nearly do: ownRoom() looks closer
+                { int p1 = 0; for (uint64_t m = which; m; ++p1, m >>= 1) {
+                    if (!(m & 1)) continue;
+                    const Plate& p = plates[size_t(p1)];
+                    const float here = dot(p.n, middle) - p.mid, most = 0.5f * (p.up - p.down) + p.half + 1e-3f;
+                    const Vec3 up = here >= 0 ? p.n : -p.n;
+                    for (int q = 0; q < 27; ++q) if (std::fabs(here) + up.x * float(q % 3 - 1) + up.y * float(q / 3 % 3 - 1) + up.z * float(q / 9 - 1) < most) cuts[q] |= uint64_t(1) << p1;
+                } }
                 for (int q = 0; q < 27; ++q) {
                     const int di = q % 3 - 1, dj = q / 3 % 3 - 1, dk = q / 9 - 1;
-                    free[q] = ownRoom(c + di + dj * sx + dk * sx * sy, middle, middle + Vec3{float(di), float(dj), float(dk)}, which);
+                    if (!cuts[q]) { free[q] = room[size_t(c + di + dj * sx + dk * sx * sy)]; continue; }
+                    free[q] = ownRoom(c + di + dj * sx + dk * sx * sy, middle, middle + Vec3{float(di), float(dj), float(dk)}, cuts[q]);
                 }
                 static const float w[3] = {0.125f, 0.75f, 0.125f};
                 float all = 0;
@@ -315,16 +335,23 @@ inline float weightOf(const Nodes& o, int q) { return (q & 1 ? o.fx : 1 - o.fx) 
 }  // namespace
 
 // Those of the plates that can stand between x and a node next to it, less than a cell away along each axis.
-uint64_t Liquid::Data::nearOnly(Vec3 x, uint64_t which) const {
-    uint64_t out = 0, m = which;
-    for (size_t q = 0; m; ++q, m >>= 1)
-        if ((m & 1) && std::fabs(dot(plates[q].n, x) - plates[q].mid) < std::fabs(plates[q].n.x) + std::fabs(plates[q].n.y) + std::fabs(plates[q].n.z) + 0.01f) out |= uint64_t(1) << q;
-    return out;
+bool Liquid::Data::nearOnly(Vec3 x, uint64_t which, NearPlates& out) const {
+    out.n = 0;
+    uint64_t m = which;
+    for (int32_t q = 0; m; ++q, m >>= 1) {
+        if (!(m & 1)) continue;
+        const Plate& p = plates[size_t(q)];
+        const float here = dot(p.n, x) - p.mid;
+        if (!(std::fabs(here) < p.up - p.down + 0.01f)) continue;
+        out.of[out.n].q = q;
+        out.of[out.n++].here = here;
+    }
+    return out.n > 0;
 }
 
 // Which nodes of an axis a particle deals with, and their weights. In a cell whose middle is behind the wall it may see
 // hardly any: then those half a cell further in.
-float Liquid::Data::seen(Vec3 x, int axis, uint64_t near, uint64_t which, int32_t* node, float* weight) const {
+float Liquid::Data::seen(Vec3 x, int axis, const NearPlates& near, uint64_t which, int32_t* node, float* weight) const {
     float all = 0;
     for (int round = 0; round < 2; ++round) {
         if (round) {
@@ -340,27 +367,51 @@ float Liquid::Data::seen(Vec3 x, int axis, uint64_t near, uint64_t which, int32_
             x = vmin(vmax(y, Vec3{1.5f, 1.5f, 1.5f}), Vec3{float(sx) - 2.0f, float(sy) - 2.0f, float(sz) - 2.0f});
         }
         const Nodes o = nodesOf(x, axis);
-        all = 0;
-        for (int q = 0; q < 8; ++q) {
-            const int c = at(o.i + (q & 1), o.j + (q >> 1 & 1), o.k + (q >> 2));
-            const int by = shut[axis][size_t(c)];
-            node[q] = c;
-            const uint64_t those = round ? which : near;
-            weight[q] = parted(by ? those & ~(uint64_t(1) << (by - 1)) : those, x, nodeAt(o, q, axis)) ? 0.0f : weightOf(o, q);
-            all += weight[q];
+        // Most plates have the particle and all eight nodes on one side. The margin is far above the rounding, so that what is
+        // left out here is what parted() would say no to.
+        struct Close { int32_t plate; Vec3 n; float first; bool above; } close[64];
+        int closeN = 0;
+        const Vec3 first = nodeAt(o, 0, axis) - x;
+        const auto look = [&](int q, float here) {
+            const Plate& p = plates[size_t(q)];
+            const float d = here + dot(p.n, first);
+            if (here >= 0 ? d + p.down > 1e-3f : d + p.up < -1e-3f) return;
+            close[closeN++] = {q, p.n, d, here >= 0};
+        };
+        if (!round) for (int m = 0; m < near.n; ++m) look(near.of[m].q, near.of[m].here);
+        else { int q = 0; for (uint64_t m = which; m; ++q, m >>= 1) if (m & 1) look(q, dot(plates[size_t(q)].n, x) - plates[size_t(q)].mid); }
+        const int c = at(o.i, o.j, o.k);
+        const F4 wx = set(1 - o.fx, o.fx, 1 - o.fx, o.fx), wy = set(1 - o.fy, 1 - o.fy, o.fy, o.fy);
+        storeu(weight, wx * wy * splat(1 - o.fz));
+        storeu(weight + 4, wx * wy * splat(o.fz));
+        for (int q = 0; q < 4; ++q) { node[q] = c + (q & 1) + (q >> 1) * sx; node[q + 4] = node[q] + sx * sy; }
+        for (int m = 0; m < closeN; ++m) {
+            const Close& p = close[m];
+            const F4 d0 = set(p.first, p.first + p.n.x, p.first + p.n.y, p.first + p.n.x + p.n.y), d1 = d0 + splat(p.n.z);
+            uint32_t across = uint32_t(p.above ? bits(d0 < splat(1e-3f)) | bits(d1 < splat(1e-3f)) << 4 : bits(d0 > splat(-1e-3f)) | bits(d1 > splat(-1e-3f)) << 4);
+            for (int q = 0; across; ++q, across >>= 1)
+                if ((across & 1) && weight[q] != 0 && shut[axis][size_t(node[q])] != p.plate + 1 && parted(uint64_t(1) << p.plate, x, nodeAt(o, q, axis))) weight[q] = 0;
         }
+        all = 0;
+        for (int q = 0; q < 8; ++q) all += weight[q];
+        if (!closeN) break;   // they make 1
         if (all > 0.2f) break;
     }
     return all;
 }
 
-void Liquid::Data::giveCut(const Grain& g, uint64_t which) {
+void Liquid::Data::giveCut(const Grain& g, int32_t index, uint64_t which, const NearPlates& near) {
     const Vec3 x{g.x, g.y, g.z};
     const float v[3] = {g.u, g.v, g.w};
-    const uint64_t near = nearOnly(x, which);
+    Seen mine;
+    const int32_t slot = cache.n.fetch_add(1, std::memory_order_relaxed);
+    const bool room1 = size_t(slot) < cache.of.size();
+    Seen& keep = room1 ? cache.of[size_t(slot)] : mine;
+    if (room1) cache.at[size_t(index)] = slot;
+    keep.x = x;
     for (int a = 0; a < 3; ++a) {
-        int32_t node[8]; float weight[8];
-        seen(x, a, near, which, node, weight);
+        const int32_t* node = keep.node[a]; const float* weight = keep.weight[a];
+        keep.all[a] = seen(x, a, near, which, keep.node[a], keep.weight[a]);
         for (int q = 0; q < 8; ++q) {
             const size_t c = size_t(node[q]);
             const float w = weight[q];
@@ -371,13 +422,17 @@ void Liquid::Data::giveCut(const Grain& g, uint64_t which) {
     }
 }
 
-Vec3 Liquid::Data::takeCut(const Grain& g, uint64_t which, Vec3& way) const {
+Vec3 Liquid::Data::takeCut(const Grain& g, int32_t index, uint64_t which, const NearPlates& near, Vec3& way) const {
     const Vec3 x{g.x, g.y, g.z}, own{g.u, g.v, g.w}, free = own + Vec3{0, fallNow, 0};
-    const uint64_t near = nearOnly(x, which);
     Vec3 v;
+    const int32_t slot = size_t(index) < cache.at.size() ? cache.at[size_t(index)] : -1;
+    const Seen* kept = slot >= 0 ? &cache.of[size_t(slot)] : nullptr;
+    if (kept && !(kept->x.x == x.x && kept->x.y == x.y && kept->x.z == x.z)) kept = nullptr;
     for (int a = 0; a < 3; ++a) {
-        int32_t node[8]; float weight[8];
-        const float all = seen(x, a, near, which, node, weight);
+        int32_t node1[8]; float weight1[8];
+        const float all = kept ? kept->all[a] : seen(x, a, near, which, node1, weight1);
+        const int32_t* node = kept ? kept->node[a] : node1;
+        const float* weight = kept ? kept->weight[a] : weight1;
         float now = 0, change = 0;
         for (int q = 0; q < 8; ++q) {
             const size_t c = size_t(node[q]);
@@ -493,15 +548,68 @@ void Liquid::Data::captured() {
 
 // The way of a particle from -> to while the bodies with thin walls go from x0, q0 to x, q: along it, and along the walls it
 // meets. The end is outside of every shape of the last body it meets.
+// Cells that the bounds of a hull touch: most particles are in none of them.
+void Liquid::Data::markReach() {
+    inReach.assign(cells(), 0);
+    for (const Hull1& u : hulls) {
+        int b[6];
+        for (int a = 0; a < 3; ++a) {
+            const int top1 = (a == 0 ? sx : a == 1 ? sy : sz) - 1;
+            b[a] = int(clampf(std::floor(get(u.lo, a)), 0.0f, float(top1)));
+            b[a + 3] = int(clampf(std::floor(get(u.hi, a)), 0.0f, float(top1)));
+        }
+        for (int k = b[2]; k <= b[5]; ++k) for (int j = b[1]; j <= b[4]; ++j) std::fill_n(&inReach[size_t(at(b[0], j, k))], b[3] - b[0] + 1, uint8_t(1));
+    }
+}
+
+void Liquid::Data::aim() {
+    markReach();
+    sweepers.resize(swimmers.size());
+    for (size_t k = 0; k < swimmers.size(); ++k) {
+        const Swimmer& s = swimmers[k];
+        Sweeper& o = sweepers[k];
+        o = {};
+        const auto put = [](float* to, const Mat3& m, Vec3 x) {
+            const Vec3 one[4] = {mul(m, Vec3{1, 0, 0}), mul(m, Vec3{0, 1, 0}), mul(m, Vec3{0, 0, 1}), x};
+            for (int c = 0; c < 4; ++c) for (int a = 0; a < 3; ++a) to[4 * c + a] = get(one[c], a);
+        };
+        put(o.then, toMat3(conj(s.q0)), s.x0);
+        put(o.now, toMat3(conj(s.q)), s.x);
+        for (int a = 0; a < 3; ++a) { o.least[a] = minf(s.reach0[a], s.reach1[a]) - 2 * kSkin; o.most[a] = maxf(s.reach0[a + 3], s.reach1[a + 3]) + 2 * kSkin; }
+        o.least[3] = -1; o.most[3] = 1;
+    }
+    constexpr float kMore = kSkin + 2e-3f;   // far above the rounding: a quick no is one of the exact test, too
+    hullBounds.resize(hulls.size() * 8);
+    for (size_t u = 0; u < hulls.size(); ++u)
+        for (int a = 0; a < 4; ++a) {
+            hullBounds[u * 8 + size_t(a)] = a < 3 ? get(hulls[u].lo0, a) - kMore : -1;
+            hullBounds[u * 8 + size_t(a) + 4] = a < 3 ? get(hulls[u].hi0, a) + kMore : 1;
+        }
+}
+
 Vec3 Liquid::Data::swept(Vec3 from, Vec3 to, Vec3* v, bool& stuck) const {
-    int bodies = 0;
+    int bodies = 0, close = 0;
     for (int pass = 0; pass < 3; ++pass) {
     bodies = 0;
     for (const Swimmer& s : swimmers) {
-        const Vec3 lo = vmin(from, to), hi = vmax(from, to);
-        float r[6];
-        for (int a = 0; a < 3; ++a) { r[a] = minf(s.reach0[a], s.reach1[a]); r[a + 3] = maxf(s.reach0[a + 3], s.reach1[a + 3]); }
-        if (!holds(r, lo, hi, 2 * kSkin)) continue;
+        {   // the way in the axes of the body, roughly: does it come near the bounds of any shape?
+            const Sweeper& quick = sweepers[size_t(&s - swimmers.data())];
+            const F4 p = set(from.x, from.y, from.z, 0.0f), q = set(to.x, to.y, to.z, 0.0f);
+            if (bits((max(p, q) <= loadu(quick.least)) | (min(p, q) >= loadu(quick.most)))) continue;
+            const auto into = [](const float* m, F4 x) {
+                alignas(16) float d[4];
+                store(d, x - loadu(m + 12));
+                return loadu(m) * splat(d[0]) + loadu(m + 4) * splat(d[1]) + loadu(m + 8) * splat(d[2]);
+            };
+            const F4 a = into(quick.then, p), b = into(quick.now, q), least = min(a, b), most = max(a, b);
+            bool any = false;
+            for (int u = s.hull0; u < s.hull1 && !any; ++u) {
+                const float* bound = &hullBounds[size_t(u) * 8];
+                any = !bits((most < loadu(bound)) | (least > loadu(bound + 4)));
+            }
+            if (!any) continue;
+            ++close;
+        }
         Vec3 a = rotate(conj(s.q0), from - s.x0), b = rotate(conj(s.q), to - s.x);
         bool met = false;
         for (int round = 0;; ++round) {
@@ -525,6 +633,7 @@ Vec3 Liquid::Data::swept(Vec3 from, Vec3 to, Vec3* v, bool& stuck) const {
         }
         if (met) { to = s.x + rotate(s.q, b); ++bodies; }
     }
+    if (!close) return to;   // and it is in none of them
     if (bodies < 2) return outOfHulls(to, v);   // between two bodies: what one has moved, the other must see again
     }
     to = outOfHulls(to, v);
@@ -536,6 +645,7 @@ Vec3 Liquid::Data::swept(Vec3 from, Vec3 to, Vec3* v, bool& stuck) const {
 // does not get such a particle out. It leaves by the nearest side, which for a thin wall is always the side it is on; never
 // through a plate.
 Vec3 Liquid::Data::outOfHulls(Vec3 x, Vec3* v) const {
+    if (x.x >= 0 && x.y >= 0 && x.z >= 0 && x.x < float(sx) && x.y < float(sy) && x.z < float(sz) && !inReach[size_t(at(int(x.x), int(x.y), int(x.z)))]) return x;
     for (int round = 0; round < 2; ++round) {
         bool moved = false;
         for (const Swimmer& s : swimmers)
@@ -634,13 +744,16 @@ void Liquid::Data::carry(World*) {
         if (!old || lengthSq(x - s.x) > far * far || std::fabs(old->q.x * s.q.x + old->q.y * s.q.y + old->q.z * s.q.z + old->q.w * s.q.w) < 0.7f) { s.fresh = true; continue; }
         s.fresh = false;
         s.x0 = x; s.q0 = old->q;
-        // the bounds then: a ball around the middle that holds the body at any turn
-        float r = 0;
-        for (int a = 0; a < 3; ++a) r = maxf(r, maxf(std::fabs(s.reach1[a] - get(s.x, a)), std::fabs(s.reach1[a + 3] - get(s.x, a))));
-        r *= 1.7321f;
-        for (int a = 0; a < 3; ++a) { s.reach0[a] = get(x, a) - r; s.reach0[a + 3] = get(x, a) + r; }
+        Vec3 lo0{1e9f, 1e9f, 1e9f}, hi0 = -lo0;   // the bounds then: those in its own axes, turned
+        for (int u = s.hull0; u < s.hull1; ++u) { lo0 = vmin(lo0, hulls[size_t(u)].lo0); hi0 = vmax(hi0, hulls[size_t(u)].hi0); }
+        const Mat3 turn = toMat3(s.q0);
+        const Vec3 mid = x + mul(turn, (lo0 + hi0) * 0.5f), half = (hi0 - lo0) * 0.5f;
+        const Vec3 wide = vabs(mul(turn, Vec3{half.x, 0, 0})) + vabs(mul(turn, Vec3{0, half.y, 0})) + vabs(mul(turn, Vec3{0, 0, half.z})) + Vec3{0.01f, 0.01f, 0.01f};
+        for (int a = 0; a < 3; ++a) { s.reach0[a] = get(mid, a) - get(wide, a); s.reach0[a + 3] = get(mid, a) + get(wide, a); }
     }
     if (any) {
+        aim();
+        const bool anew = std::any_of(swimmers.begin(), swimmers.end(), [](const Swimmer& s) { return s.fresh; });
         crushed.assign(size_t(count), 0);
         if (keys.size() < size_t(count)) keys.resize(size_t(count));
         const Vec3 lo{kPad - 0.9f, kPad - 0.9f, kPad - 0.9f}, hi{float(kPad + nx) + 0.9f, float(kPad + ny) + 0.9f, float(kPad + nz) + 0.9f};
@@ -649,7 +762,8 @@ void Liquid::Data::carry(World*) {
                 Grain& g = grains[size_t(a)];
                 const Vec3 x{g.x, g.y, g.z};
                 Vec3 y = x, v{g.u, g.v, g.w};
-                for (const Swimmer& s : swimmers) {
+                if (!anew && !mayMeet(load(&g.x), load(&g.x))) continue;
+                if (anew) for (const Swimmer& s : swimmers) {
                     if (!s.fresh || !holds(s.reach1, y, y, kSkin)) continue;
                     for (int u = s.hull0; u < s.hull1; ++u) {
                         Vec3 n;
@@ -693,16 +807,7 @@ void Liquid::Data::settle(World& world) {
         remember();
     } else {
         pose(&world);
-        inReach.assign(cells(), 0);   // cells that the bounds of a hull touch: most particles are in none of them
-        for (const Hull1& u : hulls) {
-            int b[6];
-            for (int a = 0; a < 3; ++a) {
-                const int top1 = (a == 0 ? sx : a == 1 ? sy : sz) - 1;
-                b[a] = int(clampf(std::floor(get(u.lo, a)), 0.0f, float(top1)));
-                b[a + 3] = int(clampf(std::floor(get(u.hi, a)), 0.0f, float(top1)));
-            }
-            for (int k = b[2]; k <= b[5]; ++k) for (int j = b[1]; j <= b[4]; ++j) std::fill_n(&inReach[size_t(at(b[0], j, k))], b[3] - b[0] + 1, uint8_t(1));
-        }
+        markReach();
         const size_t parts = size_t(count / 4096 + 1);
         if (asideParts.size() < parts) asideParts.resize(parts);
         for (auto& v : asideParts) v.clear();

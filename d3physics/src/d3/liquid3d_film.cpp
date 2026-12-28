@@ -218,7 +218,7 @@ bool Liquid::Data::unpack(const uint8_t* p, size_t size) {
     return e.good;
 }
 void Liquid::saveState(std::vector<uint8_t>& out) const { out.clear(); d_->pack(out); }
-bool Liquid::loadState(const std::vector<uint8_t>& in) { return d_->unpack(in.data(), in.size()); }
+bool Liquid::loadState(const std::vector<uint8_t>& in) { d_->cache.at.clear(); return d_->unpack(in.data(), in.size()); }
 
 // ---------------------------------------------------------------- writing
 

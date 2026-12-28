@@ -309,6 +309,7 @@ float Liquid::Data::mixed(const float* f, float x, float y, float z) const {  //
 }
 
 void Liquid::Data::toGridPass(float fall) {
+    if (!plates.empty()) cache.start(size_t(count));
     const int slabs = (sz + kSlab - 1) / kSlab, sxy = sx * sy;
     eachRow([&](int c0, int) {
         for (auto& p : pair) std::memset(&p[size_t(c0) * 2], 0, size_t(sx) * 2 * sizeof(float));
@@ -321,6 +322,7 @@ void Liquid::Data::toGridPass(float fall) {
             float* pv = pair[1].data();
             float* pw = pair[2].data();
             const F4 shift = splat(0.5f);
+            NearPlates plate;
             for (int a = b; a < e; ++a) {
                 const Grain& g = grains[size_t(a)];
                 // where the particle is between the middles and between the corners of the cells
@@ -329,7 +331,7 @@ void Liquid::Data::toGridPass(float fall) {
                 alignas(16) float f[4], m[4], fi[4], mi[4];
                 store(f, x - ix); store(m, y - iy); store(fi, ix); store(mi, iy);
                 const int ci = int(fi[0]), cj = int(fi[1]), ck = int(fi[2]), mx = int(mi[0]), my = int(mi[1]), mz = int(mi[2]);
-                if (const size_t c0 = size_t(ci + sx * cj + sxy * ck); (nearby[c0] & 4) && nearOnly({g.x, g.y, g.z}, cellPlates[c0])) { giveCut(g, cellPlates[c0]); continue; }
+                if (const size_t c0 = size_t(ci + sx * cj + sxy * ck); (nearby[c0] & 4) && nearOnly({g.x, g.y, g.z}, cellPlates[c0], plate)) { giveCut(g, a, cellPlates[c0], plate); continue; }
                 auto give = [&](float* p, int c, float vel1, float wx, float wy, float wz) {
                     const F4 v = set((1.0f - wx) * vel1, 1.0f - wx, wx * vel1, wx);
                     const F4 near = v * splat(1.0f - wz), far = v * splat(wz);
@@ -393,10 +395,11 @@ void Liquid::Data::toGrainsPass(float dt) {
     const Vec3 lo{float(kPad) + 1e-3f, float(kPad) + 1e-3f, float(kPad) + 1e-3f};
     const Vec3 hi{float(kPad + nx) - 1e-3f, float(kPad + ny) - 1e-3f, float(kPad + nz) - 1e-3f};
     const bool thinWalls = sweeps;
-    if (thinWalls) crushed.assign(size_t(n), 0);
+    if (thinWalls) { crushed.assign(size_t(n), 0); aim(); }
     const F4 least = set(lo.x, lo.y, lo.z, -1e30f), most = set(hi.x, hi.y, hi.z, 1e30f);
     jobs->chunks(n, kChunk / 4, [&](int, int b, int e, int) {
         const float *pu = pair[0].data(), *pv = pair[1].data(), *pw = pair[2].data();
+        NearPlates plate;
         for (int a = b; a < e; ++a) {
             Grain& g = grains[size_t(a)];
             const Vec3 from{g.x, g.y, g.z};
@@ -420,9 +423,9 @@ void Liquid::Data::toGrainsPass(float dt) {
                 return a0 + gz * fz;
             };
             F4 to;
-            if (const int c0 = ci + sx * cj + sxy * ck; (nearby[size_t(c0)] & 4) && nearOnly({g.x, g.y, g.z}, cellPlates[size_t(c0)])) {
+            if (const int c0 = ci + sx * cj + sxy * ck; (nearby[size_t(c0)] & 4) && nearOnly({g.x, g.y, g.z}, cellPlates[size_t(c0)], plate)) {
                 Vec3 way;
-                const Vec3 v = takeCut(g, cellPlates[size_t(c0)], way);
+                const Vec3 v = takeCut(g, a, cellPlates[size_t(c0)], plate, way);
                 g.u = v.x; g.v = v.y; g.w = v.z;
                 to = min(max(x + set(way.x, way.y, way.z, 0.0f) * toCells, least), most);
             } else {
@@ -452,7 +455,7 @@ void Liquid::Data::toGrainsPass(float dt) {
             if (thinWalls) {
                 Vec3 v{g.u, g.v, g.w};
                 bool stuck = false;
-                const Vec3 o = swept(from, {q[0], q[1], q[2]}, &v, stuck);
+                const Vec3 o = mayMeet(x, load(q)) ? swept(from, {q[0], q[1], q[2]}, &v, stuck) : Vec3{q[0], q[1], q[2]};
                 // squeezed between a body and the ground or a side it waits outside of the box, not in the wall; and if there is no room either, on the account
                 g.u = v.x; g.v = v.y; g.w = v.z;
                 const Vec3 beyond{0.9f, 0.9f, 0.9f}, p = vmin(vmax(o, lo - beyond), hi + beyond);

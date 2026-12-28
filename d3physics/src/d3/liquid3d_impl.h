@@ -8,6 +8,8 @@
 // in the same order with any number of threads.
 #pragma once
 
+#include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -93,7 +95,10 @@ struct Plate {
     float half = 0;                 // of its thickness, cells
     float margin = 0;               // cells: plates that meet at a corner overlap by it
     int32_t swimmer = 0;
+    float down = 0, up = 0;         // sums of the parts of n below and above 0: how far the corners of a cell lie to its sides
 };
+// The plates near a particle, and how far it is above each.
+struct NearPlates { int n = 0; struct { int32_t q; float here; } of[64]; };
 struct Thin { bool on = false; Vec3 n; float mid = 0, half = 0; };   // of a hull, in its own axes, metres
 // A hollow of a body whose water somebody else keeps (a Vessel): to the liquid it is solid, up to the rim.
 struct Lid { int32_t body = -1; Vec3 at; Quat turn; Vec3 half; std::shared_ptr<const Hull> hull; };   // in the principal axes, metres
@@ -204,6 +209,17 @@ struct Liquid::Data {
     std::vector<Beside> beside;                   // cells next to plates, and the weight that full water would give their faces
     std::vector<std::vector<Beside>> besideParts;
     float fallNow = 0;                            // m/s that gravity gives in the sub-step
+    struct Sweeper { float then[16], now[16], least[4], most[4]; };   // per swimmer, for the quick no of swept(): columns into its axes and its place, then and now; bounds of both
+    std::vector<float> hullBounds;                            // of the hulls in the axes of their bodies, with a margin: 4 + 4 each
+    std::vector<Sweeper> sweepers;
+    bool mayMeet(simd::F4 from, simd::F4 to) const {                      // else swept() changes nothing
+        using namespace simd;
+        const F4 hi = max(from, to), lo = min(from, to);
+        for (const Sweeper& s : sweepers) if (!(bits((hi <= loadu(s.least)) | (lo >= loadu(s.most))) & 7)) return true;
+        return false;
+    }
+    void markReach();                                         // fills inReach
+    void aim();                                               // before swept(), whenever the bodies have moved
     void findThin(World* world);
     void makePlates();
     bool parted(uint64_t which, Vec3 a, Vec3 b) const;        // a plate stands between
@@ -212,10 +228,28 @@ struct Liquid::Data {
     void besideCells();
     void fillBeside();
     void airBeside();
-    uint64_t nearOnly(Vec3 x, uint64_t which) const;
-    float seen(Vec3 x, int axis, uint64_t near, uint64_t which, int32_t* node, float* weight) const;
-    void giveCut(const liq::Grain& g, uint64_t which);
-    Vec3 takeCut(const liq::Grain& g, uint64_t which, Vec3& way) const;     // new velocity; way: the flow that carries it
+    bool nearOnly(Vec3 x, uint64_t which, liq::NearPlates& out) const;
+    float seen(Vec3 x, int axis, const liq::NearPlates& near, uint64_t which, int32_t* node, float* weight) const;
+    // What seen() said while the particles gave: they take with the same weights from the same places. By the number of the
+    // particle; who finds no room, or has been moved since, asks anew, so that the answers never depend on the threads.
+    struct Seen { Vec3 x; float all[3]; int32_t node[3][8]; float weight[3][8]; };
+    struct SeenCache {
+        std::vector<Seen> of;
+        std::vector<int32_t> at;                  // per particle: into `of`, -1: not there
+        std::atomic<int32_t> n{0};                // asked for
+        SeenCache() = default;
+        SeenCache(const SeenCache&) {}
+        SeenCache& operator=(const SeenCache&) = delete;
+        void start(size_t count) {
+            const size_t need = size_t(n.load());
+            if (need > of.size()) of.resize(need + need / 4 + 64);
+            if (at.size() < count) at.resize(count + count / 8);
+            std::fill(at.begin(), at.end(), -1);
+            n = 0;
+        }
+    } cache;
+    void giveCut(const liq::Grain& g, int32_t index, uint64_t which, const liq::NearPlates& near);
+    Vec3 takeCut(const liq::Grain& g, int32_t index, uint64_t which, const liq::NearPlates& near, Vec3& way) const;     // new velocity; way: the flow that carries it
     void capture();
     void captured();                              // after the pressure: its share of the push
     Vec3 swept(Vec3 from, Vec3 to, Vec3* v, bool& stuck) const;   // stuck: between bodies, there is no room
