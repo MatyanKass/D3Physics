@@ -13,6 +13,10 @@ uniform vec4 uLens;                       // near, far, 1 / width and 1 / height
 uniform vec3 uEye, uAhead;
 uniform int uDirect;                      // 1: no float targets, straight into the picture
 uniform vec4 uHotAt[4], uHotCol[4]; uniform int uHots;   // lights of the fires: place, strength; colour, radius^2
+uniform float uPix;                       // one dot of the field across, at 1 m of distance
+// The mip level of the noise for a sample that is `scale` tiles of noise to a metre, seen from `far` m: detail finer
+// than the field can hold is averaged away before it is sampled, else it breaks up into squares as the field is enlarged.
+float noiseLod(float scale, float far){ return log2(max(uPix * far * scale * 32.0 * 1.4, 1.0)); }
 vec3 blackbody(float t){ return texture(uBB, vec2((t - 700.0) / 1900.0 * (255.0 / 256.0) + 0.5 / 256.0, 0.5)).rgb; }
 // how far along a ray the scene is, at this pixel of the target
 float sceneFar(vec3 rd){
@@ -25,9 +29,9 @@ vec3 glowAround(vec3 p){
   for (int i = 0; i < uHots; i++) { vec3 t = uHotAt[i].xyz - p; c += uHotCol[i].rgb * uHotAt[i].w / (0.4 + dot(t, t) + 3.0 * uHotCol[i].a); }
   return c;
 }
-// without a float target the mixing happens after tone mapping: very hot light is held back at its own hue, else yellow
-// mixed with black soot turns olive
-vec3 capped(vec3 c){ c *= min(1.0, 1.9 / max(c.r, 1e-3)); c.g *= mix(1.0, 0.55, smoothstep(0.8, 1.8, c.r)); return c; }
+// without a float target the mixing happens after tone mapping: very hot light is held back, green half way between
+// keeping its own hue (all orange, no yellow core) and keeping its full strength (olive where it mixes with black soot)
+vec3 capped(vec3 c){ float k = min(1.0, 2.1 / max(c.r, 1e-3)); return vec3(c.r * k, mix(c.g * k, min(c.g, 1.15), 0.5), c.b * k); }
 // what the pass writes: light added and share of the light behind that gets through
 vec4 hotOut(vec3 light, float cover){
   if (uDirect == 1) return vec4(tone(capped(light / max(cover, 0.02))), cover);

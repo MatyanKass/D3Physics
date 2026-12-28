@@ -225,7 +225,7 @@ void App::dots() {
 void App::flames(const Frame* f) {
     if (fireLook < 0) fireLook = fireTop_ = win_.touch ? 1 : 2;
     constexpr int kAsked[] = {160, 600, 1200, 4000};
-    const int puffs = kAsked[std::clamp(fireLook, 0, 3)];
+    const int puffs = std::min(kAsked[std::clamp(fireLook, 0, 3)], d3fire::kPuffs);   // the snapshot holds no more
     if (puffs != firePuffs_) { firePuffs_ = puffs; sim_.send({Command::Fire, {float(puffs)}}); }
     fx_ = f ? &f->fx : nullptr;
 #ifdef D3_FIRE_MOCK
@@ -246,7 +246,8 @@ void App::ease(float dt) {
     paceSlow_ = fps_ < 42 || (g.known && g.all > 15.5f) ? paceSlow_ + dt : 0;
     paceEasy_ = fps_ > 55 ? paceEasy_ + dt : 0;
     const int shorter = std::min(win_.w, win_.h);
-    const bool burning = fx_ && (!fx_->puffs.empty() || !fx_->flames.empty());
+    // only fire that is on the screen costs anything worth giving up
+    const bool burning = gl_->fireSeen() > 0.01f;
     if (paceSlow_ > 2.5f && ((burning && fireLook > 0) || (near && waterLook > 0) || level_ > 0)) {
         if (burning && fireLook > 0) --fireLook; else if (near && waterLook > 0) --waterLook; else --level_;
         if (paceBack_ < 15) paceWait_ = std::min(240.0f, 2 * paceWait_);

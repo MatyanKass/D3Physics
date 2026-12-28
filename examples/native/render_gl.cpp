@@ -195,6 +195,7 @@ public:
         return 0;
 #endif
     }
+    float fireSeen() const override { return fireShare_; }
     float loaded() const override {
 #if D3_DEMO_MODELS
         return library_ ? meshes_.loaded() : 1.0f;
@@ -243,10 +244,14 @@ private:
     void lightsUse(const Program& p);
     void fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side, V3 up, float t, float aspect);
     struct { int w = 0, h = 0; GLuint t = 0, fb = 0; } hot_;   // the coarse field of fire and smoke
+    struct { GLuint t = 0, fb = 0; } solid_;   // depths of what is solid, kept before glass writes over them
+    bool solidNow_ = false;                    // ... in this picture
+    float fireShare_ = 0;                      // of the picture that fire and smoke covered last
     GLuint bbTex_ = 0, noiseTex_ = 0, puffVao_ = 0, puffVb_ = 0, sparkVao_ = 0, sparkVb_ = 0;
     std::vector<float> bb_, puffV_;
     struct HotItem { float far; int puff, flame; };            // one of the two is -1
     std::vector<HotItem> hotOrder_;
+    std::vector<std::pair<float, int>> veils_;
     float glowAt_[16] = {}, glowCol_[16] = {};
     int glows_ = 0;
 
@@ -553,7 +558,7 @@ void GlRenderer::drop(bool gone) {
         const GLuint va[] = {cloth_.vao, empty_, landVao_, dotVao_, hudVao_, pond_.bedVao, dropVao_, skinVao_}, b[] = {cloth_.vb, ib_, landVb_, landIb_, dotVb_, hudVb_, pond_.bedIb, dropVb_, skinVb_, skinIb_}, t[] = {shadowTex_, atlas_, pond_.tile, pond_.ripple};
         glDeleteVertexArrays(8, va); glDeleteBuffers(10, b); glDeleteTextures(4, t); glDeleteFramebuffers(1, &shadowFb_);
     }
-    hulls_.clear(); tgt_ = {}; air_ = {}; hot_ = {}; skinStep_ = ~uint64_t(0); skinN_ = 0; pond_ = {}; atlasVersion_ = -1; getQuery_ = nullptr; fence_[0] = fence_[1] = nullptr; gpu_ = {}; open_ = -1; ring_ = 0;
+    hulls_.clear(); tgt_ = {}; air_ = {}; hot_ = {}; solid_ = {}; skinStep_ = ~uint64_t(0); skinN_ = 0; pond_ = {}; atlasVersion_ = -1; getQuery_ = nullptr; fence_[0] = fence_[1] = nullptr; gpu_ = {}; open_ = -1; ring_ = 0;
     for (bool& a : asked_) a = false;
 }
 
@@ -562,6 +567,7 @@ void GlRenderer::target(int w, int h) {
     if (tgt_.w) { const GLuint t[] = {tgt_.color, tgt_.copy, tgt_.depth, tgt_.below}, f[] = {tgt_.fb, tgt_.fb2}; glDeleteTextures(4, t); glDeleteFramebuffers(2, f); }
     airFree();
     if (hot_.w) { glDeleteTextures(1, &hot_.t); glDeleteFramebuffers(1, &hot_.fb); hot_ = {}; }
+    if (solid_.t) { glDeleteTextures(1, &solid_.t); glDeleteFramebuffers(1, &solid_.fb); solid_ = {}; }
     tgt_ = {};
     if (!w) return;
     tgt_.w = w; tgt_.h = h;
@@ -902,11 +908,23 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         }
         const bool hot = s.fx && (!s.fx->puffs.empty() || !s.fx->flames.empty() || !s.fx->shocks.empty() || !s.fx->embers.empty());
         if (!clear_.empty() || !clearHulls_.empty()) {
-            if (hot) glDepthMask(GL_FALSE);   // fire is laid over glass too: the depths stay those of what is solid
+            // Fire is laid over glass too, clipped by what is solid: those depths are kept aside before the glass
+            // writes its own. The glass itself is drawn as without any fire.
+            if (hot) {
+                if (!solid_.t) {
+                    solid_.t = texture(tgt_.w, tgt_.h, GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, GL_NEAREST);
+                    glGenFramebuffers(1, &solid_.fb); glBindFramebuffer(GL_FRAMEBUFFER, solid_.fb);
+                    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, solid_.t, 0);
+                    const GLenum none = GL_NONE; glDrawBuffers(1, &none);
+                }
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, tgt_.fb); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, solid_.fb);
+                glBlitFramebuffer(0, 0, tgt_.w, tgt_.h, 0, 0, tgt_.w, tgt_.h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+                glBindFramebuffer(GL_FRAMEBUFFER, tgt_.fb);
+                solidNow_ = true;
+            }
             copy(false); common(P[Glass], pv, sun, s); glUniformMatrix4fv(P[Glass]["uView"], 1, GL_FALSE, pv.m);
             bind(P[Glass], {{"uBehind", tgt_.copy}}); glBindTexture(GL_TEXTURE_2D, shadowTex_);
             things(clear_, clearHulls_, P[Glass], see);
-            glDepthMask(GL_TRUE);
         }
         section(5);
         fire(s, pv, sun, f, side, up, t, aspect);
@@ -1026,6 +1044,19 @@ void GlRenderer::spray(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 sid
 
 // ---------------------------------------------------------------- fire, smoke, the front of a blast
 
+// How a standing flame leans in the wind (m sideways a metre of height) and the box it is marched in. The lean is the
+// wind against the speed of the gas in the flame, 1.9 Q^0.2 m/s with Q in kW (McCaffrey), held below a slope of 1.6:
+// a drawing choice, not a measured correlation.
+struct FlameBox { float leanX, leanZ, x, z, halfX, halfZ, high; };
+static FlameBox flameBox(const float* p) {
+    const float wind = std::hypot(p[8], p[9]), up = 1.9f * std::pow(std::max(p[4] / 1000, 1.0f), 0.2f);
+    const float k = wind > 1e-4f ? std::min(wind / up, 1.6f) / wind : 0;
+    const float high = std::max(p[5], 0.35f * p[3]) * 2.0f, lx = p[8] * k, lz = p[9] * k;
+    // the flame itself ends below three quarters of the box
+    const float x = lx * high * 0.375f, z = lz * high * 0.375f;
+    return {lx, lz, x, z, p[3] * 1.1f + std::fabs(x), p[3] * 1.1f + std::fabs(z), high};
+}
+
 void GlRenderer::hotMake() {
     bb_ = blackTable();
     bbTex_ = texture(kBodies, 1, GL_RGBA16F, GL_RGBA, GL_FLOAT, GL_LINEAR);
@@ -1035,7 +1066,8 @@ void GlRenderer::hotMake() {
     glBindTexture(GL_TEXTURE_3D, noiseTex_);
     glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, kNoise, kNoise, kNoise, 0, GL_RGBA, GL_UNSIGNED_BYTE, n.data());
     for (GLenum k : {GLenum(GL_TEXTURE_WRAP_S), GLenum(GL_TEXTURE_WRAP_T), GLenum(GL_TEXTURE_WRAP_R)}) glTexParameteri(GL_TEXTURE_3D, k, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glGenerateMipmap(GL_TEXTURE_3D);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR); glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glBindTexture(GL_TEXTURE_3D, 0);
     glGenVertexArrays(1, &puffVao_); glGenBuffers(1, &puffVb_);
     glBindVertexArray(puffVao_); glBindBuffer(GL_ARRAY_BUFFER, puffVb_);
@@ -1081,6 +1113,9 @@ void GlRenderer::lightsUse(const Program& p) {
 // Fire and smoke go into a coarse field of light and what gets through, far ones first, clipped by the depths of the
 // scene; the field is then laid over a copy of the picture and the copy is given back.
 void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side, V3 up, float t, float aspect) {
+    const GLuint depths = solidNow_ ? solid_.t : tgt_.depth;
+    const bool own = solidNow_;
+    solidNow_ = false; fireShare_ = 0;
     if (!s.fx) return;
     const d3fire::FrameData& x = *s.fx;
     const int level = std::clamp(s.fireLook, 0, 3);
@@ -1112,17 +1147,18 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
     }
     for (int i = 0; i < flames; ++i) {
         const float* p = &x.flames[size_t(i) * 12];
-        const float high = std::max(p[5], 0.35f * p[3]) * 2.0f, half = p[3] * 1.1f + std::hypot(p[8], p[9]) * 0.15f;
-        const V3 c{p[0], p[1] + high / 2, p[2]};
-        if (cover(c, std::sqrt(2 * half * half + high * high / 4))) hotOrder_.push_back({len(c - s.eye), -1, i});
+        const FlameBox b = flameBox(p);
+        const V3 c{p[0] + b.x, p[1] + b.high / 2, p[2] + b.z};
+        if (cover(c, std::sqrt(b.halfX * b.halfX + b.halfZ * b.halfZ + b.high * b.high / 4))) hotOrder_.push_back({len(c - s.eye), -1, i});
     }
     const bool field = !hotOrder_.empty();
     for (int i = 0; i < shocks; ++i) { const float* p = &x.shocks[size_t(i) * 8]; cover({p[0], p[1], p[2]}, p[3]); }
     x0 = std::max(-1.0f, x0); y0 = std::max(-1.0f, y0); x1 = std::min(1.0f, x1); y1 = std::min(1.0f, y1);
     const bool seen = x1 > x0 && y1 > y0;
+    if (seen && field) fireShare_ = (x1 - x0) * (y1 - y0) / 4;
     std::sort(hotOrder_.begin(), hotOrder_.end(), [](const HotItem& a, const HotItem& b) { return a.far != b.far ? a.far > b.far : a.puff + a.flame * 8 < b.puff + b.flame * 8; });
 
-    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, tgt_.depth);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, depths);
     glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, bbTex_);
     glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_3D, noiseTex_);
     glActiveTexture(GL_TEXTURE0);
@@ -1160,6 +1196,7 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
             glUniform3f(p["uEye"], s.eye.x, s.eye.y, s.eye.z); glUniform3f(p["uAhead"], f.x, f.y, f.z);
             glUniform4f(p["uLens"], kNear, kFar, 1.0f / float(direct ? w : fw), 1.0f / float(direct ? h : fh));
             glUniform1i(p["uDepth"], 1); glUniform1i(p["uBB"], 2); glUniform1i(p["uNoise"], 3);
+            glUniform1f(p["uPix"], 2 * t / float(direct ? h : fh));
             glUniform1i(p["uDirect"], direct); glUniform1i(p["uOct"], direct ? 1 : L.octaves);
             lightsUse(p);
         };
@@ -1181,9 +1218,9 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
             const float* p = &x.flames[size_t(hotOrder_[i].flame) * 12];
             const Program& q = P[FlameP];
             if (now != FlameP) { now = FlameP; use(q); glUniform1i(q["uSteps"], direct ? std::min(L.steps, 8) : L.steps); }
-            const float high = std::max(p[5], 0.35f * p[3]), half = p[3] * 1.1f + std::hypot(p[8], p[9]) * 0.15f;
-            glUniform4f(q["uBase"], p[0], p[1], p[2], p[3]); glUniform4f(q["uSize"], half, high * 2.0f, p[5], p[6]);
-            glUniform4f(q["uMove"], p[8], p[9], p[10], p[11]);
+            const FlameBox b = flameBox(p);
+            glUniform4f(q["uBase"], p[0], p[1], p[2], p[3]); glUniform4f(q["uSize"], 0, b.high, p[5], p[6]);
+            glUniform4f(q["uMove"], b.leanX, b.leanZ, p[10], p[11]); glUniform4f(q["uBox"], b.x, b.z, b.halfX, b.halfZ);
             glUniform4f(q["uNow"], p[7] + p[6] * back - std::floor(p[7] + p[6] * back), time + back, p[4], 0);
             glEnable(GL_CULL_FACE); glCullFace(GL_FRONT);
             glBindVertexArray(empty_); glDrawArrays(GL_TRIANGLES, 0, 36);
@@ -1232,9 +1269,31 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
         glUniformMatrix4fv(p["uMat"], 1, GL_FALSE, pv.m); glUniform3f(p["uEye"], s.eye.x, s.eye.y, s.eye.z);
         glUniform3f(p["uWind"], 0.8f, 0, 0.3f); glUniform1f(p["uPx"], float(h) / (2 * t)); glUniform2f(p["uRes"], float(w) / 2, float(h) / 2);
         glUniform1i(p["uEach"], each); glUniform1i(p["uBB"], 2);
+        // the parcels that hide most, by what they take out of the light times how large they look
+        float veil[32 * 4], thick[32];
+        std::vector<std::pair<float, int>>& v = veils_;
+        v.clear();
+        for (int i = 0; i < puffs; ++i) {
+            const float* q = &x.puffs[size_t(i) * 16];
+            const V3 d{q[0] - s.eye.x, q[1] - s.eye.y, q[2] - s.eye.z};
+            const float k = q[8] * q[14] * 0.8f, score = k * q[3] * q[3] * q[3] / (dot(d, d) + 1);
+            if (q[3] > 0 && score > 0) v.push_back({-score, i});
+        }
+        const int veils = std::min(int(v.size()), 32);
+        std::partial_sort(v.begin(), v.begin() + veils, v.end());
+        for (int i = 0; i < veils; ++i) {
+            const float* q = &x.puffs[size_t(v[size_t(i)].second) * 16];
+            veil[i * 4] = q[0] + q[4] * back; veil[i * 4 + 1] = q[1] + q[5] * back; veil[i * 4 + 2] = q[2] + q[6] * back;
+            veil[i * 4 + 3] = q[3] * (q[13] > 1.5f ? 0.75f : 0.95f); thick[i] = q[8] * q[14] * 0.8f;
+        }
+        glUniform1i(p["uVeils"], veils);
+        if (veils) { glUniform4fv(p["uVeil[0]"], veils, veil); glUniform1fv(p["uVeilK[0]"], veils, thick); }
+        // where glass wrote depths of its own, the sparks are tested here against what is solid
+        glUniform3f(p["uOwn"], 1.0f / float(w), 1.0f / float(h), own ? 1.0f : 0.0f); glUniform1i(p["uDepth"], own ? 1 : 2);   // never the depths that are attached here
         glBindVertexArray(sparkVao_); glBindBuffer(GL_ARRAY_BUFFER, sparkVb_); glBufferData(GL_ARRAY_BUFFER, embers * 32, x.embers.data(), GL_STREAM_DRAW);
         for (GLuint a = 0; a < 2; ++a) glVertexAttribDivisor(a, GLuint(each));
-        glEnable(GL_DEPTH_TEST); glEnable(GL_BLEND); glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
+        if (!own) glEnable(GL_DEPTH_TEST);
+        glEnable(GL_BLEND); glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
         glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, GLsizei(embers * each));
         glDisable(GL_BLEND);
     }

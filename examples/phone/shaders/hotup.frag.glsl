@@ -38,14 +38,31 @@ void main(){
   }
   vec4 hot = vec4(0.0, 0.0, 0.0, 1.0);
   vec2 size = vec2(textureSize(uHot, 0)), px = at * size - 0.5, base = floor(px), f = px - base;
-  float sum = 0.0; vec4 acc = vec4(0.0);
+  float sum = 0.0, edge = 0.0; vec4 acc = vec4(0.0);
+  // Depths as stored are a straight line across any flat face. The smaller of the two steps to the sides is the slope of
+  // what is here: a sample that lies on it belongs to the same face, however steeply that is seen.
+  vec2 e = uLens.zw;
+  float ax = texture(uDepth, at + vec2(e.x, 0.0)).r - depth, bx = depth - texture(uDepth, at - vec2(e.x, 0.0)).r;
+  float ay = texture(uDepth, at + vec2(0.0, e.y)).r - depth, by = depth - texture(uDepth, at - vec2(0.0, e.y)).r;
+  vec2 slope = vec2(abs(ax) < abs(bx) ? ax : bx, abs(ay) < abs(by) ? ay : by);
   for (int k = 0; k < 4; k++) {
     vec2 c = vec2(float(k & 1), float(k >> 1)), t = (base + c + 0.5) / size;
     vec2 w2 = mix(1.0 - f, f, c);
-    float zt = viewZ(texture(uDepth, t).r), w = w2.x * w2.y / (0.02 + abs(zt - z) / z * 8.0 + 0.0) + 1e-6;
+    float want = viewZ(clamp(depth + dot(slope, (t - at) / e), 0.0, 1.0)), zt = viewZ(texture(uDepth, t).r);
+    float off_ = max(abs(zt - want) / z - 0.01, 0.0);
+    float w = w2.x * w2.y / (0.02 + off_ * 8.0) + 1e-6;
+    edge = max(edge, off_);
     acc += texture(uHot, t) * w; sum += w;
   }
   hot = acc / sum;
+  if (edge < 0.01) {
+    // All on one face: enlarge with a cubic B-spline (four filtered fetches), which unlike straight lines between four
+    // dots leaves no squares and diamonds in what is many times smaller than the picture.
+    vec2 f2 = f * f, f3 = f2 * f;
+    vec2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0, w1 = (3.0 * f3 - 6.0 * f2 + 4.0) / 6.0, w3 = f3 / 6.0, w2_ = 1.0 - w0 - w1 - w3;
+    vec2 g0 = w0 + w1, g1 = w2_ + w3, t0 = (base - 0.5 + w1 / g0) / size, t1 = (base + 1.5 + w3 / g1) / size;
+    hot = g0.y * (g0.x * texture(uHot, t0) + g1.x * texture(uHot, vec2(t1.x, t0.y))) + g1.y * (g0.x * texture(uHot, vec2(t0.x, t1.y)) + g1.x * texture(uHot, t1));
+  }
   if (uShim.x > 0.0) {
     // air above what glows trembles: look a little below for heat
     float heat = dot(texture(uHot, at - vec2(0.0, 0.05)).rgb, vec3(0.3, 0.6, 0.1)) + dot(texture(uHot, at - vec2(0.0, 0.11)).rgb, vec3(0.15, 0.3, 0.05));

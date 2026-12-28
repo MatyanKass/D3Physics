@@ -65,6 +65,7 @@ public:
     virtual std::string card() const = 0;
     virtual int triangles() const = 0;                 // of the models in the last picture, without shadows
     virtual float loaded() const = 0;                  // 0..1, textures on the card
+    virtual float fireSeen() const = 0;                // share of the last picture that fire and smoke covered
     const std::string& error() const { return error_; }
 protected:
     std::string error_;

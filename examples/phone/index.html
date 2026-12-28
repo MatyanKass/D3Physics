@@ -343,7 +343,8 @@ const FIRE = [ // divide, march steps, octaves of noise, lights, sparks, parcels
 const touchy = matchMedia('(pointer:coarse)').matches, fireTop = touchy ? 1 : 2;
 let fireLook = fireTop, fireAsked = 0, hot = null;
 function fires(steps) {
-  if (FIRE[fireLook][5] !== fireAsked) { fireAsked = FIRE[fireLook][5]; if (ex.demo_fire_quality) ex.demo_fire_quality(fireAsked); }
+  const want = Math.min(FIRE[fireLook][5], 1200);   // as many as a picture's records hold (kPuffs of fire_event.h)
+  if (want !== fireAsked) { fireAsked = want; if (ex.demo_fire_quality) ex.demo_fire_quality(fireAsked); }
   if (fxFed) { fx = fxFed; return; }
   if (!ex.demo_fire_counts) { for (let i = 0; i < steps; i++) madeUp.step(1 / 60); if (steps || !fx) fx = madeUp.records(); return; }
   const at = {}; for (const [k, name] of [['puffs', 'puffs'], ['flames', 'flames'], ['glows', 'glows'], ['shocks', 'shocks'], ['embers', 'embers'], ['scorch', 'scorch'], ['booms', 'booms']]) at[k] = ex['demo_' + name]();
@@ -378,11 +379,11 @@ function hotSetup() {
   for (const [k, v, f] of [['puff', 'puff.vert', 'puff.frag'], ['flame', 'flame.vert', 'flame.frag'], ['spark', 'spark.vert', 'spark.frag'], ['hotup', 'full.vert', 'hotup.frag']]) P[k] = prog(v, f);
   const bb = tex(256, 1, gl.RGBA, gl.FLOAT, gl.RGBA16F, gl.LINEAR); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 1, gl.RGBA, gl.FLOAT, BB);
   const noise = gl.createTexture(); gl.bindTexture(gl.TEXTURE_3D, noise); gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, 32, 32, 32, 0, gl.RGBA, gl.UNSIGNED_BYTE, noiseTable());
-  for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, k, gl.REPEAT); gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.bindTexture(gl.TEXTURE_3D, null);
+  for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, k, gl.REPEAT); gl.generateMipmap(gl.TEXTURE_3D); gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.bindTexture(gl.TEXTURE_3D, null);
   const puffs = gl.createVertexArray(), pb = gl.createBuffer(); gl.bindVertexArray(puffs); gl.bindBuffer(gl.ARRAY_BUFFER, pb); for (let a = 0; a < 4; a++) { gl.enableVertexAttribArray(a); gl.vertexAttribDivisor(a, 1); }
   const sparks = gl.createVertexArray(), sb = gl.createBuffer(); gl.bindVertexArray(sparks); gl.bindBuffer(gl.ARRAY_BUFFER, sb); for (let a = 0; a < 2; a++) { gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a, 4, gl.FLOAT, false, 32, a * 16); }
   gl.bindVertexArray(null);
-  hot = { bb, noise, puffs, pb, sparks, sb, w: 0, h: 0, t: null, fb: null };
+  hot = { bb, noise, puffs, pb, sparks, sb, w: 0, h: 0, t: null, fb: null, share: 0, solid: null, own: false };
 }
 // The lights of the fires, from what they radiate. How strong the light is drawn is by taste, its colour is the table's.
 const glow = { at: new Float32Array(16), col: new Float32Array(16), n: 0 };
@@ -397,9 +398,32 @@ function glows() {
   }
 }
 function glowUse(pr) { gl.uniform1i(pr.u.uHots, glow.n); if (glow.n) { gl.uniform4fv(pr.u['uHotAt[0]'], glow.at.subarray(0, glow.n * 4)); gl.uniform4fv(pr.u['uHotCol[0]'], glow.col.subarray(0, glow.n * 4)); } }
+// How a standing flame leans in the wind (m sideways a metre of height) and the box it is marched in. The lean is the
+// wind against the speed of the gas in the flame, 1.9 Q^0.2 m/s with Q in kW (McCaffrey), held below a slope of 1.6:
+// a drawing choice, not a measured correlation.
+function flameBox(p, o) {
+  const wind = Math.hypot(p[o + 8], p[o + 9]), up = 1.9 * Math.pow(Math.max(p[o + 4] / 1000, 1), .2), k = wind > 1e-4 ? Math.min(wind / up, 1.6) / wind : 0;
+  const high = Math.max(p[o + 5], .35 * p[o + 3]) * 2, lx = p[o + 8] * k, lz = p[o + 9] * k, x = lx * high * .375, z = lz * high * .375;   // the flame ends below 3/4 of the box
+  return { lx, lz, x, z, hx: p[o + 3] * 1.1 + Math.abs(x), hz: p[o + 3] * 1.1 + Math.abs(z), high };
+}
+// Glass writes depths of its own; those of what is solid are kept aside for the fire, which is laid over it.
+function keepSolid() {
+  const { w, h } = tgt;
+  if (!hot.solid || hot.solid.w !== w || hot.solid.h !== h) {
+    if (hot.solid) { gl.deleteTexture(hot.solid.t); gl.deleteFramebuffer(hot.solid.fb); }
+    const t = tex(w, h, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, gl.DEPTH_COMPONENT24, gl.NEAREST), fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, t, 0); gl.drawBuffers([gl.NONE]);
+    hot.solid = { w, h, t, fb };
+    gl.bindTexture(gl.TEXTURE_2D, shadow.tex);   // making it took the place of the shadows
+  }
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, hot.solid.fb); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+  hot.own = true;
+}
 // Fire and smoke go into a coarse field of light and what gets through, far ones first, clipped by the depths of the
 // scene; the field is then laid over a copy of the picture and the copy is given back.
 function hotPass(pv, f, s, u, t, asp) {
+  const own = hot.own, depths = own ? hot.solid.t : tgt.depth;
+  hot.own = false; hot.share = 0;
   if (!fx) return;
   const level = fireLook, [divide, steps, oct, , sparks, , withShock, shimmer] = FIRE[level], x = fx;
   const puffs = Math.min(x.puffs.length / 16, 4000), flames = Math.min(x.flames.length / 12, 8), shocks = withShock ? Math.min(x.shocks.length / 8, 4) : 0, embers = Math.min(x.embers.length / 8, 16);
@@ -415,12 +439,13 @@ function hotPass(pv, f, s, u, t, asp) {
   };
   const order = [];   // [distance, parcel or -1, flame or -1]
   for (let i = 0; i < puffs; i++) { const o = i * 16, p = x.puffs, c = [p[o] + p[o + 4] * back, p[o + 1] + p[o + 5] * back, p[o + 2] + p[o + 6] * back]; if (p[o + 3] > 0 && cover(c, p[o + 3] * 1.3)) order.push([Math.hypot(...V.sub(c, eye)), i, -1]); }
-  for (let i = 0; i < flames; i++) { const o = i * 12, p = x.flames, high = Math.max(p[o + 5], .35 * p[o + 3]) * 2, half = p[o + 3] * 1.1 + Math.hypot(p[o + 8], p[o + 9]) * .15, c = [p[o], p[o + 1] + high / 2, p[o + 2]]; if (cover(c, Math.sqrt(2 * half * half + high * high / 4))) order.push([Math.hypot(...V.sub(c, eye)), -1, i]); }
+  for (let i = 0; i < flames; i++) { const o = i * 12, p = x.flames, b = flameBox(p, o), c = [p[o] + b.x, p[o + 1] + b.high / 2, p[o + 2] + b.z]; if (cover(c, Math.sqrt(b.hx * b.hx + b.hz * b.hz + b.high * b.high / 4))) order.push([Math.hypot(...V.sub(c, eye)), -1, i]); }
   const field = order.length > 0;
   for (let i = 0; i < shocks; i++) { const o = i * 8, p = x.shocks; cover([p[o], p[o + 1], p[o + 2]], p[o + 3]); }
   x0 = Math.max(-1, x0); y0 = Math.max(-1, y0); x1 = Math.min(1, x1); y1 = Math.min(1, y1);
   order.sort((a, b) => b[0] - a[0] || a[1] + a[2] * 8 - b[1] - b[2] * 8);
-  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tgt.depth); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, hot.bb); gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_3D, hot.noise); gl.activeTexture(gl.TEXTURE0);
+  if (x1 > x0 && y1 > y0 && field) hot.share = (x1 - x0) * (y1 - y0) / 4;
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, depths); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, hot.bb); gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_3D, hot.noise); gl.activeTexture(gl.TEXTURE0);
   gl.disable(gl.CULL_FACE); gl.disable(gl.DEPTH_TEST); gl.depthMask(false);
   const cut = (W, H, grow) => { const a = Math.max(0, Math.floor((x0 * .5 + .5) * W) - 2), b = Math.max(0, Math.floor((y0 * .5 + .5) * H) - 2), c = Math.min(W, Math.ceil((x1 * .5 + .5) * W) + 2), d = Math.min(H, Math.ceil((Math.min(1, y1 + grow) * .5 + .5) * H) + 2); return [a, b, c, d]; };
   const scissor = r => gl.scissor(r[0], r[1], r[2] - r[0], r[3] - r[1]);
@@ -437,7 +462,7 @@ function hotPass(pv, f, s, u, t, asp) {
     gl.enable(gl.SCISSOR_TEST); scissor(box); gl.enable(gl.BLEND);
     if (direct) gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE); else gl.blendFuncSeparate(gl.ONE, gl.SRC_ALPHA, gl.ZERO, gl.SRC_ALPHA);
     const use = p => { gl.useProgram(p.p); gl.uniformMatrix4fv(p.u.uMat, false, pv); gl.uniform3fv(p.u.uEye, eye); gl.uniform3fv(p.u.uAhead, f); gl.uniform4f(p.u.uLens, NEAR, FAR, 1 / (direct ? w : fw), 1 / (direct ? h : fh));
-      gl.uniform1i(p.u.uDepth, 1); gl.uniform1i(p.u.uBB, 2); gl.uniform1i(p.u.uNoise, 3); gl.uniform1i(p.u.uDirect, direct ? 1 : 0); gl.uniform1i(p.u.uOct, direct ? 1 : oct); gl.uniform1i(p.u.uPlain, window.plainFire ? 1 : 0); glowUse(p); };
+      gl.uniform1i(p.u.uDepth, 1); gl.uniform1i(p.u.uBB, 2); gl.uniform1i(p.u.uNoise, 3); gl.uniform1f(p.u.uPix, 2 * t / (direct ? h : fh)); gl.uniform1i(p.u.uDirect, direct ? 1 : 0); gl.uniform1i(p.u.uOct, direct ? 1 : oct); gl.uniform1i(p.u.uPlain, window.plainFire ? 1 : 0); glowUse(p); };
     const sorted = new Float32Array(order.length * 16); let m = 0;
     for (const it of order) if (it[1] >= 0) sorted.set(x.puffs.subarray(it[1] * 16, it[1] * 16 + 16), 16 * m++);
     gl.bindBuffer(gl.ARRAY_BUFFER, hot.pb); gl.bufferData(gl.ARRAY_BUFFER, sorted.subarray(0, m * 16), gl.STREAM_DRAW);
@@ -451,8 +476,8 @@ function hotPass(pv, f, s, u, t, asp) {
       }
       const o = order[i][2] * 12, p = x.flames, q = P.flame;
       if (now !== q) { now = q; use(q); gl.uniform1i(q.u.uSteps, direct ? Math.min(steps, 8) : steps); }
-      const high = Math.max(p[o + 5], .35 * p[o + 3]), half = p[o + 3] * 1.1 + Math.hypot(p[o + 8], p[o + 9]) * .15, ph = p[o + 7] + p[o + 6] * back;
-      gl.uniform4f(q.u.uBase, p[o], p[o + 1], p[o + 2], p[o + 3]); gl.uniform4f(q.u.uSize, half, high * 2, p[o + 5], p[o + 6]); gl.uniform4f(q.u.uMove, p[o + 8], p[o + 9], p[o + 10], p[o + 11]); gl.uniform4f(q.u.uNow, ph - Math.floor(ph), time + back, p[o + 4], 0);
+      const b = flameBox(p, o), ph = p[o + 7] + p[o + 6] * back;
+      gl.uniform4f(q.u.uBase, p[o], p[o + 1], p[o + 2], p[o + 3]); gl.uniform4f(q.u.uSize, 0, b.high, p[o + 5], p[o + 6]); gl.uniform4f(q.u.uMove, b.lx, b.lz, p[o + 10], p[o + 11]); gl.uniform4f(q.u.uBox, b.x, b.z, b.hx, b.hz); gl.uniform4f(q.u.uNow, ph - Math.floor(ph), time + back, p[o + 4], 0);
       gl.enable(gl.CULL_FACE); gl.cullFace(gl.FRONT); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 36); gl.cullFace(gl.BACK); gl.disable(gl.CULL_FACE); i++;
     }
     gl.disable(gl.BLEND);
@@ -476,9 +501,17 @@ function hotPass(pv, f, s, u, t, asp) {
   if (embers) {   // sparks are too small for the coarse field
     const p = P.spark, each = Math.min(600, Math.floor(sparks / embers)); gl.useProgram(p.p);
     gl.uniformMatrix4fv(p.u.uMat, false, pv); gl.uniform3fv(p.u.uEye, eye); gl.uniform3f(p.u.uWind, .8, 0, .3); gl.uniform1f(p.u.uPx, h / (2 * t)); gl.uniform2f(p.u.uRes, w / 2, h / 2); gl.uniform1i(p.u.uEach, each); gl.uniform1i(p.u.uBB, 2);
+    // the parcels that hide most, by what they take out of the light times how large they look
+    const list = [], q = x.puffs;
+    for (let i = 0; i < puffs; i++) { const o = i * 16, d = V.sub([q[o], q[o + 1], q[o + 2]], eye), score = q[o + 8] * q[o + 14] * q[o + 3] ** 3 / (V.dot(d, d) + 1); if (q[o + 3] > 0 && score > 0) list.push([score, o]); }
+    list.sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+    const veils = Math.min(list.length, 32), veil = new Float32Array(128), thick = new Float32Array(32);
+    for (let i = 0; i < veils; i++) { const o = list[i][1]; veil.set([q[o] + q[o + 4] * back, q[o + 1] + q[o + 5] * back, q[o + 2] + q[o + 6] * back, q[o + 3] * (q[o + 13] > 1.5 ? .75 : .95)], i * 4); thick[i] = q[o + 8] * q[o + 14] * .8; }
+    gl.uniform1i(p.u.uVeils, veils); if (veils) { gl.uniform4fv(p.u['uVeil[0]'], veil); gl.uniform1fv(p.u['uVeilK[0]'], thick); }
+    gl.uniform3f(p.u.uOwn, 1 / w, 1 / h, own ? 1 : 0); gl.uniform1i(p.u.uDepth, own ? 1 : 2);   // never the depths that are attached here; where glass wrote depths of its own, sparks are tested against what is solid
     gl.bindVertexArray(hot.sparks); gl.bindBuffer(gl.ARRAY_BUFFER, hot.sb); gl.bufferData(gl.ARRAY_BUFFER, x.embers.subarray(0, embers * 8), gl.STREAM_DRAW);
     for (let a = 0; a < 2; a++) gl.vertexAttribDivisor(a, each);
-    gl.enable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, embers * each); gl.disable(gl.BLEND);
+    if (!own) gl.enable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, embers * each); gl.disable(gl.BLEND);
   }
   gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 }
@@ -548,9 +581,9 @@ function draw() {
   const n = smokeOut(); if (n) { gl.useProgram(P.dot.p); gl.uniformMatrix4fv(P.dot.u.uMat, false, pv); gl.uniform1f(P.dot.u.uH, h / t); gl.bindVertexArray(dots.vao); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.drawArrays(gl.POINTS, 0, n); gl.depthMask(true); gl.disable(gl.BLEND); }
   const burns = fx && (fx.puffs.length || fx.flames.length || fx.shocks.length || fx.embers.length);
   if (clear.some(l => l.length)) {
-    if (burns) gl.depthMask(false);   // fire is laid over glass too: the depths stay those of what is solid
+    if (burns) keepSolid();
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); common(P.glass); gl.uniformMatrix4fv(P.glass.u.uView, false, pv); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tgt.copy); gl.uniform1i(P.glass.u.uBehind, 1); things(clear, P.glass, true); gl.activeTexture(gl.TEXTURE0); gl.depthMask(true);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); common(P.glass); gl.uniformMatrix4fv(P.glass.u.uView, false, pv); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tgt.copy); gl.uniform1i(P.glass.u.uBehind, 1); things(clear, P.glass, true); gl.activeTexture(gl.TEXTURE0);
   }
   hotPass(pv, f, s, u, t, asp);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h); gl.disable(gl.DEPTH_TEST); gl.useProgram(P.last.p); gl.bindTexture(gl.TEXTURE_2D, tgt.color); gl.uniform1i(P.last.u.uPic, 0); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.enable(gl.DEPTH_TEST);
@@ -643,7 +676,7 @@ function ease(dt, rung) {
   const near = Math.hypot(cam.eye[0] - PONDX, cam.eye[2] - PONDZ) < 40, again = p => { p.wait = p.back < 15 ? Math.min(p.wait * 2, 240) : p.wait; p.slow = p.easy = 0; };
   for (const p of [pace, grain]) { p.back += dt; if (p.back > 120) p.wait = Math.max(8, p.wait - dt * .1); }
   pace.slow = fps < 42 ? pace.slow + dt : 0; pace.easy = fps > 55 ? pace.easy + dt : 0;
-  const burning = fx && (fx.puffs.length || fx.flames.length);
+  const burning = hot.share > .01;   // only fire on the screen costs anything worth giving up
   if (pace.slow > 2.5 && (burning && fireLook > 0 || near && waterQ > 0 || quality > .6)) { if (burning && fireLook > 0) { fireLook--; given.push('f'); } else if (near && waterQ > 0) { waterQ--; given.push('w'); } else { quality -= .15; given.push('q'); } again(pace); }
   else if (pace.easy > pace.wait && given.length) { const k = given.pop(); if (k === 'f') fireLook++; else if (k === 'w') waterQ++; else quality += .15; pace.easy = 0; pace.back = 0; }
   grain.slow = rung >= 4 ? grain.slow + dt : 0; grain.easy = rung <= 1 ? grain.easy + dt : 0;

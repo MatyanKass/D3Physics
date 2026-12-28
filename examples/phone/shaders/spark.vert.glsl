@@ -5,6 +5,9 @@
 layout(location=0) in vec4 aP; layout(location=1) in vec4 aS;
 uniform mat4 uMat; uniform vec3 uEye, uWind; uniform float uPx;   // uPx: dots to a metre at 1 m
 uniform int uEach; uniform vec2 uRes;                          // half the picture, dots
+// the parcels that hide most (place, radius m; extinction 1/m): sparks are drawn after the field, so smoke in front of
+// one has to be reckoned here
+uniform vec4 uVeil[32]; uniform float uVeilK[32]; uniform int uVeils;
 out vec2 vQ; flat out float vT, vGain;
 vec4 rnd(uint n){ uvec4 q = uvec4(n) * uvec4(1597334677u, 3812015801u, 2798796415u, 1979697957u); q = (q ^ (q >> 15u)) * 2246822519u; q ^= q >> 13u; q *= 3266489917u; return vec4(q >> 16u) / 65535.0; }
 void main(){
@@ -36,5 +39,12 @@ void main(){
   vec4 c = q.x < 0.5 ? c1 : c0;
   c.xy += (d * (q.x * 2.0 - 1.0) + side * (q.y * 2.0 - 1.0)) * shown / uRes * c.w;
   gl_Position = c; vQ = vec2(q.x, q.y * 2.0 - 1.0); vT = hot;
-  vGain = min(wide / shown, 1.0) * smoothstep(1.0, 0.75, x) * (0.6 + 0.4 * sin(t * 37.0 + b.w * 61.0)) / (1.0 + 0.03 * len);
+  vec3 ray = q0 - uEye; float len3 = length(ray), depth = 0.0; ray /= len3;
+  for (int i = 0; i < uVeils; i++) {
+    vec3 oc = uVeil[i].xyz - uEye; float r = uVeil[i].w, m = dot(oc, ray), d2 = dot(oc, oc) - m * m;
+    if (d2 >= r * r) continue;
+    float h = sqrt(r * r - d2);
+    depth += uVeilK[i] * max(min(m + h, len3) - max(m - h, 0.0), 0.0);
+  }
+  vGain = min(wide / shown, 1.0) * smoothstep(1.0, 0.75, x) * (0.6 + 0.4 * sin(t * 37.0 + b.w * 61.0)) / (1.0 + 0.03 * len) * exp(-depth);
 }
