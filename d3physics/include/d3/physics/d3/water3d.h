@@ -242,7 +242,7 @@ struct VesselLeak {
 // lets through by the water over that piece alone, 0.6 wide sqrt(2 g head) per metre, out and in: in a car that leans only
 // the wet part of the line runs, and up a side it runs to the level of the water.
 struct VesselGap {
-    Vec3 a, b;                    // m, the ends of the line in the body frame
+    Vec3 a, b;                    // m, the ends of the line in the body frame, on the outside of the wall: the water starts there
     float wide = 0;               // m; 0: none
     Vec3 out;                     // which way the water leaves, body frame; 0: through the nearest wall
 };

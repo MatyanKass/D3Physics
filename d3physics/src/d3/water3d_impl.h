@@ -168,7 +168,8 @@ struct WaterSurface::Data {
     void airStep(const WaterParams& p, float dt);
     void airAlong(const Run& r, float* s, float dt);
     void airAcross(const Run& r, float* s, const WaterParams& p, float dt);
-    int64_t giveAir(int i, int j, int64_t units);
+    int64_t giveAir(int i, int j, int64_t units, float fill = 1);
+    float churned(int i, int j) const;   // 0 .. 1: how much of the wake of a hull is torn up in a cell
     void giveAirAround(double x, double z, float radius, float volume);
 
     void init(const WaterDesc& d);

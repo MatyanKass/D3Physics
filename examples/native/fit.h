@@ -73,7 +73,7 @@ std::vector<VesselDef> fitHollows(int preset) {
     // stay open below (drain slots of the door), less at the edges. Measured on the drawn lines; the widths are guesses.
     const auto door = [](VesselDef& v, int& n, float x, float z0, float z1, float y0, float y1, bool second) {
         for (float s : {-1.0f, 1.0f}) {
-            v.gaps[n++] = {{s * x, y0, z0}, {s * x, y0, z1}, 0.004f, {s, 0, 0}};
+            v.gaps[n++] = {{s * x, y0, z0}, {s * x, y0, z1}, 0.004f, {0.35f * s, -1, 0}};   // the sill is under it: down and a little out
             if (!second) v.gaps[n++] = {{s * x, y0, z0}, {s * x, y1, z0}, 0.0015f, {s, 0, 0}};
             v.gaps[n++] = {{s * x, y0, z1}, {s * x, y1, z1}, 0.0015f, {s, 0, 0}};
         }
@@ -123,7 +123,7 @@ std::vector<VesselDef> fitHollows(int preset) {
         for (int i = 0; i < 2; ++i) v.blocks[i] = {i ? 0.70f : -0.70f, 0.15f, 0.125f, 0.545f, 0.408f};        // the wheel boxes
         v.rim[3] = 9;                                                                    // the cab
         // under the tailgate and up both its sides, where its lines are drawn; and a drain in each corner of the floor
-        v.gaps[0] = {{-0.77f, 0.659f, -2.60f}, {0.77f, 0.659f, -2.60f}, 0.005f, {0, 0, -1}};
+        v.gaps[0] = {{-0.77f, 0.659f, -2.60f}, {0.77f, 0.659f, -2.60f}, 0.005f, {0, -1, -0.35f}};
         for (int i = 0; i < 2; ++i) v.gaps[1 + i] = {{i ? 0.77f : -0.77f, 0.67f, -2.60f}, {i ? 0.77f : -0.77f, 1.15f, -2.60f}, 0.004f, {0, 0, -1}};
         for (int i = 0; i < 4; ++i) v.gaps[3 + i] = {{i & 1 ? 0.70f : -0.71f, 0.49f, i & 2 ? -0.97f : -2.40f}, {i & 1 ? 0.71f : -0.70f, 0.49f, i & 2 ? -0.97f : -2.40f}, 0.015f, {0, -1, 0}};
         out.push_back(v);
@@ -136,16 +136,16 @@ std::vector<VesselDef> fitHollows(int preset) {
         // under the drop sides and the tail, and at its two corners
         for (int i = 0; i < 2; ++i) {
             const float s = i ? 1.0f : -1.0f;
-            v.gaps[i] = {{s * 1.145f, 1.10f, -2.88f}, {s * 1.145f, 1.10f, 0.83f}, 0.003f, {s, 0, 0}};
+            v.gaps[i] = {{s * 1.145f, 1.10f, -2.88f}, {s * 1.145f, 1.10f, 0.83f}, 0.003f, {0.35f * s, -1, 0}};
             v.gaps[3 + i] = {{s * 1.07f, 1.11f, -2.965f}, {s * 1.07f, 1.52f, -2.965f}, 0.004f, {0, 0, -1}};
         }
-        v.gaps[2] = {{-1.06f, 1.10f, -2.965f}, {1.06f, 1.10f, -2.965f}, 0.005f, {0, 0, -1}};
+        v.gaps[2] = {{-1.06f, 1.10f, -2.965f}, {1.06f, 1.10f, -2.965f}, 0.005f, {0, -1, -0.35f}};
         out.push_back(v);
     }
     if (preset == kBuggy) {
         VesselDef v; v.centre = {0, 0.6815f, -0.425f}; v.half = {0.540f, 0.1785f, 0.970f}; v.rim[3] = 9;     // the tub; the nose closes it in front
-        v.gaps[0] = {{-0.53f, 0.505f, -1.47f}, {0.53f, 0.505f, -1.47f}, 0.005f, {0, 0, -1}};      // the seams of the floor: behind and along both sides
-        for (int i = 0; i < 2; ++i) v.gaps[1 + i] = {{i ? 0.615f : -0.615f, 0.505f, -1.35f}, {i ? 0.615f : -0.615f, 0.505f, 0.45f}, 0.0025f, {i ? 1.0f : -1.0f, 0, 0}};
+        v.gaps[0] = {{-0.53f, 0.505f, -1.47f}, {0.53f, 0.505f, -1.47f}, 0.005f, {0, -1, -0.35f}};      // the seams of the floor: behind and along both sides
+        for (int i = 0; i < 2; ++i) v.gaps[1 + i] = {{i ? 0.615f : -0.615f, 0.505f, -1.35f}, {i ? 0.615f : -0.615f, 0.505f, 0.45f}, 0.0025f, {i ? 0.35f : -0.35f, -1, 0}};
         out.push_back(v);
     }
     return out;

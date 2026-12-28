@@ -14,7 +14,7 @@ namespace d3::phys::dim3 {
 
 namespace {
 constexpr int kN = Vessel::kCells;
-constexpr float kHead = 0.34f;        // m of room over the rim
+constexpr float kHead = 0.60f;        // m of room over the rim
 constexpr int kFull = 26000;          // particles of a full hollow, and no cell under 6 cm
 constexpr float kBegins = 0.045f, kEnds = 0.03f;   // m, mean depth: less is thinner than the grid can move
 using Tub = WaterSurface::Data::Tub;

@@ -778,7 +778,14 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
             const float volumeOfAir = 0.1f * p.airShare * power * dt / (maxf(rho * g, 1e-3f) * 0.3f * float(mineCount));
             const int64_t each = power > 0 ? int64_t(minf(volumeOfAir / (dx * dx), 1.0f) * kAirUnits) : 0;
             int i, j;
-            if (each > 0) for (size_t q = 0; q < mineCount; ++q) if (cellOf(b.x.x + double(mine[q].x), b.x.z + double(mine[q].z), i, j)) giveAir(i, j, each);
+            // in clumps, and the eddies carry it some way past the sides: not the outline of the hull in white
+            const float reach = minf(0.3f, 0.3f * across);
+            if (each > 0) for (size_t q = 0; q < mineCount; ++q) {
+                const float sx = noise01(steps * 2, uint64_t(q)) + noise01(steps * 2, uint64_t(q) + 5000) - 1, sz = noise01(steps * 2 + 1, uint64_t(q)) + noise01(steps * 2 + 1, uint64_t(q) + 5000) - 1;
+                if (!cellOf(b.x.x + double(mine[q].x + 1.5f * reach * sx), b.x.z + double(mine[q].z + 1.5f * reach * sz), i, j)) continue;
+                const float part = churned(i, j);
+                giveAir(i, j, int64_t(2 * part * float(each)), part);
+            }
         }
         // ---- the bow wave of a fast body breaks up into drops, thrown ahead and to both sides
         if (p.bowSpray > 0 && !p.livingSpray && p.splashes && moves && under > 0 && y0 < box.hi.y) {

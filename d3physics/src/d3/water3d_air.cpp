@@ -57,10 +57,33 @@ void WaterSurface::Data::airOn(bool on) {
     airOwed = 0;
 }
 
-int64_t WaterSurface::Data::giveAir(int i, int j, int64_t units) {
+// The wake of a hull is churned in clumps, not evenly over the breadth of the hull: 0 .. 1 per cell, smooth over three to six cells,
+// repeats after 48. Only for what is under and behind a body; the mean is about a half.
+namespace {
+struct Clumps {
+    static constexpr int kN = 48;
+    float a[kN][kN];
+    Clumps() {
+        const auto lay = [](int i, int j, int cell, uint64_t seed) {
+            const int n = kN / cell, x = i / cell, y = j / cell;
+            const float fx = float(i % cell) / float(cell), fy = float(j % cell) / float(cell), sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+            const auto at = [&](int p, int q) { return noise01(uint64_t((p % n) + n * (q % n)), seed); };
+            return (at(x, y) * (1 - sx) + at(x + 1, y) * sx) * (1 - sy) + (at(x, y + 1) * (1 - sx) + at(x + 1, y + 1) * sx) * sy;
+        };
+        for (int j = 0; j < kN; ++j) for (int i = 0; i < kN; ++i) {
+            const float t = clampf((0.65f * lay(i, j, 6, 3) + 0.35f * lay(i, j, 3, 4) - 0.36f) / 0.28f, 0, 1);
+            a[j][i] = t * t * (3 - 2 * t);
+        }
+    }
+};
+const Clumps& clumps() { static const Clumps c; return c; }
+}  // namespace
+float WaterSurface::Data::churned(int i, int j) const { return clumps().a[(j + int(steps / 24)) % Clumps::kN][i % Clumps::kN]; }
+
+int64_t WaterSurface::Data::giveAir(int i, int j, int64_t units, float fill) {
     const size_t c = at(i, j);
     if (air.empty() || h[c] <= 0 || units <= 0) return 0;
-    const int64_t room = int64_t(kFill * minf(float(h[c]) * kMetre, airLayer()) * kAirUnits) - air[c];
+    const int64_t room = int64_t(fill * kFill * minf(float(h[c]) * kMetre, airLayer()) * kAirUnits) - air[c];
     const int64_t v = std::min(units, room);
     if (v <= 0) return 0;
     air[c] += int32_t(v);
@@ -121,6 +144,7 @@ D3_INLINE F4 courant(F4 c, F4 before, F4 after) {
     return max(min(c, max(half, one + min(before, zero()))), -max(half, one - max(after, zero())));
 }
 
+
 // Along x, in place.
 void WaterSurface::Data::airAlong(const Run& r, float* s, float dt) {
     int32_t* fa = reinterpret_cast<int32_t*>(s + 4);
@@ -177,6 +201,7 @@ void WaterSurface::Data::airAcross(const Run& r, float* s, const WaterParams& p,
     int64_t* sums = airSums.data() + size_t(r.row) * size_t(tx) * 2;
     uint8_t* flags = airy.data() + size_t(r.row) * size_t(tx);
     const bool loaded = rowLoaded[size_t(r.row)] != 0;
+    const Clumps& patchy = clumps();
     for (int t = r.x0; t < r.x1; ++t) { sums[2 * t] = sums[2 * t + 1] = 0; flags[t] = 0; }
     for (int j = j0; j < j1; ++j) {
         const size_t c = at(0, j), up = at(0, j + 1);
@@ -202,8 +227,11 @@ void WaterSurface::Data::airAcross(const Run& r, float* s, const WaterParams& p,
                     const F4 all = du * du + dw * dw, jump2 = loaded ? all * (one - loadu(stands.data() + c + i)) : all, over = jump2 - smooth * L - least;
                     more = min(jump2, over + over);  // nothing below the limit, all of it from twice the limit on
                     if (bits(more > nil) != 0) {
+                        F4 part = one;
+                        if (loaded) { const float* q = patchy.a[(j + int(steps / 24)) % Clumps::kN]; const int m = i % Clumps::kN; part = loadu(q + m); }
                         front = min(one, max(nil, over) * steep) * roller;
-                        const I4 b1 = trunc(max(nil, min(max(nil, more) * birth * sqrt(L), full * L - af)));
+                        if (loaded) front = min(front, max(nil, part - F));   // it stays seconds under a long hull: the clumps are what it can fill
+                        const I4 b1 = trunc(max(nil, min(max(nil, more) * birth * sqrt(L), full * part * L - af)));
                         A = A + b1; born = born + b1; af = tofloat(A);
                     }
                 }

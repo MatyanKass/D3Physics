@@ -84,9 +84,9 @@ static void empties() {
         const int body = w.createBody(b);
         walls(w, body, kBed);
         VesselDef d;
-        const float low = -kBed.y;
-        d.gaps[0] = {{-0.7f, low, -kBed.z}, {0.7f, low, -kBed.z}, 0.003f, {0, 0, -1}};
-        for (int i = 0; i < 2; ++i) d.gaps[1 + i] = {{i ? 0.7f : -0.7f, low, -kBed.z}, {i ? 0.7f : -0.7f, low + 0.4f, -kBed.z}, 0.003f, {0, 0, -1}};
+        const float low = -kBed.y, tail = -kBed.z - 0.05f;   // the lines are on the outside of the walls
+        d.gaps[0] = {{-0.7f, low, tail}, {0.7f, low, tail}, 0.003f, {0, 0, -1}};
+        for (int i = 0; i < 2; ++i) d.gaps[1 + i] = {{i ? 0.7f : -0.7f, low, tail}, {i ? 0.7f : -0.7f, low + 0.4f, tail}, 0.003f, {0, 0, -1}};
         const int v = bedOf(w, s, body, d);
         if (liquid) s.setLiquidVessel(v);
         const double full = 0.8;
