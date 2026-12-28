@@ -12,6 +12,7 @@
 #include "d3/physics/d3/simulation.h"
 #include "d3/physics/d3/ragdoll.h"
 #include "d3/physics/d3/vehicle.h"
+#include "d3/physics/d3/wet3d.h"
 #include "d3/physics/d3/world.h"
 
 #define EX(name) extern "C" __attribute__((export_name(#name)))
@@ -65,6 +66,7 @@ struct Demo {
     double tide = 0;         // s, of the wave maker
     float flood = 0;         // share of the car's buoyancy that is gone: water runs in
     Vehicle car;
+    Wetness wet;             // water on the car, for the picture
     std::vector<Ragdoll> dolls;
     std::vector<uint8_t> down;
     int preset = 0;
@@ -72,6 +74,7 @@ struct Demo {
 };
 std::unique_ptr<Demo> demo;
 std::vector<float> items, hullOut, info(32), terrain, sparks;
+const float* wetInfo = nullptr;
 
 // The program around this file may have shapes that fit its drawings better (examples/native/fit.h). Empty in the browser.
 struct Fit {
@@ -102,6 +105,14 @@ void placeCar(Demo& d, int preset, Vec3 at, Quat turn) {
     def.surfaces = surfaces;
     d.car = body >= 0 ? Vehicle(d.w, def, body) : Vehicle(d.w, def, at, turn);
     d.preset = preset;
+}
+
+// The box of the car's two shapes, in the body frame: where its wetness map lies.
+WetDef wetBox(const Demo& d) {
+    const ChassisDef& c = d.car.def.chassis;
+    Vec3 lo = c.offset - c.half, hi = c.offset + c.half;
+    if (c.cabinHalf.x > 0) { lo = vmin(lo, c.cabinOffset - c.cabinHalf); hi = vmax(hi, c.cabinOffset + c.cabinHalf); }
+    return {d.car.body(), (lo + hi) * 0.5f, (hi - lo) * 0.5f};
 }
 
 // The water over the terrain and the fixed stones. A device that cannot keep up gets larger cells.
@@ -345,6 +356,12 @@ EX(demo_step) void demo_step() {
         if (lengthSq(f) > 0) d.w.applyForce(d.car.body(), f, hub);
     }
     d.sim.step(kDt);
+    if (d.sim.has(Part::Water)) {
+        const WetDef box = wetBox(d);
+        if (!d.wet.size()) d.wet.add(box);
+        else if (d.wet.body(0).def.body != box.body || d.wet.body(0).def.half.z != box.half.z) d.wet.rebind(0, box);
+        d.wet.step(kDt, d.w, &d.sim.water());
+    }
     for (const EnvEvent& e : d.sim.air().events()) if (e.kind == EnvEvent::BodyBurnedOut && d.w.alive(e.body)) {
         const float v[] = {float(e.position.x), float(e.position.y), float(e.position.z), 0, 0, 0, 6};
         sparks.insert(sparks.end(), v, v + 7);
@@ -560,6 +577,34 @@ EX(demo_drops) const float* demo_drops() {
     info[27] = float(out.size() / 20);
     return out.data();
 }
+// The water on the cars, for the picture. demo_wet(): 2 bytes a cell (film, drops), 96 x 8 cells for each car (six
+// faces of 16 x 8 side by side). demo_wet_info(): cars with any, then 17 floats each: place and turn of the body,
+// middle and half size of the box in its frame, where "down" is for the water on it (body frame, wind included), 0.
+EX(demo_wet) const uint8_t* demo_wet() {
+    static uint8_t out[2 * 96 * 8 * 4], film[kWetCells], beads[kWetCells];
+    static float at[1 + 17 * 4];
+    const Wetness& w = demo->wet;
+    int cars = 0;
+    for (int i = 0; i < w.size() && cars < 4; ++i) {
+        const WetBody& b = w.body(i);
+        if (!b.used || !b.wet || !demo->w.alive(b.def.body)) continue;
+        w.copy(i, film, beads);
+        for (int c = 0; c < kWetCells; ++c) {
+            const int f = c / (kWetU * kWetV), k = c % (kWetU * kWetV), o = 2 * ((cars * kWetV + k / kWetU) * 96 + f * kWetU + k % kWetU);
+            out[o] = film[c]; out[o + 1] = beads[c];
+        }
+        const Vec3 p = demo->w.position(b.def.body), g = b.pull * (1.0f / 9.81f) + b.air * (length(b.air) / 324.0f);
+        const Vec3 down = normalize(g);
+        const Quat q = demo->w.rotation(b.def.body);
+        const float v[] = {p.x, p.y, p.z, q.x, q.y, q.z, q.w, b.def.centre.x, b.def.centre.y, b.def.centre.z, b.def.half.x, b.def.half.y, b.def.half.z, down.x, down.y, down.z, 0};
+        std::copy(v, v + 17, at + 1 + 17 * cars);
+        ++cars;
+    }
+    at[0] = float(cars);
+    wetInfo = at;
+    return out;
+}
+EX(demo_wet_info) const float* demo_wet_info() { return wetInfo; }
 // Flames and smoke: 6 floats each: place, flame 0..1, darkness 0..1, size. The first one is the light of the
 // strongest fire: place, W, 0, 0. info[25] = how many, with it.
 EX(demo_fire) const float* demo_fire() {

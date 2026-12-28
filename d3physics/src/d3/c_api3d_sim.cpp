@@ -3,6 +3,7 @@
 #include "d3/physics/d3/character.h"
 #include "d3/physics/d3/simulation.h"
 #include "d3/physics/d3/vehicle.h"
+#include "d3/physics/d3/wet3d.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -22,12 +23,15 @@ struct d3p3_sim {
     int matter[6] = {-1, -1, -1, -1, -1, -1};
     PropertyRegistry reg;
     LiquidMesh zoneMesh;
+    Wetness wet;
     int parts = -1;                       // the parts and the number of matters reg knows
 
     explicit d3p3_sim(std::unique_ptr<Simulation> from) : s(std::move(from)), world(std::make_unique<d3p3_world>(s->world, d3p3_world::Borrow{})) {
         s->beforeStep = [this](Simulation& sim, float dt) {
             for (auto& c : cars) if (c && sim.world.alive(c->body())) c->update(sim.world, dt);
             for (auto& p : people) if (p) p->update(sim.world, dt);
+            // water on bodies follows the state of the step before this one
+            if (wet.size()) wet.step(dt, sim.world, sim.has(Part::Water) ? &sim.water() : nullptr);
         };
     }
     const Property* find(const char* name) {
@@ -83,7 +87,7 @@ void d3p3_sim_destroy(d3p3_sim* s) { delete s; }
 d3p3_sim* d3p3_sim_copy(const d3p3_sim* s) {
     if (!s) return nullptr;
     auto* c = new d3p3_sim(s->s->clone());
-    c->cars = s->cars; c->people = s->people;
+    c->cars = s->cars; c->people = s->people; c->wet = s->wet;
     std::copy(std::begin(s->matter), std::end(s->matter), c->matter);
     return c;
 }
@@ -95,6 +99,7 @@ uint64_t d3p3_sim_hash(const d3p3_sim* s) {
     if (!s) return 0;
     uint64_t h = s->s->stateHash();
     for (const auto& c : s->cars) if (c) h = h * 0x100000001B3ULL ^ c->stateHash();
+    if (s->wet.size()) h = h * 0x100000001B3ULL ^ s->wet.stateHash();
     for (const auto& p : s->people) if (p) h = h * 0x100000001B3ULL ^ p->stateHash();
     return h;
 }
@@ -461,5 +466,19 @@ float d3p3_sound_path(const d3p3_sim* s, d3p3_pos source, float direct[7], float
     if (reverb) std::copy_n(q.reverb, 7, reverb);
     return q.delay;
 }
+
+// ---------------------------------------------------------------- water on bodies
+int d3p3_wet_add(d3p3_sim* s, int body, d3p3_vec centre, d3p3_vec half) {
+    if (!s || !s->s->world.alive(body) || !ok(centre) || !ok(half) || !(half.x > 0 && half.y > 0 && half.z > 0)) return -1;
+    return s->wet.add({body, in(centre), in(half)});
+}
+void d3p3_wet_remove(d3p3_sim* s, int wet) { if (s) s->wet.remove(wet); }
+void d3p3_wet_rain(d3p3_sim* s, int wet, float metres) { if (s && std::isfinite(metres)) s->wet.rain(wet, std::min(metres, 0.01f)); }
+int d3p3_wet_copy(const d3p3_sim* s, int wet, unsigned char* film, unsigned char* drops) {
+    if (!s || !film || !drops || wet < 0 || wet >= s->wet.size() || !s->wet.body(wet).used) return 0;
+    s->wet.copy(wet, film, drops);
+    return kWetCells;
+}
+double d3p3_wet_held(const d3p3_sim* s) { return s ? double(s->wet.held()) * kWetUnit : 0; }
 
 }  // extern "C"

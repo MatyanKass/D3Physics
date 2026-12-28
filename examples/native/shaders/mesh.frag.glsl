@@ -1,5 +1,7 @@
 #include "common.glsl"
 #include "light.glsl"
+#include "wet.glsl"
+uniform float uWetCar;   // this model is a car
 in vec3 vP, vN; in vec2 vUv; in float vAo; flat in vec4 fTint, fLamps; out vec4 o;
 uniform sampler2D uTex; uniform vec4 uBase, uSurf, uGlow; uniform vec2 uKind;
 // uBase: colour, alpha. uSurf: roughness, metal, lacquer, bump. uGlow: light, which lamp (0 always). uKind: takes the tint, has holes (1 leaves, 2 the far picture of a tree)
@@ -24,6 +26,13 @@ void main(){
   if (uKind.y > 0.5) {   // light comes through leaves; the crown's own shadow is looked up a little nearer to the sun, a far picture has it painted in
     nl = max(0.0, dot(n, SUN) * 0.6 + 0.4) * (0.35 + 0.65 * vAo); s = uKind.y > 1.5 ? 1.0 : shade(vP + SUN * 0.35, n0);
   } else s = dot(n0, SUN) > 0.0 ? shade(vP, n0) : 0.0;
+  Wet w = Wet(0.0, 0.0, 1.0, n, vec3(0.0), 0.0);
+  float lacquer = uSurf.z;
+  if (uWetCar > 0.5) {
+    w = wetSurface(vP, n, s, uSurf.z > 0.0 || uBase.a < 1.0 || uSurf.y > 0.5 ? 0.0 : 1.0);
+    base *= w.dark; n = w.n; rough = mix(rough, 0.04, max(w.film, w.cover) ); lacquer = max(lacquer, w.gloss * 0.9);
+    nl = max(dot(n, SUN), 0.0); nv = max(dot(n, -d), 0.02);
+  } else if (uKind.y < 0.5) { float wl = drowned(vP); base *= mix(1.0, 0.5, wl); rough = mix(rough, 0.15, wl); }
   vec3 f0 = mix(vec3(0.04), base, metal), body = base * (1.0 - metal), h = normalize(SUN - d), sun = vec3(1.55,1.38,1.12) * s;
   vec3 amb = mix(vec3(0.16,0.15,0.13), vec3(0.34,0.42,0.54), n.y * 0.5 + 0.5) * vAo;
   float open = clamp(vAo * 1.6 - 0.15, 0.0, 1.0);   // a corner that sees little sky does not mirror it either
@@ -31,13 +40,15 @@ void main(){
   vec3 c = body * (amb + sun * nl);
   vec3 tf = uFire.xyz - vP; float rf = dot(tf, tf); c += base * vec3(1.0, 0.42, 0.13) * uFire.w * max(dot(n, tf) / sqrt(rf + 0.01), 0.0) / (0.4 + rf);
   c += mirror; float alpha = uBase.a;
-  if (uSurf.z > 0.0) {
-    float f = uSurf.z * (0.04 + 0.96 * pow(1.0 - max(dot(n0, -d), 0.0), 5.0)); vec3 r = reflect(d, n0);
-    c = c * (1.0 - f) + f * around(r, 0.0) * open + uSurf.z * sun * 0.04 * glint(max(dot(n0, h), 0.0), 0.08);
+  if (lacquer > 0.0) {   // the clear coat, or the water on it
+    vec3 nc = max(w.film, w.cover) > 0.0 ? n : n0;
+    float f = lacquer * (0.04 + 0.96 * pow(1.0 - max(dot(nc, -d), 0.0), 5.0)); vec3 r = reflect(d, nc);
+    c = c * (1.0 - f) + f * around(r, 0.0) * open + lacquer * sun * 0.04 * glint(max(dot(nc, h), 0.0), 0.08);
   }
+  c += w.add;
   float lamp = uGlow.w < 0.5 ? 1.0 : uGlow.w < 1.5 ? fLamps.x : uGlow.w < 2.5 ? fLamps.y : uGlow.w < 3.5 ? fLamps.z : fLamps.w;
   c += uGlow.rgb * lamp;
-  if (alpha < 1.0) alpha = clamp(alpha + 0.96 * pow(1.0 - nv, 5.0) + dot(mirror, vec3(0.33)) * 0.25, 0.0, 1.0);
+  if (alpha < 1.0) alpha = clamp(alpha + 0.45 * w.cover + 0.1 * w.film + 0.96 * pow(1.0 - nv, 5.0) + dot(mirror, vec3(0.33)) * 0.25, 0.0, 1.0);
   float far = length(vP - uEye);
   o = vec4(tone(mix(c, sky(vec3(d.x, max(d.y, 0.01), d.z)), 1.0 - exp(-far * far * 0.000006))), alpha);
 }

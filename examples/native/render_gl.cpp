@@ -174,6 +174,8 @@ private:
     struct { int w = 0, h = 0; GLuint color = 0, copy = 0, depth = 0, below = 0, fb = 0, fb2 = 0; } tgt_;   // below: depths of what lies behind the water
     struct { int w = 0, h = 0; GLuint t = 0, back = 0, fb = 0, fb2 = 0; } air_;   // thickness of the water in the air, coarse
     GLuint dropVao_ = 0, dropVb_ = 0, skinVao_ = 0, skinVb_ = 0, skinIb_ = 0;
+    GLuint wetTex_ = 0;
+    void wet(const Program& p, const Scene& s);   // water on the car, shaders/wet.glsl
     int skinN_ = 0; uint64_t skinStep_ = ~uint64_t(0);
     void skin(const Frame& f);
     std::vector<float> dropV_;
@@ -386,6 +388,7 @@ bool GlRenderer::make(Sim& sim, int shadowSize) {
     glBindVertexArray(hudVao_); glBindBuffer(GL_ARRAY_BUFFER, hudVb_);
     for (GLuint a = 0; a < 3; ++a) { glEnableVertexAttribArray(a); glVertexAttribPointer(a, 4, GL_FLOAT, GL_FALSE, 48, reinterpret_cast<void*>(size_t(a) * 16)); }
     atlas_ = texture(kAtlas, kAtlas, GL_R8, GL_RED, GL_UNSIGNED_BYTE, GL_LINEAR);
+    wetTex_ = texture(96, 32, GL_RG8, GL_RG, GL_UNSIGNED_BYTE, GL_LINEAR);
 
     // the land; the pond draws its own bed
     const std::vector<float> land = sim.land();
@@ -449,10 +452,10 @@ void GlRenderer::drop(bool gone) {
         for (Program& p : P) glDeleteProgram(p.id);
         for (Mesh& m : geo_) { glDeleteVertexArrays(1, &m.vao); glDeleteBuffers(1, &m.vb); }
         for (auto& h : hulls_) { glDeleteVertexArrays(1, &h.second.vao); glDeleteBuffers(1, &h.second.vb); }
-        const GLuint va[] = {cloth_.vao, empty_, landVao_, dotVao_, hudVao_, pond_.bedVao, dropVao_, skinVao_}, b[] = {cloth_.vb, ib_, landVb_, landIb_, dotVb_, hudVb_, pond_.bedIb, dropVb_, skinVb_, skinIb_}, t[] = {shadowTex_, atlas_, pond_.tile, pond_.ripple};
-        glDeleteVertexArrays(8, va); glDeleteBuffers(10, b); glDeleteTextures(4, t); glDeleteFramebuffers(1, &shadowFb_);
+        const GLuint va[] = {cloth_.vao, empty_, landVao_, dotVao_, hudVao_, pond_.bedVao, dropVao_, skinVao_}, b[] = {cloth_.vb, ib_, landVb_, landIb_, dotVb_, hudVb_, pond_.bedIb, dropVb_, skinVb_, skinIb_}, t[] = {shadowTex_, atlas_, pond_.tile, pond_.ripple, wetTex_};
+        glDeleteVertexArrays(8, va); glDeleteBuffers(10, b); glDeleteTextures(5, t); glDeleteFramebuffers(1, &shadowFb_);
     }
-    hulls_.clear(); tgt_ = {}; air_ = {}; skinStep_ = ~uint64_t(0); skinN_ = 0; pond_ = {}; atlasVersion_ = -1; getQuery_ = nullptr; fence_[0] = fence_[1] = nullptr; gpu_ = {}; open_ = -1; ring_ = 0;
+    hulls_.clear(); tgt_ = {}; air_ = {}; skinStep_ = ~uint64_t(0); skinN_ = 0; pond_ = {}; wetTex_ = 0; atlasVersion_ = -1; getQuery_ = nullptr; fence_[0] = fence_[1] = nullptr; gpu_ = {}; open_ = -1; ring_ = 0;
     for (bool& a : asked_) a = false;
 }
 
@@ -657,6 +660,34 @@ void GlRenderer::common(const Program& p, const M4& pv, const M4& sun, const Sce
     glUniformMatrix4fv(p["uMat"], 1, GL_FALSE, pv.m); glUniformMatrix4fv(p["uSunMat"], 1, GL_FALSE, sun.m);
     glUniform3f(p["uEye"], s.eye.x, s.eye.y, s.eye.z); glUniform1i(p["uShadow"], 0); glUniform4fv(p["uFire"], 1, s.fire);
 }
+// Uploads nothing while the car is dry. The place of the box follows the drawn body between the steps.
+void GlRenderer::wet(const Program& p, const Scene& s) {
+    if (p["uWet"] < 0) return;
+    const Frame& f = *s.now;
+    const int n = f.wetAt.empty() ? 0 : int(f.wetAt[0]);
+    glUniform1i(p["uWet"], 7); glUniform1i(p["uWetN"], n);
+    glActiveTexture(GLenum(GL_TEXTURE0 + 7)); glBindTexture(GL_TEXTURE_2D, wetTex_);
+    if (n) {
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 96, 8 * n, GL_RG, GL_UNSIGNED_BYTE, f.wet.data()); glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        float pos[16] = {}, rot[16] = {}, mid[12] = {}, half[12] = {}, down[12] = {};
+        for (int i = 0; i < n && i < 4; ++i) {
+            const float* a = f.wetAt.data() + 1 + 17 * i;
+            std::copy(a, a + 3, pos + 4 * i); std::copy(a + 3, a + 7, rot + 4 * i);
+            std::copy(a + 7, a + 10, mid + 3 * i); std::copy(a + 10, a + 13, half + 3 * i); std::copy(a + 13, a + 16, down + 3 * i);
+        }
+        if (s.before && s.before->era == f.era && s.mix < 1 && !s.before->cars.empty() && !f.cars.empty()) {   // the player's car
+            const float* b0 = s.before->cars[0].body; const float* b1 = f.cars[0].body;
+            if (len(V3{b1[0], b1[1], b1[2]} - V3{b0[0], b0[1], b0[2]}) < 3) {
+                const V3 at = lerp({b0[0], b0[1], b0[2]}, {b1[0], b1[1], b1[2]}, s.mix);
+                const Q4 q = nlerp({b0[3], b0[4], b0[5], b0[6]}, {b1[3], b1[4], b1[5], b1[6]}, s.mix);
+                pos[0] = at.x; pos[1] = at.y; pos[2] = at.z; rot[0] = q.x; rot[1] = q.y; rot[2] = q.z; rot[3] = q.w;
+            }
+        }
+        glUniform4fv(p["uWetPos[0]"], n, pos); glUniform4fv(p["uWetRot[0]"], n, rot);
+        glUniform3fv(p["uWetMid[0]"], n, mid); glUniform3fv(p["uWetHalf[0]"], n, half); glUniform3fv(p["uWetDown[0]"], n, down);
+    }
+    glActiveTexture(GL_TEXTURE0);
+}
 void GlRenderer::copy(bool depth) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, tgt_.fb); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, tgt_.fb2);
     glBlitFramebuffer(0, 0, tgt_.w, tgt_.h, 0, 0, tgt_.w, tgt_.h, GL_COLOR_BUFFER_BIT | (depth ? GL_DEPTH_BUFFER_BIT : 0), GL_NEAREST);
@@ -742,8 +773,8 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         section(2);
         glBindFramebuffer(GL_FRAMEBUFFER, tgt_.fb); glViewport(0, 0, w, ht); glClear(GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT);
         glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, shadowTex_);
-        common(P[Thing], pv, sun, s); things(bag_, bagHulls_, P[Thing], see); drawCloth(P[Thing]);
-        if (models) { common(P[MeshP], pv, sun, s); meshes(0, MeshP); }
+        common(P[Thing], pv, sun, s); wet(P[Thing], s); things(bag_, bagHulls_, P[Thing], see); drawCloth(P[Thing]);
+        if (models) { common(P[MeshP], pv, sun, s); wet(P[MeshP], s); meshes(0, MeshP); }
         common(P[Land], pv, sun, s); glBindVertexArray(landVao_); glDrawElements(GL_TRIANGLES, landN_, GL_UNSIGNED_INT, nullptr);
         if (pond_.W) {
             common(P[Bed], pv, sun, s); pondUse(P[Bed], s);
@@ -775,7 +806,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
             }
         }
         if (models) {
-            common(P[MeshP], pv, sun, s);
+            common(P[MeshP], pv, sun, s); wet(P[MeshP], s);
             glEnable(GL_BLEND); glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(GL_FALSE);
             meshes(1, MeshP);
             glDepthMask(GL_TRUE); glDisable(GL_BLEND);

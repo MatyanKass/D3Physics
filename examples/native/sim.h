@@ -71,6 +71,8 @@ struct Frame {
     std::vector<float> cloth;       // 7 floats a corner
     std::vector<float> fire;        // demo_fire()
     std::vector<float> drops;       // demo_drops(): 20 floats each, water in the air
+    std::vector<uint8_t> wet;       // demo_wet(): the maps of water on cars, 96 x 8 x 2 each
+    std::vector<float> wetAt;       // demo_wet_info()
     bool water = false;             // the two below are filled
     int waterN = 0;                 // cells along a side
     std::vector<float> flow;        // 4 a cell

@@ -173,7 +173,8 @@ void Wetness::step(float dt, const World& world, WaterSurface* water) {
                 const float run = std::min(0.3f, params.splash * speed * speed);
                 const Vec3 going = speed > 0.5f ? b.air * (-1 / speed) : Vec3{};
                 int64_t need = 0;
-                int32_t* want = delta_;
+                int32_t* want = delta_, *heap = delta_ + kWetCells;   // to the film; of it to the drops
+                std::memset(heap, 0, kWetCells * sizeof(int32_t));
                 for (int f = 0; f < kFaces; ++f) {
                     const int ax = axisOf(f);
                     const float full = float(unitsOf(double(params.film) * double(cellArea(half, f))));
@@ -188,6 +189,23 @@ void Wetness::step(float dt, const World& world, WaterSurface* water) {
                         need += more;
                     }
                 }
+                // Driving through water fast throws it up over the body: blobs of it, most of them in front.
+                const float thrown = std::min(1.0f, (speed - 2) / 8) * dt * params.spray;
+                if (thrown > 0 && std::min({level[0], level[1], level[2], level[3]}) > -1e8f && x.y + centre.y - half.y < std::max({level[0], level[1], level[2], level[3]})) {
+                    for (int f = 0; f < kFaces; ++f) {
+                        if (f == 3) continue;
+                        const int ax = axisOf(f);
+                        const float facing = at(going, ax) * signOf(f), blob = float(unitsOf(double(kDropFull) * double(cellArea(half, f))));
+                        for (int k = 0; k < kFaceCells; ++k) {
+                            const int c = f * kFaceCells + k;
+                            const float ahead = at(unit(f, k % kWetU, k / kWetU), 0) * going.x + at(unit(f, k % kWetU, k / kWetU), 2) * going.z;
+                            const float chance = thrown * (f == 2 ? 1.0f : 0.6f) * std::max(0.1f, 0.5f + 0.5f * std::max(facing, ahead));
+                            if (noise01(steps_, uint64_t(c) + 7000) >= chance) continue;
+                            const int32_t more = int32_t(blob * (0.5f + 2 * noise01(steps_, uint64_t(c) + 8000)));
+                            if (b.drops[c] < int32_t(3 * blob)) { want[c] += more; need += more; heap[c] = more; }
+                        }
+                    }
+                }
                 if (need > 0 && unitsEach >= 1) {
                     const int64_t ask = int64_t(std::ceil(double(need) / unitsEach));
                     const DVec3 from = spot[wetCorner];
@@ -197,7 +215,9 @@ void Wetness::step(float dt, const World& world, WaterSurface* water) {
                     for (int c = 0; c < kWetCells && have > 0; ++c) {
                         if (!want[c]) continue;
                         const int32_t give = int32_t(std::min<int64_t>(want[c], have));
-                        b.film[c] += give;
+                        const int32_t beads = std::min(give, heap[c]);
+                        b.drops[c] += beads;
+                        b.film[c] += give - beads;
                         have -= give;
                         last = c;
                     }
@@ -210,7 +230,7 @@ void Wetness::step(float dt, const World& world, WaterSurface* water) {
             size_t kept = 0;
             for (size_t k = 0; k < d.drops.size(); ++k) {
                 const SprayDrop& s = d.drops[k];
-                if (s.held > 0.2f) {
+                if (s.held > 0.02f) {
                     const Vec3 local = rotate(back, between(DVec3(x), s.position));
                     const Vec3 p = local - centre;
                     if (std::fabs(p.x) < half.x + 0.08f && std::fabs(p.y) < half.y + 0.08f && std::fabs(p.z) < half.z + 0.08f) {

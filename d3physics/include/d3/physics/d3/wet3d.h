@@ -38,6 +38,7 @@ struct WetParams {
     float dryTime = 90.0f;      // s until that film and its drops are gone at rest
     float wind = 0.08f;         // dryTime is shorter by 1 + wind * speed (m/s)
     float splash = 0.012f;      // s^2/m: the pond reaches this times speed^2 higher on a moving body, at most 0.3 m
+    float spray = 4.0f;         // 1/s: how often a place on top gets a splash when the body drives through water at 10 m/s
     float dripVolume = 6e-8f;   // m^3, of a drop that leaves a lower edge (4.9 mm across)
     int drips = 2;              // at most per body and step
 };

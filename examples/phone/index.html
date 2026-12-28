@@ -152,7 +152,23 @@ function setup() {
   cloth = mesh([]); put(cloth, [[0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 11, 0]]);
   gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE);
 }
-let pond, cloth;
+let pond, cloth, wetTex;
+// Water on the car: demo_wet() and demo_wet_info() in demo.cpp, shaders/wet.glsl. Nothing is uploaded while it is dry.
+function wetUse(pr) {
+  if (!pr.u.uWet) return;
+  const map = ex.demo_wet(), at = ex.demo_wet_info(), n = F(at, 1)[0];
+  gl.activeTexture(gl.TEXTURE7);
+  if (!wetTex) wetTex = tex(96, 32, gl.RG, gl.UNSIGNED_BYTE, gl.RG8, gl.LINEAR); else gl.bindTexture(gl.TEXTURE_2D, wetTex);
+  gl.uniform1i(pr.u.uWet, 7); gl.uniform1i(pr.u.uWetN, n);
+  if (n) {
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 96, 8 * n, gl.RG, gl.UNSIGNED_BYTE, new Uint8Array(mem(), map, 2 * 96 * 8 * n)); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    const v = F(at + 4, 17 * n), part = (from, len) => { const o = new Float32Array(len * n); for (let i = 0; i < n; i++) for (let k = 0; k < len; k++) o[i * len + k] = v[i * 17 + from + k]; return o; };
+    const pos = new Float32Array(4 * n); for (let i = 0; i < n; i++) pos.set([v[i * 17], v[i * 17 + 1], v[i * 17 + 2], 0], i * 4);
+    gl.uniform4fv(pr.u['uWetPos[0]'], pos); gl.uniform4fv(pr.u['uWetRot[0]'], part(3, 4));
+    gl.uniform3fv(pr.u['uWetMid[0]'], part(7, 3)); gl.uniform3fv(pr.u['uWetHalf[0]'], part(10, 3)); gl.uniform3fv(pr.u['uWetDown[0]'], part(13, 3));
+  }
+  gl.activeTexture(gl.TEXTURE0);
+}
 const PONDX = 34, PONDZ = -38, PONDS = 32, PONDY = -0.3;
 function grid(w) { const pi = new Uint32Array((w - 1) * (w - 1) * 6); let k = 0; for (let z = 0; z < w - 1; z++) for (let x = 0; x < w - 1; x++) { const a = z * w + x; pi.set([a, a + w, a + 1, a + 1, a + w, a + w + 1], k); k += 6; }
   const v = gl.createVertexArray(); gl.bindVertexArray(v); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, pi, gl.STATIC_DRAW); gl.bindVertexArray(null); return { vao: v, n: k }; }
@@ -297,7 +313,7 @@ function draw() {
   gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); gl.viewport(0, 0, w, h); gl.clear(gl.DEPTH_BUFFER_BIT | gl.COLOR_BUFFER_BIT);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, shadow.tex);
   const common = pr => { gl.useProgram(pr.p); gl.uniformMatrix4fv(pr.u.uMat, false, pv); gl.uniformMatrix4fv(pr.u.uSunMat, false, sun); gl.uniform3fv(pr.u.uEye, cam.eye); gl.uniform1i(pr.u.uShadow, 0); gl.uniform4f(pr.u.uFire, fire.x, fire.y, fire.z, fire.w); };
-  common(P.thing); things(bag, P.thing); cloths(P.thing);
+  common(P.thing); wetUse(P.thing); things(bag, P.thing); cloths(P.thing);
   common(P.land); gl.bindVertexArray(geo.land.vao); gl.drawElements(gl.TRIANGLES, geo.land.n, gl.UNSIGNED_INT, 0);
   common(P.bed); pondUse(P.bed); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-1, -2); gl.bindVertexArray(pond.bed.vao); gl.drawElements(gl.TRIANGLES, pond.bed.n, gl.UNSIGNED_INT, 0); gl.disable(gl.POLYGON_OFFSET_FILL);
   gl.useProgram(P.sky.p); gl.uniform3fv(P.sky.u.uF, f); gl.uniform3fv(P.sky.u.uS, V.mul(s, t * asp)); gl.uniform3fv(P.sky.u.uU, V.mul(u, t)); gl.depthFunc(gl.LEQUAL); gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.depthFunc(gl.LESS);
