@@ -84,4 +84,29 @@ private:
     bool rose_ = false;
 };
 
+// How fine live fire may be, by what it alone costs the card: it goes down a size, at last to films, before the picture gets
+// slow, and comes back when what it cost up there is known to fit, or after a time that doubles with every relapse.
+class LiveGuard {
+public:
+    static constexpr float kMost = 3;   // ms
+    // Every picture: what it took, ms (below 0: not known), whether live fire is seen, s since the last picture, the size asked for (0 films). Returns the size to use.
+    int next(float took, bool seen, float dt, int asked) {
+        if (asked != asked_) { if (asked_ < 0 || asked < size_ || size_ == asked_) size_ = asked; asked_ = asked; }
+        since_ += dt;
+        if (took < 0) return size_ = asked;
+        if (since_ < 1) mean_ = took;                       // films and new cells change places first
+        else if (seen) mean_ += (took - mean_) * std::min(4 * dt, 1.0f);
+        over_ = seen && since_ > 1 && mean_ > kMost ? over_ + dt : 0;
+        if (size_ > 0 && over_ > 0.5f) {
+            if (rose_ && since_ < 20) wait_ = std::min(2 * wait_, 240.0f);
+            // twice as dear as allowed: past the next size, that costs about 0.4 of this one
+            size_ -= size_ > 1 && mean_ > 2.5f * kMost ? 2 : 1; since_ = over_ = 0; rose_ = false;
+        } else if (size_ < asked_ && since_ > wait_ && (size_ == 0 || mean_ < 0.36f * kMost)) { ++size_; since_ = over_ = 0; rose_ = true; }
+        return size_;
+    }
+    int size() const { return size_; }
+private:
+    int asked_ = -1, size_ = 0; float mean_ = 0, over_ = 0, since_ = 0, wait_ = 12; bool rose_ = false;
+};
+
 }  // namespace app

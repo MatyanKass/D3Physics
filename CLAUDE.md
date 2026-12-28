@@ -12,6 +12,7 @@
   (хеши на 1 и 3 потоках), `node tools/demo_hash.mjs 60` (то же в веб-версии), APK: `ANDROID_HOME=... tools/build_apk.sh`.
 - Фильмы огня: `g++ -O3 -march=native -ffast-math -fopenmp -std=c++20 tools/fire_bake.cpp -o build/fire_bake`, `build/fire_bake film ИМЯ ПАПКА`
   (20..60 минут на фильм, 2 потока), `build/fire_bake pack examples/phone/fire.films ПАПКА pool pool4 pool8 crate crate4 carpet gas ball`. Быстрые пробы: `try`, `look`.
+- Звук демо: `cmake --build build/native --target d3sound_check && build/native/d3sound_check` (тесты; `wav ПАПКА [имя]`, `tour ФАЙЛ`, `cost`).
 - `tools/check_names.sh`: нет ли двух разных внутренних типов с одним именем (компоновщик молча путает их код). Внутренние
   типы модуля держать в своём пространстве имён или в безымянном.
 - Новые файлы `d3physics/src/d3/*.cpp`, `tests/test_*3d*.cpp`, `bench/bench_*3d*.cpp` CMake находит сам.

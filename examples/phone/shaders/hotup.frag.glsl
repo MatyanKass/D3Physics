@@ -14,6 +14,7 @@ uniform int uShocks;
 uniform sampler2D uHaze; uniform float uHazy;   // bend of hot air, mrad, weight, distance (haze.frag); how many times stronger it is drawn, 0: none
 uniform vec2 uMirage;                  // 0..1 (fire_haze.h), time s
 uniform sampler2D uCards;               // the films of fire, in a field of their own
+uniform sampler2D uThin; uniform float uThinFar;   // live fire: how much thinner than the air what lies on the way is, m; how far away it burns, m, 0: none
 uniform ivec2 uCardsAt;                 // 0 none, 1 before the clouds, 2 behind them; how much finer that field is
 in vec2 uv; out vec4 o;
 // the colour x for which tone(x) is d
@@ -88,6 +89,11 @@ void main(){
       off += k.rg * 0.001 * uHazy * clamp((far - k.a / k.b) / far, 0.0, 1.0) * mix(0.3, 1.0, hot.a) * in_.x * in_.y / (2.0 * vec2(length(uS), length(uU)));
     }
   }
+  if (uThinFar > 0.0 && far > uThinFar) {   // light turns towards the colder, denser air, by the slope of the refraction summed on the way (Gladstone and Dale)
+    vec2 e = 2.0 / vec2(textureSize(uThin, 1)); vec2 metres = 4.0 * e * uThinFar * vec2(length(uS), length(uU));
+    vec2 slope_ = vec2(textureLod(uThin, at + vec2(e.x, 0.0), 1.0).r - textureLod(uThin, at - vec2(e.x, 0.0), 1.0).r, textureLod(uThin, at + vec2(0.0, e.y), 1.0).r - textureLod(uThin, at - vec2(0.0, e.y), 1.0).r) / metres;
+    off -= clamp(slope_ * 2.7e-4 * 11.0, -0.004, 0.004) * (far - uThinFar) / far / (2.0 * vec2(length(uS), length(uU)));
+  }
   if (uMirage.x > 0.0 && far > 25.0) {   // air over a road in the sun, looked along at a flat angle
     float flat_ = smoothstep(0.035, 0.006, abs(rd.y)) * smoothstep(25.0, 110.0, far);
     if (flat_ > 0.0) off.y += uMirage.x * flat_ * 0.0011 / (2.0 * length(uU)) * (textureLod(uNoise, vec3(at.x * 9.0 * uLens.w / uLens.z, rd.y * 34.0 - uMirage.y * 0.23, uMirage.y * 0.35), 0.0).r - 0.5) * 4.0;
@@ -103,6 +109,10 @@ void main(){
   if (fog > 0.0) c = mix(c, vec3(0.86, 0.88, 0.90), 1.0 - exp(-fog));
   if (uCardsAt.x > 0) {
     vec4 k = texture(uCards, at + front);
+    if (uThinFar > 0.0) {   // the marched flame starts at a different depth in each pixel; its neighbours even that out
+      vec2 e = 0.8 / vec2(textureSize(uCards, 0));
+      k = 0.2 * (k + texture(uCards, at + front + e) + texture(uCards, at + front - e) + texture(uCards, at + front + vec2(e.x, -e.y)) + texture(uCards, at + front + vec2(-e.x, e.y)));
+    }
     hot = uCardsAt.x == 1 ? vec4(k.rgb + k.a * hot.rgb, k.a * hot.a) : vec4(hot.rgb + hot.a * k.rgb, k.a * hot.a);
     if (uGlare > 0.0) { int n = uCardsAt.y > 1 ? 1 : 0; hot.rgb += uGlare * (soft(uCards, at, 2 + n) * 0.05 + soft(uCards, at, 4 + n) * 0.05 + soft(uCards, at, 6 + n) * 0.06); }
   }
@@ -110,6 +120,12 @@ void main(){
     hot.rgb += uGlare * (soft(uHot, at, 2) * 0.05 + soft(uHot, at, 4) * 0.05 + soft(uHot, at, 6) * 0.06);
     hot.rgb += vec3(1.0, 0.93, 0.82) * flash * 5.0;
   }
-  if (hot.a < 0.999 || dot(hot.rgb, vec3(1.0)) > 0.0005) c = tone(hot.rgb + hot.a * untoneExact(c));
+  if (hot.a < 0.999 || dot(hot.rgb, vec3(1.0)) > 0.0005) {
+    vec3 back = untoneExact(c);
+    // Before a bright sky a camera is set darker and takes a thin flame as pale orange. Red light alone, added to a sky that has more blue than red, would come out pink.
+    float faint = smoothstep(0.12, 0.45, back.b) * smoothstep(0.02, 0.35, hot.a) * smoothstep(0.0, 0.5, 1.0 - hot.b / max(hot.r, 1e-4));   // smoke, that is grey, stays
+    hot.g = max(hot.g, min(hot.r, 1.4) * 0.33 * faint); hot.a *= 1.0 - faint * 0.30 * smoothstep(0.0, 0.6, hot.r);
+    c = tone(hot.rgb + hot.a * back);
+  }
   o = vec4(c, bg.a);
 }

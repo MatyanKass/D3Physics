@@ -1,6 +1,8 @@
 // D3 Physics in a web page: the simulation side. index.html draws what this file tells it.
 // Built by tools/build_demo.sh into one HTML file that works offline.
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -18,7 +20,9 @@
 #include "d3/physics/d3/world.h"
 #include "fire_cards.h"
 #include "fire_haze.h"
+#include "live_fire.h"
 #include "fire_spread.h"
+#include "sound_event.h"
 
 #define EX(name) extern "C" __attribute__((export_name(#name)))
 
@@ -442,6 +446,7 @@ void feedFires(Demo& d) {
         float q = from({kFireX, 0.4, kFireZ}, std::min(d.sim.air().stats().heatRelease, 90000.0f));
         for (const Wood& o : d.wood) if (o.lit > 0 && o.power > 1000) q += from(o.at, o.power);
         c.dose = d3fire::doseAfter(c.dose, q, kDt);
+        if (q > 4000 && c.charred < 0.32f) c.charred += kDt * q * q / (1e8f * 40);   // it browns long before it lights; for the eye only
         if (c.dose > need) c.lit = kDt;
     }
     for (size_t i = 0; i < d.wood.size(); ++i) {
@@ -805,6 +810,14 @@ EX(demo_place) void demo_place(float x, float y, float z, float turn, float spee
     placeCar(*demo, demo->preset, {x, y, z}, axisAngle({0, 1, 0}, turn));
     demo->w.setLinearVelocity(demo->car.body(), rotate(axisAngle({0, 1, 0}, turn), {0, 0, speed}));
 }
+EX(demo_prop) void demo_prop(float kind, float x, float y, float z, float vx, float vz) {   // for pictures: 0 a crate on fire; 1 a block that moves on its way whatever comes; 2 the last of the burning crates gets a push, m/s; 3 a block that stands
+    Demo& d = *demo; const int k = int(kind);
+    if (k == 0) {
+        const int b = add(d, BodyType::Dynamic, {x, y, z}, {0.35f, 0.35f, 0.35f}, kBox, 200, 0.3f);
+        EnvBody wood; wood.material = kEnvWood; wood.thickness = 0.01f; d.sim.air().bindBody(b, wood); d.wood.push_back({b, 60});
+    } else if (k == 2) { if (!d.wood.empty()) { d.w.setLinearVelocity(d.wood.back().body, {vx, 0, vz}); d.w.wake(d.wood.back().body); } }
+    else { const int b = add(d, k == 1 ? BodyType::Kinematic : BodyType::Static, {x, y, z}, {0.45f, 0.12f, 0.45f}, kMetal, 1000); if (k == 1) d.w.setLinearVelocity(b, {vx, 0, vz}); }
+}
 EX(demo_roll) void demo_roll(float angle) {   // for pictures: the car turned about its length by so many rad, where it is
     const int b = demo->car.body();
     placeCar(*demo, demo->preset, demo->w.position(b), demo->w.rotation(b) * axisAngle({0, 0, 1}, angle));
@@ -967,6 +980,69 @@ EX(demo_car_wet_info) const float* demo_car_wet_info() {
 // called first, once a step. demo_fire_counts() says how many of each: puffs, flames, glows, shocks, embers, scorches,
 // booms, boxes. demo_matter(i), demo_light(i): the cells of box i.
 static d3fire::FrameData blazeOut;
+// What live fire has to know (live_fire.h): the fires, and every solid shape near one, as boxes, balls and capsules.
+static void gatherLive(d3fire::FrameData& f) {
+    f.fires.clear(); f.solids.clear();
+    std::array<int, 64> found{}; int count = 0; std::array<float, 64> burns{};
+    const World& w = demo->w;
+    auto fire = [&](const Vec3& p, float wide, float what, float power, float key, const Vec3& v) {
+        if (f.fires.size() >= size_t(d3fire::kFires * d3fire::kFireFloats)) return;
+        const float r[d3fire::kFireFloats] = {p.x, p.y, p.z, wide, what, clampf(power, 0.05f, 1.0f), key, bedAt(p.x, p.z), v.x, v.y, v.z}; f.fires.insert(f.fires.end(), r, r + d3fire::kFireFloats);
+        const float a = std::max(2.0f, 0.9f * wide); Aabb box; box.lo = {p.x - a, p.y - a, p.z - a}; box.hi = {p.x + a, p.y + 1.6f * a, p.z + a};
+        for (int b : w.overlapBox(box)) if (count < 64 && std::find(found.begin(), found.begin() + count, b) == found.begin() + count) found[size_t(count++)] = b;
+    };
+    for (size_t i = 0; i < demo->wood.size(); ++i) if (const Wood& c = demo->wood[i]; c.lit > 0 && c.power > 0 && w.alive(c.body)) fire(w.position(c.body), 0.8f, 0, c.power / 87000, float(100 + i), w.linearVelocity(c.body));
+    for (size_t i = 0; i + 12 <= f.flames.size(); i += 12) if (const float* p = &f.flames[i]; p[11] > 0.5f) fire({p[0], p[1], p[2]}, p[3], p[11], p[11] > 1.5f ? 1.0f : p[4] / 60000, 1000 + 4096 * p[10], {});
+    for (size_t i = 0; i + 8 <= f.booms.size(); i += 8) if (const float* p = &f.booms[i]; p[7] <= 0 && p[5] > 0 && p[3] < 8) {   // balls of petrol, by the cube root of the fuel
+        const size_t at = f.fires.size();
+        fire({p[0], p[1] + 0.3f, p[2]}, 6.0f * det::cbrt(p[5] / 3), 3, 1 - p[3] / 10, 5000 + 977 * p[6], {});
+        if (f.fires.size() > at) { f.fires[at + 12] = p[3]; f.fires[at + 13] = p[6]; }
+    }
+    for (const Wood& c : demo->wood) if (c.lit > 0) for (int k = 0; k < count; ++k) if (found[size_t(k)] == c.body) burns[size_t(k)] = clampf(c.power / 87000, 0.0f, 1.0f);
+    for (int k = 0; k < count; ++k) {
+        const int b = found[size_t(k)]; const Quat turn = w.rotation(b); const Vec3 at = w.position(b), spin = w.angularVelocity(b);
+        for (int s : w.shapes(b)) {
+            ShapeView v; if (f.solids.size() >= size_t(d3fire::kSolids * d3fire::kSolidFloats) || !w.shape(s, v) || v.sensor) continue;
+            float kind = 0; Vec3 half = v.half, mid = v.position;
+            if (v.type == ShapeType::Sphere) { kind = 1; half = {v.radius, 0, 0}; }
+            else if (v.type == ShapeType::Capsule) { kind = 2; half = {v.radius, v.half.y, 0}; }
+            else if (v.type == ShapeType::Hull && v.hull) { half = (v.hull->bounds.hi - v.hull->bounds.lo) * 0.5f; mid = mid + rotate(v.rotation, (v.hull->bounds.hi + v.hull->bounds.lo) * 0.5f); }
+            else if (v.type != ShapeType::Box) continue;
+            const Vec3 p = at + rotate(turn, mid), u = w.velocityAt(b, {p.x, double(p.y), p.z}); const Quat q = turn * v.rotation;
+            const float r[d3fire::kSolidFloats] = {p.x, p.y, p.z, kind, half.x, half.y, half.z, burns[size_t(k)], q.x, q.y, q.z, q.w, u.x, u.y, u.z, 0.16f, spin.x, spin.y, spin.z, float(std::fmod(float(b % 1000) * 0.618f, 1.0f))};
+            f.solids.insert(f.solids.end(), r, r + d3fire::kSolidFloats);
+        }
+    }
+}
+// The smoke of a sheet of petrol is in its film up to the edge of that; from there on it is parcels, that come in over the
+// whole width of the plume. False: the parcel is drawn.
+// Where the renderer shows live fire (LiveFire::space()): its own smoke is seen there, the parcels take over near the top.
+// Written by the thread that draws; for the picture only.
+static std::atomic<float> liveSpace[16];
+EX(demo_live_space) void demo_live_space(const float* p) { for (int i = 0; i < 16; ++i) liveSpace[i].store(p[i], std::memory_order_relaxed); }
+static float beyondLive(const HotPuff& q) {
+    float left = 1;
+    for (int b = 0; b < 2; ++b) {
+        float s[8]; for (int k = 0; k < 8; ++k) s[k] = liveSpace[b * 8 + k].load(std::memory_order_relaxed);
+        if (s[6] <= 0 || q.x < s[0] || q.x > s[0] + s[3] || q.z < s[2] || q.z > s[2] + s[5] || q.y < s[1]) continue;
+        left = std::min(left, 1 - s[6] * (1 - clampf((q.y - s[1] - 0.72f * s[4]) / (0.25f * s[4]), 0.0f, 1.0f)));
+    }
+    return left;
+}
+static bool smokeInFilm(const d3fire::FrameData& f, HotPuff& q) {
+    for (size_t i = 0; i + 12 <= f.flames.size(); i += 12) {
+        const float* p = &f.flames[i]; if (p[11] < 1.5f) continue;
+        const float wind = std::sqrt(p[8] * p[8] + p[9] * p[9]), x = q.x - p[0], y = q.y - p[1], z = q.z - p[2], along = (x * p[8] + z * p[9]) / std::max(wind, 0.1f), D = p[3];
+        if (std::fabs(x) + std::fabs(z) > 1.2f * D + std::max(along, 0.0f) * 1.8f + 0.6f * y) continue;
+        const d3fire::Reach r = d3fire::petrolReach(D, p[5], wind);
+        const float out = std::max(y / r.high, along / r.along), in = clampf((out - 0.62f) / 0.3f, 0.0f, 1.0f);
+        if (in <= 0) return true;
+        const float a = 6.2831853f * std::fmod(q.seed * 91, 1.0f), far = 0.34f * D * std::sqrt(std::fmod(q.seed * 57, 1.0f));
+        q.extinction *= in; q.x += far * det::cos(a); q.z += far * det::sin(a); q.radius = std::max(q.radius, 0.2f * D);
+        return false;
+    }
+    return false;
+}
 EX(demo_puffs) const float* demo_puffs() {
     d3fire::FrameData& f = blazeOut;
     Blaze& b = demo->blaze;
@@ -1004,11 +1080,13 @@ EX(demo_puffs) const float* demo_puffs() {
     }
     f.embers.clear(); f.scorch.clear(); f.booms.clear();
     b.after.write(f);
+    gatherLive(f);
     b.clock.step(f, kDt, f.clock);
     b.seen.reserve(size_t((d3fire::kPuffs + 200) * d3fire::kPuffFloats)); b.seen.clear();
     for (size_t i = 0; i < f.puffs.size(); i += size_t(d3fire::kPuffFloats)) {
         HotPuff q; std::memcpy(&q, &f.puffs[i], sizeof q);
         if (q.petrol > 0) continue;   // a film shows it (fire_cards.h)
+        if (q.kind == 1 && smokeInFilm(f, q)) continue;
         else if (q.kind == 1) {
             // Smoke of a fire. It grows out of the tips of the film; it left them in gusts, a little to this side and to that,
             // so the column swells and winds; and what has lost its heat and hangs still comes apart.
@@ -1019,6 +1097,7 @@ EX(demo_puffs) const float* demo_puffs() {
             q.radius *= 1 + 0.25f * gust;
             q.x += up * (0.16f * det::sin(born * 2.3f) + 0.09f * det::sin(born * 5.1f + 2)); q.z += up * (0.16f * det::sin(born * 1.9f + 4) + 0.09f * det::sin(born * 4.3f));
         }
+        q.extinction *= beyondLive(q); if (q.extinction < 1e-4f) continue;
         const float* v = &q.x;
         if (q.kind == 1 && q.radius > 0.5f && b.seen.size() + 5 * size_t(d3fire::kPuffFloats) + (f.puffs.size() - i) <= f.puffs.size() + size_t(200 * d3fire::kPuffFloats)) {
             // A wide fire sends up few and big parcels. Each is drawn as five smaller ones with the same soot, that lag behind
@@ -1076,11 +1155,28 @@ EX(demo_film) const uint32_t* demo_film(int kind, int small) {
     }
     return nullptr;
 }
+static d3fire::LiveFire pageLive;   // of the page; the native renderer has its own
 EX(demo_cards) const float* demo_cards(float ex, float ey, float ez) {
     static d3fire::Card out[d3fire::kCards];
-    cardCount = d3fire::cards(blazeOut, filmOf, ex, ey, ez, 0, out, d3fire::kCards);
+    cardCount = d3fire::cards(blazeOut, filmOf, ex, ey, ez, 0, out, d3fire::kCards, &pageLive);
     return out[0].foot;
 }
+EX(demo_live_program) const char* demo_live_program(int i) { return i < d3fire::kLivePasses ? d3fire::liveProgram(i) : ""; }
+EX(demo_live_level) const float* demo_live_level(int look) {   // boxes, textures of each, then width and height of every texture
+    static float out[2 + 2 * d3fire::kLiveTex]; const d3fire::LiveLevel l = d3fire::liveLevel(look); out[0] = float(l.boxes); out[1] = float(d3fire::kLiveTex);
+    for (int i = 0; i < d3fire::kLiveTex; ++i) { int s[2]; d3fire::LiveFire::size(l, i, s); out[2 + 2 * i] = float(s[0]); out[3 + 2 * i] = float(s[1]); }
+    pageLive.reset();
+    return out;
+}
+EX(demo_live) const float* demo_live(int look, float ex, float ey, float ez, double time) {   // one picture on: the passes to run, 48 floats each (LivePass); look 0: off
+    pageLive.step(blazeOut, d3fire::liveLevel(look), time, ex, ey, ez); if (look > 0) pageLive.look(blazeOut, time, ex, ey, ez); else pageLive.views.clear();
+    float space[16]; pageLive.space(space); demo_live_space(space);
+    return pageLive.passes.empty() ? nullptr : &pageLive.passes[0].prog;
+}
+EX(demo_live_fade) int demo_live_fade(int on) { return on ? pageLive.fade() : pageLive.fading = false; }   // before the cells change in size; 1: the films have taken over
+EX(demo_live_count) int demo_live_count(int views) { return int(views ? pageLive.views.size() : pageLive.passes.size()); }
+EX(demo_live_list) const float* demo_live_list(int box) { return pageLive.list[box]; }
+EX(demo_live_views) const float* demo_live_views() { return pageLive.views.empty() ? nullptr : pageLive.views[0].at; }   // 32 floats each (LiveView)
 EX(demo_card_count) int demo_card_count() { return cardCount; }
 EX(demo_flames) const float* demo_flames() { return blazeOut.flames.data(); }
 EX(demo_glows) const float* demo_glows() { return blazeOut.glows.data(); }
@@ -1270,3 +1366,5 @@ EX(bench_step) void bench_step(int steps) {
 }
 EX(bench_hash) uint32_t bench_hash() { const uint64_t h = bench->w.stateHash(); return uint32_t(h ^ (h >> 32)); }
 EX(bench_free) void bench_free() { bench.reset(); }
+
+#include "sound_gather.h"   // what the sound is told

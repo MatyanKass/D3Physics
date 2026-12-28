@@ -12,6 +12,7 @@
 #endif
 #include "../phone/fire_cards.h"
 #include "../phone/fire_haze.h"
+#include "live_gl.h"
 #include "render.h"
 #include "films.gen.h"
 #include "shaders.gen.h"
@@ -216,7 +217,7 @@ public:
     float waited() const override { return waited_; }
 
 private:
-    enum { Thing, Land, Glass, Shadow, DotP, Sky, Last, Pond, Bed, Fill, Wave, Tile, Basin, HudP, SplatP, StreakP, MoteP, SprayP, NearP, LiquidP, MeshP, MeshS, MeshH, CloudP, FlameP, SparkP, HotUpP, HazeP, UnderP, DiveP, kPrograms };
+    enum { Thing, Land, Glass, Shadow, DotP, Sky, Last, Pond, Bed, Fill, Wave, Tile, Basin, HudP, SplatP, StreakP, MoteP, SprayP, NearP, LiquidP, MeshP, MeshS, MeshH, CloudP, FlameP, SparkP, HotUpP, HazeP, UnderP, DiveP, LiveP, FlowP, kPrograms = FlowP + d3fire::kLivePasses };
     struct Batch { int kind, first, count; };                      // of instances in ib_
     struct Loose { const HullPiece* piece; float v[12]; };
 
@@ -254,6 +255,8 @@ private:
     void hotMake();
     void hotFree();
     void lights(const Scene& s);
+    void liveDraw(int w, int h, float time);
+    void liveBoxes();
     void air(const Program& p, const Scene& s);
     void lightsUse(const Program& p);
     void fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side, V3 up, float t, float aspect);
@@ -265,7 +268,7 @@ private:
     std::vector<float> bb_;
     GLuint cloudTex_[d3fire::kBoxes * 2] = {}; int cloudN_[d3fire::kBoxes][3] = {};   // matter and light of each cloud
     struct HotItem { float far; int cloud; };
-    struct { int w = 0, h = 0; GLuint t = 0, fb = 0; } cardField_, haze_;   // the field of the films; where hot air bends light
+    struct { int w = 0, h = 0; GLuint t = 0, fb = 0; } cardField_, haze_, thin_;   LiveGl live_; bool liveCan_ = false;   // the field of the films; where hot air bends light
     d3film::Film filmHead_[d3fire::kFilms];
     const d3film::Film* filmOf_[d3fire::kFilms] = {};
     GLuint filmTex_[d3fire::kFilms * 3] = {};
@@ -311,7 +314,7 @@ private:
     bool fractions_ = false;
     std::string card_;
     // time on the card: a ring of queries, read when they are ready
-    static constexpr int kSections = 7, kRing = 5;
+    static constexpr int kSections = 8, kRing = 5;
     void (*genQueries_)(GLsizei, GLuint*) = nullptr;
     void (*beginQuery_)(GLenum, GLuint) = nullptr;
     void (*endQuery_)(GLenum) = nullptr;
@@ -458,6 +461,11 @@ bool GlRenderer::make(Sim& sim, int shadowSize) {
         fractions_ = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
         const GLuint t[] = {a, b}; glDeleteFramebuffers(1, &fb); glDeleteTextures(2, t);
     }
+    if (fractions_) {   // live fire; a card that cannot do it keeps the films
+        bool all = program(LiveP, "cloud.vert", "live.frag");
+        for (int i = 0; i < d3fire::kLivePasses && all; ++i) all = program(FlowP + i, "full.vert", (std::string(d3fire::liveProgram(i)) + ".frag").c_str());
+        liveCan_ = all; if (!all) { std::fprintf(stderr, "live fire: %s\n", error_.c_str()); error_.clear(); }
+    }
     sim.wantFields(!fractions_);
 
     if (has("GL_EXT_disjoint_timer_query") || has("GL_EXT_disjoint_timer_query_webgl2")) {
@@ -583,7 +591,7 @@ void GlRenderer::drop(bool gone) {
         const GLuint va[] = {cloth_.vao, empty_, landVao_, dotVao_, hudVao_, pond_.bedVao, dropVao_, skinVao_}, b[] = {cloth_.vb, ib_, landVb_, landIb_, dotVb_, hudVb_, pond_.bedIb, dropVb_, skinVb_, skinIb_}, t[] = {shadowTex_, atlas_, pond_.tile, pond_.ripple, basin_, wet_, carWet_};
         glDeleteVertexArrays(8, va); glDeleteBuffers(10, b); glDeleteTextures(7, t); glDeleteFramebuffers(1, &shadowFb_);
     }
-    hulls_.clear(); tgt_ = {}; air_ = {}; hot_ = {}; cardField_ = {}; haze_ = {}; solid_ = {}; skinStep_ = ~uint64_t(0); skinN_ = 0; pond_ = {}; basin_ = wet_ = carWet_ = 0; carWetIs_ = nullptr; wetIs_ = -1; atlasVersion_ = -1; getQuery_ = nullptr; fence_[0] = fence_[1] = nullptr; gpu_ = {}; open_ = -1; ring_ = 0;
+    hulls_.clear(); tgt_ = {}; air_ = {}; hot_ = {}; cardField_ = {}; haze_ = {}; thin_ = {}; live_.forget(); solid_ = {}; skinStep_ = ~uint64_t(0); skinN_ = 0; pond_ = {}; basin_ = wet_ = carWet_ = 0; carWetIs_ = nullptr; wetIs_ = -1; atlasVersion_ = -1; getQuery_ = nullptr; fence_[0] = fence_[1] = nullptr; gpu_ = {}; open_ = -1; ring_ = 0;
     for (bool& a : asked_) a = false;
 }
 
@@ -950,6 +958,11 @@ void GlRenderer::section(int which) {   // -1 ends the last one
 }
 
 void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
+    auto flow = [&] {
+        if (liveCan_ && s.fx) live_.step(*s.fx, std::min(s.fireLook, s.liveLook), s.time, s.eye.x, s.eye.y, s.eye.z, &P[FlowP], noiseTex_, empty_);
+        float space[16]; live_.fire.space(space); demo_live_space(space);
+    };
+    if (s.flowOnly) { flow(); return; }
     {   // at most two pictures on their way: more would only be older when they are seen
         const double t = seconds();
         std::swap(fence_[0], fence_[1]);
@@ -961,7 +974,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         ring_ = (ring_ + 1) % kRing;
         if (asked_[ring_]) {
             GLuint ready = 0; GLint broken = 0;
-            getQueryU_(query_[ring_][kSections - 1], kQueryReady, &ready);
+            getQueryU_(query_[ring_][6], kQueryReady, &ready);
             if (disjoint_) glGetIntegerv(kDisjoint, &broken);
             if (!ready) counting_ = false;   // never wait for it
             else {
@@ -969,7 +982,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
                 unsigned long long v[kSections] = {};
                 for (int k = 0; k < kSections; ++k) getQuery_(query_[ring_][k], kQueryResult, &v[k]);
                 if (!broken) {
-                    float* to[] = {&gpu_.water, &gpu_.shadow, &gpu_.solid, &gpu_.clear, &gpu_.spray, &gpu_.fire, &gpu_.last};
+                    float* to[] = {&gpu_.water, &gpu_.shadow, &gpu_.solid, &gpu_.clear, &gpu_.spray, &gpu_.fire, &gpu_.last, &gpu_.flow};
                     gpu_.all = 0; gpu_.known = true;
                     for (int k = 0; k < kSections; ++k) { *to[k] = float(double(v[k]) * 1e-6); gpu_.all += *to[k]; }
                 }
@@ -988,6 +1001,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kAtlas, kAtlas, GL_RED, GL_UNSIGNED_BYTE, h.atlas->data());
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4); atlasVersion_ = h.atlasVersion;
     }
+    section(7); flow();
     section(0);
     if (s.now) {
         target(s.width, s.height);
@@ -1154,7 +1168,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         glUseProgram(P[Last].id); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, tgt_.color); glUniform1i(P[Last]["uPic"], 0);
         glBindVertexArray(empty_); glDrawArrays(GL_TRIANGLES, 0, 3);
     } else {
-        for (int k = 1; k < kSections; ++k) section(k);
+        for (int k = 1; k < 7; ++k) section(k);
         glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(0, 0, windowW, windowH);
         glClearColor(0.125f, 0.149f, 0.169f, 1); glClear(GL_COLOR_BUFFER_BIT); glClearColor(0, 0, 0, 0);
         glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE);
@@ -1276,7 +1290,7 @@ void GlRenderer::spray(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 sid
 
 // Dust in daylight: grey stone, brown earth, sand (HotSoil::shade 0, 0.5, 1); wet it is darker.
 static V3 dustColour(float shade, float wet) {
-    const V3 a{0.34f, 0.33f, 0.31f}, b{0.43f, 0.32f, 0.22f}, c{0.62f, 0.51f, 0.36f};
+    const V3 a{0.125f, 0.110f, 0.092f}, b{0.19f, 0.157f, 0.122f}, c{0.50f, 0.41f, 0.29f};
     const float t = 2 * shade, damp = 1 - 0.55f * wet;
     return (t < 1 ? a + (b - a) * t : b + (c - b) * (t - 1)) * damp;
 }
@@ -1326,6 +1340,7 @@ void GlRenderer::filmMake(int kind, const d3film::Film& f, const uint8_t* data) 
     filmHead_[kind] = f; filmOf_[kind] = &filmHead_[kind];
 }
 void GlRenderer::hotFree() {
+    live_.drop(); if (thin_.w) { glDeleteTextures(1, &thin_.t); glDeleteFramebuffers(1, &thin_.fb); thin_ = {}; }
     glDeleteTextures(d3fire::kFilms * 3, filmTex_); std::memset(filmTex_, 0, sizeof filmTex_); std::memset(filmOf_, 0, sizeof filmOf_);
     const GLuint t[] = {bbTex_, noiseTex_}, v[] = {sparkVao_}, b[] = {sparkVb_};
     glDeleteTextures(2, t); glDeleteTextures(d3fire::kBoxes * 2, cloudTex_); glDeleteVertexArrays(1, v); glDeleteBuffers(1, b);
@@ -1362,6 +1377,27 @@ void GlRenderer::lightsUse(const Program& p) {
     if (glows_) { glUniform4fv(p["uHotAt[0]"], glows_, glowAt_); glUniform4fv(p["uHotCol[0]"], glows_, glowCol_); }
 }
 
+// Live fire is drawn into the field of the films; a second picture beside it takes how much thin hot air lies on the way.
+void GlRenderer::liveDraw(int w, int h, float) {
+    if (thin_.w != w || thin_.h != h) {
+        if (thin_.w) { glDeleteTextures(1, &thin_.t); glDeleteFramebuffers(1, &thin_.fb); }
+        thin_.w = w; thin_.h = h; glActiveTexture(GL_TEXTURE8); thin_.t = texture(w, h, GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, GL_LINEAR, true); thin_.fb = aim({cardField_.t, thin_.t}); glActiveTexture(GL_TEXTURE0);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, thin_.fb); glViewport(0, 0, w, h);
+    const GLfloat none[4] = {0, 0, 0, 0}; glDisable(GL_SCISSOR_TEST); glClearBufferfv(GL_COLOR, 1, none); glEnable(GL_SCISSOR_TEST);
+}
+void GlRenderer::liveBoxes() {
+    const Program& q = P[LiveP];
+    glUniform1i(q["uField"], 6); glUniform1i(q["uShade"], 7); glBindVertexArray(empty_);
+    glEnable(GL_CULL_FACE); glCullFace(GL_FRONT);
+    for (const d3fire::LiveView& v : live_.fire.views) {
+        glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, live_.texture(v, false)); glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, live_.texture(v, true)); glActiveTexture(GL_TEXTURE0);
+        glUniform4fv(q["uBoxAt"], 1, v.at); glUniform4fv(q["uBoxN"], 1, v.n); glUniform4fv(q["uLook"], 1, v.look); glUniform4fv(q["uAirK"], 1, v.air); glUniform4fv(q["uGo"], 1, v.go); glUniform4fv(q["uTone"], 1, v.tone);
+        glDrawArrays(GL_TRIANGLES, 0, 36);
+    }
+    glCullFace(GL_BACK); glDisable(GL_CULL_FACE);
+}
+
 // Fire and smoke go into a coarse field of light and what gets through, far ones first, clipped by the depths of the
 // scene; the field is then laid over a copy of the picture and the copy is given back.
 void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side, V3 up, float t, float aspect) {
@@ -1382,12 +1418,13 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
     const int shocks = L.shock ? std::min(int(x.shocks.size() / size_t(d3fire::kShockFloats)), d3fire::kShocks) : 0, embers = std::min(int(x.embers.size() / 8), d3fire::kEmbers);
     const float back = (s.mix - 1) / 60, time = float(std::fmod(s.time, 1000.0));
     d3fire::Card card[d3fire::kCards];
-    int cards = d3fire::cards(x, filmOf_, s.eye.x, s.eye.y, s.eye.z, back, card, d3fire::kCards);
+    int cards = d3fire::cards(x, filmOf_, s.eye.x, s.eye.y, s.eye.z, back, card, d3fire::kCards, liveCan_ ? &live_.fire : nullptr);
+    std::vector<d3fire::LiveView>& live = live_.fire.views;
     d3fire::Haze haze[d3fire::kHazes];
     const bool bends = L.shimmer && fractions_ && s.haze;
     int hazes = bends ? d3fire::hazes(x, double(time), s.eye.x, s.eye.y, s.eye.z, haze, d3fire::kHazes) : 0;
     const float mirage = bends ? d3fire::mirage(x.weather) : 0;
-    if (!clouds && !cards && !shocks && !embers && !hazes && !(mirage > 0)) return;
+    if (!clouds && !cards && !shocks && !embers && !hazes && live.empty() && !(mirage > 0)) return;
     const int w = tgt_.w, h = tgt_.h;
 
     // what they cover of the picture
@@ -1417,7 +1454,8 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
         }
         cards = kept;
     }
-    const bool field = !hotOrder_.empty() || cards > 0;
+    std::erase_if(live, [&](const d3fire::LiveView& v) { return !cover({v.mid[0], v.mid[1], v.mid[2]}, v.radius); });
+    const bool films = cards > 0, field = !hotOrder_.empty() || films || !live.empty();
     for (int i = 0; i < shocks; ++i) { const float* p = &x.shocks[size_t(i) * size_t(d3fire::kShockFloats)]; cover({p[0], p[1], p[2]}, std::max(p[3], p[9])); }
     {
         int kept = 0;
@@ -1508,10 +1546,11 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
             }
         }
         // the films in a field of their own, that is finer: they cost a few reads a dot
-        const int kc = direct ? 1 : L.card, cw = (w + kc - 1) / kc, ch = (h + kc - 1) / kc;
+        const int kc = direct ? 1 : live.empty() ? L.card : std::max(L.card, level > 2 ? 1 : 2),   // marched flames are soft: half as fine will do, but for the best look
+                   cw = (w + kc - 1) / kc, ch = (h + kc - 1) / kc;
         bool ahead = true;   // the flames lie before the clouds
-        if (cards) {
-            if (!hotOrder_.empty()) ahead = card[cards - 1].far < hotOrder_.back().far + 1;
+        if (films || !live.empty()) {
+            if (!hotOrder_.empty()) ahead = (live.empty() ? card[cards - 1].far : live.back().far) < hotOrder_.back().far + 1;
             if (!direct) {
                 if (cardField_.w != cw || cardField_.h != ch) {
                     if (cardField_.w) { glDeleteTextures(1, &cardField_.t); glDeleteFramebuffers(1, &cardField_.fb); }
@@ -1534,6 +1573,7 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
             }
             for (int i = 6; i < 9; ++i) { glActiveTexture(GLenum(GL_TEXTURE0 + i)); glBindTexture(GL_TEXTURE_2D_ARRAY, 0); }
+            if (!direct && !live.empty()) { liveDraw(cw, ch, time); use(P[LiveP], cw, ch); liveBoxes(); }
             glActiveTexture(GL_TEXTURE0);
         }
         if (hazes) {   // where hot air bends the light, a quarter as fine as the picture
@@ -1558,10 +1598,10 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
         float glare = 0;
         for (int i = 0; i < clouds; ++i) glare = std::max(glare, x.boxes[size_t(i) * size_t(d3fire::kBoxFloats) + 19]);
         for (int i = 0; i < shocks; ++i) glare = std::max(glare, x.shocks[size_t(i) * size_t(d3fire::kShockFloats) + 11]);
-        if (cards) glare = std::max(glare, 0.3f);
+        if (films || !live.empty()) glare = std::max(glare, 0.3f);
         if (direct || !L.shock) glare = 0;
         if (glare > 0) {
-            glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, hot_.t); glGenerateMipmap(GL_TEXTURE_2D); if (cards) { glBindTexture(GL_TEXTURE_2D, cardField_.t); glGenerateMipmap(GL_TEXTURE_2D); } glActiveTexture(GL_TEXTURE0);
+            glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, hot_.t); glGenerateMipmap(GL_TEXTURE_2D); if (films || !live.empty()) { glBindTexture(GL_TEXTURE_2D, cardField_.t); glGenerateMipmap(GL_TEXTURE_2D); } glActiveTexture(GL_TEXTURE0);
             if (x.weather[6] > 0.3f) { x0 = y0 = -1; x1 = y1 = 1; }   // in the dark it is seen all over the picture
             x0 = std::max(-1.0f, x0 - 0.3f); x1 = std::min(1.0f, x1 + 0.3f); y0 = std::max(-1.0f, y0 - 0.4f); y1 = std::min(1.0f, y1 + 0.4f);
         }
@@ -1573,7 +1613,8 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
             glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, tgt_.color);
             glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, hot_.t);
             glActiveTexture(GL_TEXTURE0);
-            glUniform1i(u["uPic"], 4); glUniform1i(u["uHot"], 5); glUniform1f(u["uGlare"], glare > 0 ? 1.0f : 0.0f); glUniform1i(u["uDepth"], 1); glUniform1i(u["uNoise"], 3);
+            glUniform1i(u["uPic"], 4); glUniform1i(u["uHot"], 5); glUniform1f(u["uGlare"], glare > 0 ? live.empty() ? 1.0f : 0.12f + 0.88f * x.weather[6] : 0.0f);   // by day a camera is set darker: the light in its lens is not seen
+            glUniform1i(u["uDepth"], 1); glUniform1i(u["uNoise"], 3);
             glUniform4f(u["uLens"], kNear, kFar, 1.0f / float(w), 1.0f / float(h));
             glUniform3f(u["uEye"], s.eye.x, s.eye.y, s.eye.z); glUniform3f(u["uF"], f.x, f.y, f.z);
             glUniform3f(u["uS"], side.x * t * aspect, side.y * t * aspect, side.z * t * aspect); glUniform3f(u["uU"], up.x * t, up.y * t, up.z * t);
@@ -1588,8 +1629,10 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
             if (shocks) { glUniform4fv(u["uShock[0]"], shocks, at4); glUniform4fv(u["uWave[0]"], shocks, wave); glUniform4fv(u["uFog[0]"], shocks, fog); }
             glUniform1f(u["uHazy"], hazes ? d3fire::kHazeLooks : 0.0f); glUniform1i(u["uHaze"], 7); glUniform2f(u["uMirage"], mirage, time);
             glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, hazes ? haze_.t : hot_.t);
-            glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, cards ? cardField_.t : hot_.t); glActiveTexture(GL_TEXTURE0);
-            glUniform1i(u["uCards"], 6); glUniform2i(u["uCardsAt"], cards ? ahead ? 1 : 2 : 0, L.divide / kc);
+            glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, films || !live.empty() ? cardField_.t : hot_.t); glActiveTexture(GL_TEXTURE0);
+            glUniform1i(u["uCards"], 6); glUniform2i(u["uCardsAt"], films || !live.empty() ? ahead ? 1 : 2 : 0, L.divide / kc);
+            glActiveTexture(GL_TEXTURE8); glBindTexture(GL_TEXTURE_2D, live.empty() ? hot_.t : thin_.t); glActiveTexture(GL_TEXTURE0); glUniform1i(u["uThin"], 8);
+            glUniform1f(u["uThinFar"], live.empty() || !bends ? 0.0f : live.back().far);
             glBindVertexArray(empty_); glDrawArrays(GL_TRIANGLES, 0, 3);
             glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, 0); glActiveTexture(GL_TEXTURE0);
         }

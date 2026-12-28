@@ -349,6 +349,7 @@ void Sim::obey() {
         case Command::Fire: demo_fire_quality(int(c.a[0])); break;
         case Command::Kind_: demo_blast_kind(int(c.a[0])); break;
         case Command::Weather: demo_weather(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4], c.a[5]); break;
+        case Command::Prop: demo_prop(c.a[0], c.a[1], c.a[2], c.a[3], c.a[4], c.a[5]); attach(); break;
         case Command::Fill: demo_fill(c.a[0]); break;
         case Command::Quality: p_->quality = int(c.a[0]); quality(); break;
     }
@@ -358,7 +359,7 @@ void Sim::obey() {
 static void snapFire(d3fire::FrameData& f) {
     demo_puffs();
     const d3fire::FrameData& b = blazeOut;
-    f.puffs = b.puffs; f.flames = b.flames; f.glows = b.glows; f.shocks = b.shocks; f.embers = b.embers; f.scorch = b.scorch; f.booms = b.booms; f.boxes = b.boxes; f.clock = b.clock;
+    f.puffs = b.puffs; f.flames = b.flames; f.glows = b.glows; f.shocks = b.shocks; f.embers = b.embers; f.scorch = b.scorch; f.booms = b.booms; f.boxes = b.boxes; f.clock = b.clock; f.fires = b.fires; f.solids = b.solids;
     std::copy(b.weather, b.weather + 8, f.weather);
     for (size_t i = 0; i < b.boxes.size() / size_t(d3fire::kBoxFloats); ++i) {
         const float* q = &b.boxes[i * size_t(d3fire::kBoxFloats)];
@@ -366,6 +367,27 @@ static void snapFire(d3fire::FrameData& f) {
         f.matter[i].assign(demo_matter(int(i)), demo_matter(int(i)) + n);
         f.light[i].assign(demo_light(int(i)), demo_light(int(i)) + n);
     }
+}
+
+// What the step sounds like: the player's car and the three others next to it, everything else from demo_sound().
+static void snapSound(d3sound::Scene& s, float pace) {
+    s = *demo_sound();
+    s.pace = pace;
+    const Vec3 at = ::demo->w.position(::demo->car.body());
+    int near[d3sound::kCars - 1]; float far[d3sound::kCars - 1]; int n = 0;
+    for (size_t i = 0; i < more.rivals.size(); ++i) {
+        const float r = length(Vec3(::demo->w.position(more.rivals[i].car.body())) - at);
+        if (n == d3sound::kCars - 1 && r >= far[n - 1]) continue;
+        int k = n < d3sound::kCars - 1 ? n++ : n - 1;
+        for (; k > 0 && far[k - 1] > r; --k) { far[k] = far[k - 1]; near[k] = near[k - 1]; }
+        far[k] = r; near[k] = int(i);
+    }
+    // each keeps its place as long as it is among the near ones, so that a voice stays with its car
+    static int kept[d3sound::kCars - 1] = {-1, -1, -1};
+    bool used[d3sound::kCars - 1] = {};
+    for (int& k : kept) { bool there = false; for (int i = 0; i < n; ++i) if (near[i] == k && !used[i]) there = used[i] = true; if (!there) k = -1; }
+    for (int& k : kept) if (k < 0) for (int i = 0; i < n; ++i) if (!used[i]) { used[i] = true; k = near[i]; break; }
+    for (int i = 0; i < d3sound::kCars - 1; ++i) if (kept[i] >= 0) { const Rival& r = more.rivals[size_t(kept[i])]; soundCar(*::demo, r.car, r.preset, i + 1, s.car[i + 1]); }
 }
 
 void Sim::doStep(double due) {
@@ -479,6 +501,7 @@ void Sim::doStep(double due) {
     }
     demo_info();
     std::copy(info.begin(), info.end(), f.info.begin());
+    snapSound(f.sound, 1 / p.each);
     f.info[28] = float(::demo->sim.governor.rung());
     const float* s = demo_sparks(); const size_t sparkN = size_t(info[31]);
     const SimulationStats& st = ::demo->sim.stats();
@@ -499,6 +522,7 @@ void Sim::doStep(double due) {
     if (p.forget) p.fresh.clear();   // asked in between: the next step sends everything
     for (HullMesh& h : p.fresh) p.events.hulls.push_back(std::move(h));
     if (p.events.sparks.size() < 2000) for (size_t i = 0; i < sparkN; ++i, s += 7) p.events.sparks.push_back({{s[0], s[1], s[2]}, {s[3], s[4], s[5]}, s[6]});
+    { const int n = demo_sound_count(); const d3sound::Event* e = demo_sound_events(); if (p.events.sounds.size() < 400) p.events.sounds.insert(p.events.sounds.end(), e, e + n); }
     if (p.events.skids.size() < 200) { float b[64]; const int n = demo_skids(b); for (int i = 0; i < n; ++i) p.events.skids.push_back({{b[4 * i], b[4 * i + 1], b[4 * i + 2]}, b[4 * i + 3]}); }
     for (int k = Playhead::kSteps - 1; k > 0; --k) p.line[k] = p.line[k - 1];
     p.line[0] = int(&f - p.pool);

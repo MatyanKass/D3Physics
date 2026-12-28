@@ -13,6 +13,7 @@
 
 #include "d3/core/jobs.h"
 #include "../phone/fire_event.h"
+#include "../phone/sound_event.h"
 #include "pace.h"
 
 namespace models { struct Library; }
@@ -64,6 +65,7 @@ struct Frame {
     double due = 0;           // s, the moment this step stands for
     double time = 0;          // s of physics since the start
     d3fire::FrameData fx;     // fire and explosions
+    d3sound::Scene sound{};   // what goes on, for the ear
     float each = 1 / 60.0f;   // s of real time between steps
     std::array<float, 32> info{};
     std::vector<Item> items;
@@ -99,13 +101,14 @@ struct Events {            // since the last look
     std::vector<Spark> sparks;
     std::vector<Skid> skids;
     std::vector<HullMesh> hulls;
-    void clear() { sparks.clear(); skids.clear(); hulls.clear(); }
+    std::vector<d3sound::Event> sounds;
+    void clear() { sparks.clear(); skids.clear(); hulls.clear(); sounds.clear(); }
 };
 
 struct Input { float gas = 0, brake = 0, steer = 0, hand = 0, nitro = 0; };
 
 struct Command {
-    enum Kind { World, Car, Upright, Reset, Ball, Blast, Crates, Slow, Pond, Place, Quality, Volume, Fire, Kind_, Weather, Fill } kind;   // Volume: real liquid around the car, 0 off, 1 a box of 5 m, 2 one of 7.5 m; Fire: parcels of hot gas; Kind_: of the charge; Weather: demo_weather(); Fill: so many m^3 into every open vessel, for pictures
+    enum Kind { World, Car, Upright, Reset, Ball, Blast, Crates, Slow, Pond, Place, Quality, Volume, Fire, Kind_, Weather, Fill, Prop } kind;   // Volume: real liquid around the car, 0 off, 1 a box of 5 m, 2 one of 7.5 m; Fire: parcels of hot gas; Kind_: of the charge; Weather: demo_weather(); Fill: so many m^3 into every open vessel, for pictures; Prop: demo_prop(), too
     float a[6] = {};
 };
 

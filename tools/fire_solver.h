@@ -30,6 +30,7 @@ struct Law {                    // how the fuel burns
     float hot = 1900;           // K above the air, without losses
     float air = 293;
     float sootMake = 60, sootBurn = 220;    // 1/s
+    float weight = 0;           // how much heavier than air full soot (or dust) is, share
     float cool = 1500;          // K/s that thick soot at 1800 K loses
     float rise(float z) const {             // K above the air, no losses
         const float phi = z / zst;
@@ -242,7 +243,7 @@ struct Grid {
             div[o] = std::clamp(grow, -growMost, growMost);
             v[OLD] = T;
             const float lift = T / L.air - 1;
-            v[VY] += dt * gravity * lift / (1 + inertia * lift);
+            v[VY] += dt * gravity * (lift / (1 + inertia * lift) - L.weight * v[SOOT]);
             const int rim = std::min({i, k, nx - 1 - i, nz - 1 - k, ny - 1 - j});
             if (rim < 8) {   // the open sides swallow what comes: without it eddies that sit on them blow up
                 const float m = dt * 25 * float(8 - rim) / 8;
