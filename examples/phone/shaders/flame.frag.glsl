@@ -47,7 +47,7 @@ void main(){
       float hot = clamp(1.0 - 0.75 * zr, 0.0, 1.0) * 0.6 + 0.4 * clamp(m.b * 1.6 - 0.3, 0.0, 1.0);
       float T = mix(1180.0, 1560.0, hot) - 190.0 * smoothstep(0.0, 1.5 * thin, -f) - oil * 90.0;
       float len = ds / (0.10 * wide);
-      vec3 glow = blackbody(T) * k * len * mix(0.85, 1.7, uNight) * (1.0 - 0.55 * gas);
+      vec3 glow = blackbody(T) * k * len * mix(1.05, 1.5, uNight) * (1.0 - 0.55 * gas);
       // blue at the foot, where there is no soot yet: all round a gas flame, a trace of it on wood
       glow += (0.10 + gas) * vec3(0.05, 0.14, 0.55) * sheet * smoothstep(0.30, 0.03, zr) * len * 0.9;
       light += trans * glow; trans *= exp(-k * len * (0.16 + 0.9 * oil));

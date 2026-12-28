@@ -15,11 +15,13 @@ void main(){
     if (burnt > 0.0) {   // char from the edges and the top inwards, cracked across the grain; embers in the cracks
       vec3 e = abs(vL) / fScale; float edge = max(min(max(e.x, e.y), max(e.y, e.z)), min(e.x, e.z)), up = vL.y / fScale.y * 0.25 * abs(unturn(fRot, vec3(0.0, 1.0, 0.0)).y);
       float big = noise(uv * 5.0 + s * 31.0), charred = smoothstep(0.0, 0.25, burnt * 1.7 - (1.0 - edge) * 0.9 - big * 0.6 + up);
-      vec2 g = uv * vec2(13.0, 26.0) + big * 1.5; float crack = 1.0 - smoothstep(0.0, 0.16, min(abs(fract(g.x + hash(floor(vec2(g.y, 1.0)))) - 0.5), abs(fract(g.y) - 0.5)));
+      // cracks are where a noise passes its middle: long ones along the grain, short ones across it
+      vec2 g = uv + 0.05 * vec2(noise(uv * 9.0), noise(uv * 9.0 + 5.0));
+      float crack = max(1.0 - smoothstep(0.0, 0.045, abs(noise(g * vec2(11.0, 31.0) + s * 7.0) - 0.5)), 0.8 - smoothstep(0.0, 0.04, abs(noise(g * vec2(37.0, 15.0) + s * 11.0) - 0.5)));
       c = mix(c, mix(vec3(0.30,0.17,0.08), vec3(0.030,0.028,0.027) * (0.6 + 0.9 * noise(uv * 60.0)), charred), smoothstep(0.0, 0.35, charred + burnt * 0.25));
       c = mix(c, vec3(0.30,0.29,0.28), charred * 0.35 * smoothstep(0.62, 0.8, noise(uv * 17.0 + 9.0)));   // ash
-      float heat = glow * charred * smoothstep(0.35, 0.75, noise(uv * 3.3 + s * 17.0));
-      ember = heat * (crack + 0.12) * vec3(2.6, 0.55, 0.06);
+      float heat = glow * charred * smoothstep(0.42, 0.85, 0.65 * noise(uv * 3.3 + s * 17.0) + 0.35 * noise(uv * 11.0));
+      ember = heat * (crack + 0.10) * vec3(2.4, 0.34, 0.03);
     }
   } else if (k < 4.5) { c = mix(vec3(0.52,0.20,0.12), vec3(0.68,0.32,0.20), s) * (0.8 + 0.35 * noise(uv * 40.0 + s * 90.0)); gloss = 0.03; }
   else if (k < 6.5) { c = mix(vec3(0.16,0.33,0.40), vec3(0.62,0.58,0.45), step(0.5, s)); c *= 0.9 + 0.15 * noise(uv * 12.0); gloss = 0.5; mirror = 0.12; }

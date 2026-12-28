@@ -375,7 +375,7 @@ void feedFires(Demo& d) {
         if (c.lit <= 0) continue;
         c.charred = std::max(c.charred, 1 - det::exp(-c.lit / 25));
         const float area = std::min(1.0f, 0.2f + 0.02f * c.lit), left = std::max(0.0f, 1 - c.lit / 1850);   // 20 mm boards
-        gas.burner({key, {p.x, double(p.y) - 0.15, p.z}, 0.8f, 87000 * area * left, 0});
+        gas.burner({key, {p.x, double(p.y) + 0.05, p.z}, 0.75f, 87000 * area * left, 0});
     }
     for (Spill& s : d.spills) {
         if (s.left <= 0) continue;

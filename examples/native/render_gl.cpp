@@ -1112,7 +1112,6 @@ void GlRenderer::lights(const Scene& s) {
         const float big = std::clamp((w - 10) / 90, 0.0f, 1.0f);
         w *= std::max(s.fx->weather[6], 0.3f + 0.7f * big * big * (3 - 2 * big));   // by day a small fire hardly lights what is around it
         if (w < 0.02f) continue;
-        if (w < 5) w *= 0.86f + 0.09f * std::sin(float(std::fmod(s.time, 1000.0)) * 23 + float(i)) + 0.05f * std::sin(float(std::fmod(s.time, 1000.0)) * 57);
         const int k = std::clamp(int((g[5] - kCold) / (kHotest - kCold) * (kBodies - 1) + 0.5f), 0, kBodies - 1);
         const float* c = &bb_[size_t(k) * 4];
         const float top = std::max({c[0], c[1], c[2], 1e-6f});
@@ -1217,7 +1216,7 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
             glUniform1i(p["uDepth"], 1); glUniform1i(p["uBB"], 2); glUniform1i(p["uNoise"], 3);
             glUniform1f(p["uPix"], 2 * t / float(direct ? h : fh));
             glUniform1i(p["uDirect"], direct); glUniform1i(p["uOct"], direct ? 1 : L.octaves);
-            lightsUse(p);
+            lightsUse(p); air(p, s);
         };
         for (int i = 0; i < clouds; ++i) {
             const float* p = &x.boxes[size_t(i) * size_t(d3fire::kBoxFloats)];

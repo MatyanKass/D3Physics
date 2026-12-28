@@ -307,11 +307,10 @@ function hotSetup() {
 // The lights of the fires, from what they radiate. How strong the light is drawn is by taste, its colour is the table's.
 const glow = { at: new Float32Array(16), col: new Float32Array(16), n: 0 };
 function glows() {
-  glow.n = 0; const g = fx ? fx.glows : [], n = Math.min(g.length / 8, FIRE[fireLook][3]), t = simTime % 1000;
+  glow.n = 0; const g = fx ? fx.glows : [], n = Math.min(g.length / 8, FIRE[fireLook][3]);
   for (let i = 0; i < n; i++) {
     const o = i * 8, power = Math.max(g[o + 4], 0); let w = power <= 10500 ? power / 1500 : Math.min(400, 7 * Math.sqrt(power / 10500)); const big = Math.max(0, Math.min(1, (w - 10) / 90)); w *= Math.max(fx.sky ? fx.sky[6] : 0, .3 + .7 * big * big * (3 - 2 * big));   // by day a small fire hardly lights what is around it
     if (w < .02) continue;
-    if (w < 5) w *= .86 + .09 * Math.sin(t * 23 + i) + .05 * Math.sin(t * 57);
     const k = Math.max(0, Math.min(255, Math.round((g[o + 5] - 700) / 1900 * 255))) * 4, top = Math.max(BB[k], BB[k + 1], BB[k + 2], 1e-6), a = glow.n * 4;
     glow.at.set([g[o], g[o + 1], g[o + 2], w], a); glow.col.set([BB[k] / top, BB[k + 1] / top + .14, BB[k + 2] / top + .02, g[o + 3] * g[o + 3]], a); glow.n++;
   }
@@ -384,7 +383,7 @@ function hotPass(pv, f, s, u, t, asp) {
     gl.enable(gl.SCISSOR_TEST); scissor(box); gl.enable(gl.BLEND);
     if (direct) gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE); else gl.blendFuncSeparate(gl.ONE, gl.SRC_ALPHA, gl.ZERO, gl.SRC_ALPHA);
     const use = p => { gl.useProgram(p.p); gl.uniformMatrix4fv(p.u.uMat, false, pv); gl.uniform3fv(p.u.uEye, eye); gl.uniform3fv(p.u.uAhead, f); gl.uniform4f(p.u.uLens, NEAR, FAR, 1 / (direct ? w : fw), 1 / (direct ? h : fh));
-      gl.uniform1i(p.u.uDepth, 1); gl.uniform1i(p.u.uBB, 2); gl.uniform1i(p.u.uNoise, 3); gl.uniform1f(p.u.uPix, 2 * t / (direct ? h : fh)); gl.uniform1i(p.u.uDirect, direct ? 1 : 0); gl.uniform1i(p.u.uOct, direct ? 1 : oct); gl.uniform1i(p.u.uPlain, window.plainFire ? 1 : 0); glowUse(p); };
+      gl.uniform1i(p.u.uDepth, 1); gl.uniform1i(p.u.uBB, 2); gl.uniform1i(p.u.uNoise, 3); gl.uniform1f(p.u.uPix, 2 * t / (direct ? h : fh)); gl.uniform1i(p.u.uDirect, direct ? 1 : 0); gl.uniform1i(p.u.uOct, direct ? 1 : oct); gl.uniform1i(p.u.uPlain, window.plainFire ? 1 : 0); glowUse(p); airUse(p); };
     for (let i = 0; i < clouds; i++) {
       const o = i * 24, n = [x.boxes[o + 4], x.boxes[o + 5], x.boxes[o + 6]], bytes = n[0] * n[1] * n[2] * 4, id = n.join();
       [x.matter[i], x.light[i]].forEach((from, k) => {

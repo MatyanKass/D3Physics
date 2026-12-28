@@ -813,7 +813,7 @@ void HotGas::Data::stepBurners(float dt, const Environment* air) {
         b.phase -= std::floor(b.phase);
         const float sooty = b.gas == 1 ? 0.003f : b.gas == 2 ? 0.06f : 0.015f;          // kg of soot per kg of fuel
         const double fuelHeat = b.gas == 1 ? 50e6 : b.gas == 2 ? 44e6 : 16e6;          // J/kg: methane, petrol, wood
-        const float damp = b.gas ? 0.0f : b.damp, tar = 0.004f + 0.05f * damp;   // kg of white smoke per kg of wood: tuned
+        const float damp = b.gas ? 0.0f : b.damp, tar = 0.0015f + 0.03f * damp;   // kg of white smoke per kg of wood: tuned
         const float rise = 1.9f * det::pow(power * 1e-3f, 0.2f);  // McCaffrey's plume at the tip, m/s
         for (int quarter = before + 1; quarter <= now; ++quarter) {
             const double swing[4] = {1.6, 1.0, 0.4, 1.0};
