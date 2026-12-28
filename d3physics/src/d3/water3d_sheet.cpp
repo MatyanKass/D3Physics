@@ -59,7 +59,7 @@ int WaterSurface::Data::dropRoom(float quality) const {
 }
 
 // One piece out of cell (i, j). Its water and its momentum come from there.
-bool WaterSurface::Data::throwPiece(int i, int j, const SprayDrop& piece, double wanted) {
+bool WaterSurface::Data::throwPiece(int i, int j, const SprayDrop& piece, double wanted, bool clear) {
     if (int(drops.size()) >= desc.maxDrops || i < 0 || j < 0 || i >= nx || j >= nz) return false;
     const size_t c = at(i, j);
     if (h[c] <= 0) return false;
@@ -72,7 +72,7 @@ bool WaterSurface::Data::throwPiece(int i, int j, const SprayDrop& piece, double
     SprayDrop d = piece;
     d.units = units;
     d.radius = det::cbrt(float(double(units) * unitVolume() * 0.2387324146));
-    if (!foam.empty()) { d.air = minf(1, d.air + foam[c]); d.torn = minf(0.9f, d.torn + 0.7f * foam[c]); }   // water full of bubbles makes no film
+    if (!foam.empty() && !clear) { d.air = minf(1, d.air + foam[c]); d.torn = minf(0.9f, d.torn + 0.7f * foam[c]); }   // water full of bubbles makes no film
     d.torn = minf(0.9f, d.torn + 0.35f * noise01(steps * 131 + 7, uint64_t(drops.size())));   // frayed, not cut off at one time of flight
     d.along = (d.velocity - d.source) * d.span;
     d.position = moved(d.position, d.along * -2.0f);   // after its first step it stands where the edge is then: joined to it
@@ -388,7 +388,7 @@ void WaterSurface::Data::crownRow(const SplashEvent& e, const World* world, floa
         const float thick = 0.6f + 0.8f * rough(seed + 4, turn * circle * 4, float(e.age) * 0.5f);
         const float volume = e.crown * (0.5f + s1) * thick / (rows * float(e.around));   // thin above, thick at the root
         int i, j;
-        if (cellOf(d.position.x, d.position.z, i, j)) throwPiece(i, j, d, double(volume) / unitVolume());
+        if (cellOf(d.position.x, d.position.z, i, j)) throwPiece(i, j, d, double(volume) / unitVolume(), true);
     }
 }
 

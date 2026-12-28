@@ -233,7 +233,7 @@ struct WaterSurface::Data {
     void shove(size_t c, double units, float x, float z);
     int dropRoom(float quality) const;                  // how many drops this quality allows
     int sheetStride(float quality) const;
-    bool throwPiece(int i, int j, const SprayDrop& piece, double wanted);
+    bool throwPiece(int i, int j, const SprayDrop& piece, double wanted, bool clear = false);   // clear: takes no bubbles along
     void hullSheets(const WaterParams& p, const World& world, float dt);
     void wheelSheets(const WaterParams& p, const DVec3& hub, Vec3 ahead, Vec3 side, float radius, float width, float sink, float level, float along, Vec3 v, float power, float dt);
     void crestSheets(const WaterParams& p);

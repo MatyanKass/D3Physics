@@ -1216,7 +1216,8 @@ void WaterSurface::Data::splashStep(const WaterParams& p, World* world, float dt
             }
         }
         if (e.age < e.rows) crownRow(e, world, dt);
-        if (e.age + 1 == e.rows) giveAirAround(e.position.x, e.position.z, 0.8f * e.size + dx, p.airShare * 4 * e.crown);   // after it: the sheet leaves clear water
+        // the water beside it is beaten white at once; the sheet above leaves without that air
+        if (e.age < e.rows) giveAirAround(e.position.x, e.position.z, 0.8f * e.size + dx, p.airShare * 6 * e.crown / float(e.rows));
         ++e.age;
         const float age = float(e.age) * dt;
         // closing time of the cavity of a disc: 2.09 sqrt(D / 2g) fits the 70 ms of the 22 mm disc in Gekle & Gordillo
@@ -1242,6 +1243,11 @@ void WaterSurface::Data::splashStep(const WaterParams& p, World* world, float dt
             e.cavityDepth = minf(0.5f * e.speed * closes, 4 * e.size);
             e.cavityVolume = 0.5f * area * e.cavityDepth;
             fire = true;
+        }
+        // No jet while something still stands or floats in the hole: the water closes against it.
+        if (int i, j; fire && p.livingSpray && !hullAt.empty() && cellOf(e.position.x, e.position.z, i, j) && hullAt[at(i, j)] >= 0) {
+            giveAirAround(e.position.x, e.position.z, e.size, p.airShare * e.cavityVolume);
+            continue;
         }
         if (fire && e.cavityDepth > 0.1f * e.size && p.jetSpeed > 0) {
             // q^2 = g H; speeds along the jet v = tip (0.2 + 0.8 s^3), mean of v^2 = 0.211 tip^2

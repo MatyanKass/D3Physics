@@ -64,6 +64,7 @@ void main(){
     way = min(way, mix(mix(r0, r2.x, k2), r1.x, k1 * k2) * slant); sunk = clamp(mix(mix(room(uv).y, r2.y, k2), r1.y, k1 * k2), 0.0, depth);
   } else way *= 1.0 - 0.3 * bed.a;
   if (uIn.y >= 0) way = 2.5 * way + 0.3;   // caught water is stirred and dirty: half a metre of it on a dark floor must still read as water
+  else way += bed.a * drowned * (1.3 * sunk + 0.35 * min(crest > 0.0 ? crest : 0.0, 0.5));   // the light that shows a thing down there has come down through the water, too; a hump beside it is thicker than its cells show
   vec3 dye = vec3(0.95, 0.20, 0.17), through = exp(-dye * way * 1.25), lightIn = vec3(0.34,0.42,0.54) + vec3(1.55,1.38,1.12) * SUN.y * sun;
   // The deeper a thing, the more of its own colour is lost in light from the wet sand around, so that it turns green with it and not blue.
   bed.a *= drowned;
@@ -73,7 +74,7 @@ void main(){
   // a crest with the sun behind it glows green, for an eye that looks through it and not down on it
   c += vec3(0.02, 0.22, 0.14) * smoothstep(0.08, 0.35, depth) * smoothstep(1.6, 0.8, length(m.xy)) * smoothstep(0.02, 0.22, crest) * pow(max(dot(normalize(d.xz + 1e-5), normalize(SUN.xz)), 0.0), 3.0) * pow(1.0 - abs(d.y), 3.0) * 1.3 * sun * (0.6 + 0.4 * smoothstep(0.02, 0.25, length(m.xy)));   // not 0 on the crest, where the slope is
   // milk: bubbles of 1.5 mm scatter; 150 / m of what they scatter does not go on forwards
-  float wisp = mix(texture(uRipple, pb / 1.7).b, texture(uRipple, pa / 1.7).b, uPhase.z), cloud = f.b * 150.0 / down * way / max(full, 1e-3); cloud *= smoothstep(0.0, 1.0, 0.35 * cloud + 2.6 * (wisp - 0.5) + 0.45 + 0.5 * (texture(uTile, pa / 5.1).a - 0.5)) * 1.3; float milk = cloud / (1.0 + cloud);
+  float wisp = mix(texture(uRipple, pb / 1.7).b, texture(uRipple, pa / 1.7).b, uPhase.z), cloud = f.b * 150.0 / down * max(way, 0.75 * bed.a * full * smoothstep(0.0, 0.06, way)) / max(full, 1e-3); cloud *= smoothstep(0.0, 1.0, 0.35 * cloud + 2.6 * (wisp - 0.5) + 0.45 + 0.5 * (texture(uTile, pa / 5.1).a - 0.5)) * 1.3; float milk = cloud / (1.0 + cloud);
   c = mix(c, vec3(0.86, 0.95, 0.93) * lightIn * 0.62 * exp(-dye * min(depth, 0.5) * 0.9), milk * edge);
   if (own > 0.5) {
     vec3 r = reflect(d, n), over = sky(vec3(r.x, abs(r.y), r.z));
