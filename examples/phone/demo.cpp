@@ -446,6 +446,7 @@ void feedFires(Demo& d) {
         float q = from({kFireX, 0.4, kFireZ}, std::min(d.sim.air().stats().heatRelease, 90000.0f));
         for (const Wood& o : d.wood) if (o.lit > 0 && o.power > 1000) q += from(o.at, o.power);
         c.dose = d3fire::doseAfter(c.dose, q, kDt);
+        if (q > 4000 && c.charred < 0.32f) c.charred += kDt * q * q / (1e8f * 40);   // it browns long before it lights; for the eye only
         if (c.dose > need) c.lit = kDt;
     }
     for (size_t i = 0; i < d.wood.size(); ++i) {
