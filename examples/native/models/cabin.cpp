@@ -21,7 +21,7 @@ void lining(Out& half, const Room& r, int lod) {
     for (const Pane& p : r.panes) s.mark(p.g, p.where, -1, kOpen);
     s.mark([&](V p) { return p.y - r.belt; }, [](V) { return true; }, kTrim, kDoor);
     relabel(s.m, [&](V p, int k) { const V n = unit(gradient(inner, p)); return k == kDoor && n.y < -0.7 ? int(kFloor) : k == kTrim && n.y > 0.75 ? int(kHead) : k; });
-    thin(s.m, lod ? 0.012 : 0.005, &inner, 0.5, 0, lod ? 0.006 : 0.0015);
+    thin(s.m, lod ? 0.012 : 0.0035, &inner, 0.4, 0, lod ? 0.006 : 0.0015);
     flip(s.m);
     // around every pane the lining goes out to the glass
     Mesh hole = s.take({kOpen}), reveal;
@@ -44,14 +44,14 @@ void doorCard(Out& half, const Room& r, double z0, double z1, double y0, double 
     const Field f = [&](V p) {
         const double in = inner(p), e = edge(p.z, p.y), i = insert(p.z, p.y);
         double t = 0.022 + 0.010 * step(y1 - 0.06, y1 - 0.02, p.y) - 0.007 * (1 - step(-0.010, 0.004, i)) - 0.004 * bell(i, 0.004);   // the insert lies deeper, a seam around it
-        double g = smax(e, -t - in, 0.022);
+        double g = smax(e, -t - in, 0.014);
         const double rest = boxField(p - V{ax - 0.045, mid - 0.035, (z0 + z1) / 2 - 0.02}, {0.052, 0.024, len0 * 0.36}, 0.022);   // the arm lies on it
         g = smin(g, rest, 0.030);
         g = smin(g, smax(smax(pocket(p.z, p.y), -0.058 - in, 0.016), in - 0.01, 0.0), 0.016);
-        return smax(g, in - 0.012, 0.0);
+        return smax(g, in - 0.022, 0.0);
     };
     Out none; Skin s{net(f, {ax - 0.30, y0 - 0.03, z0 - 0.03}, {ax + 0.12, y1 + 0.03, z1 + 0.03}, lod ? 0.045 : 0.019), f, none, lod};
-    relabel(s.m, [&](V p, int) { return inner(p) > 0.006 ? 9 : 0; }); drop(s.m, [](int k) { return k == 9; });
+    relabel(s.m, [&](V p, int) { return inner(p) > 0.015 ? 9 : 0; }); drop(s.m, [](int k) { return k == 9; });
     const auto flat = [&](V p) { return inner(p) > -0.036; };
     s.mark([&](V p) { return insert(p.z, p.y); }, flat, 0, kMid);
     thin(s.m, lod ? 0.010 : 0.0022, &f, 0.4, 0, lod ? 0.006 : 0.0015);

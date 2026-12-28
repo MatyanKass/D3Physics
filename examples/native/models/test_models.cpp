@@ -135,7 +135,7 @@ int main() {
         CHECK(t.bytes.size() == want && t.bytes == t2.bytes && t.width <= 512, "texture %d", i); bytes += t.bytes.size(); sum = mixIn(sum, t.bytes.data(), t.bytes.size());
     }
     // the same on every compiler and processor (seen: gcc and clang on x64, clang on arm64). New pictures: a new number
-    CHECK(shapes == 0x621a3c36841e9fd3ull, "models: %016llx", (unsigned long long)shapes);
+    CHECK(shapes == 0x8fd1d72ad2b53306ull, "models: %016llx", (unsigned long long)shapes);
     CHECK(sum == 0xccad93600a0678d9ull, "textures: %016llx", (unsigned long long)sum);
     std::printf("textures %.1f MB\n%s\n", double(bytes) / 1048576, bad ? "FAILED" : "ok");
     return bad != 0;
