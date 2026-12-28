@@ -32,7 +32,9 @@ struct Scene {
     const std::vector<Dot>* dots = nullptr;         // far ones first
     const std::vector<MeshItem>* meshes = nullptr;
     const std::vector<uint8_t>* dressed = nullptr;  // by Frame::cars: drawn as a model, not from its shapes
-    float fire[4] = {0, -99, 0, 0};       // place and strength of its light
+    const d3fire::FrameData* fx = nullptr;   // fires and blasts, see phone/fire_event.h
+    int fireLook = 2;                     // 0 weak .. 2 full, 3 for stills
+    double time = 0;                      // s, for what trembles and flickers
     bool modelItems = false;              // the items and scenery that have a model are among the meshes
     int coarser = 0;                      // steps of detail less for weak devices
     int waterLook = 2;                    // 0 cheap .. 2 full
@@ -48,7 +50,7 @@ struct Hud {
 };
 constexpr int kAtlas = 1024;
 
-struct GpuTimes { bool known = false; float water = 0, shadow = 0, solid = 0, clear = 0, spray = 0, last = 0, all = 0; };   // ms
+struct GpuTimes { bool known = false; float water = 0, shadow = 0, solid = 0, clear = 0, spray = 0, fire = 0, last = 0, all = 0; };   // ms
 
 class Renderer {
 public:
