@@ -7,7 +7,9 @@ precision highp sampler3D;
 uniform sampler2D uPic, uHot; uniform highp sampler2D uDepth; uniform sampler3D uNoise;
 uniform vec4 uLens;                    // near, far, 1 / size of the picture
 uniform vec3 uEye, uF, uS, uU;         // forward; right and up, as long as half the view at distance 1
-uniform vec4 uShock[4], uWave[4];      // middle, radius m; thickness m, rise of density, gain, spare
+uniform vec4 uShock[4], uWave[4];      // middle, radius m; thickness m, rise of density, gain, flash 0..1
+uniform vec4 uFog[4];                  // droplets behind the front in damp air: inner and outer radius m, 1/m of them
+uniform float uGlare;                  // of what outshines the picture, scattered in the lens
 uniform int uShocks;
 uniform vec2 uShim;                    // strength of the shimmer (0 none), time s
 in vec2 uv; out vec4 o;
@@ -21,9 +23,14 @@ void main(){
   vec2 at = gl_FragCoord.xy * uLens.zw, q = at * 2.0 - 1.0;
   float depth = texture(uDepth, at).r, z = viewZ(depth);
   vec3 ray = uF + uS * q.x + uU * q.y; float far = depth >= 1.0 ? 1e5 : z * length(ray); vec3 rd = normalize(ray);
-  vec2 off = vec2(0.0); float ring = 0.0;
+  vec2 off = vec2(0.0); float ring = 0.0, fog = 0.0, flash = 0.0;
   for (int i = 0; i < uShocks; i++) {
     vec3 oc = uEye - uShock[i].xyz; float R = uShock[i].w, b = dot(oc, rd), d2 = max(dot(oc, oc) - b * b, 0.0);
+    if (uFog[i].z > 0.0 && d2 < uFog[i].y * uFog[i].y) {
+      float a1 = sqrt(uFog[i].y * uFog[i].y - d2), a0 = sqrt(max(uFog[i].x * uFog[i].x - d2, 0.0));
+      fog += uFog[i].z * (max(min(-b - a0, far) - max(-b - a1, 0.0), 0.0) + max(min(-b + a1, far) - max(-b + a0, 0.0), 0.0));
+    }
+    flash += uWave[i].w * exp(-sqrt(d2) * 0.35) * step(-b, far + 2.0) * step(b, 0.0);
     if (d2 >= R * R) continue;
     float Ri = max(R - uWave[i].x, 0.0), H = sqrt(R * R - d2), h = sqrt(max(Ri * Ri - d2, 0.0));
     // the two crossings of the shell, only as far as the scene lets the ray go
@@ -79,6 +86,12 @@ void main(){
   }
   vec3 c = bg.rgb;
   if (ring > 0.0005) c = mix(c, c * 1.12 + 0.02, min(ring * 25.0, 0.5));   // the front catches the light: a faint rim
+  if (fog > 0.0) c = mix(c, vec3(0.86, 0.88, 0.90), 1.0 - exp(-fog));
+  if (uGlare > 0.0) {   // three widths of the scattered light; a small jitter hides the squares of the coarse levels
+    vec2 j = (fract(vec2(dot(gl_FragCoord.xy, vec2(0.0671, 0.0058)), dot(gl_FragCoord.xy, vec2(0.0058, 0.0671))) * 52.98) - 0.5) / size;
+    hot.rgb += uGlare * (textureLod(uHot, at + j * 6.0, 3.0).rgb * 0.05 + textureLod(uHot, at + j * 14.0, 4.5).rgb * 0.05 + textureLod(uHot, at + j * 40.0, 6.0).rgb * 0.06);
+    hot.rgb += vec3(1.0, 0.93, 0.82) * flash * 5.0;
+  }
   if (hot.a < 0.999 || dot(hot.rgb, vec3(1.0)) > 0.0005) c = tone(hot.rgb + hot.a * untoneExact(c));
   o = vec4(c, bg.a);
 }

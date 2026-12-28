@@ -1,0 +1,14 @@
+// The box around one cloud of hot gas, smoke and dust; its back faces are drawn, so that the eye may be inside it.
+#include "common.glsl"
+uniform mat4 uMat;
+uniform vec4 uBoxAt, uBoxN;   // corner m, edge of a cell m; cells along the sides
+out vec3 vW;
+void main(){
+  int i = gl_VertexID, a = i / 12, s = (i / 6) & 1, k = i % 6;                     // axis, side, corner
+  int c = k == 0 ? 0 : k == 1 ? 1 : k == 2 ? 3 : k == 3 ? 0 : k == 4 ? 3 : 2;
+  vec3 p; float u = float(c & 1), v = float(c >> 1), w = float(s);
+  if ((s == 0) == (a != 1)) { float t = u; u = v; v = t; }
+  p = a == 0 ? vec3(w, u, v) : a == 1 ? vec3(u, w, v) : vec3(u, v, w);
+  vW = uBoxAt.xyz + p * uBoxN.xyz * uBoxAt.w;
+  gl_Position = uMat * vec4(vW, 1.0);
+}

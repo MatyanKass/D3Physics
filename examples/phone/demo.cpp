@@ -9,10 +9,12 @@
 
 #include "d3/core/detmath.h"
 #include "d3/physics/d3/fracture.h"
+#include "d3/physics/d3/hotvolume.h"
 #include "d3/physics/d3/simulation.h"
 #include "d3/physics/d3/ragdoll.h"
 #include "d3/physics/d3/vehicle.h"
 #include "d3/physics/d3/world.h"
+#include "fire_event.h"
 
 #define EX(name) extern "C" __attribute__((export_name(#name)))
 
@@ -57,11 +59,50 @@ float bedAt(double x, double z) {
     return (h(x0, z0) * (1 - u) + h(x0 + 1, z0) * u) * (1 - v) + (h(x0, z0 + 1) * (1 - u) + h(x0 + 1, z0 + 1) * u) * v;
 }
 
+// Fires and explosions as they are seen: the hot gas of the library and what d3fire adds. Nothing of it acts on the scene.
+// What the panel of the scene sets; outlives the scene.
+struct Weather { float speed = 2.5f, from = 0.405f, humidity = 0.5f, kelvin = 293.15f, wet = 0, night = 0; } weather;   // m/s at 10 m; rad: to where it blows, from +x to +z
+int firePuffs = 600;                       // parcels in a picture, chosen by its quality
+int blastKind = 0;                         // 0 a charge on the ground, 1 petrol, 2 a charge in the soil
+// The ground as a blast finds it: asphalt in the yard and on the road, sand around the pond, else earth under grass.
+HotSoil soilHere(void*, double x, double z) {
+    const Ground g = groundAt(float(x), float(z));
+    const float px = std::max(std::fabs(float(x) - kPondX), std::fabs(float(z) - kPondZ));
+    if (px < kPondHalf + 0.6f) return {1.0f, std::max(weather.wet, g.height < kPondLevel + 0.08f ? 1.0f : 0.0f)};
+    const bool hard = float(x * x + z * z) < 66 * 66 || std::fabs(g.side) < 8;
+    return {hard ? 0.10f : 0.75f, weather.wet};
+}
+struct Blaze {
+    HotGas gas;
+    d3fire::After after;
+    d3fire::FeelState feel;
+    HotVolumes volumes{d3fire::kBoxes, 56};
+    std::vector<float> seen;   // the parcels of this step, those of the gas first
+    static HotParams params(World& w) {
+        HotParams p; p.maxPuffs = d3fire::kPuffs; p.humidity = weather.humidity; p.ambient = weather.kelvin;
+        p.ground = [](void*, double x, double z) { return bedAt(x, z); };
+        p.soil = soilHere;
+        p.user = &w;
+        p.open = [](void* user, const DVec3& from, Vec3 way) { const RayHit h = static_cast<World*>(user)->raycast({from.x, from.y + 0.15, from.z}, way); return h.hit ? h.fraction : 1.0f; };
+        return p;
+    }
+    explicit Blaze(World& w) : gas(params(w)) { budget(); }
+    void budget() { after.budget(firePuffs); gas.setBudget(firePuffs - d3fire::After::share(firePuffs)); }
+    void step(const Environment& air) {
+        gas.step(kDt, &air);
+        after.step(kDt, air.params.wind.x, air.params.wind.z);
+    }
+};
+
+struct Demo;
+void takeWeather(Demo& d);
+
 struct Demo {
     Simulation sim;
     World& w = sim.world;
     Fracture* f = nullptr;
     std::vector<int> cloths;
+    Blaze blaze{sim.world};
     double tide = 0;         // s, of the wave maker
     float flood = 0;         // share of the car's buoyancy that is gone: water runs in
     Vehicle car;
@@ -252,7 +293,6 @@ void build(int preset) {
     // a camp fire: a gas burner with crates around it that catch fire
     {
         EnvParams ep; ep.cellSize = 0.25f; ep.maxBricks = 16;
-        ep.wind = {1.0f, 0, 0.4f};
         // One tick over four steps: a third of the cost, the same flame. Two cycles always: with the one that lower quality
         // takes by itself the air gets faster and needs more sub-steps, and the whole costs more, not less.
         ep.stepsPerTick = 4; ep.pressureCycles = 2;
@@ -297,6 +337,7 @@ void build(int preset) {
         d.down.push_back(0);
     }
     placeCar(d, preset, {0, 0.05f, -52}, {});
+    takeWeather(d);
 }
 
 // `mesh` is a shape for demo_hull() (kinds 0..3) or a car (4..6). It travels as the bits of a whole number, not as its value:
@@ -345,6 +386,7 @@ EX(demo_step) void demo_step() {
         if (lengthSq(f) > 0) d.w.applyForce(d.car.body(), f, hub);
     }
     d.sim.step(kDt);
+    d.blaze.step(d.sim.air());
     for (const EnvEvent& e : d.sim.air().events()) if (e.kind == EnvEvent::BodyBurnedOut && d.w.alive(e.body)) {
         const float v[] = {float(e.position.x), float(e.position.y), float(e.position.z), 0, 0, 0, 6};
         sparks.insert(sparks.end(), v, v + 7);
@@ -560,28 +602,80 @@ EX(demo_drops) const float* demo_drops() {
     info[27] = float(out.size() / 20);
     return out.data();
 }
-// Flames and smoke: 6 floats each: place, flame 0..1, darkness 0..1, size. The first one is the light of the
-// strongest fire: place, W, 0, 0. info[25] = how many, with it.
-EX(demo_fire) const float* demo_fire() {
-    static std::vector<float> out;
-    const Environment& air = demo->sim.air();
-    out.assign(6, 0.0f);
-    for (const EnvEmitter& e : air.emitters()) if (e.power > out[3]) { out[0] = float(e.position.x); out[1] = float(e.position.y); out[2] = float(e.position.z); out[3] = e.power; }
-    const float h = air.params.cellSize;
-    for (int b = 0; b < air.brickCount(); ++b) {
-        const EnvBrickView v = air.brick(b);
-        for (int c = 0; c < 512 && out.size() < 6 * 320; ++c) {
-            // most cells are plain air: known before the power is worked out (1 - exp(-0.04) < 0.04)
-            if (v.temperature[c] <= 900 && !(v.heat && v.heat[c] > 0.05f * 6e5f) && !(v.soot && v.soot[c] * 0.012011f * 8700 * h * 2 > 0.04f)) continue;
-            const float flame = v.heat ? std::min(1.0f, v.heat[c] / 6e5f) : 0, dark = v.soot ? 1 - det::exp(-v.soot[c] * 0.012011f * 8700 * h * 2) : 0;
-            const float glow = v.temperature[c] > 900 ? std::min(1.0f, (v.temperature[c] - 900) / 900) : 0;
-            if (std::max(flame, glow) < 0.06f && dark < 0.04f) continue;
-            const float q[] = {float(v.origin.x) + (float(c % 8) + 0.5f) * h, float(v.origin.y) + (float(c / 8 % 8) + 0.5f) * h, float(v.origin.z) + (float(c / 64) + 0.5f) * h, std::max(flame, glow), dark, h};
-            out.insert(out.end(), q, q + 6);
-        }
+// Fires and explosions, in the records of fire_event.h, hotgas.h and hotvolume.h. demo_puffs() gathers them all, so it is
+// called first, once a step. demo_fire_counts() says how many of each: puffs, flames, glows, shocks, embers, scorches,
+// booms, boxes. demo_matter(i), demo_light(i): the cells of box i.
+static d3fire::FrameData blazeOut;
+EX(demo_puffs) const float* demo_puffs() {
+    d3fire::FrameData& f = blazeOut;
+    Blaze& b = demo->blaze;
+    const HotGas& g = b.gas;
+    auto take = [](std::vector<float>& v, int most, int width, auto&& fill) { v.resize(size_t(most * width)); v.resize(size_t(fill(v.data(), most) * width)); };
+    f.puffs.reserve(size_t(d3fire::kPuffs * d3fire::kPuffFloats));
+    take(f.puffs, d3fire::kPuffs, d3fire::kPuffFloats, [&](float* p, int n) { return g.puffs(reinterpret_cast<HotPuff*>(p), n); });
+    take(f.flames, d3fire::kFlames, 12, [&](float* p, int n) { return g.flames(reinterpret_cast<HotFlame*>(p), n); });
+    take(f.glows, d3fire::kGlows, 8, [&](float* p, int n) { return g.lights(reinterpret_cast<HotLight*>(p), n); });
+    take(f.shocks, d3fire::kShocks, d3fire::kShockFloats, [&](float* p, int n) { return g.shocks(reinterpret_cast<HotShock*>(p), n); });
+    f.embers.clear(); f.scorch.clear(); f.booms.clear();
+    b.after.write(f);
+    const int n = b.volumes.build(reinterpret_cast<const HotPuff*>(f.puffs.data()), int(f.puffs.size()) / d3fire::kPuffFloats, HotParams{}.sun, firePuffs <= 160 ? 24 : firePuffs <= 600 ? 40 : 56, kDt);
+    f.boxes.clear();
+    for (int i = 0; i < n; ++i) { const float* q = &b.volumes.box(i).x; f.boxes.insert(f.boxes.end(), q, q + d3fire::kBoxFloats); }
+    const Vec3 wind = demo->sim.air().params.wind;
+    const float w[] = {wind.x, wind.y, wind.z, weather.humidity, weather.kelvin, weather.wet, weather.night, d3fire::visibility(weather.humidity)};
+    std::copy(w, w + 8, f.weather);
+    return f.puffs.data();
+}
+EX(demo_flames) const float* demo_flames() { return blazeOut.flames.data(); }
+EX(demo_glows) const float* demo_glows() { return blazeOut.glows.data(); }
+EX(demo_shocks) const float* demo_shocks() { return blazeOut.shocks.data(); }
+EX(demo_embers) const float* demo_embers() { return blazeOut.embers.data(); }
+EX(demo_scorch) const float* demo_scorch() { return blazeOut.scorch.data(); }
+EX(demo_booms) const float* demo_booms() { return blazeOut.booms.data(); }
+EX(demo_boxes) const float* demo_boxes() { return blazeOut.boxes.data(); }
+EX(demo_matter) const uint8_t* demo_matter(int box) { return demo->blaze.volumes.matter(box); }
+EX(demo_light) const uint8_t* demo_light(int box) { return demo->blaze.volumes.light(box); }
+EX(demo_sky) const float* demo_sky() { return blazeOut.weather; }   // 8 floats, see FrameData::weather
+EX(demo_fire_counts) const float* demo_fire_counts() {
+    static float out[8];
+    const d3fire::FrameData& f = blazeOut;
+    const size_t n[] = {f.puffs.size() / d3fire::kPuffFloats, f.flames.size() / 12, f.glows.size() / 8, f.shocks.size() / d3fire::kShockFloats, f.embers.size() / 8, f.scorch.size() / 4, f.booms.size() / 8, f.boxes.size() / d3fire::kBoxFloats};
+    for (int i = 0; i < 8; ++i) out[i] = float(n[i]);
+    return out;
+}
+// Shake of a camera at that place, m, and the bang that arrives there now (0: none); from the last demo_puffs().
+EX(demo_feel) const float* demo_feel(float ex, float ey, float ez) {
+    static d3fire::Feel f;
+    f = d3fire::feel(blazeOut.booms.data(), int(blazeOut.booms.size() / 8), ex, ey, ez, demo->blaze.feel);
+    return &f.dx;
+}
+EX(demo_fire_quality) void demo_fire_quality(int puffs) { firePuffs = std::clamp(puffs, 0, d3fire::kPuffs); if (demo) demo->blaze.budget(); }
+EX(demo_blast_kind) void demo_blast_kind(int kind) { blastKind = std::clamp(kind, 0, 2); }
+// Wind in m/s at 10 m and where it blows to (rad, from +x to +z), relative humidity 0..1, air in degrees C, wetness of the
+// ground 0..1, 1 at night. It reaches the air, the cloths and the hot gas; the water and the tyres do not know of it.
+namespace {
+void takeWeather(Demo& d) {
+    const Vec3 wind = Vec3{det::cos(weather.from), 0, det::sin(weather.from)} * weather.speed;
+    d.sim.air().params.wind = wind;
+    d.sim.air().params.ambientTemperature = weather.kelvin;
+    d.sim.soft().params.wind = wind;
+    d.blaze.gas.weather(weather.kelvin, weather.humidity);
+}
+}  // namespace
+EX(demo_weather) void demo_weather(float speed, float to, float humidity, float celsius, float wet, float night) {
+    weather = {std::clamp(speed, 0.0f, 30.0f), to, std::clamp(humidity, 0.05f, 1.0f), std::clamp(celsius, -40.0f, 50.0f) + 273.15f, std::clamp(wet, 0.0f, 1.0f), std::clamp(night, 0.0f, 1.0f)};
+    if (demo) takeWeather(*demo);
+}
+EX(demo_hot_hash) uint32_t demo_hot_hash() {   // of the gas and of all that was shown last
+    uint64_t h = demo->blaze.gas.stateHash();
+    for (const std::vector<float>* v : {&blazeOut.puffs, &blazeOut.flames, &blazeOut.embers, &blazeOut.scorch, &blazeOut.booms, &blazeOut.boxes})
+        for (float x : *v) h = (h ^ std::bit_cast<uint32_t>(x)) * 1099511628211ull;
+    for (size_t i = 0; i < blazeOut.boxes.size() / size_t(d3fire::kBoxFloats); ++i) {
+        const HotBox& b = demo->blaze.volumes.box(int(i));
+        const size_t n = size_t(b.nx) * size_t(b.ny) * size_t(b.nz) * 4;
+        for (size_t k = 0; k < n; ++k) h = (h ^ (uint64_t(demo_matter(int(i))[k]) << 8 | demo_light(int(i))[k])) * 1099511628211ull;
     }
-    info[25] = float(out.size() / 6);
-    return out.data();
+    return uint32_t(h ^ (h >> 32));
 }
 // Triangles of the cloths: 7 floats per corner (place, normal, 0 or 1: a pattern of squares). info[26] = corners.
 EX(demo_cloth) const float* demo_cloth() {
@@ -635,7 +729,22 @@ EX(demo_blast) void demo_blast() {
     d.f->blast(at, 8, 30000, 900);
     d.sim.soft().explode(at, 8, 300);
     d.sim.water().pressure(at.x, at.z, 4, 20000);
-    d.sim.water().blast(at, 1.6f, 40000);
+    // ---- what is seen of it. The pushes above are the same for every kind: they are a rule of the game.
+    {
+        const float bed = bedAt(at.x, at.z);
+        const WaterSample w = d.sim.water().sample(at.x, at.z);
+        d3fire::Charge q{at.x, at.y, at.z, blastKind == 1 ? 3.0f : 0.0f, blastKind == 1 ? 0.1f : 1.0f, blastKind == 2 ? 0.35f : 0.0f, 0, 0, at.y - bed, false};
+        q.water = w.wet && w.depth > 0.25f && at.y < float(w.surface) + 1.6f;   // over water of any depth the charge drops in
+        const HotSoil soil = soilHere(nullptr, at.x, at.z);
+        q.loose = blastKind == 2 ? 1.0f : soil.loose; q.wet = soil.wet;
+        if (q.water) { q.y = float(w.surface); d.sim.water().blast({at.x, w.surface, at.z}, 1.9f, 90000); }
+        else {
+            d.sim.water().blast({at.x, at.y, at.z}, 1.6f, 40000);
+            q.y = blastKind == 1 ? bed + 0.4f : bed + 0.1f; q.high = q.y - bed;   // the pushes start at the height of the car, the charge lies on the ground
+            d.blaze.gas.blast({{at.x, double(q.y), at.z}, q.fuelKg, q.chargeKg, q.depth});
+        }
+        d.blaze.after.blast(q);
+    }
     const float v[] = {at.x, at.y, at.z, 0, 2, 0, 40};
     sparks.insert(sparks.end(), v, v + 7);
 }
