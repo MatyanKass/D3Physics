@@ -25,6 +25,7 @@ struct Sheet {
 
 struct Sheets {
     std::vector<Sheet> all;
+    mutable std::vector<Vec3> soft_;      // scratch of show()
 
     Sheet& add(SoftWorld& soft, Kind kind, const ClothDef& d, const DVec3& at, Quat q, int nx, int ny, float w, float h) {
         Sheet s;
@@ -61,16 +62,29 @@ struct Sheets {
             float* h = &out[head];
             h[0] = float(nx); h[1] = float(ny); h[2] = s.width; h[3] = s.height; h[4] = float(s.kind); h[5] = s.color; h[6] = float(kPoint * nx * ny);
             float* p = h + kHead;
+            // Folds of two cells are the finest a grid can have and come out as a zigzag: the flag, which lies on nothing, is drawn
+            // with half of them taken out. The solver keeps its own points.
+            soft_.resize(size_t(nx * ny));
+            for (int r = 0; r < ny; ++r) for (int c = 0; c < nx; ++c) {
+                const int i = r * nx + c;
+                Vec3 x = v.at(i);
+                if (s.kind == kFlag) {
+                    if (c > 0 && c + 1 < nx && !(s.cut[size_t(i)] & 1) && !(s.cut[size_t(i - 1)] & 1)) x = x + (v.at(i - 1) + v.at(i + 1) - v.at(i) * 2.0f) * 0.14f;
+                    if (c > 0 && r > 0 && r + 1 < ny && !(s.cut[size_t(i)] & 2) && !(s.cut[size_t(i - nx)] & 2)) x = x + (v.at(i - nx) + v.at(i + nx) - v.at(i) * 2.0f) * 0.20f;
+                }
+                soft_[size_t(i)] = x;
+            }
+            const auto at = [&](int i) { return soft_[size_t(i)]; };
             const float ox = float(v.origin.x), oy = float(v.origin.y), oz = float(v.origin.z);
             for (int r = 0; r < ny; ++r) for (int c = 0; c < nx; ++c, p += kPoint) {
                 const int i = r * nx + c;
                 const auto torn = [&](int j, int bit) { return (s.cut[size_t(j)] & bit) != 0; };
-                const Vec3 x = v.at(i);
+                const Vec3 x = at(i);
                 // the slope of a curve through the points; at an end or a tear the parabola through what is left
                 const auto slope = [&](int step, bool lo, bool hi, bool lo2, bool hi2) {
-                    if (lo && hi) return (v.at(i + step) - v.at(i - step)) * 0.5f;
-                    if (hi) return hi2 ? (v.at(i + step) - x) * 2.0f - (v.at(i + 2 * step) - x) * 0.5f : v.at(i + step) - x;
-                    if (lo) return lo2 ? (x - v.at(i - step)) * 2.0f - (x - v.at(i - 2 * step)) * 0.5f : x - v.at(i - step);
+                    if (lo && hi) return (at(i + step) - at(i - step)) * 0.5f;
+                    if (hi) return hi2 ? (at(i + step) - x) * 2.0f - (at(i + 2 * step) - x) * 0.5f : at(i + step) - x;
+                    if (lo) return lo2 ? (x - at(i - step)) * 2.0f - (x - at(i - 2 * step)) * 0.5f : x - at(i - step);
                     return Vec3{};
                 };
                 const bool l = c > 0 && !torn(i - 1, 1), e = c + 1 < nx && !torn(i, 1), u = r > 0 && !torn(i - nx, 2), d = r + 1 < ny && !torn(i, 2);

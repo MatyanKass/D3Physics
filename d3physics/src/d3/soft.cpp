@@ -1052,9 +1052,9 @@ int SoftWorld::Data::place(Object&& o, const DVec3& position, Quat rotation) {
 ClothDef clothOf(Fabric what) {
     ClothDef d;
     switch (what) {
-        case Fabric::Nylon: d.density = 0.12f; d.stretch = 40000; d.shear = 400; d.bend = 8e-6f; d.friction = 0.35f; d.flutter = 1; break;
-        case Fabric::Canvas: d.density = 0.45f; d.stretch = 80000; d.shear = 1500; d.bend = 1.5e-4f; d.friction = 0.6f; d.flutter = 1; break;
-        case Fabric::Tarpaulin: d.density = 0.25f; d.stretch = 100000; d.shear = 6000; d.bend = 3e-4f; d.friction = 0.35f; d.flutter = 1; break;
+        case Fabric::Nylon: d.density = 0.12f; d.stretch = 40000; d.compression = 0.4f; d.shear = 400; d.bend = 8e-6f; d.friction = 0.35f; d.flutter = 1; break;
+        case Fabric::Canvas: d.density = 0.45f; d.stretch = 80000; d.compression = 0.3f; d.shear = 1500; d.bend = 1.5e-4f; d.friction = 0.6f; d.flutter = 1; break;
+        case Fabric::Tarpaulin: d.density = 0.25f; d.stretch = 100000; d.compression = 0.4f; d.shear = 6000; d.bend = 3e-4f; d.friction = 0.35f; d.flutter = 1; break;
         case Fabric::Rubber: d.density = 1.2f; d.stretch = 2500; d.compression = 0.05f; d.shear = 800; d.bend = 2e-4f; d.friction = 0.9f; d.stretchDamping = 0.01f; break;
     }
     return d;
