@@ -19,6 +19,7 @@
 #include "d3/physics/d3/world.h"
 #include "simd_more.h"
 
+namespace d3::phys::dim3 { struct Shape; }
 namespace d3::phys::dim3::liq {
 
 using namespace d3::simd;
@@ -81,7 +82,18 @@ struct Hull1 {                      // one convex shape, in cells relative to th
     Vec3 half; float radius = 0;
     const Vec3* normals = nullptr; const float* offsets = nullptr; int faces = 0;  // in metres
     Vec3 lo, hi;                    // bounds, cells
+    Vec3 p0; Mat3 R0;               // pose in the body, cells
 };
+// A wall thinner than two cells: its middle surface divides the cells. What it crosses between the middles of two cells is
+// shut, however little of the face it fills.
+struct Plate {
+    Hull1 u;                        // at the pose of the last cut
+    Vec3 n; float mid = 0;          // the plane: dot(n, x) = mid, cells
+    float half = 0;                 // of its thickness, cells
+    float margin = 0;               // cells: plates that meet at a corner overlap by it
+    int32_t swimmer = 0;
+};
+struct Thin { bool on = false; Vec3 n; float mid = 0, half = 0; };   // of a hull, in its own axes, metres
 struct Swimmer {
     int32_t slot = -1, id = -1;
     Quat q;                         // principal axes
@@ -97,8 +109,19 @@ struct Swimmer {
     Vec3 force, torque;             // of everything else, m/s^2 and rad/s^2
     Vec3 push, twist;               // of the water, sum over the step, N s and N m s
     bool moves = false;
+    // with thin walls only
+    bool thin = false;
+    Vec3 x0; Quat q0;               // before the way of the last sub-step
+    float reach0[6] = {}, reach1[6] = {};   // bounds of the hulls then and now
+    bool fresh = false;             // nothing is known of where it was
+    bool loaded = false;            // K holds: the water at shut faces moves with the body
+    float K[6][6] = {};             // inverse of its mass and moments with that water
 };
-struct SkinFace { int32_t c; int32_t axis; float part; };          // share of the face volume the body fills
+bool isWall(const Shape& s);
+float distanceTo(const Hull1& s, Vec3 at, float h, Vec3& n);   // cells, positive outside, and its direction
+struct SkinFace { int32_t c; int32_t axis; float part; bool shut = false; float below = 0, above = 0, water = 0, weight = 0, flow = 0; };
+// part: share of the face the body closes. Of a shut one: how far the middles of the cells below and above it are from the
+// wall, cells (negative: in it); the water between them and the wall that moves with it, and that rests on it; its velocity
 struct Touch { int32_t c; Vec3 f, t; };                            // d(outflow of cell c) / d(velocity of the body)
 
 }  // namespace d3::phys::dim3::liq
@@ -164,7 +187,39 @@ struct Liquid::Data {
     std::vector<liq::SkinFace> skin;
     std::vector<std::vector<liq::SkinFace>> skinParts;  // per chunk
     std::vector<liq::Touch> touches;
-    std::vector<uint8_t> nearby;                  // cells where a particle must ask for walls: 1 ground, 2 bodies
+    std::vector<uint8_t> nearby;                  // cells where a particle must ask for walls: 1 ground, 2 bodies, 4 thin walls
+    // Thin walls (liquid3d_walls.cpp). Empty, and without cost, while no body has any.
+    bool sweeps = false;                          // some body has them: particles are swept along all bodies
+    std::vector<liq::Thin> thinOf;                // per hull of the swimmers, in their order
+    std::vector<liq::Plate> plates;               // at most 64
+    std::vector<uint64_t> cellPlates;             // which of them can stand between a particle in the cell and its nodes
+    std::vector<uint8_t> shut[3];                 // of the lower faces: plate + 1
+    struct Past { int32_t id; DVec3 x; Quat q; };
+    std::vector<Past> past;                       // where the particles last knew the bodies with thin walls
+    struct Beside { int32_t c; float all; };
+    std::vector<Beside> beside;                   // cells next to plates, and the weight that full water would give their faces
+    std::vector<std::vector<Beside>> besideParts;
+    float fallNow = 0;                            // m/s that gravity gives in the sub-step
+    void findThin(World* world);
+    void makePlates();
+    bool parted(uint64_t which, Vec3 a, Vec3 b) const;        // a plate stands between
+    bool shutFace(int axis, int i, int j, int k, uint64_t which, int& by) const;
+    float ownRoom(int c, Vec3 from, Vec3 m, uint64_t which) const;
+    void besideCells();
+    void fillBeside();
+    void airBeside();
+    float seen(Vec3 x, int axis, uint64_t which, int32_t* node, float* weight) const;
+    void giveCut(const liq::Grain& g, uint64_t which);
+    Vec3 takeCut(const liq::Grain& g, uint64_t which, Vec3& way) const;     // new velocity; way: the flow that carries it
+    void capture();
+    void captured();                              // after the pressure: its share of the push
+    Vec3 swept(Vec3 from, Vec3 to, Vec3* v, bool& stuck) const;   // stuck: between bodies, there is no room
+    Vec3 outOfHulls(Vec3 x, Vec3* v) const;
+    void dropCrushed();                           // what found no place goes to the account
+    std::vector<uint8_t> crushed;                 // per particle, only while there are plates
+    bool inHulls(Vec3 x, float margin) const;
+    void carry(World* world);                     // the bodies are not where the last step expected them
+    void remember();
     std::vector<int32_t> touchOf;                 // per cell, scratch, -1
 
     std::function<double(double, double)> groundFn;
@@ -245,12 +300,12 @@ struct Liquid::Data {
     void pushAbove(float fall);
     void toPairs();
     void findRows();
-    template <class F> void eachRow(F&& fn) {     // fn(first cell, k) for the rows with work in them
+    template <class F> void eachRow(F&& fn, const char* what) {     // fn(first cell, k) for the rows with work in them
         jobs->chunks(sz, 2, [&](int, int b, int e, int) {
             for (int k = b; k < e; ++k)
                 for (int j = 1; j < sy - 1; ++j)
                     if (rowOn[size_t(j + sy * k)]) fn(at(0, j, k), k);
-        });
+        }, what);
     }
     liq::F4 stretch(liq::F4 in, int c) const;
     float alongWall(int axis, int i, int j, int k, float old) const;
@@ -259,6 +314,10 @@ struct Liquid::Data {
     int64_t deepUnits() const;
     template <class F> void eachPart(F&& fn) const;
     void refill(int c, int32_t begin, int32_t have, int32_t end);
+    Vec3 eighth(int c, int o, float top) const;
+    float topOf(int c) const;
+    int freeEighths(int c) const;
+    void dropInside(int32_t from);                // particles from this one on that are inside of bodies
     void sampleFlow(liq::Grain& g) const;
     void driftPass(float dt);
     float mixed(const float* f, float x, float y, float z) const;

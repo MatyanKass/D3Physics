@@ -298,6 +298,34 @@ int d3p3_water_hulls(const d3p3_sim* s, d3p3_water_hull* o, int capacity) {
 }
 float d3p3_water_submerged(const d3p3_sim* s, int body) { const WaterSurface* w = waterOf(s); return w ? w->bodyWater(body).submerged : 0; }
 
+static_assert(VesselDef::kLeaks == 4);
+d3p3_water_vessel_def d3p3_water_vessel_def_default(void) {
+    const VesselDef d;
+    d3p3_water_vessel_def q{};
+    q.body = d.body; q.half = out(d.half); q.floor_x = d.floorX; q.floor_z = d.floorZ;
+    for (int i = 0; i < 4; ++i) q.rim[i] = d.rim[i];
+    return q;
+}
+int d3p3_water_vessel_add(d3p3_sim* s, const d3p3_water_vessel_def* q) {
+    WaterSurface* w = waterOf(s);
+    if (!w || !q || !s->s->world.alive(q->body) || !ok(q->centre)) return -1;
+    VesselDef d;
+    d.body = q->body; d.centre = in(q->centre); d.half = in(q->half); d.floorX = q->floor_x; d.floorZ = q->floor_z; d.enclosed = q->enclosed != 0;
+    for (int i = 0; i < 4; ++i) { d.rim[i] = q->rim[i]; d.leaks[i] = {in(q->leaks[i].at), q->leaks[i].area, q->leaks[i].width}; }
+    return w->addVessel(d);
+}
+void d3p3_water_vessel_remove(d3p3_sim* s, int v) { if (WaterSurface* w = waterOf(s)) w->removeVessel(v); }
+int d3p3_water_vessel_slots(const d3p3_sim* s) { const WaterSurface* w = waterOf(s); return w ? int(w->vessels().size()) : 0; }
+int d3p3_water_vessel_read(const d3p3_sim* s, int v, d3p3_water_vessel* o) {
+    const WaterSurface* w = waterOf(s);
+    if (!w || v < 0 || size_t(v) >= w->vessels().size() || !w->vessels()[size_t(v)].alive) return 0;
+    const Vessel& q = w->vessels()[size_t(v)];
+    if (o) *o = {q.held, static_cast<long long>(q.units), q.volume, q.capacity, out(q.centre), out(q.rotation), out(q.surface), out(q.normal), q.foam, out(q.force), out(q.torque)};
+    return 1;
+}
+long long d3p3_water_vessel_give(d3p3_sim* s, int v, long long units) { WaterSurface* w = waterOf(s); return w ? static_cast<long long>(w->giveVessel(v, units)) : 0; }
+long long d3p3_water_vessel_take(d3p3_sim* s, int v, long long units) { WaterSurface* w = waterOf(s); return w ? static_cast<long long>(w->takeVessel(v, units)) : 0; }
+
 // ---------------------------------------------------------------- the zone of liquid
 d3p3_water_zone_def d3p3_water_zone_def_default(void) {
     const WaterZoneDef d;

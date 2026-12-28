@@ -1,5 +1,5 @@
 #include "common.glsl"
-in vec2 vQ; in vec2 vS; in vec2 vM; in vec3 vP; flat in vec4 fA; flat in vec4 fB; out vec4 o; uniform highp sampler2D uDepth; uniform sampler2D uTile; uniform vec3 uEye; uniform vec4 uLens; uniform float uGain, uPass, uLevel; uniform int uQ; // near, far of the camera, field pixels to texture
+in vec2 vQ; in vec2 vS; in vec2 vM; in vec3 vP; in float vG; flat in vec4 fA; flat in vec4 fB; out vec4 o; uniform highp sampler2D uDepth; uniform sampler2D uTile; uniform vec3 uEye; uniform vec4 uLens; uniform float uGain, uPass, uLevel; uniform int uQ; // near, far of the camera, field pixels to texture
 // What a piece breaks into, without the cells of a net: drops of a few cm (the round dots of the tile) in clumps of a finer
 // unrest. Both lie in metres of the piece itself, so that one that grows has more drops, not larger ones. 0 to 1.
 float grain(vec2 s, vec2 m){ float drop = texture(uTile, s).g, clump = uQ > 0 ? texture(uTile, m).a + texture(uTile, m * 2.7 + 0.37).a - 1.0 : 1.8 * texture(uTile, m * 2.7 + 0.37).a - 0.9; return clamp(0.30 + 1.1 * clump + 0.75 * drop, 0.0, 1.0); }
@@ -10,7 +10,7 @@ void main(){ // x: m of water that scatters (counted as droplets of 1.8 mm), y: 
     float y = uEye.y + (vP.y - uEye.y) * wall / here, t = s * fA.x * (fA.z > 0.5 ? 1.0 : 200.0) * smoothstep(0.32, 0.14, abs(y - uLevel)); if (uPass < 2.5 && wall < here - 1.5) discard;
     o = vec4(0.0, 0.0, uPass > 2.5 ? 0.05 * t : -0.8 * t, 0.0); return; }
   float front = smoothstep(-0.03, 0.05 + 0.3 * fA.z, wall - here); if (front <= 0.0) discard;
-  float t = s * fA.x * front;
+  float t = s * fA.x * front * smoothstep(-0.03, 0.0, vG);
   if (fA.z > 0.5) { o = vec4(0.0, 0.0, t * (uQ > 0 ? 0.3 + 1.4 * texture(uTile, vQ * 0.12 + fB.x * vec2(7.31, 3.17)).a : 1.0), 0.0); return; }
   float white = 1.0;
   if (fB.y > 0.5) { // a sheet: glassy, wrinkled along its flight; then holes that eat it up, and what is left between them is torn water

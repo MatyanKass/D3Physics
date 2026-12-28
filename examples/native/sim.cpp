@@ -45,6 +45,11 @@ struct More {
     int world = 0;
     std::vector<Rival> rivals;
 } more;
+std::vector<std::pair<int, int>> otherCars() {   // for the holes in the pond
+    std::vector<std::pair<int, int>> out;
+    for (const Rival& r : more.rivals) out.push_back({r.car.body(), r.preset});
+    return out;
+}
 
 // On the centre line of the track, metres further on than the direction a.
 Vec3 onTrack(float a, float further, float side) {
@@ -57,6 +62,7 @@ float headingTo(Vec3 from, Vec3 to) { return det::atan2(to.x - from.x, to.z - fr
 void makeMore(int world) {
     ::Demo& d = *::demo;
     more.rivals.clear(); more.world = world;
+    ::fit.others = otherCars;
     if (world >= 1 && world <= 3) {   // a block of boxes, balls and capsules falls down beside the slab
         const int n = world == 1 ? 300 : world == 2 ? 1000 : 3000, nx = world == 3 ? 20 : 10, nz = world == 1 ? 5 : 10;
         for (int i = 0; i < n; ++i) {
@@ -377,7 +383,7 @@ void Sim::doStep(double due) {
     f.zoneNew = p.zones;
     if (zone) {
         Skin& k = f.skins[0];
-        zone->surface(p.mesh);
+        zone->surface(p.mesh, &::demo->w);
         k.v = p.mesh.vertices; k.index = p.mesh.indices;
         const float x = float(p.mesh.origin.x), y = float(p.mesh.origin.y), z = float(p.mesh.origin.z);
         for (size_t i = 0; i + 9 < k.v.size(); i += 10) { k.v[i] += x; k.v[i + 1] += y; k.v[i + 2] += z; }
@@ -437,7 +443,8 @@ void Sim::doStep(double due) {
     f.cars.clear();
     f.cars.push_back(poseOf(::demo->car, ::demo->preset, ::demo->preset));
     for (size_t i = 0; i < more.rivals.size(); ++i) f.cars.push_back(poseOf(more.rivals[i].car, more.rivals[i].preset, int(i) % 7));
-    { const float* a = demo_drops(); f.drops.assign(a, a + size_t(info[27]) * 20); }
+    { const float* a = demo_drops(); f.drops.assign(a, a + size_t(info[27]) * 24); }
+    { const float* a = demo_vessels(); f.vessels.assign(a, a + size_t(demo_vessel_count()) * 18); }
     if (water) {
         if (fields) {
             constexpr double kLife = 2.4;   // s a pattern is carried before it starts anew
