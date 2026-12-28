@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "d3/core/jobs.h"
+#include "d3/physics/d3/liquid3d.h"
 #include "d3/physics/d3/water3d.h"
 
 namespace d3::phys::dim3 {
@@ -35,6 +36,7 @@ constexpr float kAirUnits = 16777216.0f;     // per metre of air
 
 struct Six;
 
+struct Body;
 struct WaterSurface::Data {
     WaterDesc desc;
     DVec3 middle;                 // of the grid
@@ -261,6 +263,7 @@ struct WaterSurface::Data {
     void clearHulls();
     // vessels (water3d_vessel.cpp)
     static constexpr int kSpouts = Vessel::kCells;   // places along a rim where water passes
+    static constexpr int kPieces = 16;               // of a gap
     // The columns of an open vessel (water3d_swash.cpp), in its own axes: x and z along the floor, y up from it.
     struct Swash {
         static constexpr int kN = Vessel::kCells, kFine = 256;   // of the parts a unit has here
@@ -296,7 +299,7 @@ struct WaterSurface::Data {
         Vec3 v;                           // m/s, of the hollow in the last step
         Vec3 drift;                       // m/s, of the centre of the water against the body
         bool known = false;               // v and leant are of the last step
-        int64_t owed[4 * kSpouts + VesselDef::kLeaks] = {};   // units on their way over the rim and out of the leaks
+        int64_t owed[4 * kSpouts + VesselDef::kLeaks + VesselDef::kGaps * kPieces] = {};   // units on their way over the rim, out of the leaks and out of the gaps
         // what it does to the body in this step, about the centre of mass
         float mass = 0;                   // kg
         Vec3 centre;                      // m, of the water
@@ -310,6 +313,36 @@ struct WaterSurface::Data {
     };
     std::vector<Vessel> vessels;
     std::vector<Hold> holds;              // of the same number
+    // The water of one open vessel as a real liquid: particles and a grid that go with the body (water3d_tub.cpp). The columns
+    // of its Swash are filled from them after each step, so everything else goes on as with columns.
+    struct Tub {
+        static constexpr float kShelf = 1.2f;   // cells: so wide is the rim the water runs over
+        int vessel = -1;                  // the chosen one
+        bool on = false;                  // its water is in the particles now
+        std::vector<Liquid> water;        // one or none; lengths from the middle of the hollow, in its axes
+        int64_t per = 1, pocket = 0;      // units of a particle; units that make no whole one, 0 .. per - 1
+        std::vector<int32_t> first, list; // particles by the column they are in
+        struct Leaver { int8_t side; uint8_t place; Vec3 at, v; };   // side -1: over the top; at, v in the axes of the hollow
+        std::vector<Leaver> out;
+        struct Way { float speed = 0, slide = 0, flow = 0; int since = 1000; };   // of what runs over a place of a rim: m/s, m/s, units a step, steps ago
+        Way way[4 * kSpouts];
+        Vec3 mean;                        // m/s, of all its particles in the hollow
+        int calm = 0; Vec3 rest;
+        void make(const Vessel& v, double unit);
+        void begin(Vessel& v, const Swash& sw);
+        void step(Vessel& v, Swash& sw, Vec3 pull, Vec3 turn, Vec3 turning, const float lake[4], float dt);
+        void bin(Vessel& v, Swash& sw);
+        void put(const Vessel& v, Vec3 at, Vec3 spread, Vec3 speed, int64_t units, uint64_t id);
+        void take(int column, int64_t units);
+    };
+    Tub tub;
+    bool inTub(size_t k) const { return tub.on && tub.vessel == int(k); }
+    bool tubFor(const WaterParams& p, size_t k);   // turns it on and off
+    void tubSwept();
+    float besideBody(const World& world, const Body& b, Vec3 at, Vec3 out) const;   // m along `out` from at (from the middle of the body) to where the grid has the lake again
+    // Out of and into the gaps. in(l): m of water over a place, from the middle of the hollow in its axes; take, give: units there.
+    template <class A1, class A2, class A3, class A4>
+    bool gapFlow(const WaterParams& p, World& world, float dt, size_t k, const Body& b, const Mat3& R, Vec3 here, float press, float room, A1&& in, A2&& take, A3&& give1, A4&& carry);
     int64_t intoVessel(size_t vessel, Vec3 r, Vec3 velocity, int64_t units, float density);
     void fillVessels(const WaterParams& p, World& world, float dt);
     void fillOpen(const WaterParams& p, World& world, float dt, size_t k, int slot, const Mat3& R, Vec3 here, Vec3 pull, Vec3 down, Vec3 turn, Vec3 turning);
@@ -317,6 +350,7 @@ struct WaterSurface::Data {
     void loadVessels(const WaterParams& p, World& world, float dt);   // of bodies that coupleBodies() did not meet
     bool dropInVessel(const SprayDrop& d, bool lands, float density);
     void spill(const WaterParams& p, const DVec3& at, Vec3 along, Vec3 out, Vec3 v, float speed, float thick, float fall, int64_t units, float dt, uint64_t place);
+    void seep(const WaterParams& p, const DVec3& at, Vec3 along, Vec3 out, Vec3 v, float speed, float wide, bool below, int64_t units, float dt, uint64_t place);
     int64_t emptyVessel(size_t k);        // takes everything out, also what is owed
     // in the system of a body, by its id
     bool vesselsOf(int body, Six& k) const;

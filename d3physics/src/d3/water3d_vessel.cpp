@@ -13,6 +13,7 @@
 #include <cmath>
 
 #include "d3/core/detmath.h"
+#include "liquid3d_impl.h"
 #include "water3d_impl.h"
 #include "water3d_six.h"
 #include "world_impl.h"
@@ -65,6 +66,7 @@ int WaterSurface::addVessel(const VesselDef& def) {
     for (float& r : v.rim) if (!(r >= 0)) r = 2 * e.y;
     for (VesselBlock& q : v.blocks) if (v.enclosed || !(q.high > 0) || !std::isfinite(q.high) || !std::isfinite(q.x + q.z + q.halfX + q.halfZ)) q = {};
     for (VesselLeak& q : v.leaks) if (!(q.area > 0) || !std::isfinite(q.area) || !finite(q.at)) q = {}; else if (!(q.width > 0) || !std::isfinite(q.width)) q.width = 0;
+    for (VesselGap& q : v.gaps) if (!(q.wide > 0) || !std::isfinite(q.wide) || !finite(q.a) || !finite(q.b) || !finite(q.out)) q = {};
     Vec3 corner[8];
     for (int i = 0; i < 8; ++i) corner[i] = {(i & 1 ? 1 : -1) * e.x * (i & 2 ? 1 : v.floorX), i & 2 ? e.y : -e.y, (i & 4 ? 1 : -1) * e.z * (i & 2 ? 1 : v.floorZ)};
     auto hull = buildHull(corner, 8);
@@ -82,6 +84,7 @@ int WaterSurface::addVessel(const VesselDef& def) {
 
 int64_t WaterSurface::Data::emptyVessel(size_t k) {
     int64_t all = vessels[k].units;
+    if (tub.vessel == int(k)) tub.on = false;
     vessels[k].units = 0; vessels[k].volume = 0;
     std::fill(holds[k].swash.c.begin(), holds[k].swash.c.end(), 0); std::fill(vessels[k].deep.begin(), vessels[k].deep.end(), 0.0f);
     for (int64_t& q : holds[k].owed) { all += q; q = 0; }
@@ -97,6 +100,7 @@ void WaterSurface::removeVessel(int vessel) {
     int i, j;
     d.inflow -= all - (d.cellOf(v.centre.x, v.centre.z, i, j) && d.b[d.at(i, j)] < kWall ? d.giveSpread(i, j, all) : 0);
     v = {}; d.holds[size_t(vessel)] = {};
+    if (d.tub.vessel == vessel) d.tub = {};
 }
 
 const std::vector<Vessel>& WaterSurface::vessels() const { return d_->vessels; }
@@ -107,6 +111,7 @@ int64_t WaterSurface::giveVessel(int vessel, int64_t units) {
     Vessel& v = d.vessels[size_t(vessel)];
     const int64_t fits = std::clamp<int64_t>(int64_t(double(v.capacity) / d.unitVolume()) - v.units, 0, units);
     v.units += fits; d.inflow += fits;
+    if (d.tub.vessel == vessel) d.tub.on = false;   // the next step takes it over from the columns
     if (Data::Swash& w = d.holds[size_t(vessel)].swash; !w.c.empty()) w.flood(v, fits * Data::Swash::kFine, 0, 0);
     v.volume = float(double(v.units) * d.unitVolume());
     return fits;
@@ -117,6 +122,7 @@ int64_t WaterSurface::takeVessel(int vessel, int64_t units) {
     Vessel& v = d.vessels[size_t(vessel)];
     const int64_t took = std::min(units, v.units);
     v.units -= took; d.inflow -= took;
+    if (d.tub.vessel == vessel) d.tub.on = false;
     if (Data::Swash& w = d.holds[size_t(vessel)].swash; !w.c.empty()) w.drain(v, took * Data::Swash::kFine);
     v.volume = float(double(v.units) * d.unitVolume());
     return took;
@@ -185,6 +191,33 @@ void WaterSurface::Data::spill(const WaterParams& p, const DVec3& at1, Vec3 alon
     inflow -= units - fitted;
 }
 
+// What a gap lets out: a thin curtain as long as the piece that runs, and drips when there is too little for one.
+void WaterSurface::Data::seep(const WaterParams& p, const DVec3& at1, Vec3 along, Vec3 out, Vec3 v, float speed, float wide, bool below, int64_t units, float dt, uint64_t place) {
+    const Vec3 flat{out.x, 0, out.z}, level = lengthSq(flat) > 1e-4f ? normalize(flat) : Vec3{1, 0, 0};
+    const bool copy = at1.x > keepOut[0] && at1.x < keepOut[2] && at1.z > keepOut[1] && at1.z < keepOut[3];
+    if (!p.livingSpray || below || copy || int(drops.size()) >= dropRoom(p.quality)) { spill(p, at1, {}, level, v, speed, 0, below ? 0.0f : 1.0f, units, dt, place); return; }
+    const float flight = dt * float(sheetStride(p.quality)), volume = float(double(units) * unitVolume());
+    SprayDrop d;
+    d.units = int32_t(std::min<int64_t>(units, 2000000000));
+    d.radius = det::cbrt(volume * 0.2387324146f);
+    d.position = moved(at1, out * 0.012f);
+    d.velocity = v + out * speed;
+    const float area = 2 * length(along) * maxf(speed * flight, 1e-4f);
+    if (volume / area > 0.3f * wide * 0.6f && speed > 0.25f) {   // it is a sheet; else single drops fall off the edge
+        d.span = 0.5f * flight * 1.35f;
+        const float lead = flight * 0.5f * noise01(97, place);
+        d.position = moved(d.position, out * (speed * lead) + Vec3{0, -0.5f * p.gravity * lead * lead, 0});
+        d.velocity.y -= p.gravity * lead;
+        d.wide = along; d.source = v; d.along = (d.velocity - d.source) * d.span;
+        d.grain[0] = float(at1.x * double(along.x) + at1.z * double(along.z)) / maxf(length(along), 1e-3f); d.grain[1] = -speed * float(steps & 0xFFFFF) * dt; d.grain[2] = length(d.along);
+        d.torn = 0.25f + 0.3f * noise01(steps * 131 + 11, place);
+    } else {
+        d.position = moved(d.position, along * (2 * noise01(steps * 131 + 13, place) - 1));
+        if (d.radius > 0.0025f) { d.fine = 0.0022f; d.spread = minf(0.5f * length(along), 0.05f); d.loose = 0.15f; }
+    }
+    drops.push_back(d);
+}
+
 // What comes into vessel k at r from its middle with this velocity; returns how much of it there was room for. The caller books the rest.
 int64_t WaterSurface::Data::intoVessel(size_t k, Vec3 r, Vec3 velocity, int64_t units, float density) {
     Vessel& v = vessels[k];
@@ -194,7 +227,9 @@ int64_t WaterSurface::Data::intoVessel(size_t k, Vec3 r, Vec3 velocity, int64_t 
     if (Swash& w = holds[k].swash; !w.c.empty()) {
         const Vec3 q = invRotate(v.rotation, r), e = v.def.half;
         const int c = w.column(v, clampf(q.x, -e.x, e.x), clampf(q.z, -e.z, e.z));
-        w.put(v, c % Swash::kN, c / Swash::kN, fits * Swash::kFine, invRotate(v.rotation, velocity - holds[k].v));
+        const Vec3 speed = invRotate(v.rotation, velocity - holds[k].v);
+        w.put(v, c % Swash::kN, c / Swash::kN, fits * Swash::kFine, speed);
+        if (inTub(k)) tub.put(v, {q.x, maxf(q.y, v.floor[size_t(c)] + v.deep[size_t(c)] - e.y), q.z}, Vec3{0.04f, 0.03f, 0.04f}, speed, fits, steps * 1000003u + uint64_t(v.units));
     }
     const float m = float(double(fits) * unitVolume()) * density;
     holds[k].got += fits; holds[k].gotP += velocity * m; holds[k].gotL += cross(holds[k].at.p + r, velocity * m);
@@ -220,6 +255,87 @@ bool WaterSurface::Data::dropInVessel(const SprayDrop& d, bool lands, float dens
         return true;
     }
     return false;
+}
+
+float WaterSurface::Data::besideBody(const World& world, const Body& b, Vec3 at1, Vec3 out) const {
+    const World::Data& wd = world.data();
+    const double px = b.x.x + double(at1.x), pz = b.x.z + double(at1.z);
+    Aabb box = b.shape >= 0 ? wd.shapes[size_t(b.shape)].fat : Aabb{};
+    for (int32_t s = b.shape; s >= 0; s = wd.shapes[size_t(s)].next) box = unite(box, wd.shapes[size_t(s)].fat);
+    float far = 1e9f;
+    if (std::fabs(out.x) > 1e-3f) far = minf(far, ((out.x > 0 ? box.hi.x : box.lo.x) - float(px)) / out.x);
+    if (std::fabs(out.z) > 1e-3f) far = minf(far, ((out.z > 0 ? box.hi.z : box.lo.z) - float(pz)) / out.z);
+    return clampf(far, 0, 100) + dx;
+}
+
+// Each piece of the line by itself: 0.6 wide sqrt(2 g head) per metre, the sharp-edged slot of the textbooks (Torricelli, with
+// the discharge coefficient 0.60 to 0.62 of a long slit, e.g. Idelchik, Handbook of Hydraulic Resistance). In a gap under a few
+// tenths of a mm it would be less, the walls hold the water there; a drip is what remains of that here.
+template <class A1, class A2, class A3, class A4>
+bool WaterSurface::Data::gapFlow(const WaterParams& p, World& world, float dt, size_t k, const Body& b, const Mat3& R, Vec3 here, float press, float room, A1&& in, A2&& take, A3&& give1, A4&& carry) {
+    Vessel& v = vessels[k];
+    Hold& o = holds[k];
+    const float g = maxf(length(world.params.gravity), 1e-3f), yc = float(b.x.y - desc.origin.y);
+    const double unit = unitVolume();
+    const Vec3 e = v.def.half;
+    const bool throws = steps % uint64_t(sheetStride(p.quality)) == 0;
+    bool flows = false;
+    for (int n = 0; n < VesselDef::kGaps; ++n) {
+        const VesselGap& q = v.def.gaps[n];
+        if (!(q.wide > 0)) continue;
+        int64_t* owed = o.owed + 4 * kSpouts + VesselDef::kLeaks + n * kPieces;
+        const Vec3 la = q.a - v.def.centre, lb = q.b - v.def.centre, run = lb - la, half = (la + lb) * 0.5f;
+        const float all = length(run);
+        const int many = std::clamp(int(all / 0.1f + 0.5f), 1, kPieces);
+        const Vec3 face = lengthSq(q.out) > 0 ? normalize(q.out) : std::fabs(half.x) / e.x >= std::fabs(half.z) / e.z ? Vec3{half.x > 0 ? 1.0f : -1.0f, 0, 0} : Vec3{0, 0, half.z > 0 ? 1.0f : -1.0f};
+        const Vec3 out = mul(R, face), flat{out.x, 0, out.z}, level = lengthSq(flat) > 0.05f ? normalize(flat) : Vec3{};
+        const Vec3 middle = o.at.p + mul(R, half), away1 = lengthSq(level) > 0 ? level : normalize(Vec3{middle.x, 0, middle.z + 1e-6f});
+        const float far = besideBody(world, b, middle, away1), each = all / float(many);
+        float y = 0;
+        const double px = b.x.x + double(middle.x + away1.x * far), pz = b.x.z + double(middle.z + away1.z * far);
+        const bool lake = levelAt(px, pz, y);
+        const Vec3 stream = lake ? currentAt(px, pz) : Vec3{};
+        float fast[kPieces] = {}; bool wet[kPieces] = {}, under[kPieces] = {};
+        for (int m = 0; m < many; ++m) {
+            const Vec3 l = la + run * ((float(m) + 0.5f) / float(many)), at1 = o.at.p + mul(R, l);
+            const float head = in(l), to = lake ? maxf(0, y - yc - at1.y) : 0;
+            under[m] = to > 0;
+            if (head <= 0 && to <= 0) continue;
+            const float differs = std::fabs(head - to), speed = std::sqrt(2 * (head > to ? press : g) * differs);
+            const double cubic = std::min(double(0.6f * q.wide * each * speed * dt), double(room * differs));
+            const Vec3 hole = here + cross(b.w, at1 - o.at.p);
+            // the least flow is by the unit: what is less than one waits for its turn
+            const int64_t want = int64_t(minf(float(cubic / unit) + noise01(steps * 977u + uint64_t(k), uint64_t(n * kPieces + m)), 2e9f));
+            if (want <= 0) continue;
+            if (to > head) {
+                const int64_t got = takeAround(px, pz, dx, std::min(want, int64_t(double(v.capacity) / unit) - v.units));
+                if (got <= 0) continue;
+                flows = true; carry(at1, stream, got, true);
+                give1(l, tmul(R, stream - hole - out * (0.5f * speed)), got);
+                v.foam = minf(1, v.foam + float(double(got) * unit) * 3 / (4 * e.x * e.z * 0.1f));
+            } else {
+                const int64_t gone = take(l, want);
+                if (gone <= 0) continue;
+                owed[m] += gone; flows = true; wet[m] = true; fast[m] = speed; carry(at1, hole + out * speed, gone, false);
+            }
+        }
+        // The curtain: neighbours that run go together, no more than a quarter of a metre in one piece.
+        const int block = std::clamp(int(0.26f / each + 0.5f), 1, kPieces);
+        for (int a = 0; a < many;) {
+            if (owed[a] <= 0) { ++a; continue; }
+            int to = a; int64_t sum = 0; float speed = 0; bool runs = false, below = false;
+            while (to < many && to - a < block && owed[to] > 0) { sum += owed[to]; speed += fast[to]; runs |= wet[to]; below |= under[to]; ++to; }
+            const float parts = float(to - a);
+            speed /= parts;
+            if (!runs || below || (throws && double(sum) * unit > double(kSpill) * 0.25)) {
+                const Vec3 mid = la + run * ((float(a) + 0.5f * parts) / float(many)), at1 = o.at.p + mul(R, mid);
+                seep(p, moved(b.x, at1), mul(R, run) * (0.5f * parts / float(many)), out, here + cross(b.w, at1 - o.at.p), speed, q.wide, below, sum, dt, uint64_t(k) * 1024 + uint64_t(n * kPieces + a));
+                for (int m = a; m < to; ++m) owed[m] = 0;
+            }
+            a = to;
+        }
+    }
+    return flows;
 }
 
 void WaterSurface::Data::fillVessels(const WaterParams& p, World& world, float dt) {
@@ -268,7 +384,9 @@ void WaterSurface::Data::fillVessels(const WaterParams& p, World& world, float d
             const Vec3 felt = tmul(R, a - pull) * (1 / g);
             sw.felt = o.known ? sw.felt + (felt - sw.felt) * minf(1, dt / 0.12f) : felt;
             const float strong = length(sw.felt), upright = strong > 0.05f ? sw.felt.y / strong : R.cy.y;
-            if (sw.tipped ? upright > 0.42f : upright < 0.31f) {   // 65 and 72 degrees
+            const bool liquid = tubFor(p, k);
+            if (liquid) sw.tipped = false;
+            else if (sw.tipped ? upright > 0.42f : upright < 0.31f) {   // 65 and 72 degrees
                 sw.tipped = !sw.tipped;
                 if (!sw.tipped) { std::fill(sw.u.begin(), sw.u.end(), 0.0f); std::fill(sw.w.begin(), sw.w.end(), 0.0f); }
                 else { o.leant = strong > 0.05f ? sw.felt * (1 / strong) : Vec3{0, 1, 0}; o.swing = {}; }
@@ -397,12 +515,7 @@ void WaterSurface::Data::fillVessels(const WaterParams& p, World& world, float d
             float to = 0;
             double px = b.x.x + double(at1.x), pz = b.x.z + double(at1.z);
             {
-                Aabb box = b.shape >= 0 ? wd.shapes[size_t(b.shape)].fat : Aabb{};
-                for (int32_t s = b.shape; s >= 0; s = wd.shapes[size_t(s)].next) box = unite(box, wd.shapes[size_t(s)].fat);
-                float far = 1e9f;
-                if (std::fabs(out.x) > 1e-3f) far = minf(far, ((out.x > 0 ? box.hi.x : box.lo.x) - float(px)) / out.x);
-                if (std::fabs(out.z) > 1e-3f) far = minf(far, ((out.z > 0 ? box.hi.z : box.lo.z) - float(pz)) / out.z);
-                far = clampf(far, 0, 100) + dx;
+                const float far = besideBody(world, b, at1, out);
                 px += double(out.x * far); pz += double(out.z * far);
                 float y;
                 if (levelAt(px, pz, y)) to = maxf(0, y - yc - at1.y);
@@ -426,6 +539,10 @@ void WaterSurface::Data::fillVessels(const WaterParams& p, World& world, float d
                 } }
             }
         }
+        flows |= gapFlow(p, world, dt, k, b, R, here, g, 0.5f * room / float(kPieces),
+            [&](Vec3 l) { return v.units > 0 ? maxf(0, (level - dot(v.normal, o.at.p + mul(R, l))) ) : 0.0f; },
+            [&](Vec3, int64_t want) { const int64_t gone = std::min(want, v.units); v.units -= gone; return gone; },
+            [&](Vec3, Vec3, int64_t got) { v.units += got; }, carry);
         v.foam *= 1 / (1 + dt / 1.2f);
         if (v.foam < 1e-3f) v.foam = 0;
 
@@ -508,14 +625,24 @@ void WaterSurface::Data::fillOpen(const WaterParams& p, World& world, float dt, 
 
     // ---- it swashes
     Vec3 drift;
-    if (v.units > 0) {
+    const bool liquid = inTub(k);
+    if (liquid) {
+        float lake[4];
+        for (int s = 0; s < 4; ++s) {
+            const float sign = s & 1 ? 1.0f : -1.0f;
+            const Vec3 at1 = o.at.p + mul(R, s < 2 ? Vec3{sign * e.x, v.def.rim[s] - e.y, 0} : Vec3{0, v.def.rim[s] - e.y, sign * e.z}), way = (s < 2 ? R.cx : R.cz) * (sign * (0.1f + dx));
+            float y = 0;
+            lake[s] = v.def.rim[s] <= 2 * e.y * 1.0001f && R.cy.y > 0.3f && levelAt(b.x.x + double(at1.x + way.x), b.x.z + double(at1.z + way.z), y) && y - yc > at1.y ? v.def.rim[s] - e.y + (y - yc - at1.y) / R.cy.y : -1e9f;
+        }
+        tub.step(v, sw, down, turn, turning, lake, dt);
+    } else if (v.units > 0) {
         const Vec3 was = sw.centre(v);
         const float wave = 3.14159265f / (2 * maxf(e.x, e.z));
         const float brake = p.damping + 0.02f * std::sqrt(g * wave * tanh1(wave * v.volume / (4 * e.x * e.z)));   // walls and eddies (tuned)
         sw.step(v, down, turn, turning, dt, brake);
         if (sw.calm <= 30) drift = mul(R, (sw.centre(v) - was) * (1 / dt));
     } else { sw.calm = 100; sw.lively = 0; }
-    {   // no faster than the pull on it can drive it
+    if (!liquid) {   // no faster than the pull on it can drive it
         const Vec3 more = drift - o.drift;
         const float top = 3 * g * dt;
         if (lengthSq(more) > top * top) drift = o.drift + normalize(more) * top;
@@ -537,6 +664,27 @@ void WaterSurface::Data::fillOpen(const WaterParams& p, World& world, float dt, 
     };
     const auto wantOf = [&](double cubic) { return int64_t(minf(float(cubic / unit), 2e9f)); };
     const bool throws = steps % uint64_t(sheetStride(p.quality)) == 0;
+    if (liquid) {
+        for (const Tub::Leaver& q : tub.out) {
+            const Vec3 at1 = o.at.p + mul(R, q.at), speed = mul(R, q.v);
+            flows = true; carry(at1, here + cross(b.w, at1 - o.at.p) + speed - o.drift, tub.per, false);
+            if (q.side >= 0) {
+                Tub::Way& w = tub.way[q.side * kSpouts + q.place];
+                const float a = w.since > 6 ? 1.0f : 0.3f, sign = q.side & 1 ? 1.0f : -1.0f;
+                w.speed += (sign * (q.side < 2 ? q.v.x : q.v.z) - w.speed) * a; w.slide += ((q.side < 2 ? q.v.z : q.v.x) - w.slide) * a;
+                w.since = 0;
+                o.owed[q.side * kSpouts + q.place] += tub.per;
+                continue;
+            }
+            // thrown out over the top: a handful of drops
+            SprayDrop d;
+            d.position = moved(b.x, at1); d.velocity = here + cross(b.w, at1 - o.at.p) + speed;
+            d.units = int32_t(std::min<int64_t>(tub.per, 2000000000)); d.radius = det::cbrt(float(double(d.units) * unit * 0.2387324146));
+            if (p.livingSpray) { d.fine = 0.0045f * (0.6f + 0.4f * noise01(steps * 65537u + drops.size(), 1)); d.spread = 0.05f; d.loose = 0.5f + 0.12f * length(d.velocity); }
+            if (int(drops.size()) < desc.maxDrops) drops.push_back(d); else inflow -= tub.per;
+        }
+        for (Tub::Way& w : tub.way) ++w.since;
+    }
     for (int s = 0; s < 4; ++s) {
         const float high = v.def.rim[s], sign = s & 1 ? 1.0f : -1.0f;
         if (high > 2 * e.y * 1.0001f) continue;
@@ -582,7 +730,15 @@ void WaterSurface::Data::fillOpen(const WaterParams& p, World& world, float dt, 
                 if (got <= 0) continue;
                 const Vec3 speed{c1.x, minf(rim.y, 0), c1.z};
                 v.units += got; flows = true; carry(at1, speed, got, true);
-                sw.put(v, i, j, got * Swash::kFine, tmul(R, speed - rim - out * std::sqrt(0.6667f * g * to)));
+                const Vec3 rel = tmul(R, speed - rim - out * std::sqrt(0.6667f * g * to));
+                sw.put(v, i, j, got * Swash::kFine, rel);
+                if (liquid) {   // over the rim as it comes, a tongue two thirds as high as the water outside
+                    const Vec3 l = tmul(R, at1 - o.at.p);
+                    const float tall1 = 0.33f * maxf(to, 0.03f);
+                    tub.put(v, l + Vec3{0, tall1, 0} - (alongZ ? Vec3{sign * 0.03f, 0, 0} : Vec3{0, 0, sign * 0.03f}), alongZ ? Vec3{0.03f, tall1, 0.5f * ds} : Vec3{0.5f * ds, tall1, 0.03f}, rel, got, steps * 1000003u + uint64_t(s * kSpouts + q));
+                }
+            } else if (liquid) {
+                if (const Tub::Way& w = tub.way[s * kSpouts + q]; w.since < 6) { runs[q] = true; fast[q] = maxf(w.speed, 0.05f); slide[q] = w.slide; tall[q] = in; }
             } else if (in > 0) {
                 const float outU = alongZ ? sign * sw.u[Swash::at(s & 1 ? kN - 1 : 1, j)] : sign * sw.w[Swash::at(i, s & 1 ? kN - 1 : 1)];
                 fast[q] = std::sqrt(0.6667f * press * in) + 0.5f * maxf(outU, 0);
@@ -633,12 +789,7 @@ void WaterSurface::Data::fillOpen(const WaterParams& p, World& world, float dt, 
         float to = 0;
         double px = b.x.x + double(at1.x), pz = b.x.z + double(at1.z);
         {
-            Aabb box = b.shape >= 0 ? wd.shapes[size_t(b.shape)].fat : Aabb{};
-            for (int32_t t = b.shape; t >= 0; t = wd.shapes[size_t(t)].next) box = unite(box, wd.shapes[size_t(t)].fat);
-            float far = 1e9f;
-            if (std::fabs(out.x) > 1e-3f) far = minf(far, ((out.x > 0 ? box.hi.x : box.lo.x) - float(px)) / out.x);
-            if (std::fabs(out.z) > 1e-3f) far = minf(far, ((out.z > 0 ? box.hi.z : box.lo.z) - float(pz)) / out.z);
-            far = clampf(far, 0, 100) + dx;
+            const float far = besideBody(world, b, at1, out);
             px += double(out.x * far); pz += double(out.z * far);
             float y;
             if (levelAt(px, pz, y)) to = maxf(0, y - yc - at1.y);
@@ -660,10 +811,12 @@ void WaterSurface::Data::fillOpen(const WaterParams& p, World& world, float dt, 
                 if (got <= 0) continue;
                 v.units += got; flows = true; carry(at2, c1, got, true);
                 sw.put(v, i, j, got * Swash::kFine, tmul(R, c1 - hole - out * (0.5f * speed)));
+                if (liquid) tub.put(v, spot + Vec3{0, 0.02f, 0}, {0.02f, 0.02f, 0.02f}, tmul(R, c1 - hole - out * (0.5f * speed)), got, steps * 1000003u + uint64_t(700 + n * 20 + m));
             } else {
                 const int64_t want = std::min(wantOf(cubic), v.units);
                 int64_t gone = sw.take(v, i, j, want * Swash::kFine) / Swash::kFine;
                 if (gone <= 0) continue;
+                if (liquid) tub.take(c, gone);
                 v.units -= gone; owed += gone; flows = true; carry(at2, hole + out * speed, gone, false);
                 fastest = maxf(fastest, speed); deepest = maxf(deepest, minf(in, slit)); lo = minf(lo, t - 0.5f * each); hi = maxf(hi, t + 0.5f * each);
             }
@@ -673,6 +826,41 @@ void WaterSurface::Data::fillOpen(const WaterParams& p, World& world, float dt, 
             spill(p, moved(b.x, at1 + (sheet ? edge * (0.5f * (lo + hi)) : Vec3{})), sheet ? edge * (0.5f * (hi - lo)) : Vec3{}, out, hole, fastest, deepest >= slit ? kFilmSheet : 0, to > 0 ? 0.0f : 1.0f, owed, dt, uint64_t(k) * 128 + uint64_t(4 * kSpouts + n));
             owed = 0;
         }
+    }
+    flows |= gapFlow(p, world, dt, k, b, R, here, press, 0.5f * area,
+        [&](Vec3 l) {
+            const int c = sw.column(v, clampf(l.x, -e.x, e.x), clampf(l.z, -e.z, e.z));
+            float high = v.floor[size_t(c)] + v.deep[size_t(c)];
+            if (liquid) {   // a column of particles is a rough measure: the mean of those around it on the same floor
+                float sum = 0; int m = 0;
+                for (int j = std::max(c / kN - 1, 0); j <= std::min(c / kN + 1, kN - 1); ++j) for (int i = std::max(c % kN - 1, 0); i <= std::min(c % kN + 1, kN - 1); ++i)
+                    if (const size_t q = size_t(i + kN * j); v.floor[q] == v.floor[size_t(c)]) { sum += v.deep[q]; ++m; }
+                high = v.floor[size_t(c)] + sum / float(m);
+            } else if (!(v.deep[size_t(c)] > 0)) return 0.0f;
+            return maxf(0, high - maxf(l.y + e.y, 0));
+        },
+        [&](Vec3 l, int64_t want) {
+            const int c = sw.column(v, clampf(l.x, -e.x, e.x), clampf(l.z, -e.z, e.z));
+            const int64_t gone = sw.take(v, c % kN, c / kN, std::min(want, v.units) * Swash::kFine) / Swash::kFine;
+            v.units -= gone;
+            if (liquid && gone > 0) tub.take(c, gone);
+            return gone;
+        },
+        [&](Vec3 l, Vec3 speed, int64_t got) {
+            const int c = sw.column(v, clampf(l.x, -e.x, e.x), clampf(l.z, -e.z, e.z));
+            v.units += got;
+            sw.put(v, c % kN, c / kN, got * Swash::kFine, speed);
+            if (liquid) tub.put(v, l + Vec3{0, 0.02f, 0}, {0.02f, 0.02f, 0.02f}, speed, got, steps * 1000003u + uint64_t(v.units));
+        }, carry);
+    if (liquid) {
+        tubSwept();
+        const Liquid::Data& l = tub.water[0].data();
+        double sum[3] = {};
+        for (int32_t a = 0; a < l.count; ++a) { const auto& q = l.grains[size_t(a)]; sum[0] += double(q.u); sum[1] += double(q.v); sum[2] += double(q.w); }
+        const double m = l.count > 0 ? 1.0 / l.count : 0;
+        drift = mul(R, Vec3{float(sum[0] * m), float(sum[1] * m), float(sum[2] * m)});
+        const float top = 4 * std::sqrt(g * maxf(e.x, e.z));
+        if (lengthSq(drift) > top * top) drift = normalize(drift) * top;
     }
     v.foam *= 1 / (1 + dt / 1.2f);
     if (v.foam < 1e-3f) v.foam = 0;

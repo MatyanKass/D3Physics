@@ -48,6 +48,7 @@ namespace d3 { class Jobs; }
 namespace d3::phys::dim3 {
 
 class World;
+struct LiquidMesh;
 
 // ---------------------------------------------------------------- the sea far away
 
@@ -236,6 +237,14 @@ struct VesselLeak {
     float area = 0;               // m^2; the flow is 0.6 area sqrt(2 g head), Torricelli with a sharp edge
     float width = 0;              // m, of a level slit, for the picture of what runs out; 0: a hole
 };
+// A gap between two parts, as it runs: under a tailgate, up its sides, round a door, a seam of the floor. Each piece of the line
+// lets through by the water over that piece alone, 0.6 wide sqrt(2 g head) per metre, out and in: in a car that leans only
+// the wet part of the line runs, and up a side it runs to the level of the water.
+struct VesselGap {
+    Vec3 a, b;                    // m, the ends of the line in the body frame
+    float wide = 0;               // m; 0: none
+    Vec3 out;                     // which way the water leaves, body frame; 0: through the nearest wall
+};
 struct VesselBlock {              // a solid part of the body that stands on the floor of the hollow: a wheel box, a bench
     float x = 0, z = 0;           // m, its middle, from the middle of the hollow
     float halfX = 0, halfZ = 0;   // m
@@ -250,8 +259,9 @@ struct VesselDef {
     float rim[4] = {-1, -1, -1, -1};
     // The solid shapes of the body fill this place already, as a cabin inside a hull: then it displaces nothing more and has no rim.
     bool enclosed = false;
-    static constexpr int kLeaks = 4, kBlocks = 4;
+    static constexpr int kLeaks = 4, kBlocks = 4, kGaps = 8;
     VesselLeak leaks[kLeaks];
+    VesselGap gaps[kGaps];
     VesselBlock blocks[kBlocks];  // only of open vessels
 };
 struct Vessel {
@@ -396,6 +406,13 @@ public:
     // Whole units into or out of it from outside, booked as addUnits() does. Returns what fitted or was there.
     int64_t giveVessel(int vessel, int64_t units);
     int64_t takeVessel(int vessel, int64_t units);
+    // The water of this one open vessel as a real liquid (see Liquid): a wave in it overturns, it climbs the walls and pours
+    // over the rim, in any position of the body. Particles of 2.5 to 5 cm, about 1 ms a step for a pickup's bed half full on a
+    // PC core. Water shallower than 3 cm and tapered hollows stay columns, and so does all of it below quality 0.5. -1: none.
+    void setLiquidVessel(int vessel);
+    int liquidVessel() const;
+    // Its surface, from the middle of the hollow in the axes of the body, m; false: it is columns now, draw those.
+    bool liquidVesselSurface(LiquidMesh& out);
 
     // ---- the balance
     double unitVolume() const;                                              // m^3 of one unit: cell^2 / 2^20
