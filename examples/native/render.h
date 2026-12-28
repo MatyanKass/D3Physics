@@ -34,7 +34,7 @@ struct Scene {
     const std::vector<uint8_t>* dressed = nullptr;  // by Frame::cars: drawn as a model, not from its shapes
     const d3fire::FrameData* fx = nullptr;   // fires and blasts, see phone/fire_event.h
     bool haze = true;                     // hot air bends light; off for comparisons
-    int liveLook = 3;                     // cells of live fire, as fireLook; the lower of the two counts
+    int liveLook = 3;                     // cells of live fire: 0 films .. 3 the finest; below the full look no finer than fireLook
     int fireLook = 2;                     // 0 weak .. 2 full, 3 for stills
     bool flowOnly = false;                // only live fire goes on by a step, nothing is drawn: before a still
     double time = 0;                      // s, for what trembles and flickers

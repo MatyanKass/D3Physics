@@ -102,13 +102,15 @@ public:
         over_ = seen && since_ > 1 && mean_ > most ? over_ + dt : 0;
         if (size_ > std::min(least, asked) && over_ > 0.5f) {
             if (rose_ && since_ < 20) wait_ = std::min(2 * wait_, 240.0f);
-            // twice as dear as allowed: past the next size, that costs about 0.4 of this one
+            // twice as dear as allowed: past the next size, that costs about half of this one
             size_ -= size_ > 1 && mean_ > 2.5f * most ? 2 : 1; size_ = std::max(size_, std::min(least, asked)); since_ = over_ = 0; rose_ = false;
-        } else if (size_ < asked_ && since_ > wait_ && (size_ == 0 || mean_ < 0.36f * most)) { ++size_; since_ = over_ = 0; rose_ = true; }
+        } else if (size_ < asked_ && since_ > wait_ && mean_ < kRise[size_] * most) { ++size_; since_ = over_ = 0; rose_ = true; }
         return size_;
     }
     int size() const { return size_; }
 private:
+    // what a size may cost if the next one is to fit: from films any, from the coarse cells (one box, half the dots) to the middle ones about 8 times, from there twice
+    static constexpr float kRise[4] = {1e9f, 0.12f, 0.45f, 0};
     int asked_ = -1, size_ = 0; float mean_ = 0, over_ = 0, since_ = 0, wait_ = 12; bool rose_ = false;
 };
 

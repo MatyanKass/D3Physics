@@ -15,10 +15,12 @@ void main(){
     float j = textureLod(uNoise, r * 0.75 + uP[6].x, 0.0).r * 0.6 + textureLod(uNoise, r * 1.9 + uP[6].z, 0.0).g * 0.4;
     v += dt * uP[8].z * r * (smoothstep(0.44, 0.62, j) - 0.25) * (1.0 - 0.6 * smoothstep(0.75, 1.0, r.y));
   }
+  float small = 0.0;
   if (!beyond(x, n) && (lift > 0.06 || q.z > 0.01)) {
     ivec3 k = ivec3(x); const ivec2 e = ivec2(1, 0); vec3 w = cellOf(uT2, k, N).xyz;
     vec3 g = vec3(cellOf(uT2, k + e.xyy, N).w - cellOf(uT2, k - e.xyy, N).w, cellOf(uT2, k + e.yxy, N).w - cellOf(uT2, k - e.yxy, N).w, cellOf(uT2, k + e.yyx, N).w - cellOf(uT2, k - e.yyx, N).w);
     v += uP[8].x * dt * dx * cross(g / sqrt(dot(g, g) + 1e-4), w);
+    small = uP[7].z > 0.0 ? 0.0 : min(length(w) * dx * 0.35, 1.6) * smoothstep(0.06, 0.5, lift + q.z);   // m/s, of eddies smaller than a cell; a ball of petrol gets its billows in the picture
   }
   float stir = max(min(lift, 2.0), 0.8 * min(q.z, 1.0));   // dust and smoke that have cooled still roll
   if (stir > 0.05) {   // eddies about as large as a few cells, that so coarse a field does not make by itself: they ride up with the gas
@@ -30,5 +32,5 @@ void main(){
   if (uP[6].w > 0.0) { vec3 r = m * dx - uP[6].xyz; float d = length(r), k = smoothstep(uP[7].x, 0.0, uP[6].w - d) * step(d, uP[6].w); v += r / max(d, 0.1) * k * uP[7].y * min(dt * 60.0, 1.0); }
   float rim = min(min(m.x, n.x - m.x), min(m.z, n.z - m.z));   // near the sides the air is that of the world
   v = mix(v, vec3(wind.x, max(v.y, 0.0), wind.z), clamp((5.0 - rim) / 5.0, 0.0, 1.0) * min(12.0 * dt, 1.0) * (dot(v.xz - wind.xz, m.xz - 0.5 * n.xz) > 0.0 ? 1.0 : 0.25));
-  o = vec4(clamp(v, vec3(-60.0), vec3(60.0)), 0.0);
+  o = vec4(clamp(v, vec3(-60.0), vec3(60.0)), small);
 }
