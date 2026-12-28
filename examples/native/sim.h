@@ -43,6 +43,7 @@ struct CarPose {
     bool right[8];                // side of the car
     float lift = 0;               // m, how much higher the body sits than that of the arcade car
     float brake = 0, back = 0;    // lamps, 0..1
+    float kmh = 0, rpm = 0;       // for the dials
 };
 // A thing that never moves: trees, fences, lamps. Its frame stands on the ground.
 struct Decor { int model; float place[3], yaw, scale; };

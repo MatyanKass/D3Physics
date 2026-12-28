@@ -106,6 +106,10 @@ void Wardrobe::dress(Scene& s) {
                 else put(int(n), hub.p, times(body.q, about({0, 1, 0}, c.steer[w])), right);
             }
             else if (p.kind == Kind::SteeringWheel) put(int(n), body.p + turn(body.q, pivot + up), times(times(body.q, rest), about({0, 0, 1}, -6 * c.steer[0])), false);
+            else if (p.kind == Kind::GaugeSpeed || p.kind == Kind::GaugeRpm) {
+                const float share = std::clamp(p.kind == Kind::GaugeSpeed ? c.kmh / models::kGaugeKmh : c.rpm / models::kGaugeRpm, 0.0f, 1.03f);
+                put(int(n), body.p + turn(body.q, pivot + up), times(times(body.q, rest), about({0, 0, 1}, models::kGaugeSweep * share)), false);
+            }
             else put(int(n), body.p + turn(body.q, pivot + up), times(body.q, rest), false);
         }
     }

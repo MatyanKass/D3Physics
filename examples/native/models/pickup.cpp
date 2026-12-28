@@ -1,6 +1,6 @@
 // The off-road pickup. An own design: wheels at x 0.82, z 1.62 and -1.56, radius 0.42, 5.1 m long, 1.84 m high.
 // Its definition for the physics: pickupDef() in vehicles.h.
-#include "skin.h"
+#include "cabin.h"
 
 namespace models {
 using namespace kit;
@@ -120,6 +120,7 @@ void single(Out& o, const Field& F, int l) {
     }
     const V c = reach(F, {0, 0.655, -2.9}, {0, 0, 1});
     block(o, MaterialId::Plate, c - V{0, 0, 0.004}, {0.258, 0.055, 0.005}, l ? 0 : 0.002);
+    plateSign(o, c - V{0, 0, 0.0095}, {{-1, 0, 0}, {0, 1, 0}, {0, 0, -1}});
     if (l) return;
     block(o, MaterialId::PaintDark, c + V{0, 0, 0.002}, {0.275, 0.070, 0.006}, 0);
     // handle of the tailgate, hitch, exhaust
@@ -237,38 +238,42 @@ Model makePickup() {
         s.arch(kHubY, kFrontZ, kArch, 0.63, 0.60, -0.17, MaterialId::PlasticBlack);
         s.arch(kHubY, kRearZ, kArch, 0.61, 0.60, -0.17, MaterialId::PlasticBlack);
         if (l < 2) details(half, F, l);
-        if (fine) {   // cabin: the walls from inside, seats, dash board
-            const Field inner = [&](V p) { return smax(smax(F(p) + 0.040, 0.600 - p.y, 0.04), std::max(p.z - 1.12, -0.80 - p.z), 0.04); };
-            Mesh q = net(inner, {0, 0.55, -0.9}, {0.95, 1.86, 1.2}, 0.05, true);
-            const Field pane = [&](V p) { const V n = unit(gradient(inner, p)); return n.x > 0.5 ? std::min(front(p.z, p.y), rear(p.z, p.y)) - 0.004 : n.z > 0 ? screen(p.x, p.y) + 0.012 : back(p.x, p.y) - 0.004; };
-            const Skin::Where high = [](V p) { return p.y > 1.18; };
-            cut(q, inner, [&](V p) { return std::min(front(p.z, p.y), rear(p.z, p.y)) - 0.004; }, [&](V p) { return high(p) && p.x > 0.55; });
-            cut(q, inner, [&](V p) { return screen(p.x, p.y) + 0.012; }, [&](V p) { return high(p) && p.z > 0.1; });
-            cut(q, inner, [&](V p) { return back(p.x, p.y) - 0.004; }, [&](V p) { return high(p) && p.z < -0.6; });
-            relabel(q, [&](V p, int) { const V n = unit(gradient(inner, p)); return high(p) && n.y < 0.9 && (std::fabs(n.x) > 0.5 || std::fabs(n.z) > 0.25) && pane(p) < 0 ? 9 : p.y > 1.2 ? 1 : 0; });
-            drop(q, [](int k) { return k == 9; });
-            thin(q, 0.012, &inner, 0.8); flip(q);
-            put(half, take(q, [](int k) { return k == 1; }), MaterialId::Interior, inner, boxUv(3));
-            put(half, take(q, [](int k) { return k == 0; }), MaterialId::InteriorDark, inner, boxUv(3));
-            put(half, seat(0.40, 0.42, 0.14, 0.010), {}, {});
-            block(half, MaterialId::Leather, {0.36, 0.86, -0.56}, {0.36, 0.075, 0.19}, 0.03, {}, 0, 4);
-            block(half, MaterialId::Leather, {0.36, 1.14, -0.74}, {0.36, 0.23, 0.05}, 0.03, turnX(-0.12), 0, 4);
-            block(half, MaterialId::InteriorDark, {0.40, 1.095, 0.95}, {0.42, 0.085, 0.19}, 0.05, turnX(-0.05), 0, 3);
-            block(half, MaterialId::InteriorDark, {0.40, 0.88, 1.00}, {0.42, 0.16, 0.13}, 0.02, {}, 0, 3);
-            block(half, MaterialId::InteriorDark, {0.07, 0.78, 0.35}, {0.07, 0.19, 0.50}, 0.02, {}, 2, 3);
-        }
         mirror(half);
-        if (fine) {
-            block(half, MaterialId::InteriorDark, {0.40, 1.215, 0.90}, {0.16, 0.035, 0.10}, 0.02, turnX(0.1));
-            block(half, MaterialId::GlassTint, {0, 1.135, 0.752}, {0.115, 0.070, 0.004}, 0, turnX(0.06));
-            block(half, MaterialId::InteriorDark, {0, 1.605, 0.42}, {0.115, 0.032, 0.012}, 0.006, turnX(0.15));
-        }
         if (l < 2) single(half, F, l);
         body.lods.push_back(half); body.errors.push_back(err[l]);
     }
+    // ---- what one sees inside
+    Room room; room.shell = F; room.floor = 0.590; room.front = 1.13; room.back = -0.80; room.belt = 1.165; room.lo = {0, 0.54, -0.86}; room.hi = {0.95, 1.86, 1.20};
+    const auto looks = [&](V p) { return unit(gradient(F, p)); };
+    room.panes = {{[&](V p) { const V n = looks(p); return std::max(std::min(front(p.z, p.y), rear(p.z, p.y)), 0.1 * (n.z - n.x + 0.22)); }, [](V p) { return p.y > 1.18 && p.x > 0.5; }},
+                  {[&](V p) { const V n = looks(p); return std::max(screen(p.x, p.y) + 0.022, 0.1 * (n.x - n.z + 0.22)); }, [&](V p) { return p.y > 1.16 && p.z > 0.1 && looks(p).z > 0.1; }},
+                  {[&](V p) { return back(p.x, p.y); }, [&](V p) { return p.y > 1.2 && p.z < -0.6 && looks(p).z < -0.6; }}};
+    Dash dash; dash.x = 0.40; dash.top = 1.175; dash.face = 0.790; dash.front = 1.13; dash.low = 0.80; dash.hood = 0.052; dash.vent = 0.685; dash.column = {0.40, 1.165, 0.640}; dash.lean = 0.42;
+    PartIn cab; cab.name = "cabin"; cab.kind = Part::Cabin;
+    for (int l = 0; l < 2; ++l) {
+        Out half;
+        lining(half, room, l);
+        doorCard(half, room, 0.075, 1.00, 0.655, 1.150, 0.60, l);
+        doorCard(half, room, -0.735, 0.005, 0.655, 1.150, -0.10, l);
+        SeatLook chair; chair.lean = 0.27; put(half, seat(0.40, 0.42, 0.20, chair, l), {}, {});
+        SeatLook bench; bench.wide = 0.30; bench.lean = 0.14; bench.high = 0.27; bench.deep = 0.20; put(half, seat(0.325, 0.43, -0.29, bench, l), {}, {});
+        belt(half, {0.755, 1.46, 0.02}, {0.80, 0.66, 0.05}, {0.135, 0.80, -0.10}, l);
+        if (l == 0) {
+            block(half, MaterialId::Interior, {0.36, 1.690, 0.36}, {0.17, 0.010, 0.075}, 0.008, turnX(0.42), 0, 4);                      // sun visor
+            tube(half, MaterialId::Interior, {{0.640, 1.705, 0.30}, {0.610, 1.675, 0.27}, {0.610, 1.675, 0.11}, {0.640, 1.705, 0.08}}, 0.010, 8);   // handle to hold on
+            block(half, MaterialId::PlasticBlack, {0.42, 0.602, 0.55}, {0.23, 0.008, 0.28}, 0.006);                                       // mat
+        }
+        mirror(half);
+        dashBoard(half, room, dash, l);
+        console(half, {0, 0.59, 0.80}, 1.05, 0.20, l);
+        mirrorInside(half, {0, 1.600, 0.44}, 0.12, l);
+        if (l == 0) block(half, MaterialId::PaintWhite, {0, 1.752, 0.02}, {0.05, 0.008, 0.035}, 0.006);                                    // light in the roof
+        cab.lods.push_back(half); cab.errors.push_back(l ? 0.012 : 0.002);
+    }
+    std::vector<PartIn> more{std::move(cab)}; needles(more, dash);
     WheelLook look; look.radius = 0.42; look.width = 0.28; look.rim = 0.235; look.spokes = 6; look.offRoad = true; look.disc = 0.165;
     const std::vector<V> hubs{{kTrack, kHubY, kFrontZ}, {-kTrack, kHubY, kFrontZ}, {kTrack, kHubY, kRearZ}, {-kTrack, kHubY, kRearZ}};
-    Model r = assemble("pickup", std::move(body), look, hubs, err, {0.40, 1.165, 0.640}, 0.42);
+    Model r = assemble("pickup", std::move(body), look, hubs, err, dash.column, dash.lean, std::move(more));
     {   // for the physics: front with bonnet, cab, and the bed as floor, two sides, tailgate
         std::vector<V> low, cab;
         const Mesh a = net(F, {-1.08, 0.42, -2.66}, {1.08, 1.88, 2.62}, 0.06);

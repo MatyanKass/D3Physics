@@ -37,6 +37,7 @@ CarPose poseOf(const Vehicle& car, int preset, int colour) {
     }
     c.lift = preset > 6 ? 0 : car.def.chassis.offset.y - ChassisDef{}.offset.y;
     const float speed = car.state().speed;
+    c.kmh = std::fabs(speed) * 3.6f; c.rpm = car.state().rpm;
     c.brake = car.input.brake > 0.05f && speed > 0.3f ? 1.0f : 0.0f; c.back = car.state().gear < 0 ? 1.0f : 0.0f;
     return c;
 }

@@ -1,6 +1,6 @@
 // Two vehicles of another build, own designs: a flatbed lorry with drop sides, and an open buggy with a rear wing.
 // Their hulls are thin walls around the hollows (bed, tub), so water can get in there and nowhere else.
-#include "skin.h"
+#include "cabin.h"
 #include "thing.h"
 
 namespace models {
@@ -17,12 +17,19 @@ void lampUnit(Out& o, V at, double r, MaterialId light, int sides) {      // a r
     put(o, p, turnY(-kPi / 2), at);
 }
 void mudFlap(Out& o, V at, double half) { block(o, MaterialId::PlasticBlack, at, {half, 0.17, 0.008}, 0); }
-// An arch of plate over a wheel: from angle a0 to a1 around the hub (0 forward, pi/2 up)
+// A bent sheet over a wheel with an edge that is folded down: from angle a0 to a1 around the hub (0 forward, pi/2 up)
 void fender(Out& o, MaterialId m, double x0, double x1, double y, double z, double r, double a0, double a1, int steps) {
-    for (int i = 0; i < steps; ++i) {
-        const double a = lerp(a0, a1, (i + 0.5) / steps), h = (a1 - a0) / steps / 2 * r * 1.03;
-        const M3 turn{{1, 0, 0}, {0, det::sin(a), det::cos(a)}, {0, -det::cos(a), det::sin(a)}};
-        block(o, m, {(x0 + x1) / 2, y + r * det::sin(a), z + r * det::cos(a)}, {(x1 - x0) / 2, 0.012, h}, 0, turn);
+    const double e = 0.022, lip = 0.028;
+    const double at[8][2] = {{x0, -lip}, {x0, -0.006}, {x0 + e * 0.35, 0.007}, {x0 + e, 0.012}, {x1 - e, 0.012}, {x1 - e * 0.35, 0.007}, {x1, -0.006}, {x1, -lip}};     // across: x, above r
+    for (int side = 0; side < 2; ++side) {
+        Mesh q; std::vector<std::array<int, 8>> g;
+        for (int i = 0; i <= steps; ++i) {
+            const double t = double(i) / steps, a = lerp(a0, a1, t), out = r - side * 0.004 - 0.012 * sq(sq(2 * t - 1));
+            std::array<int, 8> l; for (size_t k = 0; k < 8; ++k) { const double h = out + at[k][1]; l[k] = q.add({at[k][0] + (side ? (k < 4 ? 0.004 : -0.004) : 0), y + h * det::sin(a), z + h * det::cos(a)}); }
+            g.push_back(l);
+        }
+        for (size_t i = 0; i + 1 < g.size(); ++i) for (size_t k = 0; k < 7; ++k) { if (side) q.quad(g[i][k], g[i][k + 1], g[i + 1][k + 1], g[i + 1][k]); else q.quad(g[i][k], g[i + 1][k], g[i + 1][k + 1], g[i][k + 1]); }
+        put(o, q, m, 0.8);
     }
 }
 void underside(Out& o, double y, double zFront, double zRear, double track, int sides) {
@@ -86,7 +93,7 @@ Model makeLorry() {
         s.put({kBlack}, MaterialId::PlasticBlack);
         s.put({kTrim}, MaterialId::PaintDark);
         if (fine) s.putGaps(kGapA, kGapB);
-        s.inset(kGlass, fine ? 0.007 : 0, MaterialId::GlassTint, MaterialId::PaintDark);
+        s.inset(kGlass, fine ? 0.007 : 0, fine ? MaterialId::Glass : MaterialId::GlassTint, MaterialId::PaintDark);
         if (l < 2) s.hollow(kGrille, {0, 0, -0.055}, 0.03, {0, 1.21, 0}, MaterialId::Mesh, MaterialId::PlasticBlack);
         else s.put({kGrille}, MaterialId::PlasticBlack);
         s.arch(kLorryHub, kLorryFront, 0.56, 0.66, 0.62, -0.2, MaterialId::PlasticBlack);
@@ -134,15 +141,34 @@ Model makeLorry() {
             tube(half, MaterialId::SteelBrushed, {{0.45, 0.62, 0.9}, {0.70, 0.60, -0.2}, {0.72, 0.62, -2.75}}, 0.045, fine ? 10 : 6);
             block(half, MaterialId::Underbody, {0, 0.70, -2.90}, {1.04, 0.06, 0.04}, b);
             for (double x : {-0.88, 0.88}) { block(half, MaterialId::LampRed, {x, 0.70, -2.945}, {0.10, 0.045, 0.008}, 0); block(half, MaterialId::LampAmber, {x * 0.73, 0.70, -2.945}, {0.04, 0.045, 0.008}, 0); mudFlap(half, {x, 0.56, -2.22}, 0.19); }
-            block(half, MaterialId::Plate, {0, 0.70, -2.945}, {0.26, 0.055, 0.005}, 0);
-            block(half, MaterialId::Plate, {0, 0.86, 2.700}, {0.26, 0.055, 0.006}, 0);
-            for (double x : {-0.93, 0.93}) fender(half, MaterialId::PlasticBlack, x - 0.19, x + 0.19, kLorryHub, kLorryRear, 0.56, 0.25, kPi - 0.25, fine ? 10 : 5);
+            block(half, MaterialId::Plate, {0, 0.70, -2.945}, {0.26, 0.055, 0.005}, 0); plateSign(half, {0, 0.70, -2.951}, {{-1, 0, 0}, {0, 1, 0}, {0, 0, -1}});
+            block(half, MaterialId::Plate, {0, 0.86, 2.705}, {0.26, 0.055, 0.010}, 0); plateSign(half, {0, 0.86, 2.7165}, {});
+            for (double x : {-0.93, 0.93}) fender(half, MaterialId::PlasticBlack, x - 0.19, x + 0.19, kLorryHub, kLorryRear, 0.56, 0.25, kPi - 0.25, fine ? 18 : 6);
         }
         body.lods.push_back(half); body.errors.push_back(err[l]);
     }
+    Room room; room.shell = F; room.wall = 0.04; room.floor = 0.98; room.front = 2.60; room.back = 1.07; room.belt = 1.585; room.lo = {0, 0.92, 1.0}; room.hi = {1.08, 2.50, 2.68};
+    const auto looks = [&](V p) { return unit(gradient(F, p)); };
+    room.panes = {{[&](V p) { return window(p.z, p.y); }, [&](V p) { return p.x > 0.7 && looks(p).x > 0.6; }}, {[&](V p) { return screen(p.x, p.y); }, [&](V p) { return p.z > 2.0 && looks(p).z > 0.5; }},
+                  {[&](V p) { return rearPane(p.x, p.y); }, [&](V p) { return p.z < 1.3 && looks(p).z < -0.7; }}};
+    Dash dash; dash.x = 0.48; dash.top = 1.590; dash.face = 2.245; dash.front = 2.60; dash.low = 1.20; dash.hood = 0.055; dash.vent = 0.86; dash.crown = 0.03; dash.column = {0.48, 1.55, 2.10}; dash.lean = 0.70;
+    PartIn cab; cab.name = "cabin"; cab.kind = Part::Cabin;
+    for (int l = 0; l < 2; ++l) {
+        Out half;
+        lining(half, room, l);
+        doorCard(half, room, 1.27, 2.36, 1.05, 1.560, 1.95, l);
+        SeatLook chair; chair.lean = 0.16; chair.wide = 0.25; put(half, seat(0.48, 0.86, 1.66, chair, l), {}, {});
+        belt(half, {0.93, 1.98, 1.24}, {0.96, 1.08, 1.30}, {0.20, 1.24, 1.42}, l);
+        if (l == 0) { block(half, MaterialId::Interior, {0.45, 2.27, 2.33}, {0.24, 0.010, 0.085}, 0.008, turnX(0.5), 0, 4); block(half, MaterialId::PlasticBlack, {0.50, 0.992, 2.02}, {0.26, 0.008, 0.26}, 0.006); }
+        mirror(half);
+        dashBoard(half, room, dash, l);
+        console(half, {0, 0.97, 2.26}, 1.05, 0.24, l);
+        cab.lods.push_back(half); cab.errors.push_back(l ? 0.012 : 0.002);
+    }
+    std::vector<PartIn> more{std::move(cab)}; needles(more, dash);
     WheelLook look; look.radius = 0.46; look.width = 0.30; look.rim = 0.27; look.spokes = 8; look.offRoad = true; look.disc = 0.18;
     const std::vector<V> hubs{{kLorryTrack, kLorryHub, kLorryFront}, {-kLorryTrack, kLorryHub, kLorryFront}, {kLorryTrack, kLorryHub, kLorryRear}, {-kLorryTrack, kLorryHub, kLorryRear}};
-    Model r = assemble("lorry", std::move(body), look, hubs, err, {0.48, 1.55, 2.12}, 0.55);
+    Model r = assemble("lorry", std::move(body), look, hubs, err, dash.column, dash.lean, std::move(more));
     {   // the cab from its own shape, the chassis, and the bed as floor and four walls
         std::vector<V> c; const Mesh a = net(F, {-1.14, 0.62, 0.95}, {1.14, 2.52, 2.82}, 0.07);
         r.hulls = {fit(a.p, 64)};
@@ -198,8 +224,8 @@ Model makeBuggy() {
         for (double x : {-0.815, 0.815}) block(o, MaterialId::PaintWhite, {x, 1.565, -1.60}, {0.012, 0.085, 0.20}, fine ? 0.006 : 0);
         // wheel guards
         for (double s : {-1.0, 1.0}) {
-            fender(o, MaterialId::PlasticBlack, s * kBuggyTrack - 0.17, s * kBuggyTrack + 0.17, kBuggyHub, kBuggyFront, 0.50, 0.55, kPi - 0.35, fine ? 10 : 4);
-            fender(o, MaterialId::PlasticBlack, s * kBuggyTrack - 0.17, s * kBuggyTrack + 0.17, kBuggyHub, kBuggyRear, 0.50, 0.35, kPi - 0.55, fine ? 10 : 4);
+            fender(o, MaterialId::PlasticBlack, s * kBuggyTrack - 0.17, s * kBuggyTrack + 0.17, kBuggyHub, kBuggyFront, 0.50, 0.55, kPi - 0.35, fine ? 16 : 5);
+            fender(o, MaterialId::PlasticBlack, s * kBuggyTrack - 0.17, s * kBuggyTrack + 0.17, kBuggyHub, kBuggyRear, 0.50, 0.35, kPi - 0.55, fine ? 16 : 5);
             if (l < 2) for (double z : {kBuggyFront, kBuggyRear}) {   // arms and springs
                 tube(o, MaterialId::Underbody, {{s * 0.30, 0.50, z + 0.16}, {s * 0.72, 0.40, z}, {s * 0.30, 0.50, z - 0.16}}, 0.026, n);
                 tube(o, MaterialId::Chrome, {{s * 0.66, 0.46, z - 0.04}, {s * 0.50, 0.82, z - 0.04}}, 0.022, n);
@@ -215,7 +241,7 @@ Model makeBuggy() {
             for (double x : {-0.23, 0.23}) lampUnit(o, {x, 0.58, 1.805}, 0.07, MaterialId::LampHead, fine ? 18 : 8);
             for (double x : {-0.30, -0.10, 0.10, 0.30}) lampUnit(o, {x, 1.625, -0.07}, 0.058, MaterialId::LampHead, fine ? 14 : 6);
             for (double x : {-0.46, 0.46}) block(o, MaterialId::LampBrake, {x, 0.74, -1.462}, {0.075, 0.035, 0.008}, 0);
-            block(o, MaterialId::Plate, {0, 0.62, -1.462}, {0.20, 0.055, 0.005}, 0);
+            block(o, MaterialId::Plate, {0, 0.62, -1.462}, {0.26, 0.055, 0.005}, 0); plateSign(o, {0, 0.62, -1.4685}, {{-1, 0, 0}, {0, 1, 0}, {0, 0, -1}});
             // engine behind the seats, spare tyre left out: exhaust
             block(o, MaterialId::RimDark, {0, 0.64, -1.14}, {0.30, 0.14, 0.20}, b);
             for (double x : {-0.2, 0.2}) tube(o, MaterialId::SteelBrushed, {{x, 0.66, -1.22}, {x * 1.3, 0.72, -1.50}, {x * 1.3, 0.76, -1.66}}, 0.040, n);
@@ -223,8 +249,9 @@ Model makeBuggy() {
         }
         if (fine) {
             for (int i = 0; i < 4; ++i) tube(o, MaterialId::Chrome, {{-0.22, 0.68 + 0.035 * i, -0.935}, {0.22, 0.68 + 0.035 * i, -0.935}}, 0.008, 5);
-            for (double x : {-0.29, 0.29}) put(o, seat(x, 0.30, -0.14, 0.010), {}, {});
-            block(o, MaterialId::GapDark, {0, 0.985, 0.57}, {0.11, 0.028, 0.035}, 0.01);
+            for (double x : {-0.29, 0.29}) { SeatLook bucket; bucket.sport = true; bucket.lean = 0.30; put(o, seat(x, 0.30, -0.14, bucket, 0), {}, {}); }
+            { const V c{0.29, 1.015, 0.505}; block(o, MaterialId::PlasticBlack, c, {0.155, 0.080, 0.045}, 0.02, turnX(-0.25)); sticker(o, MaterialId::Dial, c + turnX(-0.25) * V{0, 0, -0.0462}, 0.132, 0.066, turnX(-0.25) * M3{{-1, 0, 0}, {0, 1, 0}, {0, 0, -1}}, 0, 0, 1, 0.5); }
+            sticker(o, MaterialId::Dial, {-0.05, 0.935, 0.449}, 0.092, 0.023, {{-1, 0, 0}, {0, 1, 0}, {0, 0, -1}}, 0.5, 0.5, 1.0, 0.625);
             tube(o, MaterialId::PlasticBlack, {{0, 0.62, 0.05}, {0, 0.80, 0.14}}, 0.016, 8); lampUnit(o, {0, 0.81, 0.15}, 0.02, MaterialId::PaintRed, 8);
         }
         body.lods.push_back(o); body.errors.push_back(err[l]);

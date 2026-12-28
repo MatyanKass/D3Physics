@@ -136,6 +136,11 @@ void tube(Out& o, MaterialId m, const std::vector<V>& line, double r, int sides,
 // Box with cut edges. grain: which axis the u of the texture follows (0 x, 1 y, 2 z)
 void block(Out& o, MaterialId m, V centre, V half, double bevel, const M3& turn = {}, int grain = 2, double uvPerMetre = 1, double shift = 0);
 
+// A flat picture: the part u0..u1, v0..v1 of the texture (v downwards) on a plate that looks along `axes`.z, its right hand along axes.x
+void sticker(Out& o, MaterialId m, V centre, double halfWide, double halfHigh, const M3& axes, double u0, double v0, double u1, double v1);
+// A flat band along points, `across` its half width
+void ribbon(Out& o, MaterialId m, const std::vector<V>& line, V across, double thick);
+
 // Convex hull corners, for collision shapes
 Hull hullOf(const std::vector<V>& points);
 Hull fit(const std::vector<V>& points, int most);      // the corners that reach farthest, a few of many

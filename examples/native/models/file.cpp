@@ -50,7 +50,7 @@ bool load(Library& out, const uint8_t* bytes, size_t size) {
         m.hulls.resize(r.count(4)); for (Hull& h : m.hulls) r.list(h.points);
         m.parts.resize(r.count(60));
         for (Part& p : m.parts) {
-            p.name = r.s(); const uint32_t kind = r.u(); if (kind > Part::Card) return false; p.kind = Part::Kind(kind); r.raw(p.pivot, 12); r.raw(p.turn, 16); r.raw(p.centre, 12); r.raw(&p.scale, 4); r.raw(p.lo, 12); r.raw(p.hi, 12); r.list(p.places);
+            p.name = r.s(); const uint32_t kind = r.u(); if (kind > Part::Cabin) return false; p.kind = Part::Kind(kind); r.raw(p.pivot, 12); r.raw(p.turn, 16); r.raw(p.centre, 12); r.raw(&p.scale, 4); r.raw(p.lo, 12); r.raw(p.hi, 12); r.list(p.places);
             p.lods.resize(r.count(16));
             for (Lod& d : p.lods) {
                 d.firstVertex = r.u(); d.vertices = r.u(); r.raw(&d.error, 4); d.ranges.resize(r.count(12));

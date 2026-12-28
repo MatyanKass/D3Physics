@@ -115,6 +115,79 @@ Px grille(Row&, float u, float v) {   // honeycomb, light bars over black
     const float bar = smooth(0.24f, 0.10f, second - best), k = 0.12f + 1.5f * bar; return {k, k, k, 0.1f + 0.8f * bar};
 }
 Px rust(Row& c, float u, float v) { const float n = cloud(c, u, v, 5, 5, 6, 71), m = cloud(c, u, v, 11, 11, 4, 72), r = smooth(0.62f, 0.72f, n * 0.7f + m * 0.3f), s = smooth(0.80f, 0.95f, wave(c, u, v, 120, 8, 73)) * 0.2f, k = 0.92f + 0.22f * (m - 0.5f) + s; return {k * (1 - r) + r * 0.62f, k * (1 - r) + r * 0.33f, k * (1 - r) + r * 0.20f, 0.6f - 0.35f * r + 0.1f * m}; }
+// Paint that has stood outside: a little faded, dust in clouds, thin runs of rust below chips, scratches
+Px worn(Row& c, float u, float v) {
+    const float n = cloud(c, u, v, 4, 4, 5, 171), fine = cloud(c, u, v, 24, 24, 3, 172), run = smooth(0.80f, 0.95f, wave(c, u, v, 61, 2, 173)) * smooth(0.55f, 0.75f, wave(c, u, v, 5, 3, 174));
+    const float chip = smooth(0.86f, 0.90f, wave(c, u, v, 47, 47, 175)) * smooth(0.52f, 0.62f, wave(c, u, v, 6, 6, 176)), scratch = smooth(0.93f, 0.99f, wave(c, u, v, 7, 190, 177));
+    const float k = 0.94f + 0.20f * (n - 0.5f) + 0.10f * (fine - 0.5f) + 0.10f * scratch, r = std::min(1.0f, 0.38f * run + 0.75f * chip);
+    return {k * (1 - r) + r * 0.52f, k * (1 - r) + r * 0.36f, k * (1 - r) + r * 0.26f, 0.55f - 0.25f * chip + 0.05f * n};
+}
+// The panels of the cars in one picture: two dials above, screen and switches in the middle, the number plate below
+float line(float ax, float ay, float bx, float by, float x, float y) {   // distance to a segment
+    const float ux = bx - ax, uy = by - ay, t = std::clamp(((x - ax) * ux + (y - ay) * uy) / (ux * ux + uy * uy), 0.0f, 1.0f), dx = x - ax - ux * t, dy = y - ay - uy * t;
+    return std::sqrt(dx * dx + dy * dy);
+}
+float digit(int d, float x, float y) {   // distance to its strokes; 1 wide, 2 high, middle at 0
+    static const int on[10] = {0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f};
+    static const float s[7][4] = {{-0.3f, -0.9f, 0.3f, -0.9f}, {0.45f, -0.75f, 0.45f, -0.12f}, {0.45f, 0.12f, 0.45f, 0.75f}, {-0.3f, 0.9f, 0.3f, 0.9f}, {-0.45f, 0.12f, -0.45f, 0.75f}, {-0.45f, -0.75f, -0.45f, -0.12f}, {-0.3f, 0, 0.3f, 0}};
+    float best = 9; if (std::fabs(x) > 1 || std::fabs(y) > 1.4f) return best;
+    for (int i = 0; i < 7; ++i) if (on[d] >> i & 1) best = std::min(best, line(s[i][0], s[i][1], s[i][2], s[i][3], x, y));
+    return best;
+}
+float number(int n, int digits, float x, float y, float size) {   // middle at 0, size: half its height
+    float best = 9;
+    for (int i = 0; i < digits; ++i, n /= 10) best = std::min(best, digit(n % 10, (x - (float(digits - 1) * 0.5f - float(i)) * 1.45f * size) / size, y / size));
+    return best * size;
+}
+Px panel(Row&, float u, float v) {
+    Px o{0.02f, 0.02f, 0.022f, 0.5f};
+    auto over = [&o](float k, float r, float g, float b) { k = std::clamp(k, 0.0f, 1.0f); o.r += (r - o.r) * k; o.g += (g - o.g) * k; o.b += (b - o.b) * k; };
+    auto ink = [](float d, float half, float px) { return (half - d) / px + 0.5f; };
+    if (v < 0.5f) {
+        const bool rpm = u > 0.5f; const float x = (u - (rpm ? 0.75f : 0.25f)) * 4, y = (v - 0.25f) * 4, r = std::sqrt(x * x + y * y), px = 1 / 128.0f;
+        over(ink(r, 0.97f, px), 0.05f, 0.05f, 0.055f); over(ink(std::fabs(r - 0.95f), 0.025f, px), 0.95f, 0.96f, 1.0f); over(ink(r, 0.60f, px), 0.03f, 0.03f, 0.034f);
+        if (r > 0.3f && r < 0.93f) {
+            const float a = float(det::atan2(double(x), double(-y))) / 2.3561945f, steps = rpm ? 8.0f : 11.0f, at = (a + 1) * 0.5f * steps;   // -1 .. 1 along the scale
+            if (at > -0.1f && at < steps + 0.1f) {
+                if (rpm) over(at > 6.5f ? ink(std::fabs(r - 0.885f), 0.035f, px) : 0, 1.7f, 0.06f, 0.04f);
+                for (int k = 0; k < 2; ++k) { const float q = k ? at : at * 5, off = std::fabs(q - std::floor(q + 0.5f)) / (k ? 1.0f : 5.0f) / steps * 4.712389f * r; if (q > -0.5f) over(std::min(ink(off, k ? 0.012f : 0.006f, px), ink(std::fabs(r - (k ? 0.83f : 0.87f)), k ? 0.085f : 0.045f, px)), 1.8f, 1.8f, 1.75f); }
+            }
+        }
+        const int n = rpm ? 9 : 12;
+        for (int i = 0; i < n; ++i) { const double a = (double(i) / (n - 1) * 2 - 1) * 2.3561945; const float cx = 0.63f * float(det::sin(a)), cy = -0.63f * float(det::cos(a)); const int say = rpm ? i : i * 20; over(ink(number(say, say > 99 ? 3 : say > 9 ? 2 : 1, x - cx, y - cy, rpm ? 0.068f : 0.052f), rpm ? 0.013f : 0.010f, px), 1.8f, 1.8f, 1.75f); }
+        over(ink(number(rpm ? 1000 : 42917, rpm ? 4 : 5, x, y - 0.42f, 0.042f), 0.008f, px), 1.1f, 1.1f, 1.1f);
+        for (int i = 0; i < 3; ++i) { const float qx = x - 0.16f * float(i - 1), qy = y - 0.72f; over(ink(std::sqrt(qx * qx + qy * qy), 0.032f, px), i == 0 ? 0.10f : 0.5f, i == 1 ? 0.25f : 0.35f, i == 2 ? 0.05f : 0.10f); }
+        over(ink(r, 0.10f, px), 0.04f, 0.04f, 0.04f);
+    } else if (v < 0.75f && u < 0.5f) {   // the map
+        const float x = u * 4, y = (v - 0.5f) * 4, px = 1 / 128.0f;   // 0..2, 0..1
+        o = {0.16f, 0.20f, 0.17f, 0.5f}; over(ink(line(1.55f, 1.1f, 2.1f, 0.35f, x, y), 0.30f, 0.02f), 0.10f, 0.26f, 0.46f);
+        const float roads[6][4] = {{-0.1f, 0.35f, 2.1f, 0.62f}, {0.55f, -0.1f, 0.75f, 1.1f}, {1.25f, -0.1f, 1.05f, 1.1f}, {-0.1f, 0.85f, 0.7f, 0.8f}, {0.0f, 0.1f, 0.6f, 0.42f}, {1.2f, 0.2f, 2.1f, 0.1f}};
+        for (const auto& w : roads) over(ink(line(w[0], w[1], w[2], w[3], x, y), 0.022f, px), 0.62f, 0.63f, 0.60f);
+        over(ink(std::min(line(0.66f, 0.55f, 0.75f, 1.1f, x, y), line(0.64f, 0.44f, 1.15f, 0.505f, x, y)), 0.018f, px), 0.15f, 0.75f, 1.9f);
+        over(ink(std::fabs(x - 0.71f) * 1.6f + std::fabs(y - 0.80f) - 0.03f, 0.05f, px), 1.9f, 1.5f, 0.2f);
+        over(ink(y, 0.13f, px), 0.05f, 0.06f, 0.07f); over(ink(number(12, 2, x - 0.16f, y - 0.065f, 0.036f), 0.006f, px), 1.6f, 1.6f, 1.6f); over(ink(number(45, 2, x - 0.34f, y - 0.065f, 0.036f), 0.006f, px), 1.6f, 1.6f, 1.6f);
+        for (float qy : {0.052f, 0.08f}) over(ink(line(0.25f, qy, 0.251f, qy, x, y), 0.007f, px), 1.6f, 1.6f, 1.6f);
+        for (int i = 0; i < 4; ++i) over(std::min(ink(std::fabs(x - 1.80f - 0.035f * float(i)), 0.011f, px), ink(std::fabs(y - 0.10f + 0.011f * float(i + 1)), 0.011f * float(i + 1), px)), 1.5f, 1.5f, 1.5f);
+        over(ink(std::min({x - 0.012f, 1.988f - x, y - 0.012f, 0.988f - y}), 0.0f, px), 0.02f, 0.02f, 0.02f);
+    } else if (v < 0.75f) {   // two rows of switches
+        const float x = (u - 0.5f) * 8, y = (v - 0.5f) * 8, px = 1 / 64.0f, qx = x - std::floor(x) - 0.5f, qy = y - std::floor(y) - 0.5f; const int i = int(x) + 4 * int(y);
+        over(ink(std::max(std::fabs(qx), std::fabs(qy)), 0.46f, px), 0.075f, 0.075f, 0.08f);
+        const float r = std::sqrt(qx * qx + qy * qy); float d = 9;
+        if (i == 0) d = std::min(std::fabs(r - 0.17f), line(0, 0, 0, -0.17f, qx, qy)); else if (i == 1) for (float k : {-0.12f, 0.0f, 0.12f}) d = std::min(d, line(-0.17f, k, 0.17f, k + 0.05f, qx, qy));
+        else if (i == 2) d = std::min({line(-0.18f, 0.14f, 0.18f, 0.14f, qx, qy), line(-0.18f, 0.14f, 0, -0.17f, qx, qy), line(0.18f, 0.14f, 0, -0.17f, qx, qy)}); else if (i == 3) d = std::min(std::fabs(r - 0.10f), std::max(std::fabs(r - 0.19f), 0.03f - std::min(std::fabs(qx), std::fabs(qy))));
+        else if (i == 4) for (float k : {0.0f, 1.0472f, 2.0944f}) { const float c = float(det::cos(double(k))) * 0.19f, s = float(det::sin(double(k))) * 0.19f; d = std::min(d, line(-c, -s, c, s, qx, qy)); }
+        else if (i == 5) d = std::min({line(-0.1f, -0.14f, 0.14f, 0, qx, qy), line(-0.1f, 0.14f, 0.14f, 0, qx, qy), line(-0.1f, -0.14f, -0.1f, 0.14f, qx, qy)}); else if (i == 6) d = std::min(line(-0.17f, 0, 0.17f, 0, qx, qy), line(0, -0.17f, 0, 0.17f, qx, qy)); else d = line(-0.17f, 0, 0.17f, 0, qx, qy);
+        if (i == 2) over(ink(d, 0.026f, px), 1.7f, 0.12f, 0.06f); else over(ink(d, 0.020f, px), 1.3f, 1.3f, 1.3f);
+        over(std::min(ink(std::fabs(qx), 0.05f, px), ink(std::fabs(qy - 0.34f), 0.012f, px)), i == 1 ? 1.6f : 0.12f, i == 1 ? 0.8f : 0.12f, 0.08f);
+    } else if (v < 0.86f) {   // the plate: 512 x 56 pixels, 4.7 : 1 on the car
+        const float x = u * 4.7f, y = (v - 0.75f) / 0.11f, px = 1 / 60.0f; o = {1.45f, 1.45f, 1.42f, 0.5f};
+        const float edge = std::min({x, 4.7f - x, y, 1 - y}); over(ink(std::fabs(edge - 0.06f), 0.018f, px), 0.05f, 0.05f, 0.05f); over(x < 0.45f && edge > 0.08f ? 1.0f : 0.0f, 0.05f, 0.14f, 0.60f);
+        const float s = 0.27f; float d = number(3, 1, x - 0.90f, y - 0.5f, s); d = std::min(d, number(4271, 4, x - 2.20f, y - 0.5f, s)); d = std::min(d, number(58, 2, x - 3.75f, y - 0.5f, s));
+        over(ink(d, 0.055f, px), 0.05f, 0.05f, 0.05f);
+    }
+    return o;
+}
+
 Px leather(Row& c, float u, float v) { float a, b, w; cells(c, u, v, 40, 81, a, b, w); const float e = smooth(0.0f, 0.22f, b - a), n = cloud(c, u, v, 6, 6, 3, 82), k = 0.72f + 0.26f * e + 0.16f * (n - 0.5f); return {k, k, k, 0.2f + 0.6f * e}; }
 Px rope(Row& c, float u, float v) { const float s = v * 8 + u * 8, q = s - std::floor(s), h = 4 * q * (1 - q), n = wave(c, u, v, 128, 32, 91), k = 0.45f + 0.5f * h + 0.25f * (n - 0.5f); return {k, k * 0.98f, k * 0.93f, h}; }
 Px checker(Row&, float u, float v) { const bool b = (int(u * 8) + int(v * 8)) & 1; const float k = b ? 1.4f : 0.05f; return {k, k, k, 0.5f}; }
@@ -211,6 +284,8 @@ Texture texture(TextureId id) {
         case TextureId::Brick: f = brick; break;
         case TextureId::Grille: f = grille; n = 128; break;
         case TextureId::Rust: f = rust; break;
+        case TextureId::Worn: f = worn; n = 512; break;
+        case TextureId::Panel: f = panel; n = 512; break;
         case TextureId::Leather: f = leather; break;
         case TextureId::Checker: f = checker; n = 64; break;
         case TextureId::Rope: f = rope; n = 64; break;

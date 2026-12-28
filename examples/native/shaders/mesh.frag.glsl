@@ -49,7 +49,7 @@ void main(){
   }
   c += w.add;
   float lamp = uGlow.w < 0.5 ? 1.0 : uGlow.w < 1.5 ? fLamps.x : uGlow.w < 2.5 ? fLamps.y : uGlow.w < 3.5 ? fLamps.z : fLamps.w;
-  c += uGlow.rgb * lamp;
+  c += uGlow.rgb * lamp * t.rgb * 2.0;
   if (alpha < 1.0) {
     alpha = clamp((gl_FrontFacing ? alpha : 0.3 * alpha) + (gl_FrontFacing ? 0.96 : 0.2) * pow(1.0 - nv, 5.0) + dot(mirror, vec3(0.33)) * 0.25, 0.0, 1.0);
     if (w.cover + w.film > 0.0) {   // water on a pane is clear and bends what is behind it: a drop shows it upside down
