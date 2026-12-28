@@ -126,7 +126,7 @@ public:
     float waited() const override { return waited_; }
 
 private:
-    enum { Thing, Land, Glass, Shadow, DotP, Sky, Last, Pond, Bed, Fill, Wave, Tile, HudP, SplatP, StreakP, MoteP, SprayP, NearP, LiquidP, MeshP, MeshS, MeshH, kPrograms };
+    enum { Thing, Land, Glass, Shadow, DotP, Sky, Last, Pond, Bed, Fill, Wave, Tile, Basin, HudP, SplatP, StreakP, MoteP, SprayP, NearP, LiquidP, MeshP, MeshS, MeshH, kPrograms };
     struct Batch { int kind, first, count; };                      // of instances in ib_
     struct Loose { const HullPiece* piece; float v[12]; };
 
@@ -139,7 +139,12 @@ private:
     void pond(const Frame& f);
     void pondFree();
     void pondPass(const Frame& f);
+    static constexpr int kHollows = 20;   // as in hollows.glsl
     void pondUse(const Program& p, const Scene& s);
+    int vessels(const Scene& s, float* out, int* wet, int& wetN) const;
+    static constexpr int kBasins = 8;     // as in basin.glsl
+    int basins(const Scene& s, float* out);   // with their columns in basin_
+    GLuint basin_ = 0, wet_ = 0; float wetIs_ = -1;
     void bind(const Program& p, std::initializer_list<std::pair<const char*, GLuint>> list);
     void sort(const Scene& s);
     void cloth(const Scene& s);
@@ -174,8 +179,8 @@ private:
     struct { int w = 0, h = 0; GLuint color = 0, copy = 0, depth = 0, below = 0, fb = 0, fb2 = 0; } tgt_;   // below: depths of what lies behind the water
     struct { int w = 0, h = 0; GLuint t = 0, back = 0, fb = 0, fb2 = 0; } air_;   // thickness of the water in the air, coarse
     GLuint dropVao_ = 0, dropVb_ = 0, skinVao_ = 0, skinVb_ = 0, skinIb_ = 0;
-    GLuint wetTex_ = 0;
-    void wet(const Program& p, const Scene& s);   // water on the car, shaders/wet.glsl
+    GLuint carWet_ = 0;
+    void carWet(const Program& p, const Scene& s);   // water on the car, shaders/wet.glsl
     int skinN_ = 0; uint64_t skinStep_ = ~uint64_t(0);
     void skin(const Frame& f);
     std::vector<float> dropV_;
@@ -318,7 +323,7 @@ bool GlRenderer::make(Sim& sim, int shadowSize) {
     auto has = [&](const char* e) { return ext.find(std::string(" ") + e + " ") != std::string::npos; };
     if (!program(Thing, "thing.vert", "thing.frag") || !program(Land, "land.vert", "land.frag") || !program(Glass, "thing.vert", "glass.frag")
         || !program(Shadow, "thing.vert", "none.frag") || !program(DotP, "dot.vert", "dot.frag") || !program(Sky, "full.vert", "sky.frag")
-        || !program(Last, "full.vert", "last.frag") || !program(Pond, "pond.vert", "pond.frag") || !program(Bed, "bed.vert", "bed.frag")
+        || !program(Last, "full.vert", "last.frag") || !program(Pond, "pond.vert", "pond.frag") || !program(Basin, "basin.vert", "basin.frag") || !program(Bed, "bed.vert", "bed.frag")
         || !program(Fill, "full.vert", "fill.frag") || !program(Wave, "full.vert", "wave.frag") || !program(Tile, "full.vert", "tile.frag")
         || !program(SplatP, "spray.vert", "splat.frag") || !program(StreakP, "spray.vert", "streak.frag") || !program(MoteP, "mote.vert", "mote.frag") || !program(SprayP, "full.vert", "spray.frag") || !program(NearP, "full.vert", "near.frag")
         || !program(LiquidP, "liquid.vert", "liquid.frag") || !program(HudP, "hud.vert", "hud.frag")) return false;
@@ -382,13 +387,13 @@ bool GlRenderer::make(Sim& sim, int shadowSize) {
     glBindVertexArray(0);
     glGenVertexArrays(1, &dropVao_); glGenBuffers(1, &dropVb_);
     glBindVertexArray(dropVao_); glBindBuffer(GL_ARRAY_BUFFER, dropVb_);
-    for (GLuint a = 0; a < 5; ++a) { glEnableVertexAttribArray(a); glVertexAttribPointer(a, 4, GL_FLOAT, GL_FALSE, 80, reinterpret_cast<void*>(size_t(a) * 16)); glVertexAttribDivisor(a, 1); }
+    for (GLuint a = 0; a < 6; ++a) { glEnableVertexAttribArray(a); glVertexAttribPointer(a, 4, GL_FLOAT, GL_FALSE, 96, reinterpret_cast<void*>(size_t(a) * 16)); glVertexAttribDivisor(a, 1); }
 
     glGenVertexArrays(1, &hudVao_); glGenBuffers(1, &hudVb_);
     glBindVertexArray(hudVao_); glBindBuffer(GL_ARRAY_BUFFER, hudVb_);
     for (GLuint a = 0; a < 3; ++a) { glEnableVertexAttribArray(a); glVertexAttribPointer(a, 4, GL_FLOAT, GL_FALSE, 48, reinterpret_cast<void*>(size_t(a) * 16)); }
     atlas_ = texture(kAtlas, kAtlas, GL_R8, GL_RED, GL_UNSIGNED_BYTE, GL_LINEAR);
-    wetTex_ = texture(96, 32, GL_RG8, GL_RG, GL_UNSIGNED_BYTE, GL_LINEAR);
+    carWet_ = texture(96, 32, GL_RG8, GL_RG, GL_UNSIGNED_BYTE, GL_LINEAR);
 
     // the land; the pond draws its own bed
     const std::vector<float> land = sim.land();
@@ -452,10 +457,10 @@ void GlRenderer::drop(bool gone) {
         for (Program& p : P) glDeleteProgram(p.id);
         for (Mesh& m : geo_) { glDeleteVertexArrays(1, &m.vao); glDeleteBuffers(1, &m.vb); }
         for (auto& h : hulls_) { glDeleteVertexArrays(1, &h.second.vao); glDeleteBuffers(1, &h.second.vb); }
-        const GLuint va[] = {cloth_.vao, empty_, landVao_, dotVao_, hudVao_, pond_.bedVao, dropVao_, skinVao_}, b[] = {cloth_.vb, ib_, landVb_, landIb_, dotVb_, hudVb_, pond_.bedIb, dropVb_, skinVb_, skinIb_}, t[] = {shadowTex_, atlas_, pond_.tile, pond_.ripple, wetTex_};
-        glDeleteVertexArrays(8, va); glDeleteBuffers(10, b); glDeleteTextures(5, t); glDeleteFramebuffers(1, &shadowFb_);
+        const GLuint va[] = {cloth_.vao, empty_, landVao_, dotVao_, hudVao_, pond_.bedVao, dropVao_, skinVao_}, b[] = {cloth_.vb, ib_, landVb_, landIb_, dotVb_, hudVb_, pond_.bedIb, dropVb_, skinVb_, skinIb_}, t[] = {shadowTex_, atlas_, pond_.tile, pond_.ripple, basin_, wet_, carWet_};
+        glDeleteVertexArrays(8, va); glDeleteBuffers(10, b); glDeleteTextures(7, t); glDeleteFramebuffers(1, &shadowFb_);
     }
-    hulls_.clear(); tgt_ = {}; air_ = {}; skinStep_ = ~uint64_t(0); skinN_ = 0; pond_ = {}; wetTex_ = 0; atlasVersion_ = -1; getQuery_ = nullptr; fence_[0] = fence_[1] = nullptr; gpu_ = {}; open_ = -1; ring_ = 0;
+    hulls_.clear(); tgt_ = {}; air_ = {}; skinStep_ = ~uint64_t(0); skinN_ = 0; pond_ = {}; basin_ = wet_ = carWet_ = 0; wetIs_ = -1; atlasVersion_ = -1; getQuery_ = nullptr; fence_[0] = fence_[1] = nullptr; gpu_ = {}; open_ = -1; ring_ = 0;
     for (bool& a : asked_) a = false;
 }
 
@@ -545,6 +550,68 @@ void GlRenderer::pondUse(const Program& p, const Scene& s) {
     glUniform4f(p["uPhase"], 0, 0, pond_.weight, 0);
     glUniform1f(p["uTime"], float(std::fmod(s.now->time - double((1 - s.mix) / 60), 1000.0)));
     glUniform1i(p["uQ"], s.waterLook);
+}
+
+// The nearest twenty, between the two steps, as hollows.glsl wants them. wet: those with water to draw.
+int GlRenderer::vessels(const Scene& s, float* out, int* wet, int& wetN) const {
+    const std::vector<float>& now = s.now->vessels;
+    const std::vector<float>* old = s.before && s.before->era == s.now->era && s.before->vessels.size() == now.size() ? &s.before->vessels : nullptr;
+    std::fill(out, out + kHollows * 20, 0.0f);
+    std::vector<int> order;
+    for (int i = 0; i < int(now.size() / 20); ++i) {   // an empty one higher than the pond ever stands cuts nothing
+        const float* v = &now[size_t(i) * 20];
+        if (v[16] > 0 || v[1] - len({v[7], v[8], v[9]}) * std::max({1.0f, v[10], v[11]}) < 1.5f) order.push_back(i);
+    }
+    const auto away = [&](int i) { return std::hypot(now[size_t(i) * 20] - s.eye.x, now[size_t(i) * 20 + 2] - s.eye.z); };
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return away(a) < away(b); });
+    const int n = std::min(int(order.size()), kHollows);
+    for (int k = 0; k < n; ++k) {
+        float v[18];
+        const float *b = &now[size_t(order[size_t(k)]) * 20], *a = old ? &(*old)[size_t(order[size_t(k)]) * 20] : b;
+        const float far = std::fabs(a[0] - b[0]) + std::fabs(a[1] - b[1]) + std::fabs(a[2] - b[2]), sign = a[3] * b[3] + a[4] * b[4] + a[5] * b[5] + a[6] * b[6] < 0 ? -1.0f : 1.0f;
+        for (int q = 0; q < 18; ++q) v[q] = far > 3 ? b[q] : lerp(a[q] * (q > 2 && q < 7 ? sign : 1.0f), b[q], s.mix);
+        const float turn = 1 / std::sqrt(v[3] * v[3] + v[4] * v[4] + v[5] * v[5] + v[6] * v[6]), up = 1 / std::sqrt(v[12] * v[12] + v[13] * v[13] + v[14] * v[14]);
+        const float o[20] = {v[0], v[1], v[2], v[10], v[3] * turn, v[4] * turn, v[5] * turn, v[6] * turn, v[7], v[8], v[9], v[11], v[12] * up, v[13] * up, v[14] * up, v[15], v[16], v[17], 0, 0};
+        std::copy(o, o + 20, out + 20 * k);
+        if (v[16] > 0.002f * 4 * v[7] * v[9]) wet[wetN++] = k;
+    }
+    return n;
+}
+
+// The nearest open vessels with wet floors: 20 floats each as in basin.glsl, and their columns between the two steps.
+int GlRenderer::basins(const Scene& s, float* out) {
+    const std::vector<float>& now = s.now->vessels;
+    std::vector<int> order;
+    for (int i = 0; i < int(now.size() / 20); ++i) if (now[size_t(i) * 20 + 18] >= 0) order.push_back(i);
+    if (order.empty()) return 0;
+    const Frame* old = s.before && s.before->era == s.now->era && s.before->vessels.size() == now.size() ? s.before : nullptr;
+    const auto away = [&](int i) { return std::hypot(now[size_t(i) * 20] - s.eye.x, now[size_t(i) * 20 + 2] - s.eye.z); };
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return away(a) < away(b); });
+    int n = 0;
+    std::vector<float> field;
+    for (int i : order) {
+        const float *b = &now[size_t(i) * 20], *a = old ? &old->vessels[size_t(i) * 20] : b;
+        if (n == kBasins || away(i) > 120) break;
+        const float jump = std::fabs(a[0] - b[0]) + std::fabs(a[1] - b[1]) + std::fabs(a[2] - b[2]), sign = a[3] * b[3] + a[4] * b[4] + a[5] * b[5] + a[6] * b[6] < 0 ? -1.0f : 1.0f, mix = jump > 3 ? 1 : s.mix;
+        float v[7], turn = 0;
+        for (int q = 0; q < 7; ++q) v[q] = lerp(a[q] * (q > 2 ? sign : 1.0f), b[q], mix);
+        for (int q = 3; q < 7; ++q) turn += v[q] * v[q];
+        turn = 1 / std::sqrt(turn);
+        const int code = int(b[18]), slot = code & 7;
+        const float o[20] = {v[0], v[1], v[2], b[10], v[3] * turn, v[4] * turn, v[5] * turn, v[6] * turn, b[7], b[8], b[9], b[11], 0, 0, 0, 0, float(code >> 3), b[17], float(n), b[19]};
+        std::copy(o, o + 20, out + 20 * n);
+        const float* c = &s.now->cells[size_t(slot) * 1024];
+        const float* c0 = old && a[18] >= 0 ? &old->cells[size_t(int(a[18]) & 7) * 1024] : c;
+        field.resize(20 * 20 * 4);
+        for (int j = 0; j < 20; ++j) for (int k = 0; k < 20; ++k) {
+            const size_t at = size_t(std::clamp(j - 2, 0, 15) * 16 + std::clamp(k - 2, 0, 15)) * 4;
+            for (size_t q = 0; q < 4; ++q) field[size_t(j * 20 + k) * 4 + q] = lerp(c0[at + q], c[at + q], mix);
+        }
+        if (!basin_) basin_ = texture(20, 20 * kBasins, GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, GL_LINEAR);
+        glBindTexture(GL_TEXTURE_2D, basin_); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 20 * n, 20, 20, GL_RGBA, GL_FLOAT, field.data());
+        ++n;
+    }
+    return n;
 }
 
 // ---------------------------------------------------------------- things
@@ -661,17 +728,17 @@ void GlRenderer::common(const Program& p, const M4& pv, const M4& sun, const Sce
     glUniform3f(p["uEye"], s.eye.x, s.eye.y, s.eye.z); glUniform1i(p["uShadow"], 0); glUniform4fv(p["uFire"], 1, s.fire);
 }
 // Uploads nothing while the car is dry. The place of the box follows the drawn body between the steps.
-void GlRenderer::wet(const Program& p, const Scene& s) {
-    if (p["uWet"] < 0) return;
+void GlRenderer::carWet(const Program& p, const Scene& s) {
+    if (p["uCarWet"] < 0) return;
     const Frame& f = *s.now;
-    const int n = f.wetAt.empty() ? 0 : int(f.wetAt[0]);
-    glUniform1i(p["uWet"], 7); glUniform1i(p["uWetN"], n);
-    glActiveTexture(GLenum(GL_TEXTURE0 + 7)); glBindTexture(GL_TEXTURE_2D, wetTex_);
+    const int n = f.carWetAt.empty() ? 0 : int(f.carWetAt[0]);
+    glUniform1i(p["uCarWet"], 7); glUniform1i(p["uWetN"], n);
+    glActiveTexture(GLenum(GL_TEXTURE0 + 7)); glBindTexture(GL_TEXTURE_2D, carWet_);
     if (n) {
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 1); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 96, 8 * n, GL_RG, GL_UNSIGNED_BYTE, f.wet.data()); glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 96, 8 * n, GL_RG, GL_UNSIGNED_BYTE, f.carWet.data()); glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
         float pos[16] = {}, rot[16] = {}, mid[12] = {}, half[12] = {}, down[12] = {};
         for (int i = 0; i < n && i < 4; ++i) {
-            const float* a = f.wetAt.data() + 1 + 17 * i;
+            const float* a = f.carWetAt.data() + 1 + 17 * i;
             std::copy(a, a + 3, pos + 4 * i); std::copy(a + 3, a + 7, rot + 4 * i);
             std::copy(a + 7, a + 10, mid + 3 * i); std::copy(a + 10, a + 13, half + 3 * i); std::copy(a + 13, a + 16, down + 3 * i);
         }
@@ -773,9 +840,16 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         section(2);
         glBindFramebuffer(GL_FRAMEBUFFER, tgt_.fb); glViewport(0, 0, w, ht); glClear(GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT);
         glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, shadowTex_);
-        common(P[Thing], pv, sun, s); wet(P[Thing], s); things(bag_, bagHulls_, P[Thing], see); drawCloth(P[Thing]);
-        if (models) { common(P[MeshP], pv, sun, s); wet(P[MeshP], s); meshes(0, MeshP); }
-        common(P[Land], pv, sun, s); glBindVertexArray(landVao_); glDrawElements(GL_TRIANGLES, landN_, GL_UNSIGNED_INT, nullptr);
+        common(P[Thing], pv, sun, s); carWet(P[Thing], s); things(bag_, bagHulls_, P[Thing], see); drawCloth(P[Thing]);
+        if (models) { common(P[MeshP], pv, sun, s); carWet(P[MeshP], s); meshes(0, MeshP); }
+        common(P[Land], pv, sun, s);
+        if (!s.now->wet.empty()) {
+            if (!wet_) { wet_ = texture(256, 256, GL_R8, GL_RED, GL_UNSIGNED_BYTE, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT); }
+            if (wetIs_ != s.now->wetAt[2]) { wetIs_ = s.now->wetAt[2]; glBindTexture(GL_TEXTURE_2D, wet_); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 256, GL_RED, GL_UNSIGNED_BYTE, s.now->wet.data()); }
+            bind(P[Land], {{"uWet", wet_}});
+        } else bind(P[Land], {{"uWet", pond_.tile}});   // a sampler wants a texture
+        glUniform3f(P[Land]["uWetAt"], s.now->wetAt[0], s.now->wetAt[1], s.now->wet.empty() ? 0.0f : 1.0f);
+        glBindVertexArray(landVao_); glDrawElements(GL_TRIANGLES, landN_, GL_UNSIGNED_INT, nullptr);
         if (pond_.W) {
             common(P[Bed], pv, sun, s); pondUse(P[Bed], s);
             const float* edge = skinN_ ? s.now->skins[0].hole : nullptr;
@@ -794,19 +868,38 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
             glUniform2f(P[Pond]["uLens"], (kFar + kNear) / (kNear - kFar), 2 * kFar * kNear / (kNear - kFar)); glUniform3f(P[Pond]["uRise"], f.y, side.y * t * aspect, up.y * t);
             const float* hole = skinN_ ? s.now->skins[0].hole : nullptr;
             glUniform4f(P[Pond]["uHole"], hole ? hole[0] : 1, hole ? hole[1] : 1, hole ? hole[2] : 0, hole ? hole[3] : 0);
+            float ves[kHollows * 20]; int wet[kHollows], wetN = 0;
+            const int vesN = vessels(s, ves, wet, wetN);
+            glUniform4fv(P[Pond]["uVes[0]"], kHollows * 5, ves); glUniform2i(P[Pond]["uIn"], vesN, -1);
             glBindVertexArray(pond_.vao); glDrawElements(GL_TRIANGLES, pond_.n, GL_UNSIGNED_INT, nullptr);
+            glUniform4f(P[Pond]["uHole"], 1, 1, 0, 0); glBindVertexArray(empty_);
+            for (int k = 0; k < wetN; ++k) { glUniform2i(P[Pond]["uIn"], vesN, wet[k]); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); }
             if (skinN_) {
                 const Program& l = P[LiquidP];
                 common(l, pv, sun, s); pondUse(l, s);
                 glUniform2f(l["uLens"], (kFar + kNear) / (kNear - kFar), 2 * kFar * kNear / (kNear - kFar)); glUniform1f(l["uBack"], (s.mix - 1) / 60);
                 glUniform3f(l["uRise"], f.y, side.y * t * aspect, up.y * t); glUniform4f(l["uHole"], hole[0], hole[1], hole[2], hole[3]);
+                glUniform4fv(l["uVes[0]"], kHollows * 5, ves); glUniform2i(l["uIn"], vesN, -1);
                 glDisable(GL_CULL_FACE);   // the back of an overturning wave
                 glBindVertexArray(skinVao_); glDrawElements(GL_TRIANGLES, skinN_, GL_UNSIGNED_INT, nullptr);
                 glEnable(GL_CULL_FACE);
             }
         }
+        if (float open[kBasins * 20]; const int openN = basins(s, open)) {   // water in open vessels, after the pond so that it lies over what is seen in it
+            const Program& b = P[Basin];
+            copy(s.waterLook > 0); common(b, pv, sun, s);
+            bind(b, {{"uBehind", tgt_.copy}, {"uDepth", tgt_.below}, {"uTile", pond_.tile}, {"uRipple", pond_.ripple}, {"uColumns", basin_}});
+            glUniform4f(b["uPhase"], 0, 0, 1, 0); glUniform1f(b["uTime"], float(std::fmod(s.now->time - double((1 - s.mix) / 60), 1000.0))); glUniform1i(b["uQ"], s.waterLook);
+            glUniform2f(b["uLens"], (kFar + kNear) / (kNear - kFar), 2 * kFar * kNear / (kNear - kFar));
+            glBindVertexArray(empty_);
+            for (int k = 0; k < openN; ++k) {
+                const int shut = int(open[20 * k + 16]);
+                glUniform4fv(b["uB[0]"], 5, open + 20 * k); glUniform4f(b["uShut"], float(shut & 1), float(shut >> 1 & 1), float(shut >> 2 & 1), float(shut >> 3 & 1));
+                glDrawArrays(GL_TRIANGLES, 0, 40 * 40 * 6);
+            }
+        }
         if (models) {
-            common(P[MeshP], pv, sun, s); wet(P[MeshP], s);
+            common(P[MeshP], pv, sun, s); carWet(P[MeshP], s);
             glEnable(GL_BLEND); glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(GL_FALSE);
             meshes(1, MeshP);
             glDepthMask(GL_TRUE); glDisable(GL_BLEND);
@@ -864,13 +957,13 @@ void GlRenderer::airFree() {
 // Water in the air as in the web version: what stands together goes into a coarse field of thickness that is laid over the
 // picture as a body of water, single drops are streaks. Only the part of the picture that they cover is touched.
 void GlRenderer::spray(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side, V3 up, float t, float aspect) {
-    const int n = std::min(int(s.now->drops.size() / 20), kMaxDrops), w = tgt_.w, h = tgt_.h;
+    const int n = std::min(int(s.now->drops.size() / 24), kMaxDrops), w = tgt_.w, h = tgt_.h;
     if (!n) return;
-    dropV_.assign(s.now->drops.begin(), s.now->drops.begin() + std::ptrdiff_t(n) * 20);
+    dropV_.assign(s.now->drops.begin(), s.now->drops.begin() + std::ptrdiff_t(n) * 24);
     const float back = (s.mix - 1) / 60;   // they fly on between the steps
     float x0 = 1, x1 = -1, y0 = 1, y1 = -1;
     for (int k = 0; k < n; ++k) {
-        float* a = &dropV_[size_t(k) * 20];
+        float* a = &dropV_[size_t(k) * 24];
         for (int i = 0; i < 3; ++i) a[i] += a[4 + i] * back;
         const float speed = len({a[4], a[5], a[6]}), kind = a[11];
         const float reach = kind == 1 ? 0.7f : kind == 4 ? 0.3f : kind == 0 && a[12] > 0 ? 2.4f * a[12] + 0.05f + 0.0084f * speed
@@ -899,7 +992,7 @@ void GlRenderer::spray(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 sid
         air_.fb = aim({air_.t}); air_.fb2 = aim({air_.back});
         glBindTexture(GL_TEXTURE_2D, shadowTex_);
     }
-    glBindBuffer(GL_ARRAY_BUFFER, dropVb_); glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(n) * 80, dropV_.data(), GL_STREAM_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, dropVb_); glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(n) * 96, dropV_.data(), GL_STREAM_DRAW);
     const float gain = fractions_ ? 1.0f : 33.0f, near = float(h) / (2 * t), nearA = float(ah) / (2 * t);   // dots to a metre at 1 m; 8 bits hold up to 3 cm of water
     glEnable(GL_BLEND); glDepthMask(GL_FALSE); glDisable(GL_CULL_FACE); glDisable(GL_DEPTH_TEST);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, tgt_.fb); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, air_.fb2);
@@ -928,8 +1021,9 @@ void GlRenderer::spray(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 sid
     glUniform3f(over["uF"], f.x, f.y, f.z); glUniform3f(over["uS"], side.x * t * aspect, side.y * t * aspect, side.z * t * aspect); glUniform3f(over["uU"], up.x * t, up.y * t, up.z * t);
     glUniform1f(over["uPx"], nearA); glUniform1f(over["uGain"], gain); glUniform1i(over["uQ"], s.waterLook);
     bind(over, {{"uField", air_.t}, {"uBehind", air_.back}});
+    glUniform2f(over["uLens"], kNear, kFar); glEnable(GL_DEPTH_TEST);   // the field is coarse: the edges of things are found again dot by dot
     glBindVertexArray(empty_); glDrawArrays(GL_TRIANGLES, 0, 3);
-    glDisable(GL_SCISSOR_TEST); glEnable(GL_DEPTH_TEST);
+    glDisable(GL_SCISSOR_TEST);
     glBindVertexArray(dropVao_);
     if (s.waterLook > 0) { fly(P[StreakP], near, 1); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n); }
     const Program& mote = P[MoteP];

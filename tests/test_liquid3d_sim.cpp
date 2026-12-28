@@ -113,7 +113,7 @@ static void sameBits() {
     CHECK(a == drive(3, false), "three threads give other bits");
     CHECK(a == drive(2, true), "a copy goes another way");
     std::printf("simulation with a zone: %016" PRIx64 "\n", a);
-    const uint64_t golden = 0x466f1903a3e6e0b6ull;   // changes only when the liquid, the water or their coupling is meant to behave differently
+    const uint64_t golden = 0xfd67cf87deb70b5bull;   // changes only when the liquid, the water or their coupling is meant to behave differently
     CHECK(a == golden, "other bits than the golden hash");
 }
 

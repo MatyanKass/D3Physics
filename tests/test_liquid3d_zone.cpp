@@ -2,6 +2,7 @@
 #include <cinttypes>
 #include <cmath>
 #include <cstring>
+#include <memory>
 
 #include "check.h"
 #include "d3/core/jobs.h"
@@ -283,8 +284,77 @@ static void spray() {
     }
 }
 
+// The threads are the caller's and may be gone before the zone: what it still does when destroyed must not use them.
+static void threadsGoFirst() {
+    WaterSurface w = pond(48, 32, 0.5f, 1.5);
+    const int64_t all = w.volumeUnits();
+    LiquidZoneDesc d;
+    d.centre = {0, -1.5, 0};
+    d.height = 2.5f; d.sizeX = 6; d.sizeZ = 5; d.every = 2;
+    auto z = std::make_unique<LiquidZone>(w, d);
+    {
+        Jobs jobs(3);
+        w.setJobs(&jobs);
+        z->step(kDt); z->step(kDt); z->step(kDt);     // half a step of the liquid is left over
+        w.setJobs(nullptr);
+    }
+    z.reset();
+    CHECK(w.volumeUnits() == all, "%lld of %lld units back in the pond", (long long)w.volumeUnits(), (long long)all);
+}
+
+// An open box, a hollow with water of its own, is let down through a pond into the zone, filled over its rim, lifted out and tipped.
+static void hollow() {
+    WaterSurface w = pond(32, 32, 0.25f, 1.5);
+    w.params.livingSpray = true;
+    World world;
+    BodyDef b;
+    b.type = BodyType::Kinematic; b.position = {0, 0.7, 0};
+    const int box = world.createBody(b);
+    auto wall = [&](Vec3 at, Vec3 half) { ShapeDef q; q.position = at; world.attachBox(box, q, half); };
+    wall({0, -0.28f, 0}, {0.8f, 0.02f, 0.6f});
+    wall({-0.78f, 0, 0}, {0.02f, 0.3f, 0.6f}); wall({0.78f, 0, 0}, {0.02f, 0.3f, 0.6f});
+    wall({0, 0, -0.58f}, {0.8f, 0.3f, 0.02f}); wall({0, 0, 0.58f}, {0.8f, 0.3f, 0.02f});
+    VesselDef v; v.body = box; v.centre = {0, 0.02f, 0}; v.half = {0.76f, 0.28f, 0.56f};
+    const int k = w.addVessel(v);
+    LiquidZoneDesc d; d.centre = {0, -1.5, 0}; d.height = 3; d.sizeX = d.sizeZ = 4; d.cell = 0.125f; d.every = 2;
+    LiquidZone z(w, d);
+    const int64_t all = z.volumeUnits();
+    const double room = 4 * 0.76 * 0.56 * 0.56;
+    double fullest = 0, tipped = 1e9, off = 0;
+    int inside = 0;
+    for (int s = 0; s < 420; ++s) {
+        const float down = s < 90 ? -0.75f : s >= 180 && s < 300 ? 0.75f : 0.0f;
+        world.setLinearVelocity(box, {0, down, 0});
+        world.setAngularVelocity(box, {0, 0, s >= 300 && s < 360 ? 1.5f : 0.0f});
+        z.step(kDt, &world);
+        world.step(kDt);
+        z.settle(world);
+        // by hand: the field outside of the core and drops and hollows (what the field has less its core), particles, and what is owed
+        CHECK(z.volumeUnits() == all, "step %d: %lld units, not %lld", s, (long long)z.volumeUnits(), (long long)all);
+        off = std::max(off, std::fabs(double(z.owedUnits()) * w.unitVolume()));
+        const double in = double(w.vessels()[size_t(k)].units) * w.unitVolume();
+        if (s < 290) fullest = std::max(fullest, in);
+        tipped = in;
+        if (s & 1) {
+            const Liquid& l = z.liquid();
+            const DVec3 at = world.position(box); const Quat q = world.rotation(box);
+            for (int a = 0; a < l.count(); ++a) {   // in one of the walls?
+                const DVec3 p = l.position(a);
+                const Vec3 r = rotate(conj(q), Vec3{float(p.x - at.x), float(p.y - at.y), float(p.z - at.z)});
+                const float e = 1e-3f;
+                const bool out = std::fabs(r.x) > 0.8f - e || std::fabs(r.z) > 0.6f - e || std::fabs(r.y) > 0.3f - e;
+                inside += !out; // in the walls or in the hollow, which the vessel keeps
+            }
+        }
+    }
+    std::printf("hollow in the zone: %.3f of %.3f m3 at most, %.4f after it was tipped by 86 degrees, owed at most %.4f m3\n", fullest, room, tipped, off);
+    CHECK(fullest > 0.98 * room && fullest < 1.001 * room, "the hollow holds %g of %g m3", fullest, room);
+    CHECK(tipped < 0.1 * room, "%g m3 stay in a tipped box", tipped);
+    CHECK(inside == 0, "%d particles in the box", inside);
+}
+
 int main(int argc, char** argv) {
-    struct { const char* name; void (*run)(); } all[] = {{"still", still}, {"wave", wavePasses}, {"wide", wideRim}, {"account", account}, {"half", halfSteps}, {"driving", driving}, {"lump", noLumps}, {"spray", spray}};
+    struct { const char* name; void (*run)(); } all[] = {{"still", still}, {"wave", wavePasses}, {"wide", wideRim}, {"account", account}, {"half", halfSteps}, {"driving", driving}, {"lump", noLumps}, {"spray", spray}, {"threads", threadsGoFirst}, {"hollow", hollow}};
     for (auto& t : all) if (argc < 2 || std::strcmp(argv[1], t.name) == 0) t.run();
     return finish("liquid3d_zone");
 }

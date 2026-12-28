@@ -28,9 +28,11 @@ struct Options {
     std::string shot;
     int w = 1280, h = 720, steps = 60, threads = 0, look = 2, shadow = 2048;
     float density = 1, scale = 0, live = 0;
-    bool fixed = false, hud = true, touch = false, test = false, press = false;
+    bool fixed = false, ride = false, hud = true, touch = false, test = false, press = false;
     V3 eye, at;
     std::vector<Command> commands;
+    struct Press { int step, key, down; };   // --key: Key of app.h, held from that step on (down 1) or let go (0)
+    std::vector<Press> keys;
 };
 
 void save(const std::string& file, int w, int h) {
@@ -70,6 +72,7 @@ int pictures(const Options& o) {
         View2D win; win.w = o.w; win.h = o.h; win.density = o.density; win.touch = o.touch; win.device = "Linux, no window";
         app.waterLook = o.look; app.forceScale = o.scale; app.showHud = o.hud;
         if (o.fixed) app.fix(o.eye, o.at);
+        if (o.ride) app.ride(o.eye, o.at);
         for (const Command& k : o.commands) app.sim().send(k);
         if (o.stat) app.showAll();
         if (o.menu) app.key(Key::Worlds, true);
@@ -89,7 +92,7 @@ int pictures(const Options& o) {
             app.frame(win, seconds());
             std::printf("%d frames in %.1f s\n", n, seconds() - from);
         } else {
-            for (int i = 0; i < o.steps; ++i) { app.advance(1); if (i + 40 >= o.steps) app.frame(win, seconds()); }   // the water needs a few pictures to carry its patterns
+            for (int i = 0; i < o.steps; ++i) { for (const auto& k : o.keys) if (k.step == i) app.key(Key(k.key), k.down != 0); app.advance(1); if (i + 40 >= o.steps) app.frame(win, seconds()); }   // the water needs a few pictures to carry its patterns
             app.frame(win, seconds());
         }
         glFinish();
@@ -185,7 +188,10 @@ int main(int argc, char** argv) {
         else if (a == "--crates") o.commands.push_back({Command::Crates, {50}});
         else if (a == "--coarse") o.commands.push_back({Command::Pond, {0.25f}});
         else if (a == "--place") { Command c{Command::Place, {}}; std::sscanf(next(), "%f,%f,%f,%f,%f", &c.a[0], &c.a[1], &c.a[2], &c.a[3], &c.a[4]); o.commands.push_back(c); }
+        else if (a == "--key") { Options::Press k{}; if (std::sscanf(next(), "%d,%d,%d", &k.step, &k.key, &k.down) == 3 && k.key >= 0 && k.key <= int(Key::Back)) o.keys.push_back(k); }
         else if (a == "--eye") { o.fixed = true; std::sscanf(next(), "%f,%f,%f", &o.eye.x, &o.eye.y, &o.eye.z); }
+        else if (a == "--fill") o.commands.push_back({Command::Fill, {float(std::atof(next()))}});
+        else if (a == "--ride") { o.ride = true; std::sscanf(next(), "%f,%f,%f,%f,%f,%f", &o.eye.x, &o.eye.y, &o.eye.z, &o.at.x, &o.at.y, &o.at.z); }   // eye and what it looks at, in the axes of the car
         else if (a == "--at") std::sscanf(next(), "%f,%f,%f", &o.at.x, &o.at.y, &o.at.z);
         else { std::fprintf(stderr, "unknown: %s\n", a.c_str()); return 2; }
     }

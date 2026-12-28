@@ -107,6 +107,22 @@ int d3p3_water_crests(d3p3_sim* s, d3p3_water_crest* out, int capacity, int take
 typedef struct d3p3_water_hull { int i, j; float bottom, top, share; d3p3_vec velocity; int body; } d3p3_water_hull;
 int d3p3_water_hulls(const d3p3_sim* s, d3p3_water_hull* out, int capacity);
 float d3p3_water_submerged(const d3p3_sim* s, int body);              /* 0..1 */
+/* ---- vessels: hollows of bodies that keep water of their own (a truck bed, a boat, a flooding cabin). See VesselDef in d3/water3d.h.
+ * centre and half: the hollow in the body frame, y up. rim: height of the wall above the floor on -x, +x, -z, +z, m; negative: as high
+ * as the hollow. enclosed 1: the body's solid shapes fill this place already, water comes and goes through leaks only. A leak with
+ * area 0 is none; width: of a level slit, for pictures. */
+typedef struct d3p3_water_leak { d3p3_vec at; float area, width; } d3p3_water_leak;
+typedef struct d3p3_water_vessel_def { int body; d3p3_vec centre, half; float floor_x, floor_z, rim[4]; int enclosed; d3p3_water_leak leaks[4]; } d3p3_water_vessel_def;
+d3p3_water_vessel_def d3p3_water_vessel_def_default(void);           /* body -1, 1 x 1 x 1 m, open, no leaks */
+int d3p3_water_vessel_add(d3p3_sim* s, const d3p3_water_vessel_def* def);   /* its number; -1: no water, no such body, or no hollow */
+void d3p3_water_vessel_remove(d3p3_sim* s, int vessel);              /* its water goes where it stands */
+/* held: the zone of liquid moves its water now. units of d3p3_water_unit() m^3. surface: a point of the water plane, normal its normal.
+ * force, torque: of the water on the body in the last step, N and N*m about the centre of mass. */
+typedef struct d3p3_water_vessel { int held; long long units; float volume, capacity; d3p3_pos centre; d3p3_quat rotation; d3p3_pos surface; d3p3_vec normal; float foam; d3p3_vec force, torque; } d3p3_water_vessel;
+int d3p3_water_vessel_slots(const d3p3_sim* s);                      /* numbers run below this */
+int d3p3_water_vessel_read(const d3p3_sim* s, int vessel, d3p3_water_vessel* out);  /* 0: no vessel of that number */
+long long d3p3_water_vessel_give(d3p3_sim* s, int vessel, long long units);  /* new water into it: what fitted */
+long long d3p3_water_vessel_take(d3p3_sim* s, int vessel, long long units);  /* what was taken; it leaves the water's account */
 
 /* ---- water on bodies, for pictures (d3/physics/d3/wet3d.h): a map of film and drops on the faces of a box in the body's
    frame. Bodies do not feel it. Off until a body asks. At most 8. */

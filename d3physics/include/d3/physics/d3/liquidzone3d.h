@@ -52,13 +52,19 @@ public:
     LiquidZone& operator=(LiquidZone&&) noexcept;
 
     void step(float dt, World* world = nullptr);
+    // After world.step(): no particle is left inside of a body that has moved. What finds no room beside it is owed, to the unit.
+    // Optional: without it particles lie up to a step's way deep in moving bodies until the next step. In a half step (`every`) it is for
+    // the picture only, and does nothing around bodies with walls thinner than the cells.
+    void settle(World& world);
     // Moves the box by whole cells of the height field when its middle is more than an eighth of it away from the point.
     // Returns whether it moved. It waits while half of a step is still to come (`every`), at most every - 1 calls. Water that comes in is that of the height field.
     bool moveTo(double x, double z);
 
     Liquid& liquid();
     const Liquid& liquid() const;
-    void surface(LiquidMesh& out);                // the part to be drawn: it ends in the middle of the rim
+    // The part to be drawn: it ends in the middle of the rim. With the world, after its step: around a body the surface goes along
+    // with it to where the body is now, else it lags one or two steps and stands through its walls.
+    void surface(LiquidMesh& out, const World* world = nullptr);
     // Where the liquid is drawn and the height field is not: x0, z0, x1, z1.
     struct Rect { double x0, z0, x1, z1; bool holds(double x, double z) const { return x > x0 && x < x1 && z > z0 && z < z1; } };
     Rect rect() const;

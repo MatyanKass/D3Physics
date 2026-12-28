@@ -1,7 +1,7 @@
 // Water on a car (d3/physics/d3/wet3d.h): the maps of film and drops say where, the drops themselves are made up here, in
 // the frame of the body, so that they stick to it. Needs common.glsl and light.glsl before. Costs one test while dry.
 uniform highp int uWetN;                    // cars with water on them
-uniform sampler2D uWet;                     // 96 x 32: a row of six faces of 16 x 8 for each car; r film, g drops
+uniform sampler2D uCarWet;                     // 96 x 32: a row of six faces of 16 x 8 for each car; r film, g drops
 uniform vec4 uWetPos[4], uWetRot[4];        // of the body
 uniform vec3 uWetMid[4], uWetHalf[4], uWetDown[4];   // the box in its frame; where water on it is pulled to (with the wind)
 
@@ -59,7 +59,7 @@ Wet wetSurface(vec3 p, vec3 n0, float sunlit, float porous) {
     // ragged borders: the map is coarse
     vec2 rag = vec2(noise(s * 9.0 + 3.0), noise(s * 9.0 + 17.0)) - 0.5 + 0.5 * (vec2(noise(s * 31.0), noise(s * 31.0 + 5.0)) - 0.5);
     vec2 t = vec2(float(f * 16) + clamp((uv.x * 0.5 + 0.5) * 16.0 + rag.x * 1.3, 0.5, 15.5), float(i * 8) + clamp((uv.y * 0.5 + 0.5) * 8.0 + rag.y * 1.3, 0.5, 7.5));
-    vec2 m = textureLod(uWet, t / vec2(96.0, 32.0), 0.0).rg;
+    vec2 m = textureLod(uCarWet, t / vec2(96.0, 32.0), 0.0).rg;
     if (m.r + m.g <= 0.004) return w;
     // where water has run: narrow ways, down the flanks and back over the top
     vec2 run = f == 2 || f == 3 ? vec2(s.y, s.x) : vec2(s.x, s.y);
