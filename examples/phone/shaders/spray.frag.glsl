@@ -26,7 +26,7 @@ void main(){
     if (texture(uBehind, bent).a > f.a * 1.04 + 0.004) bent = uv; // what is nearer than the water cannot be seen through it
     float glass = 1.0 - exp(-700.0 * f.g), s = 0.02 + 0.98 * pow(1.0 - clamp(-dot(d, n), 0.0, 1.0), 5.0);
     vec3 clear = untone(texture(uBehind, bent).rgb) * exp(-vec3(1.2, 0.3, 0.27) * min(f.g * 5.0, 1.0)) + vec3(0.02, 0.09, 0.09) * (0.5 + beam * 0.6) * (1.0 - exp(-f.g * 5.0));
-    clear = mix(clear, sky(vec3(r.x, abs(r.y), r.z)), min(0.55, 1.2 * s + 0.05) * min(1.0, f.g * 500.0)) + vec3(1.6, 1.4, 1.1) * sun * 1.6 * pow(max(dot(r, SUN), 0.0), 50.0);
+    clear = mix(clear, sky(vec3(r.x, abs(r.y), r.z)), min(0.40, s + 0.03) * min(1.0, f.g * 500.0)) + vec3(1.6, 1.4, 1.1) * sun * 1.6 * pow(max(dot(r, SUN), 0.0), 50.0);
     cover = 1.0 - (1.0 - scatter) * (1.0 - glass); c = mix(clear, white, scatter / max(cover, 1e-4));
   }
   // where it is, for the edges of what stands in front; the nearest of four dots, or it would end before its own rim. Haze: anywhere

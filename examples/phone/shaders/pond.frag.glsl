@@ -2,7 +2,7 @@
 #include "light.glsl"
 #include "water.glsl"
 #include "hollows.glsl"
-in vec3 vP; out vec4 o;
+in vec3 vP; flat in vec3 vWall; out vec4 o;
 // The picture without the water and its depths (only with uQ > 0). uLens: (f + n) / (n - f) and 2 f n / (n - f) of the lens.
 // uRise: the heights (y) of the view's axes: forwards, and to the right and the upper rim of the picture at a distance of 1.
 uniform sampler2D uBehind; uniform highp sampler2D uDepth; uniform vec2 uLens; uniform vec3 uRise;
@@ -13,15 +13,32 @@ vec2 room(vec2 uv){
 }
 // 1: light bent at the water can come from there
 float reached(vec2 r){ return smoothstep(0.0, 0.10, r.x) * smoothstep(-0.08, 0.0, r.y); }
+// The windscreen leans back over the front of the room: no water before it. l: in the room, h: its half size.
+bool screened(vec3 l, vec3 h){ return l.z > h.z - 1.3 * max(0.0, l.y - 0.24 * h.y); }
+// Water behind the panes of a car, seen from the side: what stands in it fades with the way of the ray through the room.
+vec4 roomful(){
+  int k = uIn.y * 5; vec3 d = normalize(vP - uEye); if (dot(d, vWall) > -0.02 || uVes[k + 4].y >= 0.0) discard;
+  vec3 h = uVes[k + 2].xyz, l = unturn(uVes[k + 1], vP - uVes[k].xyz); if (screened(l - vec3(0.0, 0.0, 0.002), h)) discard;
+  vec3 v = unturn(uVes[k + 1], d), t = (h * sign(v) - l) / (v + sign(v) * 1e-5 + 1e-7);
+  vec4 p = uVes[k + 3]; float over = dot(d, p.xyz), below = p.w - dot(p.xyz, vP - uVes[k].xyz), way = min(min(max(t.x, 0.0), max(t.y, 0.0)), max(t.z, 0.0));
+  if (over > 1e-4) way = min(way, max(below, 0.0) / over);
+  vec2 uv = gl_FragCoord.xy / vec2(textureSize(uBehind, 0)); if (uQ > 0) way = min(way, max(room(uv).x, 0.0) * length(vP - uEye) * gl_FragCoord.w);
+  vec3 lightIn = (vec3(0.34,0.42,0.54) + vec3(1.55,1.38,1.12) * SUN.y * shade(vP + vec3(0.0, 0.8, 0.0), vec3(0.0, 1.0, 0.0))) * 0.45, c = untone(textureLod(uBehind, uv, 0.0).rgb);
+  c = mix(c * exp(-vec3(0.95, 0.20, 0.17) * 1.6 * way), vec3(0.075, 0.150, 0.130) * lightIn, 1.0 - exp(-1.5 * way));
+  c += vec3(0.30, 0.36, 0.38) * lightIn * smoothstep(0.022, 0.006, below) * smoothstep(0.0, 0.05, way);   // the line it draws on the pane
+  return vec4(tone(c), 1.0);
+}
 void main(){
   vec2 q = (vP.xz - uGrid.xy) / uGrid.z, place = vP.xz; vec4 f, m, go = vec4(0.0); float depth, crest = 0.0, drowned = 1.0, cab = 0.0, side = 1.0;
+  if (uIn.y >= 0 && dot(vWall, vWall) > 0.5) { o = roomful(); return; }
   if (uIn.y < 0) {
     f = texture(uFill, q); m = texture(uWave, q); go = texture(uGo, q); crest = vP.y - uGrid.w; depth = crest - f.g; if (depth < 0.0005 || hollow(vP)) discard;
   } else {   // water in a vessel: its patterns go along with it, what lies in it is no thing in the pond
     int k = uIn.y * 5; vec3 l, n0 = uVes[k + 3].xyz; if (!inside(uIn.y, vP, l)) discard;
     float foamy = uVes[k + 4].y; if (foamy < 0.0) { foamy = -1.0 - foamy; cab = 1.0; } f = vec4(0.0, 0.0, 0.0003 * foamy, 0.3 * foamy); m = vec4(-n0.xz / max(n0.y, 0.2), vP.y, 0.25 + 1.5 * foamy);
     place = l.xz; depth = l.y + uVes[k + 2].y;
-    if (cab > 0.5) { float up = depth / (2.0 * uVes[k + 2].y); vec2 w = uVes[k + 2].xz * mix(vec2(uVes[k].w, uVes[k + 2].w), vec2(1.0), up) - abs(l.xz); side = smoothstep(0.0, 0.07, min(w.x, w.y)); }   // no hard end where no wall is drawn drowned = 0.0; if (depth < 0.0005) discard;
+    if (cab > 0.5) { if (screened(l, uVes[k + 2].xyz)) discard; float up = depth / (2.0 * uVes[k + 2].y); vec2 w = uVes[k + 2].xz * mix(vec2(uVes[k].w, uVes[k + 2].w), vec2(1.0), up) - abs(l.xz); side = smoothstep(0.0, 0.07, min(w.x, w.y)); }   // no hard end where no wall is drawn
+    drowned = 0.0; if (depth < 0.0005) discard;
   }
   float far = length(vP - uEye), edge = smoothstep(0.0, 0.03, depth), speed = m.a; vec3 d = (vP - uEye) / far;
   // ripples smaller than a cell: carried by the water, higher in fast water, and a light wind over all

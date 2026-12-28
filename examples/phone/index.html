@@ -655,7 +655,7 @@ function draw() {
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT | (waterQ > 0 ? gl.DEPTH_BUFFER_BIT : 0), gl.NEAREST);
     gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); common(P.pond); pondUse(P.pond); gl.uniform3f(P.pond.u.uRise, f[1], s[1] * t * asp, u[1] * t); const ves = vessels();
     gl.uniform4fv(P.pond.u['uVes[0]'], ves.data); gl.uniform2i(P.pond.u.uIn, ves.n, -1); gl.bindVertexArray(pond.vao); gl.drawElements(gl.TRIANGLES, pond.n, gl.UNSIGNED_INT, 0);
-    gl.bindVertexArray(null); for (const k of ves.wet) { gl.uniform2i(P.pond.u.uIn, ves.n, k); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+    gl.bindVertexArray(null); for (const k of ves.wet) { gl.uniform2i(P.pond.u.uIn, ves.n, k); for (let q = 0; q < (ves.data[k * 20 + 17] < 0 ? 5 : 1); q++) gl.drawArrays(gl.TRIANGLE_STRIP, 4 * q, 4); }
     rooms = ves; if (below) under(common, ves, f, wide, high);
   }
   const open = basins();

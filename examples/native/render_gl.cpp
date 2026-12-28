@@ -1084,7 +1084,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
             glUniform4fv(P[Pond]["uVes[0]"], kHollows * 5, ves); glUniform2i(P[Pond]["uIn"], vesN, -1);
             glBindVertexArray(pond_.vao); glDrawElements(GL_TRIANGLES, pond_.n, GL_UNSIGNED_INT, nullptr);
             glUniform4f(P[Pond]["uHole"], 1, 1, 0, 0); glBindVertexArray(empty_);
-            for (int k = 0; k < wetN; ++k) { glUniform2i(P[Pond]["uIn"], vesN, wet[k]); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); }
+            for (int k = 0; k < wetN; ++k) { glUniform2i(P[Pond]["uIn"], vesN, wet[k]); for (int q = 0; q < (ves[wet[k] * 20 + 17] < 0 ? 5 : 1); ++q) glDrawArrays(GL_TRIANGLE_STRIP, 4 * q, 4); }   // a room: its sides too
             if (dives) under(s, pv, sun, f, wide, high, ves, vesN);
             if (skinN_) {
                 const Program& l = P[LiquidP];
