@@ -688,7 +688,11 @@ LiquidZone::LiquidZone(const LiquidZone& o, WaterSurface& water) : d_(std::make_
     d_->water = &water;
     d_->liquid.data().groundFn = groundOf(d_->water);
 }
-LiquidZone::~LiquidZone() { if (d_ && d_->water && live()) d_->giveBack(); }
+LiquidZone::~LiquidZone() {
+    if (!d_ || !d_->water || !live()) return;
+    d_->liquid.setJobs(nullptr);     // the caller's threads may be gone by now; what is left is done on this one, same bits
+    d_->giveBack();
+}
 
 // The end of the zone: the height field keeps the surface it has copied, what flies becomes drops, and what is left of the
 // account is spread out, to the last unit.

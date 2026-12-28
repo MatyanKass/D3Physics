@@ -2,6 +2,7 @@
 #include <cinttypes>
 #include <cmath>
 #include <cstring>
+#include <memory>
 
 #include "check.h"
 #include "d3/core/jobs.h"
@@ -283,8 +284,26 @@ static void spray() {
     }
 }
 
+// The threads are the caller's and may be gone before the zone: what it still does when destroyed must not use them.
+static void threadsGoFirst() {
+    WaterSurface w = pond(48, 32, 0.5f, 1.5);
+    const int64_t all = w.volumeUnits();
+    LiquidZoneDesc d;
+    d.centre = {0, -1.5, 0};
+    d.height = 2.5f; d.sizeX = 6; d.sizeZ = 5; d.every = 2;
+    auto z = std::make_unique<LiquidZone>(w, d);
+    {
+        Jobs jobs(3);
+        w.setJobs(&jobs);
+        z->step(kDt); z->step(kDt); z->step(kDt);     // half a step of the liquid is left over
+        w.setJobs(nullptr);
+    }
+    z.reset();
+    CHECK(w.volumeUnits() == all, "%lld of %lld units back in the pond", (long long)w.volumeUnits(), (long long)all);
+}
+
 int main(int argc, char** argv) {
-    struct { const char* name; void (*run)(); } all[] = {{"still", still}, {"wave", wavePasses}, {"wide", wideRim}, {"account", account}, {"half", halfSteps}, {"driving", driving}, {"lump", noLumps}, {"spray", spray}};
+    struct { const char* name; void (*run)(); } all[] = {{"still", still}, {"wave", wavePasses}, {"wide", wideRim}, {"account", account}, {"half", halfSteps}, {"driving", driving}, {"lump", noLumps}, {"spray", spray}, {"threads", threadsGoFirst}};
     for (auto& t : all) if (argc < 2 || std::strcmp(argv[1], t.name) == 0) t.run();
     return finish("liquid3d_zone");
 }
