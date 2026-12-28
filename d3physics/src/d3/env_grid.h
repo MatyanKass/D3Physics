@@ -222,7 +222,7 @@ struct SolidReaction {
 };
 
 struct Door { DVec3 lo, hi; float open = 1; };
-struct Wake { DVec3 p; Vec3 v; float area = 0; };
+struct Wake { DVec3 p; Vec3 v; float area = 0; int owner = -1; };  // owner: the body that left it
 struct Blast { DVec3 p; double joules = 0; float radius = 0, time = 0; float mass = 0; };
 struct BodyHeat {
     int body = -1;
@@ -253,6 +253,10 @@ struct Lump {
 struct Exit { int brick = -1, cell = 0; Vec3 normal; DVec3 at; double share = 1; };  // an air cell that touches it; share of the area
 constexpr int kMostExits = 54;      // a body: 3 x 3 places on each of 6 sides
 struct BodyWind { int body = -1; float shelter = 1; };
+// Wings and chutes (env_aero.cpp).
+struct AeroPart { WingDef wing; ChuteDef chute; float open = 0; Vec3 force; uint8_t kind = 0; };  // kind 1 wing, 2 chute, 0 none
+
+struct Body;   // world_impl.h
 
 struct Environment::Data {
     EnvParams* params = nullptr;        // of the user
@@ -321,6 +325,7 @@ struct Environment::Data {
     std::vector<Blast> blasts;
     std::vector<BodyHeat> bodyHeat;
     std::vector<BodyWind> bodyWind;     // by slot of the World
+    std::vector<AeroPart> aero;         // by the number the caller got
     size_t shelterTurn = 0;
     RadiantFn radiant = nullptr;
     void* radiantUser = nullptr;
@@ -457,10 +462,15 @@ struct Environment::Data {
     void measureBody(BodyHeat& b, const World& world) const;
     size_t sleeperTurn = 0;
     void airToBodies(World& world, float dt);
+    // ---- env_aero.cpp: the force of the air on a body by its shape, mean over the step, N and N*m about its centre
+    void airOnShapes(const World& world, const Body& b, Vec3 air, float rho, float dt, Vec3& F, Vec3& T) const;
+    void aeroParts(World& world, float dt);
     void bodiesToAir(World& world, float dt);
     void moveBlasts(World* world, float dt);
     void addHeat(const DVec3& p, float radius, double joules, double most);  // most: J/m^3 in air
-    Vec3 freeWind(const DVec3& p) const;
+    // Without the wake of the body skipOwner; `share` gets the part of the result that is wakes.
+    // `calm`: shelter, takes from the wind but not from the wakes.
+    Vec3 freeWind(const DVec3& p, int skipOwner = -1, float* share = nullptr, float calm = 1) const;
     float shelter(const DVec3& p, const World& world, int ignore) const;
     AirSample sample(const DVec3& p) const;
 };

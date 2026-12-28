@@ -119,6 +119,7 @@ bool fillHull(const std::vector<V>& p, const Poly& poly, Hull& h) {
     for (Vec3 v : h.verts) { h.bounds.lo = vmin(h.bounds.lo, v); h.bounds.hi = vmax(h.bounds.hi, v); }
     h.innerRadius = 1e30f;
     for (int f = 0; f < faces; ++f) h.innerRadius = minf(h.innerRadius, h.offsets[size_t(f)] - dim3::dot(h.normals[size_t(f)], h.centroid));
+    measureSkin(h);
     return h.innerRadius > 0;
 }
 
@@ -333,6 +334,29 @@ std::shared_ptr<const Hull> buildHull(const Vec3* points, int count, int maxVert
     h = std::make_shared<Hull>();
     if (fillHull(b.p, plainFaces(b), *h)) return h;
     return nullptr;
+}
+
+void measureSkin(Hull& h) {
+    Vec3 all, flat, sum;
+    float area = 0;
+    for (int f = 0; f < h.faceCount(); ++f) {
+        const size_t from = h.faceStart[size_t(f)], to = h.faceStart[size_t(f) + 1];
+        const Vec3 a = h.verts[h.faceVerts[from]], n = vabs(h.normals[size_t(f)]);
+        float s = 0;
+        for (size_t j = from + 1; j + 1 < to; ++j) {
+            const Vec3 b = h.verts[h.faceVerts[j]], c = h.verts[h.faceVerts[j + 1]];
+            const float t = 0.5f * length(cross(b - a, c - a));
+            s += t;
+            sum += (a + b + c) * (t / 3);
+        }
+        area += s;
+        all += n * (0.5f * s);   // every line through a convex body meets two faces
+        flat += Vec3{n.x > 0.9f ? n.x : 0.0f, n.y > 0.9f ? n.y : 0.0f, n.z > 0.9f ? n.z : 0.0f} * (0.5f * s);
+    }
+    if (!(area > 0)) return;
+    h.shadow = all;
+    h.flat = {all.x > 0 ? flat.x / all.x : 0, all.y > 0 ? flat.y / all.y : 0, all.z > 0 ? flat.z / all.z : 0};
+    h.skin = sum * (1 / area);
 }
 
 std::shared_ptr<const Hull> makeBoxHull(Vec3 e) {

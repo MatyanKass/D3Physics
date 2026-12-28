@@ -85,11 +85,13 @@ void makeMore(int world) {
             const Vec3 at = i == 19 ? onTrack(0, 0, 0) : onTrack(0, ahead, side), next = onTrack(a, 6, i == 19 ? 0.0f : side);
             const Quat q = axisAngle({0, 1, 0}, headingTo(at, next));
             if (i == 19) { placeCar(d, d.preset, at + Vec3{0, 0.2f, 0}, q); break; }
-            VehicleDef def = vehiclePreset(VehiclePreset(kinds[i % 4]));
+            const int kind = i == 1 ? (fit.car ? 8 : 3) : kinds[i % 4];   // a lorry right ahead: its slipstream pulls
+            VehicleDef def = vehiclePreset(VehiclePreset(std::min(kind, 6)));
+            if (kind <= 6) def.aero = yawAero(VehiclePreset(kind));
             BodyDef where; where.position = at + Vec3{0, 0.2f, 0}; where.rotation = q;
-            const int body = fit.car ? fit.car(d.w, def, kinds[i % 4], where) : -1;
+            const int body = fit.car ? fit.car(d.w, def, kind, where) : -1;
             def.surfaces = d.car.def.surfaces;
-            more.rivals.push_back({body >= 0 ? Vehicle(d.w, def, body) : Vehicle(d.w, def, at + Vec3{0, 0.2f, 0}, q), kinds[i % 4]});
+            more.rivals.push_back({body >= 0 ? Vehicle(d.w, def, body) : Vehicle(d.w, def, at + Vec3{0, 0.2f, 0}, q), kind});
         }
     }
 }

@@ -51,7 +51,7 @@ float away(V3 eye) { return std::hypot(eye.x - kPondX, eye.z - kPondZ); }
 // What the button blows up (demo_blast_kind) and in what weather (demo_weather).
 static const char* const kCharges[] = {"Взрывчатка", "Бензин", "Заряд в земле"};
 struct Sky { const char* name; float wind, humidity, celsius, wet, night; };
-static constexpr Sky kSkies[] = {{"Погода: ясно", 2.5f, 0.5f, 20, 0, 0}, {"Погода: ветер", 9, 0.4f, 18, 0, 0}, {"Погода: сыро", 1, 0.97f, 8, 0.4f, 0}, {"Погода: после дождя", 3, 0.8f, 14, 1, 0}, {"Погода: ночь", 1.5f, 0.6f, 12, 0, 1}};
+static constexpr Sky kSkies[] = {{"Погода: ясно", 2.5f, 0.5f, 20, 0, 0}, {"Погода: ветер", 9, 0.4f, 18, 0, 0}, {"Погода: буря", 20, 0.6f, 14, 0, 0}, {"Погода: сыро", 1, 0.97f, 8, 0.4f, 0}, {"Погода: после дождя", 3, 0.8f, 14, 1, 0}, {"Погода: ночь", 1.5f, 0.6f, 12, 0, 1}};
 
 App::App(int threads, bool byHand, int shadowSize, bool simple) : plain(simple), sim_(threads), byHand_(byHand), shadowSize_(shadowSize) {
     if (!font_.loadSystem()) logLine("no font with Russian letters found");

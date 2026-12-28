@@ -143,6 +143,7 @@ struct Demo {
     std::vector<Ragdoll> dolls;
     std::vector<uint8_t> down;
     int preset = 0;
+    std::vector<std::pair<int, DVec3>> light;   // what a strong wind takes along, and where it stood
     std::vector<int> boxes;  // what the buttons threw in, the oldest go first
     std::vector<Wood> wood;  // crates that can burn
     uint32_t spilt = 0;
@@ -237,6 +238,7 @@ void placeCar(Demo& d, int preset, Vec3 at, Quat turn) {
     const int body = fit.car ? fit.car(d.w, def, preset, where) : -1;
     auto surfaces = std::make_shared<SurfaceTable>();
     surfaces->of[kGrass] = {0.72f, 1.1f, 0.03f, 0};
+    if (preset <= 6) { def.aero = yawAero(VehiclePreset(preset)); }   // the models bring their own
     def.surfaces = surfaces;
     d.car = body >= 0 ? Vehicle(d.w, def, body) : Vehicle(d.w, def, at, turn);
     d.preset = preset;
@@ -330,6 +332,19 @@ void addBoat(Demo& d, Vec3 at, float turn) {
     d.sim.water().addVessel(v);
 }
 
+// Things for the wind: empty barrels, sheets of thin plywood, paper, cardboard boxes. A breeze leaves them, a gale does not.
+void lightThings(Demo& d, const std::shared_ptr<const Hull>& barrel) {
+    const auto keep = [&](int b) { d.light.push_back({b, d.w.position(b)}); };
+    for (int i = 0; i < 4; ++i) {   // 8 kg, of plastic; two of them lie
+        BodyDef b; b.position = {-11.5 - 1.1 * (i / 2), i > 1 ? 0.31 : 0.45, -28.0 + 1.3 * i}; b.density = 32; b.material = kMetal;
+        if (i > 1) b.rotation = axisAngle({1, 0, 0}, 1.5707963f);
+        keep(d.w.addHull(b, barrel));
+    }
+    for (int i = 0; i < 4; ++i) keep(add(d, BodyType::Dynamic, {-8.0f - 1.6f * float(i % 2), 0.007f, -27.0f + 1.1f * float(i / 2)}, {0.6f, 0.006f, 0.4f}, kBox, 200, 0.2f * float(i)));   // 2.4 kg/m^2, as plywood of 4 mm; thicker than that for the contacts
+    for (int i = 0; i < 2; ++i) keep(add(d, BodyType::Dynamic, {-6.0f - 0.8f * float(i), 0.006f, -24.5f + 0.4f * float(i)}, {0.21f, 0.005f, 0.15f}, kConcrete, 8, 0.7f * float(i)));   // 5 g, thicker than paper is: thinner ones slip into rising ground
+    for (int i = 0; i < 3; ++i) keep(add(d, BodyType::Dynamic, {-9.5f + 0.1f * float(i), 0.16f + 0.31f * float(i / 2), -23.5f + 0.7f * float(i % 2)}, {0.2f, 0.15f, 0.15f}, kBox, 14, 0.3f * float(i)));   // empty cardboard boxes, 0.5 kg
+}
+
 void build(int preset) {
     demo = std::make_unique<Demo>();
     Demo& d = *demo;
@@ -420,6 +435,7 @@ void build(int preset) {
         add(d, BodyType::Dynamic, {kPondX + 5, 0.2f, kPondZ + 9}, {1.5f, 0.15f, 1}, kBox, 450, 0.3f);
         addBoat(d, {kPondX + 1, 0.05f, kPondZ - 8.5f}, 1.1f);
     }
+    lightThings(d, barrel);
     // a camp fire: a gas burner with crates around it that catch fire
     {
         EnvParams ep; ep.cellSize = 0.25f; ep.maxBricks = 16;
@@ -547,6 +563,12 @@ EX(demo_step) void demo_step() {
         Ragdoll& g = d.dolls[i];
         if (!d.down[i] && (length(g.state().velocity) > 0.7f || g.state().error > 0.35f)) { d.down[i] = 1; g.fade(0.08f, 0, 0.15f); }
         g.update(d.w, kDt);
+    }
+    if (d.sim.stats().steps % 120 == 0) for (const auto& [b, home] : d.light) {   // what left the map or slipped under it comes back
+        if (!d.w.alive(b)) continue;
+        const DVec3 at = d.w.position(b);
+        if (std::max(std::fabs(at.x), std::fabs(at.z)) < 250 && at.y > double(bedAt(at.x, at.z)) - 0.5) continue;
+        d.w.setTransform(b, {home.x, home.y + 0.5, home.z}, {}); d.w.setLinearVelocity(b, {}); d.w.setAngularVelocity(b, {});
     }
     if (d.sim.stats().steps % 120 == 0) d.sim.air().ignite({kFireX, 0.35, kFireZ}, 0.5f);   // should somebody drive over it
     // the wave maker: air pressure over the deep end, two periods that are never quite in step
@@ -1289,6 +1311,7 @@ namespace {
 void takeWeather(Demo& d) {
     const Vec3 wind = Vec3{det::cos(weather.from), 0, det::sin(weather.from)} * weather.speed;
     d.sim.air().params.wind = wind;
+    d.sim.air().params.gust = 0.3f;
     d.sim.air().params.ambientTemperature = weather.kelvin;
     d.sim.soft().params.wind = wind;
     d.blaze.gas.weather(weather.kelvin, weather.humidity);

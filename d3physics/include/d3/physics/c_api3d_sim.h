@@ -43,13 +43,19 @@ typedef struct d3p3_vehicle_input { float throttle, brake, steer, handbrake, nit
 typedef struct d3p3_vehicle_state {
     int body, gear, wheels_on_ground;
     float speed, rpm, engine_load, drift_angle, air_time, landing, nitro;
+    float air_share;   /* of the air at the car that is the slipstream of others, 0..1 */
 } d3p3_vehicle_state;
+/* The car in the air, areas in m^2; see AeroDef in d3/vehicle.h. side 0: no side force. */
+typedef struct d3p3_vehicle_aero { float drag, lift_front, lift_rear, air_density, side, side_point, side_height, tow_drag, dirty_front; } d3p3_vehicle_aero;
 typedef struct d3p3_wheel { d3p3_pos position; d3p3_quat rotation; float radius, width, skid; int grounded; } d3p3_wheel;  /* axle along X */
 int d3p3_vehicle_create(d3p3_sim* s, int preset, d3p3_pos position, d3p3_quat rotation);
 void d3p3_vehicle_destroy(d3p3_sim* s, int vehicle);
 void d3p3_vehicle_drive(d3p3_sim* s, int vehicle, const d3p3_vehicle_input* input);
 int d3p3_vehicle_read(const d3p3_sim* s, int vehicle, d3p3_vehicle_state* out);   /* 0: no such vehicle */
 int d3p3_vehicle_wheels(const d3p3_sim* s, int vehicle, d3p3_wheel* out, int capacity);
+int d3p3_vehicle_aero_get(const d3p3_sim* s, int vehicle, d3p3_vehicle_aero* out);   /* 0: no such vehicle */
+void d3p3_vehicle_aero_set(d3p3_sim* s, int vehicle, const d3p3_vehicle_aero* aero);
+void d3p3_vehicle_aero_yaw(int preset, d3p3_vehicle_aero* out);   /* the preset's numbers with a side force */
 
 /* ---- characters: moved by the step ---- */
 typedef struct d3p3_character_state { d3p3_pos feet; d3p3_vec velocity, ground_normal; int grounded, ground_body, crouching; float eye_height, air_time; } d3p3_character_state;
