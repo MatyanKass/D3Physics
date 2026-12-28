@@ -51,10 +51,18 @@ void Wardrobe::put(const Scene& s, int model, float scale, V3 p, Q4 q) {
         const models::Part& a = m.parts[n];
         if (card_[size_t(model)] && (a.kind == models::Part::Card) != far) continue;
         i.part = int(n);
-        const V3 at = p + turn(q, V3{a.pivot[0], a.pivot[1], a.pivot[2]} * scale);
-        const Q4 r = times(q, {a.turn[0], a.turn[1], a.turn[2], a.turn[3]});
-        i.place[0] = at.x; i.place[1] = at.y; i.place[2] = at.z; i.turn[0] = r.x; i.turn[1] = r.y; i.turn[2] = r.z; i.turn[3] = r.w;
-        items_.push_back(i);
+        // a parked car: a wheel and a caliper at every hub, those of the right side turned or mirrored
+        const bool wheel = a.kind == models::Part::Wheel, hubs = wheel || a.kind == models::Part::Caliper;
+        for (size_t k = 0; k < (hubs ? a.places.size() / 3 : 1); ++k) {
+            const float* h = hubs ? &a.places[3 * k] : a.pivot;
+            const bool right = hubs && h[0] < 0;
+            const V3 at = p + turn(q, V3{h[0], h[1], h[2]} * scale);
+            Q4 r = times(q, {a.turn[0], a.turn[1], a.turn[2], a.turn[3]});
+            if (wheel && right) r = times(r, about({0, 1, 0}, 3.14159265f));
+            i.mirror = right && !wheel;
+            i.place[0] = at.x; i.place[1] = at.y; i.place[2] = at.z; i.turn[0] = r.x; i.turn[1] = r.y; i.turn[2] = r.z; i.turn[3] = r.w;
+            items_.push_back(i);
+        }
     }
 }
 

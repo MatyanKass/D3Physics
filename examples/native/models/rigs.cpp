@@ -21,7 +21,7 @@ void mudFlap(Out& o, V at, double half) { block(o, MaterialId::PlasticBlack, at,
 void fender(Out& o, MaterialId m, double x0, double x1, double y, double z, double r, double a0, double a1, int steps) {
     for (int i = 0; i < steps; ++i) {
         const double a = lerp(a0, a1, (i + 0.5) / steps), h = (a1 - a0) / steps / 2 * r * 1.03;
-        const M3 turn{{1, 0, 0}, {0, det::sin(a), det::cos(a)}, {0, det::cos(a), -det::sin(a)}};
+        const M3 turn{{1, 0, 0}, {0, det::sin(a), det::cos(a)}, {0, -det::cos(a), det::sin(a)}};
         block(o, m, {(x0 + x1) / 2, y + r * det::sin(a), z + r * det::cos(a)}, {(x1 - x0) / 2, 0.012, h}, 0, turn);
     }
 }
@@ -101,9 +101,9 @@ Model makeLorry() {
         }
         if (fine) {
             const V h = reach(F, {1.4, 1.44, 1.40}, {-1, 0, 0});
-            block(half, MaterialId::PlasticBlack, h + V{0.014, 0, 0}, {0.012, 0.022, 0.085}, 0.008);
+            block(half, MaterialId::PlasticBlack, h + V{0.006, 0, 0}, {0.012, 0.022, 0.085}, 0.008);
             for (double x : {0.30, -0.28}) {      // wipers
-                auto on = [&](double q, double y) { V a = reach(F, {q, y, 3.2}, {0, 0, -1}); return a + V{0, 0, 0.014}; };
+                auto on = [&](double q, double y) { V a = reach(F, {q, y, 3.2}, {0, 0, -1}); return a + V{0, 0, 0.010}; };
                 tube(half, MaterialId::GapDark, {on(x + 0.40, 1.60), on(x + 0.20, 1.69), on(x - 0.05, 1.74)}, 0.008, 5);
             }
         }
@@ -237,6 +237,10 @@ Model makeBuggy() {
         aBox(r.hulls, {-0.60, 0.447, -1.455}, {0.60, 0.503, 0.55});
         for (double s : {-1.0, 1.0}) aBox(r.hulls, {s > 0 ? 0.545 : -0.605, 0.50, -1.455}, {s > 0 ? 0.605 : -0.545, 0.86, 0.55});
         aBox(r.hulls, {-0.545, 0.50, -1.458}, {0.545, 0.86, -1.40});
+        for (double s : {-1.0, 1.0}) for (int k = 0; k < 2; ++k) {     // the wheel guards, three flat pieces each
+            const double z = k ? kBuggyRear : kBuggyFront, a0 = k ? 0.35 : 0.55, a1 = kPi - (k ? 0.55 : 0.35), x = s * kBuggyTrack;
+            for (int i = 0; i < 3; ++i) { std::vector<V> p; for (double a : {lerp(a0, a1, i / 3.0), lerp(a0, a1, (i + 1) / 3.0)}) for (double rr : {0.486, 0.514}) for (double q : {x - 0.17, x + 0.17}) p.push_back({q, kBuggyHub + rr * det::sin(a), z + rr * det::cos(a)}); r.hulls.push_back(hullOf(p)); }
+        }
         aBox(r.hulls, {-0.83, 1.49, -1.80}, {0.83, 1.66, -1.40});       // the wing
         for (double s : {-1.0, 1.0}) r.hulls.push_back(hullOf({{s * 0.54, 0.86, 0.56}, {s * 0.60, 0.86, 0.56}, {s * 0.49, 1.58, -0.05}, {s * 0.56, 1.58, -0.05}, {s * 0.49, 1.58, -0.70}, {s * 0.56, 1.58, -0.70}, {s * 0.54, 0.86, -0.92}, {s * 0.60, 0.86, -0.92}}));
     }

@@ -104,7 +104,7 @@ Thing bench() {   // 1.8 m along x, its back towards -z
         }
         t.lods.push_back(o); t.errors.push_back(l * 0.008);
     }
-    t.hulls = {boxHull({0, 0.232, -0.01}, {0.9, 0.232, 0.22}), boxHull({0, 0.66, -0.28}, {0.9, 0.2, 0.06})};
+    t.hulls = {boxHull({0, 0.232, -0.01}, {0.9, 0.232, 0.22}), boxHull({0, 0.63, -0.28}, {0.9, 0.23, 0.065}), boxHull({-0.74, 0.60, 0.0}, {0.03, 0.02, 0.21}), boxHull({0.74, 0.60, 0.0}, {0.03, 0.02, 0.21}), boxHull({-0.74, 0.52, 0.17}, {0.027, 0.08, 0.024}), boxHull({0.74, 0.52, 0.17}, {0.027, 0.08, 0.024})};
     return t;
 }
 Thing reel() {   // a wooden cable drum lying on its flanges, axis along x, 1.2 m high
@@ -119,7 +119,7 @@ Thing reel() {   // a wooden cable drum lying on its flanges, axis along x, 1.2 
             if (l == 0) for (int i = 0; i < 6; ++i) { const double a = i * kPi / 3; block(o, MaterialId::Steel, {s * 0.402, R + 0.42 * det::cos(a), 0.42 * det::sin(a)}, {0.006, 0.018, 0.018}, 0.003); }
         }
         { Out c; turnedX(c, MaterialId::WoodDark, {{0.27, -0.33, true}, {0.27, 0.33, true}}, n); put(o, c, {}, {0, R, 0}); }
-        if (l < 2) { Out c; turnedX(c, MaterialId::PlasticBlack, {{0.27, -0.30, true}, {0.355, -0.27}, {0.36, 0.0}, {0.355, 0.22}, {0.27, 0.25, true}}, n); put(o, c, {}, {0, R, 0}); tube(o, MaterialId::PlasticBlack, {{0.22, R + 0.0, 0.35}, {0.25, 0.3, 0.47}, {0.24, 0.03, 0.62}, {0.05, 0.02, 0.8}}, 0.018, 6); }
+        if (l < 2) { Out c; turnedX(c, MaterialId::PlasticBlack, {{0.27, -0.30, true}, {0.355, -0.27}, {0.36, 0.0}, {0.355, 0.22}, {0.27, 0.25, true}}, n); put(o, c, {}, {0, R, 0}); }
         t.lods.push_back(o); t.errors.push_back(l * 0.01);
     }
     std::vector<V> c; for (int i = 0; i < 16; ++i) for (double x : {-0.40, 0.40}) c.push_back({x, 0.6 + 0.6 * det::cos(i * kPi / 8), 0.6 * det::sin(i * kPi / 8)});
@@ -136,14 +136,14 @@ Thing sign() {   // a warning triangle and a round arrow on a post, facing +z
             Out q; std::vector<Turned> p{{0.0, -0.004, true}, {r, -0.004, true}, {r, 0.004, true}, {0.0, 0.004, true}};
             turnedX(q, m, p, sides, 1, from, from + 2 * kPi); put(o, q, turnY(-kPi / 2), {0, y, z});
         };
-        plate(MaterialId::PaintRed, 2.22, 0.42, 0.040, 3, -kPi / 2); plate(MaterialId::PaintYellow, 2.22, 0.29, 0.046, 3, -kPi / 2);
+        plate(MaterialId::PaintRed, 2.22, 0.42, 0.040, 3, 0); plate(MaterialId::PaintYellow, 2.22, 0.29, 0.046, 3, 0);
         block(o, MaterialId::Ink, {0, 2.25, 0.052}, {0.022, 0.07, 0.002}, 0); block(o, MaterialId::Ink, {0, 2.13, 0.052}, {0.022, 0.022, 0.002}, 0);
         const int round = l == 0 ? 24 : 12;
         plate(MaterialId::PlasticBlue, 1.62, 0.26, 0.040, round, 0); 
         if (l < 2) { block(o, MaterialId::PaintWhite, {-0.035, 1.62, 0.046}, {0.10, 0.028, 0.002}, 0); for (double s : {-1.0, 1.0}) block(o, MaterialId::PaintWhite, {0.055, 1.62 + s * 0.042, 0.046}, {0.072, 0.026, 0.002}, 0, turnZ(-s * 0.75)); }
         t.lods.push_back(o); t.errors.push_back(l * 0.006);
     }
-    t.hulls = {boxHull({0, 1.23, 0}, {0.035, 1.23, 0.035}), boxHull({0, 2.19, 0.026}, {0.36, 0.3, 0.024}), boxHull({0, 1.62, 0.026}, {0.25, 0.25, 0.024})};
+    t.hulls = {boxHull({0, 0.025, 0}, {0.15, 0.025, 0.15}), boxHull({0, 1.23, 0}, {0.035, 1.23, 0.035}), hullOf({{-0.37, 2.0, 0.0}, {0.37, 2.0, 0.0}, {0, 2.645, 0.0}, {-0.37, 2.0, 0.055}, {0.37, 2.0, 0.055}, {0, 2.645, 0.055}}), boxHull({0, 1.62, 0.026}, {0.25, 0.25, 0.024})};
     return t;
 }
 
@@ -221,9 +221,9 @@ Thing boat() {
         }
         for (double q : {-1.0, 1.0}) {   // gunwales
             std::vector<V> line; for (int i = 0; i <= ns; ++i) { V p = station(double(i) / ns, q, 0.015); line.push_back(p); }
-            tube(o, MaterialId::Wood, line, 0.028, l == 0 ? 7 : 4, true, 1);
+            tube(o, MaterialId::Wood, line, 0.022, l == 0 ? 7 : 4, true, 1);
         }
-        tube(o, MaterialId::Wood, {station(0, -1, 0.015), station(0, 1, 0.015)}, 0.028, l == 0 ? 7 : 4, true, 1);
+        tube(o, MaterialId::Wood, {station(0, -1, 0.015), station(0, 1, 0.015)}, 0.022, l == 0 ? 7 : 4, true, 1);
         if (l < 2) {
             for (double s : {0.14, 0.45, 0.72}) block(o, MaterialId::Wood, {0, 0.30, -1.6 + 3.2 * s}, {beam(s) - 0.065, 0.017, 0.11}, l == 0 ? 0.006 : 0, {}, 0, 1.2, s);
             for (int i = -1; i <= 1; ++i) block(o, MaterialId::WoodDark, {i * 0.13, 0.155, -0.2}, {0.055, 0.012, 0.95}, 0, {}, 2, 1.2, i * 0.3);
@@ -233,12 +233,15 @@ Thing boat() {
     }
     // thin walls around a hollow: the floor, pieces of both sides, the stern
     auto piece = [&](std::initializer_list<V> p) { t.hulls.push_back(hullOf(std::vector<V>(p))); };
-    const double cut[5] = {0.0, 0.3, 0.55, 0.78, 0.985};
-    for (int i = 0; i < 4; ++i) for (double q : {-1.0, 1.0}) {
+    const double cut[8] = {0.0, 0.3, 0.55, 0.72, 0.83, 0.91, 0.96, 1.0};
+    for (int i = 0; i < 7; ++i) for (double q : {-1.0, 1.0}) {
         const double a = cut[i], b = cut[i + 1];
         piece({station(a, q, 0), station(b, q, 0), station(a, q * 0.6, 0), station(b, q * 0.6, 0), station(a, q, 0.05), station(b, q, 0.05), station(a, q * 0.6, 0.05), station(b, q * 0.6, 0.05)});
         piece({station(a, 0, 0), station(b, 0, 0), station(a, q * 0.6, 0), station(b, q * 0.6, 0), station(a, 0, 0.05), station(b, 0, 0.05), station(a, q * 0.6, 0.05), station(b, q * 0.6, 0.05)});
     }
+    t.hulls.push_back(boxHull({0, 0.155, -0.2}, {0.19, 0.012, 0.95}));     // floor boards
+    for (double s : {0.14, 0.45, 0.72}) t.hulls.push_back(boxHull({0, 0.30, -1.6 + 3.2 * s}, {beam(s) - 0.065, 0.017, 0.11}));     // seats
+    for (double q : {-1.0, 1.0}) piece({{q * 0.19, 0.335, -0.78}, {q * 0.25, 0.335, -0.78}, {q * 0.19, 0.385, -0.78}, {q * 0.25, 0.385, -0.78}, {q * 0.25, 0.28, 1.19}, {q * 0.31, 0.28, 1.19}, {q * 0.25, 0.42, 1.19}, {q * 0.31, 0.42, 1.19}});   // oars
     { std::vector<V> p; for (double q : {-1.0, -0.6, 0.0, 0.6, 1.0}) { p.push_back(station(0, q, 0)); p.push_back(station(0, q, 0) + V{0, 0, 0.06}); } t.hulls.push_back(hullOf(p)); }
     return t;
 }

@@ -273,11 +273,17 @@ Model makePickup() {
         std::vector<V> low, cab;
         const Mesh a = net(F, {-1.08, 0.42, -2.66}, {1.08, 1.88, 2.62}, 0.06);
         for (V p : a.p) { p.y = std::max(p.y, 0.50); if (p.z > -0.87 && p.y < 1.21) low.push_back(p); if (p.y > 1.14 && p.z > -0.90 && p.z < 1.25 && p.x > -0.93 && p.x < 0.93) cab.push_back(p); }
-        r.hulls = {fit(low, 48), fit(cab, 40)};
+        r.hulls = {fit(low, 64), fit(cab, 48)};
         auto box = [&](V lo, V hi) { std::vector<V> c; for (int i = 0; i < 8; ++i) c.push_back({i & 1 ? hi.x : lo.x, i & 2 ? hi.y : lo.y, i & 4 ? hi.z : lo.z}); r.hulls.push_back(hullOf(c)); };
         box({-0.92, 0.50, -2.57}, {0.92, 0.67, -0.85});
         box({0.79, 0.67, -2.57}, {0.93, 1.165, -0.85}); box({-0.93, 0.67, -2.57}, {-0.79, 1.165, -0.85});
         box({-0.79, 0.67, -2.57}, {0.79, 1.165, -2.51});
+        box({-0.79, 0.67, -0.92}, {0.79, 1.165, -0.85});      // the front wall of the bed: without it water runs into the cab
+        for (double z : {kFrontZ, kRearZ}) for (double s : {1.0, -1.0}) for (int i = 0; i < 4; ++i) {   // the flares around the wheels
+            std::vector<V> c; for (double a : {lerp(0.12, kPi - 0.12, i / 4.0), lerp(0.12, kPi - 0.12, (i + 1) / 4.0)}) for (double rr : {kArch + 0.02, kFlare + 0.008}) for (double x : {0.90, 0.985}) c.push_back({s * x, std::max(0.56, kHubY + rr * det::sin(a)), z + rr * det::cos(a)});
+            r.hulls.push_back(hullOf(c));
+        }
+        for (double s : {1.0, -1.0}) box({s > 0 ? 0.41 : -0.47, 0.57, 2.45}, {s > 0 ? 0.47 : -0.41, 0.67, 2.575});    // the hooks for towing
         for (double q : {1.0, -1.0}) box({q > 0 ? 0.57 : -0.79, 0.67, kRearZ - 0.55}, {q > 0 ? 0.79 : -0.57, 1.07, kRearZ + 0.55});
     }
     r.paint[0] = 0.030f; r.paint[1] = 0.125f; r.paint[2] = 0.135f;

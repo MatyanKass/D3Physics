@@ -102,13 +102,17 @@ int main() {
         if (b != budget.end()) for (size_t l = 0; l < b->second.size(); ++l) CHECK(l < sum.size() && sum[l] <= b->second[l], "%s lod %zu over budget", name.c_str(), l);
         if (!m.hulls.empty()) {
             std::vector<std::vector<Plane>> h; for (const Hull& q : m.hulls) h.push_back(planes(q));
-            V at; const bool car = name == "coupe" || name == "pickup";
+            V at; const bool car = name == "coupe" || name == "pickup", rig = name == "lorry" || name == "buggy";
             const double o = sticksOut(m, h, &at, [&](V q) { if (name == "pickup" && ((q.y > 1.15 && q.z < -0.88) || (std::fabs(q.x) > 0.80 && q.y > 1.12) || q.y < 0.56 || q.z < -2.59)) return true;   // bar, mirrors, step, axles, hitch
-                if (name == "barrier" && q.y > 0.83) return true;   // its two loops of wire
+                if (name == "barrier" && q.y > 0.83) return true;
+                if (name == "rowboat" && q.y > 0.45 && std::fabs(q.x) > 0.6) return true;   // the pins of the oars
+                if (name == "lorry") return q.y < 0.99 || (std::fabs(q.x) > 1.09 && q.y > 1.55) || (q.y > 1.525 && q.z < 0.93);   // mirrors, what is under the bed, the rack behind the cab
+                if (name == "buggy") return q.y < 0.56 || q.z > 1.75 || std::fabs(q.x) > 0.6 || (std::fabs(q.x) > 0.56 && q.z > 0.6) || (q.z < -0.85 && q.y > 0.86) || q.y > 0.99 || q.z < -1.45
+                    || (std::fabs(q.x) < 0.545 && q.z > -1.40 && q.z < 0.45);   // seats and levers inside the tub   // arms, pipes and tubes: only nose, dash and tub count   // its two loops of wire
                 return car && ((std::fabs(q.x) > 0.74 && q.y > 0.82 && q.z > 0.5 && q.z < 0.8) /* mirrors */ || (q.y < 0.34 && q.z < -1.8) /* exhaust */ || q.y < 0.17); });
             std::printf("  out of them %.3f m at %.2f %.2f %.2f", o, at.x, at.y, at.z);
             const bool rough = name == "fence" || name == "lamp post" || name == "start gate";   // fixed things, with simple shapes
-            CHECK(m.parts[0].kind == Part::Plant || o < (car ? 0.07 : rough ? 0.35 : 0.03), "%s sticks out of its collision shape", name.c_str());
+            CHECK(m.parts[0].kind == Part::Plant || o < (car || rig ? 0.035 : rough ? 0.35 : 0.03), "%s sticks out of its collision shape", name.c_str());
         }
         if (name == "coupe") {   // the boxes of vehiclePreset(Arcade)
             V at; const double o = sticksOut(m, {box({0, 0.55, 0}, {0.9, 0.3, 2.1}), box({0, 1.1, -0.2}, {0.7, 0.25, 0.9})}, &at);

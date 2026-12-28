@@ -113,6 +113,20 @@ std::vector<Decor> plant(const models::Library& l) {
         if (i % 2 == 0) put(variant(bush, p.x, p.z), p.x + rnd(2, 4), p.z + rnd(-3, 3), rnd(0, turnAll), rnd(0.7f, 1.2f), 0.05f);
     }
     for (int i = 0; i < 150; ++i) { const float a = rnd(0, turnAll); const Vec3 p = spot(a, (i % 2 ? 1.0f : -1.0f) * rnd(9, 15)); if (std::hypot(p.x, p.z) > 68) put(grass, p.x, p.z, rnd(0, turnAll), rnd(0.8f, 1.6f), 0.02f); }
+    // a corner of the yard by the start: vehicles that stand there, stores and things of every day
+    {
+        const struct { const char* name; float x, z, yaw, up; } yard[] = {
+            {"lorry", -10.0f, -36.0f, 0.5f, 0}, {"buggy", 8.5f, -43.0f, -0.7f, 0},
+            {"container red", -26.0f, -40.0f, 1.571f, 0}, {"container blue", -26.0f, -33.0f, 1.571f, 0}, {"container blue", -26.0f, -40.0f, 1.571f, 2.59f},
+            {"drum rusty", -6.0f, -45.0f, 0.3f, 0}, {"drum rusty", -6.7f, -45.3f, 2.1f, 0}, {"drum plastic", -6.2f, -46.0f, 1.2f, 0}, {"drum fire", -13.0f, -41.0f, 0.0f, 0},
+            {"drum plastic", 13.0f, -35.0f, 0.4f, 0}, {"drum rusty", 13.7f, -35.4f, 1.0f, 0},
+            {"gas bottle", -13.4f, -34.0f, 0.2f, 0}, {"gas bottle", -13.8f, -34.3f, 1.9f, 0}, {"gas bottle", -13.3f, -34.6f, 0.8f, 0},
+            {"fuel can", 10.6f, -42.0f, 0.4f, 0}, {"fuel can", 10.9f, -42.3f, -0.5f, 0}, {"fuel can", -5.5f, -44.2f, 1.3f, 0},
+            {"bench", -18.6f, -40.5f, 1.571f, 0}, {"bench", 16.0f, -47.0f, 1.0f, 0},
+            {"cable reel", 12.0f, -30.0f, 0.6f, 0}, {"cable reel", -16.0f, -28.0f, 1.9f, 0},
+            {"sign", 4.6f, -44.0f, 3.1416f, 0}, {"sign", -4.6f, -22.0f, 3.1416f, 0}};
+        for (const auto& t : yard) if (const int m = s.find(t.name); m >= 0) out.push_back({m, {t.x, bedAt(double(t.x), double(t.z)) + t.up, t.z}, t.yaw, 1});
+    }
     // around the pond, not in the way to the ramp and not on the beach where the waves run up
     for (int i = 0; i < 80; ++i) {
         const float a = rnd(0, turnAll), r = rnd(18.5f, 27), x = kPondX + r * det::cos(a), z = kPondZ + r * det::sin(a);
@@ -142,6 +156,13 @@ void standScenery(World& w, const std::vector<Decor>& all) {
         const int body = w.createBody(b);
         ShapeDef s; s.material = kMetal; s.friction = 0.6f;
         for (size_t k = 0; k < n; ++k) if (const auto h = shapes.hull(d.model, k, d.scale, {-2, 1})) w.attachHull(body, s, h);
+    }
+    // the rowing boat floats on the pond: thin walls around its hollow, about 100 kg
+    if (const int m = shapes.find("rowboat"); m >= 0) {
+        BodyDef b; b.position = {double(kPondX + 4), double(kPondLevel), double(kPondZ + 2)}; b.rotation = axisAngle({0, 1, 0}, 2.2f);
+        const int body = w.createBody(b);
+        ShapeDef s; s.material = kMetal; s.density = 450;
+        for (size_t k = 0; k < shapes.l->models[size_t(m)].hulls.size(); ++k) if (const auto h = shapes.hull(m, k, 1, {k ? -2 : m, 1})) w.attachHull(body, s, h);
     }
 }
 

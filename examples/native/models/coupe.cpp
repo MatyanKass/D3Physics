@@ -334,7 +334,11 @@ Model makeCoupe() {
         Mesh a = net([&](V p) { return shape.lower(p); }, {-1.02, 0.1, -2.2}, {1.02, 1.1, 2.2}, 0.05), b = net(F, {-1.02, 0.80, -2.0}, {1.02, 1.4, 1.2}, 0.04);
         for (V p : a.p) { p.y = std::max(p.y, 0.19); low.push_back(p); }
         for (const V& p : b.p) if (shape.upper(p) < 0.004) high.push_back(p);
-        r.hulls = {fit(low, 48), fit(high, 40)};
+        r.hulls = {fit(low, 64), fit(high, 56)};
+        // the tail lies between the two: its own shape, or the lip of the boot sticks out
+        std::vector<V> tail; const Mesh t = net(F, {-1.02, 0.45, -2.2}, {1.02, 1.2, -0.8}, 0.04);
+        for (const V& p : t.p) if (p.z < -0.85) tail.push_back(p);
+        r.hulls.push_back(fit(tail, 56));
     }
     return r;
 }
