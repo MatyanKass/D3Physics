@@ -1058,9 +1058,9 @@ struct FlameBox { float leanX, leanZ, x, z, halfX, halfZ, high; };
 static FlameBox flameBox(const float* p) {
     const float wind = std::hypot(p[8], p[9]), up = 1.9f * std::pow(std::max(p[4] / 1000, 1.0f), 0.2f);
     const float k = wind > 1e-4f ? std::min(wind / up, 1.6f) / wind : 0;
-    const float high = std::max(p[5], 0.35f * p[3]) * 2.0f, lx = p[8] * k, lz = p[9] * k;
-    // the flame itself ends below three quarters of the box
-    const float x = lx * high * 0.375f, z = lz * high * 0.375f;
+    const float high = std::max(p[5], 0.35f * p[3]) * 2.7f, lx = p[8] * k, lz = p[9] * k;
+    // the flame itself ends below 0.84 of the box
+    const float x = lx * high * 0.42f, z = lz * high * 0.42f;
     return {lx, lz, x, z, p[3] * 1.1f + std::fabs(x), p[3] * 1.1f + std::fabs(z), high};
 }
 

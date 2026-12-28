@@ -20,7 +20,7 @@ void main(){
   float ds = (t1 - t0) / float(uSteps), jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
   vec3 light = vec3(0.0); float trans = 1.0;
   // A wide fire has more and taller tongues and puffs more slowly (frequency ~ 1 / sqrt(D)); at D = 0.7 m these are 1.
-  float wide = sqrt(D / 0.7), across = 0.95 / wide, rate = 2.3 / wide;
+  float wide = sqrt(D / 0.7), across = 0.70 / wide, rate = 1.6 / wide;
   // The flame is where fuel and air meet: a thin sheet, seen bright where the eye looks along it, hardly at all where it
   // looks through it. It cannot be drawn thinner than a step of the march.
   float thin = max(0.030 * wide, 0.75 * ds) / (0.5 * D);
@@ -35,10 +35,10 @@ void main(){
     vec4 m = uOct > 1 ? textureLod(uNoise, at * vec3(2.3, 2.1, 2.3) + (n.rba - 0.5) * 0.35 + vec3(0.0, -time * 1.3 / wide, 0.0), noiseLod(across * 2.3, along)) : n;
     vec2 sway = (n.rb - 0.5) * D * (0.15 + 1.2 * zr);
     float neck = 1.0 + 0.28 * sin(6.2831853 * (phase - z / L * 0.9)) * smoothstep(0.0, 0.5, zr);
-    float R = 0.5 * D * max(1.05 - 0.62 * zr, 0.2) * neck, rr = length(p.xz + sway) / R;
+    float R = 0.5 * D * max(1.05 - 0.72 * zr, 0.16) * neck, rr = length(p.xz + sway) / R;
     // f: fuel over what the air can burn, as a distance in radii of the foot; 0 on the sheet
-    float f = (1.0 - rr) * (R / (0.5 * D)) + (n.g - 0.53) * (0.5 + 2.3 * zr) + (m.g - 0.53) * (0.45 + 1.1 * zr) - max(zr - 0.30, 0.0) * 1.25;
-    f -= smoothstep(0.02, -0.04, p.y) * 4.0 + smoothstep(0.12, 0.0, p.y - 0.25 * m.a) * 0.5;
+    float f = (1.0 - rr) * (R / (0.5 * D)) + (n.g - 0.53) * (0.5 + 2.3 * zr) + (m.g - 0.53) * (0.32 + 0.95 * zr) - max(zr - 0.30, 0.0) * 1.25;
+    f -= smoothstep(0.02, -0.04, p.y) * 4.0 + smoothstep(0.12, 0.0, p.y - 0.25 * m.a) * 0.5 + smoothstep(0.80, 0.95, p.y / uSize.y) * 3.0;
     float sheet = exp(-f * f / (thin * thin)), in_ = smoothstep(0.0, 0.3, f);
     // folds of the sheet inside, where air was rolled in
     float w = (m.r - 0.5) * 1.6 + (n.a - 0.5) * 1.2, fold = exp(-w * w / (0.02 + 0.6 * thin * thin)) * in_;
@@ -47,7 +47,7 @@ void main(){
       float hot = clamp(1.0 - 0.75 * zr, 0.0, 1.0) * 0.6 + 0.4 * clamp(m.b * 1.6 - 0.3, 0.0, 1.0);
       float T = mix(1180.0, 1560.0, hot) - 190.0 * smoothstep(0.0, 1.5 * thin, -f) ;
       float len = ds / (0.10 * wide);
-      vec3 glow = blackbody(T) * k * len * mix(1.05, 1.5, uNight) * (1.0 - 0.55 * gas) * (1.0 + 1.7 * oil);
+      vec3 glow = blackbody(T) * k * len * mix(1.05, 1.5, uNight) * (1.0 - 0.55 * gas) * (1.0 + 1.7 * oil) * (1.0 + 1.6 * in_ * smoothstep(0.5, 0.0, zr) * (1.0 - oil));
       // blue at the foot, where there is no soot yet: all round a gas flame, a trace of it on wood
       glow += (0.10 + gas) * vec3(0.05, 0.14, 0.55) * sheet * smoothstep(0.30, 0.03, zr) * len * 0.9;
       light += trans * glow; trans *= exp(-k * len * (0.16 + 0.9 * oil));

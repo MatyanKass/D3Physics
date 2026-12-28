@@ -324,7 +324,7 @@ function glowUse(pr) { gl.uniform1i(pr.u.uHots, glow.n); if (glow.n) { gl.unifor
 // a drawing choice, not a measured correlation.
 function flameBox(p, o) {
   const wind = Math.hypot(p[o + 8], p[o + 9]), up = 1.9 * Math.pow(Math.max(p[o + 4] / 1000, 1), .2), k = wind > 1e-4 ? Math.min(wind / up, 1.6) / wind : 0;
-  const high = Math.max(p[o + 5], .35 * p[o + 3]) * 2, lx = p[o + 8] * k, lz = p[o + 9] * k, x = lx * high * .375, z = lz * high * .375;   // the flame ends below 3/4 of the box
+  const high = Math.max(p[o + 5], .35 * p[o + 3]) * 2.7, lx = p[o + 8] * k, lz = p[o + 9] * k, x = lx * high * .42, z = lz * high * .42;   // the flame ends below 0.84 of the box
   return { lx, lz, x, z, hx: p[o + 3] * 1.1 + Math.abs(x), hz: p[o + 3] * 1.1 + Math.abs(z), high };
 }
 // Glass writes depths of its own; those of what is solid are kept aside for the fire, which is laid over it.

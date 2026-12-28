@@ -30,6 +30,7 @@ using GLchar = char; using GLsizeiptr = std::ptrdiff_t; using GLintptr = std::pt
     X(void, Uniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat)) X(void, Uniform1fv, (GLint, GLsizei, const GLfloat*)) X(void, Uniform4fv, (GLint, GLsizei, const GLfloat*)) X(void, UniformMatrix4fv, (GLint, GLsizei, GLboolean, const GLfloat*)) \
     X(void, UseProgram, (GLuint)) X(void, VertexAttrib2fv, (GLuint, const GLfloat*)) X(void, VertexAttrib3fv, (GLuint, const GLfloat*)) X(void, VertexAttrib4fv, (GLuint, const GLfloat*)) \
     X(void, TexImage3D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*)) \
+    X(void, TexSubImage3D, (GLenum, GLint, GLint, GLint, GLint, GLsizei, GLsizei, GLsizei, GLenum, GLenum, const void*)) \
     X(void, VertexAttribDivisor, (GLuint, GLuint)) X(void, VertexAttribPointer, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void*))
 #define D3_GL_DECLARE(result, name, args) extern result(APIENTRY* gl##name) args;
 D3_GL_FUNCTIONS(D3_GL_DECLARE)
