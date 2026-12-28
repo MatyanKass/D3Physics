@@ -1,36 +1,45 @@
-// Engine, tyres and blows, made from oscillators and noise like in the web page; no recordings.
+// The sound of the demo, made from the physics while it plays; no recordings. sound_mix.h says how.
 #pragma once
 #include <atomic>
 #include <cstdint>
 #include <memory>
-#include <vector>
+
+#include "../phone/sound_event.h"
 
 namespace app {
 
-// Makes the samples. set() and bang() may be called while another thread is in render().
+namespace snd { class Mixer; }
+
+// Makes the samples. One thread tells it what goes on, another is in render(): they share two rings without locks. render()
+// takes no memory and never waits.
 class Synth {
 public:
     explicit Synth(float rate = 48000);
-    void rate(float hz);                        // before the first render()
-    void set(float rpm, float load, float skid) { rpm_ = rpm; load_ = load; skid_ = skid; }
-    void bang(float strength, float brightness);   // brightness 0..1
-    void render(float* out, int frames, int channels);
+    ~Synth();
+    Synth(const Synth&) = delete;
+    Synth& operator=(const Synth&) = delete;
+    void rate(float hz);                        // of the device; not while render() runs
+    // What goes on now, what happened since the last call, and who listens. If nobody renders, most of it is dropped.
+    void hear(const d3sound::Scene& s, const d3sound::Event* e, int n, const d3sound::Ears& ears);
+    void render(float* out, int frames, int channels);   // -1..1
+    snd::Mixer& mixer() { return *mix_; }       // for tests
+    int64_t dropped() const { return dropped_.load(std::memory_order_relaxed); }   // events that found no place
 
 private:
-    struct Filter { float b0 = 0, b1 = 0, b2 = 0, a1 = 0, a2 = 0, x1 = 0, x2 = 0, y1 = 0, y2 = 0; float run(float x); };
-    struct Bang { float gain = 0, fall = 1; int left = 0; uint32_t at = 0; Filter f; };
-    void low(Filter& f, float hz, float q) const;
-    std::atomic<float> rpm_{0}, load_{0}, skid_{0};
-    static constexpr uint32_t kQueue = 16;
-    struct { std::atomic<float> strength{0}, bright{0}; } queue_[kQueue];
-    std::atomic<uint32_t> in_{0};
-    uint32_t out_ = 0;
-    float hz_ = 48000, phase_[3] = {}, freq_ = 20, eng_ = 0, cut_ = 700, tyre_ = 0, open_ = 0;
-    uint32_t noiseAt_ = 0;
-    std::vector<float> noise_;
-    Filter engine_, squeal_;
-    Bang bangs_[8];
-    int nextBang_ = 0;
+    void fill();                                // one more block at the inner rate
+    struct Now { d3sound::Scene scene; d3sound::Ears ears; };
+    static constexpr uint32_t kScenes = 8, kEvents = 256;   // powers of two
+    Now scenes_[kScenes];
+    d3sound::Event events_[kEvents];
+    alignas(64) std::atomic<uint32_t> sceneIn_{0}, eventIn_{0};
+    alignas(64) std::atomic<uint32_t> sceneOut_{0}, eventOut_{0};
+    std::atomic<int64_t> dropped_{0};
+    std::unique_ptr<snd::Mixer> mix_;
+    // From the inner rate to that of the device; slowed down it runs like a tape, an octave lower.
+    float hz_ = 48000, pace_ = 1, open_ = 0;
+    static constexpr uint32_t kHeld = 256;
+    float l_[kHeld] = {}, r_[kHeld] = {};
+    uint32_t made_ = 0; double at_ = 0;
 };
 
 class Speaker {   // each platform has its own

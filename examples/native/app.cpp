@@ -210,9 +210,7 @@ void App::smoke(float dt) {
 void App::effects(const Events& e) {
     static const float dust[] = {0.72f, 0.68f, 0.62f}, crack[] = {0.70f, 0.66f, 0.60f}, skid[] = {0.82f, 0.82f, 0.80f};
     int i = 0;
-    float loud = 0;
     for (const Spark& s : e.sparks) {
-        loud = std::max(loud, std::fabs(s.kind));
         const V3 at{s.p[0], s.p[1], s.p[2]};
         ++i;
         if (s.kind < 0) continue;
@@ -229,7 +227,15 @@ void App::effects(const Events& e) {
         V3 p{s.p[0], s.p[1] + 0.15f, s.p[2]}, v{0, 0.5f, 0}; p.x += spread(0.1f); p.z += spread(0.1f); v.x = spread(0.4f); v.z = spread(0.4f);
         puff(p, v, 0.8f, 0.9f, skid, 0.25f * s.much);
     }
-    if (loud > 1 && speaker_ && last_ - lastBang_ > 0.03) { lastBang_ = last_; synth_.bang(loud, random()); }
+}
+// Hands the scene to the sound, with the place of the camera as that of the ears.
+void App::listen(const Frame& f) {
+    if (!speaker_) return;
+    d3sound::Ears e{{eye_.x, eye_.y, eye_.z}, {at_.x - eye_.x, at_.y - eye_.y, at_.z - eye_.z}, mode_ == 2 && !fixed_ && !ride_ ? 1.0f : 0.0f, 0};
+    const float l = std::max(1e-3f, len(at_ - eye_));
+    for (float& v : e.ahead) v /= l;
+    if (eye_.y < f.sound.level && std::max(std::fabs(eye_.x - kPondX), std::fabs(eye_.z - kPondZ)) < 16) e.under = e.inside > 0 ? 0.6f : 1.0f;
+    synth_.hear(f.sound, events_.sounds.data(), int(events_.sounds.size()), e);
 }
 void App::dots() {
     dots_.clear(); far_.clear();
@@ -324,7 +330,7 @@ void App::frame(const View2D& win, double now) {
         effects(events_); smoke(slow);
         if (test_ != 2 && test_ != 3) follow(v, mix, dt);
         dots();
-        synth_.set(f.info[11], f.info[13], f.info[14]);
+        listen(f);
         seenStep_ = f.step;
     }
     if (speaker_) speaker_->tick();
@@ -337,11 +343,10 @@ void App::frame(const View2D& win, double now) {
     s.eye = eye_; s.at = at_; s.hulls = &events_.hulls; s.dots = &dots_; s.waterLook = waterLook; s.glide = glide_; s.coarser = waterLook == 0 || level_ < 2 || sizeof(void*) == 4;
     const float scale = forceScale > 0 ? forceScale : std::min(1.0f, float(kSides[level_]) / float(std::min(win.w, win.h)));
     s.fx = test_ == 1 || test_ == 2 ? nullptr : fx_; s.fireLook = fireLook; s.haze = haze; s.time = v.now ? v.now->time : 0;
-    if (s.fx) {   // the shake of a blast, and its bang when the sound arrives
+    if (s.fx) {   // the shake of a blast, when its sound arrives
         const d3fire::Feel felt = d3fire::feel(s.fx->booms.data(), int(s.fx->booms.size() / 8), eye_.x, eye_.y, eye_.z, feel_);
         const V3 shake{felt.dx, felt.dy, felt.dz};
         s.eye = s.eye + shake; s.at = s.at + shake;
-        if (felt.loud > 0 && speaker_) synth_.bang(felt.loud, random());
     }
     s.width = picW_ = std::max(2, int(std::lround(float(win.w) * scale))); s.height = picH_ = std::max(2, int(std::lround(float(win.h) * scale)));
 #if D3_DEMO_MODELS

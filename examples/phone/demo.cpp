@@ -19,6 +19,7 @@
 #include "fire_cards.h"
 #include "fire_haze.h"
 #include "fire_spread.h"
+#include "sound_event.h"
 
 #define EX(name) extern "C" __attribute__((export_name(#name)))
 
@@ -1263,3 +1264,5 @@ EX(bench_step) void bench_step(int steps) {
 }
 EX(bench_hash) uint32_t bench_hash() { const uint64_t h = bench->w.stateHash(); return uint32_t(h ^ (h >> 32)); }
 EX(bench_free) void bench_free() { bench.reset(); }
+
+#include "sound_gather.h"   // what the sound is told
