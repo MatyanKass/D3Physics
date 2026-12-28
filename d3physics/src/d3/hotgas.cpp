@@ -79,6 +79,7 @@ struct Parcel {
     float soil = 0, load = 0;             // cross section of the fine soil in it, m^2; kg of soil that falls out again
     float water = 0;         // kg of vapour and droplets
     float fog = 0;           // m^2 of droplets, once a step
+    float tar = 0;           // kg of white smoke of wood
     float stretch = 1, shade = 0.5f;
     int32_t owner = -1, type = kSmoke;
     float T = 0, V = 0, b = 0;            // derived
@@ -110,6 +111,7 @@ struct Burner {
     DVec3 p;
     float d = 0.7f, power = 0, phase = 0, seed = 0;
     int gas = 0;
+    float damp = 0, fire = 0;  // of the wood, by HotSoil::wet where it lies; W of the flame
     float windX = 0, windZ = 0;
     uint32_t puffed = 0;
     int missed = 0;
@@ -147,10 +149,11 @@ struct HotGas::Data {
     // m^2 of fog in a parcel: what its water is above saturation, and what the grains of its smoke have taken up. Their
     // cross section grows with the humidity as (1 - RH)^-g (F. Kasten, Tellus 21, 1969).
     float mist(const Parcel& k) const {
-        if (!(k.water > 0) || k.T > 372) return 0;
+        const float white = tuned::kDroplets * 10 * k.tar;   // 0.5 um
+        if (!(k.water > 0) || k.T > 372) return white;
         const float full = mixingRatio(saturation(k.T), params.pressure) * float(k.mass), more = k.water - full, humid = minf(k.water / maxf(full, 1e-9f), 0.98f);
         const float grown = humid > 0.4f ? (kExtinctionPerSoot * k.soot + k.soil) * (det::pow((1 - humid) / 0.6f, -tuned::kSwell) - 1) : 0.0f;
-        return grown + (more > 0 ? tuned::kDroplets * more : 0.0f);
+        return white + grown + (more > 0 ? tuned::kDroplets * more : 0.0f);
     }
     // Eddies of the open air, about `speed` m/s: a few waves without divergence that drift with the wind.
     Vec3 eddies(const DVec3& p, float speed) const {
@@ -207,6 +210,7 @@ struct HotGas::Data {
         a.load += b.load;
         a.water += b.water;
         a.fog += b.fog;
+        a.tar += b.tar;
         a.stretch += (b.stretch - a.stretch) * s;
         derive(a);
     }
@@ -795,7 +799,9 @@ void HotGas::Data::stepBurners(float dt, const Environment* air) {
     for (Burner& b : burners) {
         if (!b.used || !(b.power > 0)) continue;
         const float f = 1.5f / std::sqrt(b.d);
-        const float height = maxf(0, 0.235f * det::pow(b.power * 1e-3f, 0.4f) - 1.02f * b.d);
+        b.damp = b.gas ? 0.0f : clampf(soilAt(b.p.x, b.p.z).wet, 0.0f, 1.0f);
+        const float power = b.fire = b.power * woodFire(b.damp);
+        const float height = maxf(0, 0.235f * det::pow(power * 1e-3f, 0.4f) - 1.02f * b.d);
         const Vec3 u = wind(air, moved(b.p, {0, height + 0.5f, 0}));
         b.windX = u.x;
         b.windZ = u.z;
@@ -805,20 +811,26 @@ void HotGas::Data::stepBurners(float dt, const Environment* air) {
         b.phase += f * dt;
         const int now = int(b.phase * 4);
         b.phase -= std::floor(b.phase);
-        const float sooty = b.gas ? 0.003f : 0.015f;          // kg of soot per kg of fuel
-        const double fuelHeat = b.gas ? 50e6 : 16e6;          // J/kg: methane, wood
-        const float rise = 1.9f * det::pow(b.power * 1e-3f, 0.2f);  // McCaffrey's plume at the tip, m/s
+        const float sooty = b.gas == 1 ? 0.003f : b.gas == 2 ? 0.06f : 0.015f;          // kg of soot per kg of fuel
+        const double fuelHeat = b.gas == 1 ? 50e6 : b.gas == 2 ? 44e6 : 16e6;          // J/kg: methane, petrol, wood
+        const float damp = b.gas ? 0.0f : b.damp, tar = 0.004f + 0.05f * damp;   // kg of white smoke per kg of wood: tuned
+        const float rise = 1.9f * det::pow(power * 1e-3f, 0.2f);  // McCaffrey's plume at the tip, m/s
         for (int quarter = before + 1; quarter <= now; ++quarter) {
             const double swing[4] = {1.6, 1.0, 0.4, 1.0};
-            const double whole = double(b.power / f) * 0.25 * swing[quarter & 3], joules = whole * 0.7;
+            const double whole = double(power / f) * 0.25 * swing[quarter & 3], joules = whole * 0.7;
             Parcel k;
             k.type = kSmoke;
             auto rnd = [&](uint32_t w) { return random01(params.seed, b.key, b.puffed, w); };
             k.heat = joules;
             k.mass = joules / (kCp * 500.0);
-            k.soot = sooty * float(whole / fuelHeat);
+            const float burnt = float(whole / fuelHeat);
+            k.soot = sooty * burnt * (1 - 0.7f * damp);
+            k.water = burnt * (b.gas == 1 ? 2.25f : b.gas == 2 ? tuned::kFuelWater : 0.55f + moisture(damp));
+            k.tar = b.gas ? 0.0f : tar * burnt;
             derive(k);
-            k.p = moved(b.p, {(rnd(0) - 0.5f) * 0.5f * b.d, maxf(height, 0.3f * b.d) + 0.5f * k.b, (rnd(1) - 0.5f) * 0.5f * b.d});
+            // it starts where the flame ends just now, on its lee side
+            const float tip = maxf(height * (1.0f + 0.3f * det::sin(6.2831853f * b.phase)), 0.3f * b.d), blow = length(Vec3{u.x, 0, u.z}), lean = blow > 0.01f ? minf(blow / rise, 1.6f) / blow : 0;
+            k.p = moved(b.p, {(rnd(0) - 0.5f) * 0.5f * b.d + 0.8f * lean * u.x * tip, tip + 0.5f * k.b, (rnd(1) - 0.5f) * 0.5f * b.d + 0.8f * lean * u.z * tip});
             k.v = {u.x * 0.3f, rise, u.z * 0.3f};
             k.q = 0.6f;
             k.life = 30;
@@ -920,6 +932,7 @@ void HotGas::burner(const HotBurner& in) {
     at->d = clampf(in.diameter, 0.02f, 100.0f);
     at->power = minf(in.power, 1e10f);
     at->gas = in.gas;
+    at->fire = at->power * (in.gas ? 1.0f : woodFire(at->damp));
     at->automatic = false;
 }
 
@@ -930,7 +943,7 @@ void HotGas::step(float dt, const Environment* air) {
     if (!(dt >= 1e-6f) || !std::isfinite(dt)) return;  // velocities are differences over dt
     if (air) {
         if (air->params.ambientTemperature != d.params.ambient || air->params.ambientPressure != d.params.pressure) { d.params.ambient = air->params.ambientTemperature; d.params.pressure = air->params.ambientPressure; d.setAir(); }
-        d.findBurners(*air);
+        if (d.params.findFires) d.findBurners(*air);
     }
     d.time += double(dt);
     d.stepBurners(dt, air);
@@ -996,14 +1009,14 @@ int HotGas::flames(HotFlame* out, int max) const {
         HotFlame& o = out[n++];
         o.x = float(b.p.x); o.y = float(b.p.y); o.z = float(b.p.z);
         o.diameter = b.d;
-        o.power = b.power;
-        o.height = maxf(0, 0.235f * det::pow(b.power * 1e-3f, 0.4f) - 1.02f * b.d);
+        o.power = b.fire;
+        o.height = maxf(0, 0.235f * det::pow(b.fire * 1e-3f, 0.4f) - 1.02f * b.d);
         o.puffHz = 1.5f / std::sqrt(b.d);
         o.phase = b.phase;
         o.windX = b.windX;
         o.windZ = b.windZ;
         o.seed = b.seed;
-        o.blue = b.gas ? 1.0f : 0.0f;
+        o.blue = float(b.gas);
     }
     return n;
 }
@@ -1024,8 +1037,8 @@ int HotGas::lights(HotLight* out, int max) const {
         if (s.used && s.radiated > 100) put({float(s.glowAt.x), float(s.glowAt.y), float(s.glowAt.z), s.glowR, s.radiated, s.glowT, 0, 0});
     for (const Burner& b : d.burners) {
         if (!b.used || !(b.power > 0)) continue;
-        const float height = maxf(0, 0.235f * det::pow(b.power * 1e-3f, 0.4f) - 1.02f * b.d);
-        put({float(b.p.x), float(b.p.y) + 0.5f * height, float(b.p.z), 0.5f * b.d, 0.3f * b.power, 1400, 0, 0});
+        const float height = maxf(0, 0.235f * det::pow(b.fire * 1e-3f, 0.4f) - 1.02f * b.d);
+        put({float(b.p.x), float(b.p.y) + 0.5f * height, float(b.p.z), 0.5f * b.d, 0.3f * b.fire * (1 + 0.3f * det::sin(6.2831853f * b.phase)), 1400, 0, 0});   // it swells as it puffs
     }
     return n;
 }

@@ -5,11 +5,22 @@ void main(){
   vec3 n = normalize(vN) * (gl_FrontFacing ? 1.0 : -1.0), c = vec3(0.5); float gloss = 0.15, mirror = 0.04; float k = fLook.x, s = fLook.y;
   vec3 ln = abs(unturn(fRot, n));
   vec2 uv = ln.x > ln.y && ln.x > ln.z ? vL.zy : ln.y > ln.z ? vL.xz : vL.xy;
+  vec3 ember = vec3(0.0);
   if (k < 3.5) { // crate
+    float burnt = fract(k) * 2.04, glow = floor(s) / 15.0; s = fract(s);   // charred 0..1, embers 0..1
     float plank = floor((uv.y + 8.0) / 0.2), gap = smoothstep(0.0, 0.012, abs(fract((uv.y + 8.0) / 0.2) - 0.5) * 0.2 - 0.0) ;
     float seam = smoothstep(0.475, 0.5, abs(fract((uv.y + 8.0) / 0.2) - 0.5));
     c = mix(vec3(0.55,0.36,0.19), vec3(0.68,0.48,0.27), hash(vec2(plank, floor(s * 63.0)))) * (0.85 + 0.25 * noise(uv * vec2(4.0, 45.0) + s * 40.0));
     vec2 b = fScale.x > 0.3 ? abs(uv) : vec2(0.0); if (max(b.x, b.y) > 0.31) c *= 0.8; c *= 1.0 - 0.6 * seam; gloss = 0.05;
+    if (burnt > 0.0) {   // char from the edges and the top inwards, cracked across the grain; embers in the cracks
+      vec3 e = abs(vL) / fScale; float edge = max(min(max(e.x, e.y), max(e.y, e.z)), min(e.x, e.z)), up = vL.y / fScale.y * 0.25 * abs(unturn(fRot, vec3(0.0, 1.0, 0.0)).y);
+      float big = noise(uv * 5.0 + s * 31.0), charred = smoothstep(0.0, 0.25, burnt * 1.7 - (1.0 - edge) * 0.9 - big * 0.6 + up);
+      vec2 g = uv * vec2(13.0, 26.0) + big * 1.5; float crack = 1.0 - smoothstep(0.0, 0.16, min(abs(fract(g.x + hash(floor(vec2(g.y, 1.0)))) - 0.5), abs(fract(g.y) - 0.5)));
+      c = mix(c, mix(vec3(0.30,0.17,0.08), vec3(0.030,0.028,0.027) * (0.6 + 0.9 * noise(uv * 60.0)), charred), smoothstep(0.0, 0.35, charred + burnt * 0.25));
+      c = mix(c, vec3(0.30,0.29,0.28), charred * 0.35 * smoothstep(0.62, 0.8, noise(uv * 17.0 + 9.0)));   // ash
+      float heat = glow * charred * smoothstep(0.35, 0.75, noise(uv * 3.3 + s * 17.0));
+      ember = heat * (crack + 0.12) * vec3(2.6, 0.55, 0.06);
+    }
   } else if (k < 4.5) { c = mix(vec3(0.52,0.20,0.12), vec3(0.68,0.32,0.20), s) * (0.8 + 0.35 * noise(uv * 40.0 + s * 90.0)); gloss = 0.03; }
   else if (k < 6.5) { c = mix(vec3(0.16,0.33,0.40), vec3(0.62,0.58,0.45), step(0.5, s)); c *= 0.9 + 0.15 * noise(uv * 12.0); gloss = 0.5; mirror = 0.12; }
   else if (k < 7.5) { c = vec3(0.56,0.55,0.52) * (0.8 + 0.3 * noise(uv * 9.0 + s * 9.0)); gloss = 0.03; }
@@ -27,5 +38,5 @@ void main(){
   } else if (k < 21.5) { c = vec3(0.03,0.04,0.05); gloss = 1.0; mirror = 0.10; vec3 u = vL / fScale; if (u.y > 0.8 && s != 4.0) { c = vec3(0.12); } }
   else { float r = length(vL.yz) / fScale.y; c = r < 0.62 ? vec3(0.62) * (0.45 + 0.55 * step(0.0, sin(atan(vL.y, vL.z) * 5.0))) : vec3(0.05); gloss = r < 0.62 ? 0.6 : 0.03; }
   if (vEx > 0.5 && (k < 10.6 || k > 11.5)) c = mix(c, vec3(dot(c, vec3(0.33))), 0.3) * 1.15;
-  o = vec4(tone(lit(c, vP, n, gloss, mirror)), 1.0);
+  o = vec4(tone(lit(c, vP, n, gloss, mirror) + ember), 1.0);
 }

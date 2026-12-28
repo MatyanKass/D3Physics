@@ -28,7 +28,7 @@ inline float visibility(float humidity) { return 1000 * std::max(0.3f, 192.30f -
 // ---------------------------------------------------------------- what a blast does to somebody who watches it
 
 struct FeelState { float heard[kBooms] = {}; float seed[kBooms] = {}; };   // by the seed of the boom: 1 = its bang was given
-struct Feel { float dx, dy, dz, loud; };  // camera offset, m; bang loudness 0 = none, given once per boom
+struct Feel { float dx, dy, dz, loud; };  // camera offset, m; bang loudness 0 = none, 30 far .. 60 near, given once per boom; duller with distance
 
 // Overpressure of a charge in the open, kPa, after Sadovsky; for the shake only.
 inline float feltPressure(float chargeKg, float r) {
@@ -47,7 +47,7 @@ inline Feel feel(const float* booms, int n, float ex, float ey, float ez, FeelSt
         float heard = 0;
         for (int k = 0; k < kBooms; ++k) if (s.heard[k] > 0 && s.seed[k] == b[6]) heard = 1;
         if (t >= 0) {
-            if (heard == 0) { f.loud = std::max(f.loud, 60.0f / (1 + r / 25) * (b[7] > 0 ? 0.6f : 1.0f)); heard = 1; }
+            if (heard == 0) { f.loud = std::max(f.loud, 30.0f + 30.0f / (1 + r / 25) * (b[7] > 0 ? 0.6f : 1.0f)); heard = 1; }
             const float a = std::min(0.22f, 0.016f * feltPressure(b[4], r)) * (b[7] > 0 ? 0.5f : 1.0f) * d3::det::exp(-t / 0.28f), p = 6.2831853f * b[6];
             f.dx += a * 0.7f * d3::det::sin(47.0f * t + p);
             f.dy += a * d3::det::sin(61.0f * t + 2 * p);

@@ -92,6 +92,12 @@ inline float suctionTime(float W3) { return 0.0104f * W3; }
 // soil), the lifted mass goes with the inverse square of it. Soaked ground is taken as 20 % water.
 inline float dustShare(float wet) { const float w = 20.0f * clampf(wet, 0, 1) - 1; return w > 0 ? 1 / (1 + 1.21f * det::pow(w, 0.68f)) : 1.0f; }
 
+// Wood, damp 0 (dry in the air) .. 1 (green, or long in the rain): kg of water per kg of wood; and the heat of its fire
+// against that of dry wood. Each kg of water takes 4 MJ to boil and to heat its steam to 1000 K out of 18.5 MJ/kg, and
+// wet wood gives its gas off more slowly, here as 1 / (1 + 2.5 u) (tuned; damp wood burns about half as fast).
+inline float moisture(float damp) { return 0.1f + 0.5f * clampf(damp, 0, 1); }
+inline float woodFire(float damp) { const float u = moisture(damp); return (18.5f - 4 * u) / 18.1f * 1.25f / (1 + 2.5f * u); }
+
 // Hill's spherical vortex (M. J. M. Hill, "On a spherical vortex", Phil. Trans. R. Soc. A 185, 1894) seen
 // from the vortex, in the unit ball, y upwards: rise speed U over radius R gives rate = U / R.
 inline Vec3 hillVelocity(Vec3 p, float rate) {

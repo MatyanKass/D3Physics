@@ -18,6 +18,7 @@ namespace d3::phys::dim3 {
 struct HotSoil { float loose = 0.7f, wet = 0, shade = 0.5f; };
 
 struct HotParams {
+    bool findFires = true;             // the burning cells of the Environment become burners of their own; false: only those told by burner()
     int maxPuffs = 600, maxFlames = 8, maxBlasts = 4;
     float ambient = 293.15f, pressure = 101325.0f;
     Vec3 wind;                                   // m/s, where there is no grid
@@ -34,7 +35,7 @@ struct HotParams {
 // without fuel has no burning ball: a flash, then the soot of its own products and the soil it digs out. depth: m of
 // soil over the charge (0: it lies on the ground or above it).
 struct HotBlast  { DVec3 position; float fuelKg = 2.0f, chargeKg = 0.5f, depth = 0; };
-struct HotBurner { uint32_t key = 0; DVec3 position; float diameter = 0.7f, power = 0; int gas = 0; };  // m, W
+struct HotBurner { uint32_t key = 0; DVec3 position; float diameter = 0.7f, power = 0; int gas = 0; };  // m, W; 0 wood, 1 gas, 2 petrol
 
 struct HotPuff {   // 20 floats
     float x, y, z, radius;              // m
@@ -46,7 +47,7 @@ struct HotPuff {   // 20 floats
 struct HotFlame {  // 12 floats
     float x, y, z, diameter;            // base, m
     float power, height, puffHz, phase; // W; m (Heskestad); Hz; 0..1 (advances with time)
-    float windX, windZ, seed, blue;     // m/s; 0..1; 1 for a gas burner
+    float windX, windZ, seed, blue;     // m/s; 0..1; HotBurner::gas
 };
 struct HotLight { float x, y, z, radius, power, temperature, spare0, spare1; };      // 8 floats, power = radiated W
 struct HotShock {  // 12 floats

@@ -81,7 +81,7 @@ struct Blaze {
     static HotParams params(World& w) {
         HotParams p; p.maxPuffs = d3fire::kPuffs; p.humidity = weather.humidity; p.ambient = weather.kelvin;
         p.ground = [](void*, double x, double z) { return bedAt(x, z); };
-        p.soil = soilHere;
+        p.soil = soilHere; p.findFires = false;   // feedFires() tells of all
         p.user = &w;
         p.open = [](void* user, const DVec3& from, Vec3 way) { const RayHit h = static_cast<World*>(user)->raycast({from.x, from.y + 0.15, from.z}, way); return h.hit ? h.fraction : 1.0f; };
         return p;
@@ -96,7 +96,10 @@ struct Blaze {
 
 struct Demo;
 void takeWeather(Demo& d);
+void feedFires(Demo& d);
 
+struct Wood { int body; float lit = 0, charred = 0; };   // s since it caught fire, 0: it does not burn; 0..1
+struct Spill { uint32_t key; DVec3 at; float wide, left; };   // m; kg
 struct Demo {
     Simulation sim;
     World& w = sim.world;
@@ -110,6 +113,9 @@ struct Demo {
     std::vector<uint8_t> down;
     int preset = 0;
     std::vector<int> boxes;  // what the buttons threw in, the oldest go first
+    std::vector<Wood> wood;  // crates that can burn
+    uint32_t spilt = 0;
+    std::vector<Spill> spills;   // petrol on the ground, the last four
 };
 std::unique_ptr<Demo> demo;
 std::vector<float> items, hullOut, info(32), terrain, sparks;
@@ -297,14 +303,15 @@ void build(int preset) {
         // takes by itself the air gets faster and needs more sub-steps, and the whole costs more, not less.
         ep.stepsPerTick = 4; ep.pressureCycles = 2;
         Environment& air = d.sim.air(ep);
-        EnvSource gas; gas.position = {kFireX, 0.35, kFireZ}; gas.radius = 0.35f; gas.gas = "CH4"; gas.moles = 0.09f;   // about 70 kW
+        EnvSource gas; gas.position = {kFireX, 0.35, kFireZ}; gas.radius = 0.35f; gas.gas = "CH4"; gas.moles = 0.13f;   // about 90 kW
         air.addSource(gas);
         air.ignite(gas.position, 0.5f);
         for (int i = 0; i < 5; ++i) {
             const float a = 1.2566f * float(i);
-            const int b = add(d, BodyType::Dynamic, {kFireX + 0.95f * det::cos(a), 0.4f, kFireZ + 0.95f * det::sin(a)}, {0.35f, 0.35f, 0.35f}, kBox, 200, -a);
+            const int b = add(d, BodyType::Dynamic, {kFireX + (i < 3 ? 0.80f : 1.0f) * det::cos(a), 0.4f, kFireZ + (i < 3 ? 0.80f : 1.0f) * det::sin(a)}, {0.35f, 0.35f, 0.35f}, kBox, 200, -a);
             EnvBody wood; wood.material = kEnvWood; wood.thickness = 0.01f;
             air.bindBody(b, wood);
+            d.wood.push_back({b, i < 3 ? 45.0f + 10 * float(i) : 0.0f});   // three are alight already
         }
     }
     // a flag, and a banner to drive through
@@ -349,6 +356,38 @@ void item(float kind, int mesh, Vec3 p, Quat q, Vec3 s, float look, float seed) 
 
 }  // namespace
 
+namespace {
+// The fires that HotGas is told of: the gas of the camp fire, every crate that burns, and petrol that a blast has spilt.
+// Whether a crate catches fire is found by the grid of the air (Environment). How it burns on is a rule here, as the
+// grid takes a body for one lump: the fire creeps over a crate's sides at about 1.5 cm/s, wood chars by 0.65 mm a
+// minute (EN 1995-1-2) and gives 87 kW a square metre with that: 0.65 mm/min * 500 kg/m^3 * 16 MJ/kg.
+void feedFires(Demo& d) {
+    HotGas& gas = d.blaze.gas;
+    gas.burner({1, {kFireX, 0.05, kFireZ}, 0.7f, std::min(d.sim.air().stats().heatRelease, 90000.0f), 0});
+    for (size_t i = 0; i < d.wood.size(); ++i) {
+        Wood& c = d.wood[i];
+        const uint32_t key = 100 + uint32_t(i);
+        if (!d.w.alive(c.body)) { if (c.lit > 0) gas.burner({key, {}, 1, 0, 0}); c.lit = 0; continue; }
+        const Vec3 p = d.w.position(c.body);
+        const WaterSample w = d.sim.water().sample(p.x, p.z);
+        if (w.wet && double(p.y) < w.surface) { if (c.lit > 0) gas.burner({key, {}, 1, 0, 0}); c.lit = 0; continue; }   // it fell into the pond
+        if (c.lit > 0 || d.sim.air().bodyState(c.body).burning) c.lit += kDt;
+        if (c.lit <= 0) continue;
+        c.charred = std::max(c.charred, 1 - det::exp(-c.lit / 25));
+        const float area = std::min(1.0f, 0.2f + 0.02f * c.lit), left = std::max(0.0f, 1 - c.lit / 1850);   // 20 mm boards
+        gas.burner({key, {p.x, double(p.y) - 0.15, p.z}, 0.8f, 87000 * area * left, 0});
+    }
+    for (Spill& s : d.spills) {
+        if (s.left <= 0) continue;
+        // a pool of petrol burns 0.055 kg/(m^2 s) (V. Babrauskas, Fire Technology 19, 1983), 44 MJ/kg, 70 % of it burnt
+        const float area = 0.785f * s.wide * s.wide, rate = 0.055f * area;
+        gas.burner({s.key, s.at, s.wide * std::min(1.0f, 0.4f + s.left / (rate * 1.5f)), rate * 44e6f * 0.7f * std::min(1.0f, s.left / (rate * 1.0f)), 2});
+        s.left -= rate * kDt;
+        if (s.left <= 0) gas.burner({s.key, s.at, 1, 0, 2});
+    }
+}
+}  // namespace
+
 EX(demo_init) void demo_init(int preset) { build(std::clamp(preset, 0, presets() - 1)); }
 
 EX(demo_input) void demo_input(float throttle, float brake, float steer, float handbrake, float nitro) {
@@ -386,6 +425,7 @@ EX(demo_step) void demo_step() {
         if (lengthSq(f) > 0) d.w.applyForce(d.car.body(), f, hub);
     }
     d.sim.step(kDt);
+    feedFires(d);
     d.blaze.step(d.sim.air());
     for (const EnvEvent& e : d.sim.air().events()) if (e.kind == EnvEvent::BodyBurnedOut && d.w.alive(e.body)) {
         const float v[] = {float(e.position.x), float(e.position.y), float(e.position.z), 0, 0, 0, 6};
@@ -414,7 +454,11 @@ EX(demo_items) const float* demo_items() {
             if (!d.w.shape(s, v) || v.field) continue;
             const Vec3 p = at + rotate(q, v.position);
             const Quat r = q * v.rotation;
-            const float seed = float(uint32_t(s) * 2654435761u >> 24) / 255.0f, look = float(v.material);
+            float seed = float(uint32_t(s) * 2654435761u >> 24) / 255.0f, look = float(v.material);
+            for (const Wood& c : d.wood) if (c.body == b && c.charred > 0) {   // charred, and glowing where the wind gets at it
+                look += 0.49f * c.charred;
+                seed = std::min(seed, 0.99f) + (c.lit > 0 ? std::floor(15 * std::min(1.0f, c.lit / 30) * std::min(1.0f, 0.6f + 0.07f * weather.speed)) : 0.0f);
+            }
             switch (v.type) {
                 case ShapeType::Box: item(0, s, p, r, v.half, look, seed); break;
                 case ShapeType::Sphere: item(1, s, p, r, {v.radius, v.radius, v.radius}, look, seed); break;
@@ -742,6 +786,10 @@ EX(demo_blast) void demo_blast() {
             d.sim.water().blast({at.x, at.y, at.z}, 1.6f, 40000);
             q.y = blastKind == 1 ? bed + 0.4f : bed + 0.1f; q.high = q.y - bed;   // the pushes start at the height of the car, the charge lies on the ground
             d.blaze.gas.blast({{at.x, double(q.y), at.z}, q.fuelKg, q.chargeKg, q.depth});
+            if (blastKind == 1) {   // a tenth of the petrol never flies: it burns where it fell, for some seconds
+                if (d.spills.size() >= 4) { d.blaze.gas.burner({d.spills[0].key, d.spills[0].at, 1, 0, 2}); d.spills.erase(d.spills.begin()); }
+                d.spills.push_back({200 + d.spilt++ % 16, {at.x, double(bed) + 0.02, at.z}, 1.3f, 0.3f});
+            }
         }
         d.blaze.after.blast(q);
     }
