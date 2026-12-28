@@ -1,16 +1,12 @@
 // Loose and fixed things of the test ground. Sizes follow the bodies of the demo, see README.md.
 #include <map>
 
-#include "parts.h"
+#include "thing.h"
 
 namespace models {
 using namespace kit;
 
 namespace {
-
-struct Thing { std::vector<Out> lods; std::vector<double> errors; std::vector<Hull> hulls; double floor = -1e9; };
-
-Hull boxHull(V c, V h) { std::vector<V> p; for (int i = 0; i < 8; ++i) p.push_back(c + V{i & 1 ? h.x : -h.x, i & 2 ? h.y : -h.y, i & 4 ? h.z : -h.z}); return hullOf(p); }
 
 // A board that is seen from one side: top at `centre`, normal n, long along u; hu, hv: half sizes; deep: how far its edges go down
 void board(Out& o, MaterialId m, V centre, V u, V n, double hu, double hv, double deep, double bevel, double shift) {
@@ -468,13 +464,14 @@ Thing startGate() {   // over the road: towers at x = +-5, 5.4 m high; cars pass
     return t;
 }
 
-using Maker = std::function<Thing()>;
-const std::vector<std::pair<std::string, Maker>>& table() {
-    static const std::vector<std::pair<std::string, Maker>> t{
+const Makers& table() {
+    static const Makers t = [] { Makers all{
         {"crate", [] { return crate(0); }}, {"crate 2", [] { return crate(1); }}, {"chest", [] { return crate(2); }}, {"carton", [] { return crate(3); }}, {"plank", plank}, {"barrel", [] { return barrel(false); }}, {"barrel red", [] { return barrel(true); }}, {"cone", cone},
         {"brick 1", [] { return brick(1); }}, {"brick 2", [] { return brick(2); }}, {"brick 3", [] { return brick(3); }}, {"brick 4", [] { return brick(4); }},
         {"tyre", tyre}, {"tyre stack", [] { return tyreStack(4); }}, {"tyre wall", tyreWall}, {"barrier", barrier}, {"ramp", ramp}, {"flag pole", flagPole}, {"raft", raft}, {"beach ball", beachBall}, {"fence", fence}, {"lamp post", lampPost}, {"start gate", startGate},
         {"stone 1", [] { return stone(1); }}, {"stone 2", [] { return stone(2); }}, {"stone 3", [] { return stone(3); }}, {"stone 4", [] { return stone(4); }}, {"stone 5", [] { return stone(5); }}};
+    for (auto& y : yardThings()) all.push_back(y);
+    return all; }();
     return t;
 }
 
