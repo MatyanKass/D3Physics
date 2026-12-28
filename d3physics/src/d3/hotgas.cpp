@@ -504,7 +504,7 @@ void HotGas::Data::findBurners(const Environment& air) {
         }
         if (w > 0 && heated.size() < heated.capacity()) heated.push_back({x / w, low, z / w, w, xx / w, zz / w});
     }
-    std::sort(heated.begin(), heated.end(), [](const Heated& a, const Heated& b) { return a.x != b.x ? a.x < b.x : a.z != b.z ? a.z < b.z : a.y < b.y; });
+    std::sort(heated.begin(), heated.end(), [](const Heated& a, const Heated& b) { return a.x != b.x ? a.x < b.x : a.z != b.z ? a.z < b.z : a.y != b.y ? a.y < b.y : a.w < b.w; });
     for (size_t i = 0; i < heated.size(); ++i) {
         Heated& a = heated[i];
         if (!(a.w > 0)) continue;
@@ -575,29 +575,36 @@ void HotGas::Data::stepBurners(float dt, const Environment* air) {
         const Vec3 u = wind(air, moved(b.p, {0, height + 0.5f, 0}));
         b.windX = u.x;
         b.windZ = u.z;
+        // Smoke leaves the flame tip all the time, more of it when a vortex goes: four parcels a period, the
+        // convected 70 % of the heat, swinging by 60 %.
+        const int before = int(b.phase * 4);
         b.phase += f * dt;
-        if (b.phase < 1) continue;
+        const int now = int(b.phase * 4);
         b.phase -= std::floor(b.phase);
-        // a puff of the flame has left its tip: it takes the convected 70 % of the heat of one period
-        const float sooty = b.gas ? 0.003f : 0.015f;  // kg of soot per kg of fuel
-        const double joules = double(b.power / f) * 0.7, whole = double(b.power / f);
-        Parcel k;
-        k.type = kSmoke;
-        auto rnd = [&](uint32_t w) { return random01(params.seed, b.key, b.puffed, w); };
-        k.heat = joules;
-        k.mass = joules / (kCp * 500.0);
-        k.soot = sooty * float(whole / tuned::kFuelHeat);
-        derive(k);
-        k.p = moved(b.p, {(rnd(0) - 0.5f) * 0.3f * b.d, maxf(height, 0.3f * b.d) + 0.5f * k.b, (rnd(1) - 0.5f) * 0.3f * b.d});
-        k.v = {u.x * 0.3f, 1.9f * det::pow(b.power * 1e-3f, 0.2f), u.z * 0.3f};  // McCaffrey's plume at the tip
-        k.q = 0.6f;
-        k.life = 30;
-        k.seed = rnd(2);
-        ++b.puffed;
-        fuelEnergy += whole;
-        radiated += whole - joules;
-        massIn += k.mass;
-        add(k);
+        const float sooty = b.gas ? 0.003f : 0.015f;          // kg of soot per kg of fuel
+        const double fuelHeat = b.gas ? 50e6 : 16e6;          // J/kg: methane, wood
+        const float rise = 1.9f * det::pow(b.power * 1e-3f, 0.2f);  // McCaffrey's plume at the tip, m/s
+        for (int quarter = before + 1; quarter <= now; ++quarter) {
+            const double swing[4] = {1.6, 1.0, 0.4, 1.0};
+            const double whole = double(b.power / f) * 0.25 * swing[quarter & 3], joules = whole * 0.7;
+            Parcel k;
+            k.type = kSmoke;
+            auto rnd = [&](uint32_t w) { return random01(params.seed, b.key, b.puffed, w); };
+            k.heat = joules;
+            k.mass = joules / (kCp * 500.0);
+            k.soot = sooty * float(whole / fuelHeat);
+            derive(k);
+            k.p = moved(b.p, {(rnd(0) - 0.5f) * 0.5f * b.d, maxf(height, 0.3f * b.d) + 0.5f * k.b, (rnd(1) - 0.5f) * 0.5f * b.d});
+            k.v = {u.x * 0.3f, rise, u.z * 0.3f};
+            k.q = 0.6f;
+            k.life = 30;
+            k.seed = rnd(2);
+            ++b.puffed;
+            fuelEnergy += whole;
+            radiated += whole - joules;
+            massIn += k.mass;
+            add(k);
+        }
     }
 }
 

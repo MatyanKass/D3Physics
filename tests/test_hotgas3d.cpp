@@ -181,17 +181,24 @@ static void flameHeight() {
     CHECK(h.flames(f, 8) == 1, "power 0 removes");
 }
 
-// Puffs leave the flame at 1.5 / sqrt(D) Hz. The frequency is prescribed: this checks the wiring only.
+// Smoke leaves the flame in swings at 1.5 / sqrt(D) Hz: counted from the size of the parcels as they appear.
+// The frequency is prescribed: this checks the wiring only.
 static void puffing() {
     for (float D : {0.3f, 0.7f, 2.0f}) {
         HotGas h;
         h.burner({1, {0, 0, 0}, D, 80000, 0});
-        int born = 0;
+        std::vector<std::pair<int, float>> born;  // step, radius
         for (int i = 0; i < 3600; ++i) {
             h.step(kDt);
-            for (const HotPuff& q : puffsOf(h)) born += q.age < 1.5f * kDt;
+            for (const HotPuff& q : puffsOf(h)) if (q.age < 1.5f * kDt) born.emplace_back(i, q.radius);
         }
-        const double f = born / 60.0, want = 1.5 / std::sqrt(double(D));
+        float lo = 1e9f, hi = 0;
+        for (auto& p : born) { lo = std::min(lo, p.second); hi = std::max(hi, p.second); }
+        CHECK(hi > 1.3f * lo, "no swing: radii %g .. %g", lo, hi);
+        std::vector<int> big;  // the steps at which a large one appears
+        for (auto& p : born) if (p.second > lo + 0.8f * (hi - lo)) big.push_back(p.first);
+        CHECK(big.size() > 10, "%zu large parcels", big.size());
+        const double f = double(big.size() - 1) / (double(big.back() - big.front()) * double(kDt)), want = 1.5 / std::sqrt(double(D));
         CHECK(std::fabs(f / want - 1) < 0.05, "D = %g: %g Hz against %g", D, f, want);
     }
 }
