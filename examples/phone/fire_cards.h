@@ -106,15 +106,18 @@ inline int cards(const FrameData& f, const d3film::Film* const* films, float ex,
         const d3film::Film* q = films[petrol ? BallFilm : ChargeFilm];
         if (!q || b[7] != 0) continue;   // in water or in the soil
         // sizes go with the cube root of the fuel (A. F. Roberts 1982), times of what rises by its own heat with the root of the size
-        const float size = petrol ? d3::det::cbrt(b[5] / 2.8f) : d3::det::cbrt(b[4]), age = (b[3] + back) / std::sqrt(size), end = q->rate;
+        const float size = petrol ? d3::det::cbrt(b[5] / 2.8f) : d3::det::cbrt(b[4]), life = (b[3] + back) / std::sqrt(size), end = q->rate;
+        // Before its top comes to the ceiling of the calculation the film runs slower and slower, and the picture as a whole
+        // grows from its foot at the pace the cloud had
+        const float easy = petrol ? 3.0f : 3.4f, soft = 0.9f, late = std::max(0.0f, life - easy), age = std::min(life, easy) + soft * (1 - d3::det::exp(-late / soft)), missed = life - age;
         const float dx = ex - b[0], dy = ey - b[1] - 3 * size, dz = ez - b[2], flat = std::max(std::sqrt(dx * dx + dz * dz), 0.5f), tx = dx / flat, tz = dz / flat;
         const float at = d3::det::pow(std::clamp((age - 0.03f) / end, 0.0f, 1.0f), 1 / 1.7f) * float(q->n - 1);
         const int k = std::min(int(at), q->n - 2);
-        const float grown = q->wide0 + (1 - q->wide0) * std::clamp(age / end, 0.0f, 1.0f) + 0.035f * std::max(0.0f, age - end), late = std::max(0.0f, age - end), left = std::max(0.0f, 1 - late / 7), high = q->high * size * grown;
+        const float grown = (q->wide0 + (1 - q->wide0) * std::clamp(age / end, 0.0f, 1.0f)) * (1 + 0.13f * missed), left = std::max(0.0f, 1 - missed / 8), high = q->high * size * grown;
         // the wind takes along what floats; the foot, that still burns, stays behind for a while
         const float t = b[3], tx_ = f.weather[0] * 0.7f * t, tz_ = f.weather[2] * 0.7f * t, away = std::sqrt(tx_ * tx_ + tz_ * tz_), reach = 0.9f * high, tie = away > reach ? 1 - reach / away : 0;
         Card c{};
-        const float foot[4] = {b[0] + tx_ * tie, b[1] + size * 6 * (1 - d3::det::exp(-0.4f * late)), b[2] + tz_ * tie, left > 0 ? 1.0f : 0.0f}; std::copy(foot, foot + 4, c.foot);
+        const float foot[4] = {b[0] + tx_ * tie, b[1], b[2] + tz_ * tie, left > 0 ? 1.0f : 0.0f}; std::copy(foot, foot + 4, c.foot);
         const float turn = std::fmod(b[6] * 13, 1.0f) > 0.5f ? -1.0f : 1.0f;
         const float axis[4] = {tz * turn, 0, -tx * turn, q->wide * size * grown}; std::copy(axis, axis + 4, c.axis);
         const float up[4] = {tx_ * (1 - tie), high, tz_ * (1 - tie), q->foot / q->wide}; std::copy(up, up + 4, c.up);
