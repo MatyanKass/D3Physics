@@ -1541,7 +1541,8 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
             }
         }
         // the films in a field of their own, that is finer: they cost a few reads a dot
-        const int kc = direct ? 1 : L.card, cw = (w + kc - 1) / kc, ch = (h + kc - 1) / kc;
+        const int kc = direct ? 1 : live.empty() ? L.card : std::max(L.card, 2),   // marched flames are soft: half as fine will do
+                   cw = (w + kc - 1) / kc, ch = (h + kc - 1) / kc;
         bool ahead = true;   // the flames lie before the clouds
         if (films || !live.empty()) {
             if (!hotOrder_.empty()) ahead = (live.empty() ? card[cards - 1].far : live.back().far) < hotOrder_.back().far + 1;

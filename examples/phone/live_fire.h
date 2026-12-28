@@ -120,6 +120,8 @@ private:
         bool taken[kFires] = {};
         auto at = [&](int i) { return &f.fires[size_t(i * kFireFloats)]; };
         auto score = [&](int i) { const float* p = at(i); const float x = p[0] - ex, y = p[1] - ey, z = p[2] - ez; return p[3] * (0.3f + p[5]) * (p[4] > 2.5f ? 6.0f : 1.0f) / (1 + std::sqrt(x * x + y * y + z * z)); };
+        // a far fire looks the same as a film and costs next to nothing so
+        auto wide = [&](int i) { const float* p = at(i); const float x = p[0] - ex, y = p[1] - ey, z = p[2] - ez; return p[3] / std::max(std::sqrt(x * x + y * y + z * z), 0.1f); };
         // a box stays with its fire while that is worth it
         for (int b = 0; b < level_.boxes; ++b) {
             Box& q = box_[b]; if (!q.on) continue;
@@ -128,14 +130,14 @@ private:
                 if (const float* p = at(i); !taken[i] && kindOf(p) == q.kind && !held(p[6], b) && std::fabs(p[0] - q.fireAt[0][0]) + std::fabs(p[2] - q.fireAt[0][2]) < 0.45f * q.dx * float(level_.n[0])) { mine = i; q.key = p[6]; }
             if (mine >= 0) {
                 int better = -1; for (int i = 0; i < n; ++i) if (!taken[i] && i != mine && score(i) > 1.8f * score(mine) && !held(at(i)[6], b)) better = i;
-                if (better >= 0) q.leave = true;
+                if (better >= 0 || wide(mine) < 0.028f) q.leave = true;
                 if (better >= 0 && at(better)[4] > 2.5f) { q = Box{}; continue; }   // a blast does not wait, and its flash hides the change
                 if (q.leave && q.show <= 0) { q = Box{}; continue; }
                 put(q, f, mine, taken); q.out = 0;
             } else if ((q.out += 1 / 60.0f) > 3.0f) q = Box{};   // burnt out: the last gas drifts off
         }
         for (int b = 0; b < level_.boxes; ++b) if (!box_[b].on) {
-            int best = -1; for (int i = 0; i < n; ++i) if (!taken[i] && !held(at(i)[6], b) && (best < 0 || score(i) > score(best))) best = i;
+            int best = -1; for (int i = 0; i < n; ++i) if (!taken[i] && !held(at(i)[6], b) && wide(i) > 0.034f && (best < 0 || score(i) > score(best))) best = i;
             if (best < 0) break;
             Box& q = box_[b]; q = Box{}; q.on = true; q.key = at(best)[6]; q.kind = kindOf(at(best)); if (at(best)[4] > 2.5f) q.show = 1;   // a blast is there at once
             q.dx = widthOf(at(best)) / float(level_.n[0]);

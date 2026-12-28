@@ -515,7 +515,7 @@ function hotPass(pv, f, s, u, t, asp) {
       }
     }
     // the films in a field of their own, that is finer: they cost a few reads a dot
-    const kc = direct ? 1 : card, cw = Math.ceil(w / kc), ch = Math.ceil(h / kc); let ahead = true;   // the flames lie before the clouds
+    const kc = direct ? 1 : burning.length ? Math.max(card, 2) : card, /* marched flames are soft: half as fine will do */ cw = Math.ceil(w / kc), ch = Math.ceil(h / kc); let ahead = true;   // the flames lie before the clouds
     if (flames) {
       if (order.length) ahead = (burning.length ? burning[burning.length - 1][26] : cards[cards.length - 1][29]) < order[order.length - 1][0] + 1;
       if (!direct) {
