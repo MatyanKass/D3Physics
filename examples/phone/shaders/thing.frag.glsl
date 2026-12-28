@@ -32,8 +32,9 @@ void main(){
   if (k > 19.5) {   // the car
     float sunlit = uWetN > 0 && dot(n, SUN) > 0.0 ? shade(vP, n) : 0.0;
     Wet w = wetSurface(vP, n, sunlit, k > 21.5 ? 1.0 : 0.0);
-    c *= w.dark; n = w.n; gloss = mix(gloss, 1.0, w.gloss); mirror = mix(mirror, 0.13, w.film);
-    wetAdd = w.add + vec3(2.2, 2.0, 1.6) * w.film * sunlit * pow(max(dot(reflect(normalize(vP - uEye), n), SUN), 0.0), 500.0);
+    float shiny = k > 21.5 ? 0.35 : 1.0;   // rubber shines less
+    c *= w.dark; n = w.n; gloss = mix(gloss, 1.0, w.gloss * shiny); mirror = mix(mirror, 0.13 * shiny, max(w.film, 0.7 * w.gloss));
+    wetAdd = w.add + vec3(2.2, 2.0, 1.6) * shiny * shiny * w.film * sunlit * pow(max(dot(reflect(normalize(vP - uEye), n), SUN), 0.0), 500.0);
   } else if (k < 11.5) { float d = drowned(vP); c *= mix(1.0, 0.5, d); gloss = mix(gloss, 0.6, d); }
   o = vec4(tone(lit(c, vP, n, gloss, mirror) + wetAdd), 1.0);
 }

@@ -69,7 +69,7 @@ Wet wetSurface(vec3 p, vec3 n0, float sunlit, float porous) {
     float have = smoothstep(0.02, 0.55, m.g + 0.4 * m.r) * (1.0 - 0.75 * trail) * (1.0 - smoothstep(0.8, 1.0, m.r)) * (porous > 0.5 ? 0.0 : 1.0);
     have *= 0.35 + 1.3 * noise(s * 4.5 + float(f) * 7.0);   // drops keep to patches, never an even spread
     w.film = film;
-    w.dark = porous > 0.5 ? mix(1.0, 0.45, smoothstep(0.02, 0.3, m.r + m.g)) : mix(1.0, 0.86, film);
+    w.dark = porous > 0.5 ? mix(1.0, 0.45, smoothstep(0.02, 0.3, m.r + m.g)) : mix(1.0, 0.86, film) * mix(1.0, 0.93, smoothstep(0.05, 0.4, m.r + m.g));
     w.gloss = film;
     if (film > 0.0) {   // the film is never quite flat: ripples drawn out along the flow
         vec2 r = vec2(noise(run * vec2(60.0, 9.0)), noise(run * vec2(60.0, 9.0) + 31.0)) - 0.5;
@@ -81,7 +81,9 @@ Wet wetSurface(vec3 p, vec3 n0, float sunlit, float porous) {
     float cells[3] = float[3](0.042, 0.022, 0.011), share[3] = float[3](0.38, 0.55, 0.7);
     for (int k = 0; k < 3; ++k) {
         float see = 1.0 - smoothstep(0.22, 0.6, fw / cells[k]);
-        if (see <= 0.0) { w.gloss = max(w.gloss, have * 0.45); continue; }
+        // too far to be seen one by one: what they do to the whole, a veil of sky and a shade deeper
+        if (see < 1.0) { w.gloss = max(w.gloss, (1.0 - see) * min(1.0, have) * 0.75); w.dark *= 1.0 - 0.05 * (1.0 - see) * min(1.0, have); }
+        if (see <= 0.0) continue;
         vec2 d; float far;
         float c = beads(s + 0.003 * vec2(noise(s * 55.0), noise(s * 55.0 + 9.0)), cells[k], have * share[k], down, float(k) * 5.3 + float(f), d, far);
         if (far >= 1.45) continue;
