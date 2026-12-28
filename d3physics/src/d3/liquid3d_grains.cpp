@@ -87,6 +87,8 @@ void Liquid::Data::sort() {
                 deep[size_t(c)] = now;
                 if (now) rowDeep[size_t(c / sx)] = 1;
             }
+            // no new water inside a body: with thin walls nothing would push it out again
+            if (sweeps && want > have && (nearby[size_t(c)] & 2)) want = have + (want - have) * freeEighths(c) / 8;
             wanted[size_t(c)] = uint16_t(std::min(want, int32_t(65535)));
             if (want > 65535) given += want - 65535;
             total += wanted[size_t(c)];
@@ -196,11 +198,26 @@ void Liquid::Data::findBand() {
     std::memset(marks.data(), 0, marks.size());
 }
 
+// Where the o-th of the eight new particles of cell c goes; top: the water of a held column ends there.
+Vec3 Liquid::Data::eighth(int c, int o, float top) const {
+    const int i = c % sx, j = (c / sx) % sy, k = c / (sx * sy);
+    return {float(i) + (o & 1 ? 0.75f : 0.25f), float(j) + top * (o & 2 ? 0.75f : 0.25f), float(k) + (o & 4 ? 0.75f : 0.25f)};
+}
+float Liquid::Data::topOf(int c) const {
+    return rim.on && rimHolds(c) ? clampf(rim.level[size_t(c % sx + sx * (c / (sx * sy)))] - float((c / sx) % sy), 0.0f, 1.0f) : 1.0f;
+}
+int Liquid::Data::freeEighths(int c) const {
+    int n = 0;
+    const float top = topOf(c);
+    for (int o = 0; o < 8; ++o) n += !inHulls(eighth(c, o, top), 0);
+    return n;
+}
+
 // New particles in cell c, places have .. end of the sorted list: in the empty eighths first, moving as the water does there.
 void Liquid::Data::refill(int c, int32_t begin, int32_t have, int32_t end) {
     const int i = c % sx, j = (c / sx) % sy, k = c / (sx * sy);
     int taken[8] = {};
-    const float top = rim.on && rimHolds(c) ? clampf(rim.level[size_t(i + sx * k)] - float(j), 0.0f, 1.0f) : 1.0f;  // water up to here
+    const float top = topOf(c);  // water up to here
     for (int32_t a = begin; a < have; ++a) {
         const Grain& g = sorted[size_t(a)];
         ++taken[(g.x - float(i) >= 0.5f ? 1 : 0) + (g.y - float(j) >= 0.5f * top ? 2 : 0) + (g.z - float(k) >= 0.5f ? 4 : 0)];
@@ -208,7 +225,8 @@ void Liquid::Data::refill(int c, int32_t begin, int32_t have, int32_t end) {
     for (int round = 0; have < end; ++round)
         for (int o = 0; o < 8 && have < end; ++o) {
             if (taken[o] > round) continue;
-            Vec3 x{float(i) + (o & 1 ? 0.75f : 0.25f), float(j) + top * (o & 2 ? 0.75f : 0.25f), float(k) + (o & 4 ? 0.75f : 0.25f)};
+            Vec3 x = eighth(c, o, top);
+            if (sweeps && (nearby[size_t(c)] & 2) && inHulls(x, 0)) continue;     // freeEighths() has seen that others are left
             if (nearby[size_t(c)] && round < 8) {
                 const Vec3 y = pushedOut(x);
                 if (lengthSq(y - x) > 0.02f) continue;  // that eighth is in the wall
@@ -311,6 +329,7 @@ void Liquid::Data::toGridPass(float fall) {
                 alignas(16) float f[4], m[4], fi[4], mi[4];
                 store(f, x - ix); store(m, y - iy); store(fi, ix); store(mi, iy);
                 const int ci = int(fi[0]), cj = int(fi[1]), ck = int(fi[2]), mx = int(mi[0]), my = int(mi[1]), mz = int(mi[2]);
+                if (nearby[size_t(ci + sx * cj + sxy * ck)] & 4) { giveCut(g, cellPlates[size_t(ci + sx * cj + sxy * ck)]); continue; }
                 auto give = [&](float* p, int c, float vel1, float wx, float wy, float wz) {
                     const F4 v = set((1.0f - wx) * vel1, 1.0f - wx, wx * vel1, wx);
                     const F4 near = v * splat(1.0f - wz), far = v * splat(wz);
@@ -373,11 +392,14 @@ void Liquid::Data::toGrainsPass(float dt) {
     const F4 toCells = splat(dt / h), keep = splat(flip), shift = splat(0.5f);
     const Vec3 lo{float(kPad) + 1e-3f, float(kPad) + 1e-3f, float(kPad) + 1e-3f};
     const Vec3 hi{float(kPad + nx) - 1e-3f, float(kPad + ny) - 1e-3f, float(kPad + nz) - 1e-3f};
+    const bool thinWalls = sweeps;
+    if (thinWalls) crushed.assign(size_t(n), 0);
     const F4 least = set(lo.x, lo.y, lo.z, -1e30f), most = set(hi.x, hi.y, hi.z, 1e30f);
     jobs->chunks(n, kChunk / 4, [&](int, int b, int e, int) {
         const float *pu = pair[0].data(), *pv = pair[1].data(), *pw = pair[2].data();
         for (int a = b; a < e; ++a) {
             Grain& g = grains[size_t(a)];
+            const Vec3 from{g.x, g.y, g.z};
             const F4 x = load(&g.x), own = load(&g.u), y = x - shift;
             const F4 ix = tofloat(trunc(x)), iy = tofloat(trunc(y));
             alignas(16) float f[4], m[4], fi[4], mi[4], d[4];
@@ -397,6 +419,13 @@ void Liquid::Data::toGrainsPass(float dt) {
                 ahead = (d0 + (d1 - d0) * fz) * splat(d[1]) + gz * splat(d[2]);
                 return a0 + gz * fz;
             };
+            F4 to;
+            if (const int c0 = ci + sx * cj + sxy * ck; nearby[size_t(c0)] & 4) {
+                Vec3 way;
+                const Vec3 v = takeCut(g, cellPlates[size_t(c0)], way);
+                g.u = v.x; g.v = v.y; g.w = v.z;
+                to = min(max(x + set(way.x, way.y, way.z, 0.0f) * toCells, least), most);
+            } else {
             F4 au, av, aw, none = zero(), none2 = zero();
             F4 su = take(pu, ci + sx * my + sxy * mz, m[1], m[2], au);
             F4 sv = take(pv, mx + sx * cj + sxy * mz, f[1], m[2], av);
@@ -408,7 +437,8 @@ void Liquid::Data::toGrainsPass(float dt) {
             const F4 pic = su + across * fx, change = sv + (none - sv) * fx;
             const F4 bent = pic + across * splat(d[0]) + au + (aw - au) * fx;
             store(&g.u, pic + keep * (own + change - pic));
-            F4 to = min(max(x + bent * toCells, least), most);
+            to = min(max(x + bent * toCells, least), most);
+            }
             alignas(16) float q[4];
             store(q, to);
             int c = int(q[0]) + sx * int(q[1]) + sxy * int(q[2]);
@@ -419,11 +449,23 @@ void Liquid::Data::toGrainsPass(float dt) {
                 q[0] = o.x; q[1] = o.y; q[2] = o.z;
                 c = int(q[0]) + sx * int(q[1]) + sxy * int(q[2]);
             }
+            if (thinWalls) {
+                Vec3 v{g.u, g.v, g.w};
+                bool stuck = false;
+                const Vec3 o = swept(from, {q[0], q[1], q[2]}, &v, stuck);
+                // squeezed between a body and the ground or a side it waits outside of the box, not in the wall; and if there is no room either, on the account
+                g.u = v.x; g.v = v.y; g.w = v.z;
+                const Vec3 beyond{0.9f, 0.9f, 0.9f}, p = vmin(vmax(o, lo - beyond), hi + beyond);
+                if (stuck || ((p.x != o.x || p.y != o.y || p.z != o.z) && inHulls(p, 0))) crushed[size_t(a)] = 1;
+                q[0] = p.x; q[1] = p.y; q[2] = p.z;
+                c = int(q[0]) + sx * int(q[1]) + sxy * int(q[2]);
+            }
             g.x = q[0]; g.y = q[1]; g.z = q[2];
             keys[size_t(a)] = c;
         }
     });
     keyed = true;
+    if (thinWalls) dropCrushed();
 }
 
 }  // namespace d3::phys::dim3
