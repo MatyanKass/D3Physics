@@ -57,6 +57,11 @@ float bedAt(double x, double z) {
     return (h(x0, z0) * (1 - u) + h(x0 + 1, z0) * u) * (1 - v) + (h(x0, z0 + 1) * (1 - u) + h(x0 + 1, z0 + 1) * u) * v;
 }
 
+// A place inside a car where the pond is not drawn: a box in the frame of the body, its floor floorX, floorZ times as wide
+// as its top (more than 1: wider, as under a greenhouse). vessel: whose water stands there instead, an index into the car's
+// list of hollows, -1: none. For the picture only, the physics does not know of them.
+struct DryBox { Vec3 centre, half; float floorX = 1, floorZ = 1; int vessel = -1; };
+
 struct Demo {
     Simulation sim;
     World& w = sim.world;
@@ -78,6 +83,8 @@ struct Fit {
     std::function<int(World&, VehicleDef&, int preset, const BodyDef&)> car;            // the body, -1: the usual boxes
     std::function<std::shared_ptr<const Hull>(const char* what, float size)> hull;      // null: the usual one
     std::function<std::vector<VesselDef>(int preset)> hollows;                          // of its cars; none: the usual ones
+    std::function<std::vector<DryBox>(int preset)> dry;                                 // inside the drawn shell; none: the usual boxes
+    std::function<std::vector<std::pair<int, int>>()> others;                           // body and preset of the other cars
 } fit;
 std::shared_ptr<const Hull> fitted(const char* what, float size, std::shared_ptr<const Hull> usual) {
     auto h = fit.hull ? fit.hull(what, size) : nullptr;
@@ -496,16 +503,55 @@ EX(demo_skids) int demo_skids(float* out) {
     return n;
 }
 // The pond: nx * nz cells of 4 floats: height of the water (or the ground), depth, velocity x and z. info[28] = quality rung, [24] = nx.
-// Open vessels, 18 floats each: middle, turn, half size, width of the floor against the top (x, z), the plane of its water
-// (normal, distance from the middle), m^3 in it, foam. Those whose water LiquidZone moves are left out.
+// The hollows the pond is not drawn in, 18 floats each: middle, turn, half size, width of the floor against the top (x, z),
+// the plane of its water (normal, distance from the middle), m^3 in it, foam. First the insides of the cars, then the other
+// open vessels; those whose water LiquidZone moves are left out. Places and turns are of the bodies as they are now, after
+// the step (the water was moved before them), so that a hole goes with the drawn car at any speed.
 std::vector<float> vesselOut;
+std::vector<DryBox> dryOf(int preset) {
+    if (fit.dry) { auto list = fit.dry(preset); if (!list.empty()) return list; }
+    const ChassisDef c = vehiclePreset(VehiclePreset(std::min(preset, 6))).chassis;
+    std::vector<DryBox> out{{c.offset, c.half * 0.98f, 1, 1, 0}};
+    if (c.cabinHalf.x > 0) out.push_back({c.cabinOffset, c.cabinHalf * 0.98f, 1, 1, 1});
+    return out;
+}
+void hollowOut(Vec3 c, Quat q, Vec3 h, float floorX, float floorZ, Vec3 n, float level, float volume, float foam) {
+    const float o[18] = {c.x, c.y, c.z, q.x, q.y, q.z, q.w, h.x, h.y, h.z, floorX, floorZ, n.x, n.y, n.z, level, volume, foam};
+    vesselOut.insert(vesselOut.end(), o, o + 18);
+}
 EX(demo_vessels) const float* demo_vessels() {
     vesselOut.clear();
-    if (demo->sim.has(Part::Water)) for (const Vessel& v : demo->sim.water().vessels()) {
-        if (!v.alive || v.held || v.def.enclosed) continue;
-        const Vec3 c = toVec3(v.centre), h = v.def.half, n = v.normal;
-        const float o[18] = {c.x, c.y, c.z, v.rotation.x, v.rotation.y, v.rotation.z, v.rotation.w, h.x, h.y, h.z, v.def.floorX, v.def.floorZ, n.x, n.y, n.z, dot(n, between(v.centre, v.surface)), v.volume, v.foam};
-        vesselOut.insert(vesselOut.end(), o, o + 18);
+    if (!demo->sim.has(Part::Water)) return vesselOut.data();
+    const std::vector<Vessel>& all = demo->sim.water().vessels();
+    // the insides of one car; mine: its vessels, or none
+    const auto car = [&](int body, int preset, const std::vector<int>* mine) {
+        const Vec3 at = demo->w.position(body);
+        const Quat turn = demo->w.rotation(body);
+        for (const DryBox& box : dryOf(preset)) {
+            const Vec3 c = at + rotate(turn, box.centre);
+            Vec3 n{0, 1, 0};
+            float level = -10, volume = 0, foam = 0;
+            if (mine && box.vessel >= 0 && box.vessel < int(mine->size())) {
+                const Vessel& v = all[size_t((*mine)[size_t(box.vessel)])];
+                if (v.alive && !v.held && v.volume > 0) {
+                    const Quat since = turn * conj(v.rotation);   // the water goes with the body
+                    n = rotate(since, v.normal);
+                    const Vec3 surface = at + rotate(turn, v.def.centre) + rotate(since, between(v.centre, v.surface));
+                    level = dot(n, surface - c); volume = v.volume; foam = v.foam;
+                }
+            }
+            hollowOut(c, turn, box.half, box.floorX, box.floorZ, n, level, volume, foam);
+        }
+    };
+    car(demo->car.body(), demo->preset, &demo->hollows);
+    if (fit.others) for (const auto& o : fit.others()) car(o.first, o.second, nullptr);
+    for (size_t i = 0; i < all.size(); ++i) {
+        const Vessel& v = all[i];
+        if (!v.alive || v.held || v.def.enclosed || std::find(demo->hollows.begin(), demo->hollows.end(), int(i)) != demo->hollows.end()) continue;
+        const Vec3 at = demo->w.position(v.def.body);
+        const Quat turn = demo->w.rotation(v.def.body), since = turn * conj(v.rotation);
+        const Vec3 n = rotate(since, v.normal);
+        hollowOut(at + rotate(turn, v.def.centre), turn, v.def.half, v.def.floorX, v.def.floorZ, n, dot(n, rotate(since, between(v.centre, v.surface))), v.volume, v.foam);
     }
     return vesselOut.data();
 }

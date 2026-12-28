@@ -190,9 +190,9 @@ function pondPass() {
   gl.bindFramebuffer(gl.FRAMEBUFFER, pond.fbWave); gl.useProgram(P.wave.p); bind(P.wave, [['uFill', pond.fill], ['uField', pond.field]]); gl.uniform1f(P.wave.u.uCell, PONDS / W); gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE);
 }
-function vessels() {   // the nearest four, see hollows.glsl
-  const p = ex.demo_vessels(), all = ex.demo_vessel_count(), v = F(p, all * 18), data = new Float32Array(80), wet = [];
-  const near = [...Array(all).keys()].sort((a, b) => Math.hypot(v[a * 18] - cam.eye[0], v[a * 18 + 2] - cam.eye[2]) - Math.hypot(v[b * 18] - cam.eye[0], v[b * 18 + 2] - cam.eye[2])).slice(0, 4);
+function vessels() {   // the nearest twenty, see hollows.glsl
+  const p = ex.demo_vessels(), all = ex.demo_vessel_count(), v = F(p, all * 18), data = new Float32Array(400), wet = [];
+  const near = [...Array(all).keys()].filter(a => v[a * 18 + 16] > 0 || v[a * 18 + 1] - Math.hypot(v[a * 18 + 7], v[a * 18 + 8], v[a * 18 + 9]) * Math.max(1, v[a * 18 + 10], v[a * 18 + 11]) < 1.5).sort((a, b) => Math.hypot(v[a * 18] - cam.eye[0], v[a * 18 + 2] - cam.eye[2]) - Math.hypot(v[b * 18] - cam.eye[0], v[b * 18 + 2] - cam.eye[2])).slice(0, 20);
   near.forEach((a, k) => { const o = v.subarray(a * 18, a * 18 + 18); data.set([o[0], o[1], o[2], o[10], o[3], o[4], o[5], o[6], o[7], o[8], o[9], o[11], o[12], o[13], o[14], o[15], o[16], o[17], 0, 0], k * 20); if (o[16] > .002 * 4 * o[7] * o[9]) wet.push(k); });
   return { data, wet, n: near.length };
 }

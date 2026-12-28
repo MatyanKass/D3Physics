@@ -139,6 +139,7 @@ private:
     void pond(const Frame& f);
     void pondFree();
     void pondPass(const Frame& f);
+    static constexpr int kHollows = 20;   // as in hollows.glsl
     void pondUse(const Program& p, const Scene& s);
     int vessels(const Scene& s, float* out, int* wet, int& wetN) const;
     void bind(const Program& p, std::initializer_list<std::pair<const char*, GLuint>> list);
@@ -545,16 +546,19 @@ void GlRenderer::pondUse(const Program& p, const Scene& s) {
     glUniform1i(p["uQ"], s.waterLook);
 }
 
-// The nearest four, between the two steps, as hollows.glsl wants them. wet: those with water to draw.
+// The nearest twenty, between the two steps, as hollows.glsl wants them. wet: those with water to draw.
 int GlRenderer::vessels(const Scene& s, float* out, int* wet, int& wetN) const {
     const std::vector<float>& now = s.now->vessels;
     const std::vector<float>* old = s.before && s.before->era == s.now->era && s.before->vessels.size() == now.size() ? &s.before->vessels : nullptr;
-    std::fill(out, out + 80, 0.0f);
+    std::fill(out, out + kHollows * 20, 0.0f);
     std::vector<int> order;
-    for (int i = 0; i < int(now.size() / 18); ++i) order.push_back(i);
+    for (int i = 0; i < int(now.size() / 18); ++i) {   // an empty one higher than the pond ever stands cuts nothing
+        const float* v = &now[size_t(i) * 18];
+        if (v[16] > 0 || v[1] - len({v[7], v[8], v[9]}) * std::max({1.0f, v[10], v[11]}) < 1.5f) order.push_back(i);
+    }
     const auto away = [&](int i) { return std::hypot(now[size_t(i) * 18] - s.eye.x, now[size_t(i) * 18 + 2] - s.eye.z); };
     std::sort(order.begin(), order.end(), [&](int a, int b) { return away(a) < away(b); });
-    const int n = std::min(int(order.size()), 4);
+    const int n = std::min(int(order.size()), kHollows);
     for (int k = 0; k < n; ++k) {
         float v[18];
         const float *b = &now[size_t(order[size_t(k)]) * 18], *a = old ? &(*old)[size_t(order[size_t(k)]) * 18] : b;
@@ -787,9 +791,9 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
             glUniform2f(P[Pond]["uLens"], (kFar + kNear) / (kNear - kFar), 2 * kFar * kNear / (kNear - kFar)); glUniform3f(P[Pond]["uRise"], f.y, side.y * t * aspect, up.y * t);
             const float* hole = skinN_ ? s.now->skins[0].hole : nullptr;
             glUniform4f(P[Pond]["uHole"], hole ? hole[0] : 1, hole ? hole[1] : 1, hole ? hole[2] : 0, hole ? hole[3] : 0);
-            float ves[80]; int wet[4], wetN = 0;
+            float ves[kHollows * 20]; int wet[kHollows], wetN = 0;
             const int vesN = vessels(s, ves, wet, wetN);
-            glUniform4fv(P[Pond]["uVes[0]"], 20, ves); glUniform2i(P[Pond]["uIn"], vesN, -1);
+            glUniform4fv(P[Pond]["uVes[0]"], kHollows * 5, ves); glUniform2i(P[Pond]["uIn"], vesN, -1);
             glBindVertexArray(pond_.vao); glDrawElements(GL_TRIANGLES, pond_.n, GL_UNSIGNED_INT, nullptr);
             glUniform4f(P[Pond]["uHole"], 1, 1, 0, 0); glBindVertexArray(empty_);
             for (int k = 0; k < wetN; ++k) { glUniform2i(P[Pond]["uIn"], vesN, wet[k]); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); }

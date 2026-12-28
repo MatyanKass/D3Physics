@@ -45,6 +45,11 @@ struct More {
     int world = 0;
     std::vector<Rival> rivals;
 } more;
+std::vector<std::pair<int, int>> otherCars() {   // for the holes in the pond
+    std::vector<std::pair<int, int>> out;
+    for (const Rival& r : more.rivals) out.push_back({r.car.body(), r.preset});
+    return out;
+}
 
 // On the centre line of the track, metres further on than the direction a.
 Vec3 onTrack(float a, float further, float side) {
@@ -57,6 +62,7 @@ float headingTo(Vec3 from, Vec3 to) { return det::atan2(to.x - from.x, to.z - fr
 void makeMore(int world) {
     ::Demo& d = *::demo;
     more.rivals.clear(); more.world = world;
+    ::fit.others = otherCars;
     if (world >= 1 && world <= 3) {   // a block of boxes, balls and capsules falls down beside the slab
         const int n = world == 1 ? 300 : world == 2 ? 1000 : 3000, nx = world == 3 ? 20 : 10, nz = world == 1 ? 5 : 10;
         for (int i = 0; i < n; ++i) {

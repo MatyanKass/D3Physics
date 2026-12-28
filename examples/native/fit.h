@@ -89,6 +89,28 @@ std::vector<VesselDef> fitHollows(int preset) {
     }
     return out;
 }
+// The inside of the drawn shells, about 3 cm within the paint (measured on the drawn triangles); the wheel arches are left
+// out, real ones flood. The last number names the hollow of fitHollows whose water stands there.
+std::vector<DryBox> fitDry(int preset) {
+    if (preset == kPickup) return {
+        {{0, 0.825f, -1.73f}, {0.92f, 0.345f, 0.87f}, 1, 1, 3},        // the bed, to the tops of its sides
+        {{0, 0.65f, 0.74f}, {0.56f, 0.20f, 1.60f}, 1, 1, 0},           // between the front wheels
+        {{0, 0.65f, 0.05f}, {0.90f, 0.20f, 0.90f}, 1, 1, 0},           // between the sills
+        {{0, 1.00f, 0.69f}, {0.90f, 0.17f, 1.56f}, 1, 1, 0},           // bonnet and doors
+        {{0, 1.46f, -0.28f}, {0.73f, 0.33f, 0.58f}, 1.17f, 1, 1},      // cab
+        {{0, 1.32f, 0.56f}, {0.77f, 0.17f, 0.30f}, 1.1f, 1.4f, 1},     // behind the windscreen
+    };
+    if (preset > 2 && preset != 4) return {};
+    const float lift = vehiclePreset(VehiclePreset(preset)).chassis.offset.y - ChassisDef{}.offset.y;
+    std::vector<DryBox> out{
+        {{0, 0.49f, -0.12f}, {0.53f, 0.27f, 1.85f}, 1, 1, 0},          // between the wheels, nose to tail
+        {{0, 0.49f, 0.0f}, {0.84f, 0.27f, 0.85f}, 1, 1, 0},            // between the sills
+        {{0, 0.78f, -0.15f}, {0.84f, 0.18f, 1.75f}, 1, 1, 0},          // above the wheels
+        {{0, 1.09f, -0.30f}, {0.55f, 0.18f, 0.62f}, 1.22f, 1.55f, 1},  // under the roof, wider and longer at the foot
+    };
+    for (DryBox& b : out) b.centre.y += lift;
+    return out;
+}
 std::shared_ptr<const Hull> fitHull(const char* what, float size) {
     std::string name = what;
     if (name == "stone") { name += " " + std::to_string(shapes.stones % 5 + 1); ++shapes.stones; }
@@ -163,7 +185,7 @@ void fitShapes(const models::Library* l) {
     if (!l) { fit = {}; return; }
     shapes.crate[0] = shapes.find("crate"); shapes.crate[1] = shapes.find("crate 2"); shapes.plank = shapes.find("plank"); shapes.raft = shapes.find("raft"); shapes.pole = shapes.find("flag pole");
     for (int i = 0; i < 4; ++i) shapes.brick[i] = shapes.find("brick " + std::to_string(i + 1));
-    fit.car = fitCar; fit.hull = fitHull; fit.hollows = fitHollows;
+    fit.car = fitCar; fit.hull = fitHull; fit.hollows = fitHollows; fit.dry = fitDry;
 }
 void standScenery(World& w, const std::vector<Decor>& all) {
     for (const Decor& d : all) {
