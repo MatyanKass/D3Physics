@@ -812,7 +812,7 @@ EX(demo_puffs) const float* demo_puffs() {
     f.embers.clear(); f.scorch.clear(); f.booms.clear();
     b.after.write(f);
     b.clock.step(f, kDt, f.clock);
-    b.seen.reserve(size_t(d3fire::kPuffs * d3fire::kPuffFloats)); b.seen.clear();
+    b.seen.reserve(size_t((d3fire::kPuffs + 200) * d3fire::kPuffFloats)); b.seen.clear();
     for (size_t i = 0; i < f.puffs.size(); i += size_t(d3fire::kPuffFloats)) {
         HotPuff q; std::memcpy(&q, &f.puffs[i], sizeof q);
         if (q.petrol > 0) continue;   // a film shows it (fire_cards.h)
@@ -826,7 +826,22 @@ EX(demo_puffs) const float* demo_puffs() {
             q.radius *= 1 + 0.25f * gust;
             q.x += up * (0.16f * det::sin(born * 2.3f) + 0.09f * det::sin(born * 5.1f + 2)); q.z += up * (0.16f * det::sin(born * 1.9f + 4) + 0.09f * det::sin(born * 4.3f));
         }
-        const float* v = &q.x; b.seen.insert(b.seen.end(), v, v + d3fire::kPuffFloats);
+        const float* v = &q.x;
+        if (q.kind == 1 && q.radius > 0.5f && b.seen.size() + 5 * size_t(d3fire::kPuffFloats) + (f.puffs.size() - i) <= f.puffs.size() + size_t(200 * d3fire::kPuffFloats)) {
+            // A wide fire sends up few and big parcels. Each is drawn as five smaller ones with the same soot, that lag behind
+            // and turn about each other, so the column is lumps and rags, not one egg.
+            const HotPuff whole = q; const float run = std::sqrt(q.vx * q.vx + q.vy * q.vy + q.vz * q.vz) * 0.9f;
+            for (int k = 0; k < 5; ++k) {
+                const float a = 6.2831853f * (q.seed * 7 + 0.382f * float(k)) + 0.5f * std::min(q.age, 12.0f) * (k & 1 ? 1.0f : -0.7f), h = float(k) * 0.5f - 1, far = (0.45f + 0.5f * std::fmod(q.seed * 31 + 0.618f * float(k), 1.0f)) * whole.radius;
+                const float size = 0.42f + 0.22f * std::fmod(q.seed * 57 + 0.755f * float(k), 1.0f);
+                q.radius = whole.radius * size; q.extinction = whole.extinction * 0.2f / (size * size * size);
+                q.x = whole.x + far * det::cos(a) + h * 0.35f * run * whole.vx / std::max(run, 0.1f); q.z = whole.z + far * det::sin(a) + h * 0.35f * run * whole.vz / std::max(run, 0.1f);
+                q.y = whole.y + h * std::max(0.5f * whole.radius, 0.35f * run); q.seed = std::fmod(whole.seed + 0.21f * float(k), 1.0f);
+                b.seen.insert(b.seen.end(), v, v + d3fire::kPuffFloats);
+            }
+            continue;
+        }
+        b.seen.insert(b.seen.end(), v, v + d3fire::kPuffFloats);
     }
     const int n = b.volumes.build(reinterpret_cast<const HotPuff*>(b.seen.data()), int(b.seen.size()) / d3fire::kPuffFloats, HotParams{}.sun, firePuffs <= 160 ? 24 : firePuffs <= 600 ? 40 : 56, kDt);
     f.boxes.clear();
@@ -994,8 +1009,8 @@ EX(demo_blast) void demo_blast() {
                 d.spills.clear();
                 // one low carpet; as it goes out from its edge, two puddles are left
                 for (int k = 0; k < 3; ++k) {
-                    const float turn = 2.6f * float(k) + 0.7f * float(d.spilt), wide = k == 0 ? 4.2f : 1.5f - 0.3f * float(k), off = k == 0 ? 0.0f : 1.2f, sx = float(at.x) + off * det::cos(turn), sz = float(at.z) + off * det::sin(turn);
-                    d.spills.push_back({200 + d.spilt++ % 24, {sx, double(bed) + 0.02, sz}, wide, kFilmBurns * 0.785f * wide * wide * (k == 0 ? 3.6f : 2.0f + 0.8f * float(k)), k == 0 ? 0.6f : 3.6f});
+                    const float turn = 2.6f * float(k) + 0.7f * float(d.spilt), wide = k == 0 ? 6.0f : 1.7f - 0.3f * float(k), off = k == 0 ? 0.0f : 1.6f, sx = float(at.x) + off * det::cos(turn), sz = float(at.z) + off * det::sin(turn);
+                    d.spills.push_back({200 + d.spilt++ % 24, {sx, double(bed) + 0.02, sz}, wide, kFilmBurns * 0.785f * wide * wide * (k == 0 ? 7.0f : 2.5f + 1.2f * float(k)), k == 0 ? 0.5f : 7.0f});
                 }
             }
         }
