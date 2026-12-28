@@ -238,7 +238,7 @@ Model makeCoupe() {
         if (l < 2) cut(m, F, [&](V p) { double e = 0; shape.lower(p, &e); return e; }, [](V p) { return p.z < -1.95 && p.y > 0.86; });
         // gaps between the panels
         if (fine) {
-            auto gap = [&](const Field& g, const std::function<bool(V)>& where) { s.gap(g, where, kPaint, kGapA, kGapB); };
+            auto gap = [&](const Field& g, const std::function<bool(V)>& where) { s.gap(g, where, kPaint, kGapA, kGapB, 0.0038); };
             gap([&](V p) { return door(p.z, p.y); }, [&](V p) { return isSide(p) && p.y > 0.24 && p.y < 1.0 && dlo(p) > -0.004; });
             gap([&](V p) { return bonnet(p.x, p.z); }, [&](V p) { return p.z > 0.9 && p.y > 0.55 && p.x < 0.66 && gradient(F, p).y > 0.35; });
             gap([&](V p) { return boot(p.x, p.y); }, [&](V p) { return p.z < -1.55 && gradient(F, p).x < 0.62; });

@@ -16,7 +16,8 @@ public:
 private:
     const models::Library* l_ = nullptr;
     const std::vector<Decor>* decor_ = nullptr;
-    int car_[8];                         // model for each preset, -1: none
+    static constexpr int kCarLooks = 10;
+    int car_[kCarLooks];                         // model for each preset, -1: none
     std::vector<float> size_, tall_;     // m, of each model
     std::vector<char> card_;             // has a far picture
     std::vector<int> lastOf_;            // by Item::place(): place among the items of the step before

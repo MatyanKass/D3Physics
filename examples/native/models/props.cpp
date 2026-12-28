@@ -69,7 +69,7 @@ Thing crate(int kind) {
                 const double cut = s < 2 ? h : s < 4 ? h - 0.017 : h;
                 for (int q = -1; q <= 1; q += 2) {
                     board(o, MaterialId::Wood, n * h + v * (q * (h - f)), u, n, cut, f, 0.017, b, dice() * 4);
-                    board(o, dice() < 0.4 ? MaterialId::WoodDark : MaterialId::Wood, n * (h - 0.0005) + u * (q * (h - f)), v, n, h - 2 * f, f, 0.017, b, dice() * 4);
+                    { const bool dark = dice() < 0.4; const double grain = dice() * 4; board(o, dark ? MaterialId::WoodDark : MaterialId::Wood, n * (h - 0.0005) + u * (q * (h - f)), v, n, h - 2 * f, f, 0.017, b, grain); }
                 }
                 const double a = (s & 1 ? -1 : 1) * kPi / 4; const V d = u * det::cos(a) + v * det::sin(a);
                 if (s < 4) board(o, MaterialId::Wood, n * (h - 0.003), d, n, (h - 2 * f) * std::sqrt(2.0), f * 0.92, 0.014, b, dice() * 4);
@@ -85,7 +85,7 @@ Thing crate(int kind) {
                 for (int i = 0; i < 4; ++i) {
                     const double y = -0.3 + 0.2 * i, lean = 0.012 * (dice() - 0.5), w = 0.062 + 0.01 * dice(), grain = dice() * 5;
                     const V d = unit(u + v * lean);
-                    board(o, dice() < 0.25 ? MaterialId::Wood : MaterialId::WoodGrey, n * (h - 0.002 - 0.004 * dice()) + v * y, d, n, h - 0.004 - 0.012 * dice(), w, 0.02, b, grain);
+                    { const bool fresh = dice() < 0.25; const double down = 0.004 * dice(), cut = 0.012 * dice(); board(o, fresh ? MaterialId::Wood : MaterialId::WoodGrey, n * (h - 0.002 - down) + v * y, d, n, h - 0.004 - cut, w, 0.02, b, grain); }
                     if (l == 0) for (double x : {-1.0, 1.0}) for (double e : {-0.45, 0.45}) nail(o, n * (h - 0.0005) + u * (x * (h - post)) + v * (y + e * w + lean * x * (h - post)), u, n);
                 }
             }

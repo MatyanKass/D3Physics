@@ -61,7 +61,7 @@ int main() {
     // solid all around in every LOD; the rest is open where nobody looks (boards on a core, the cone on its plate, wells, seats, leaves)
     const std::set<std::string> solid{"plank", "brick 1", "brick 2", "brick 3", "brick 4", "stone 1", "stone 2", "stone 3", "stone 4", "stone 5", "beach ball"};
     const std::map<std::string, std::vector<uint32_t>> budget = {   // whole vehicles with four wheels; else the parts together
-        {"coupe", {36000, 6000, 1600}}, {"pickup", {38000, 7000, 2200}}};
+        {"coupe", {53000, 11600, 1600}}, {"pickup", {64000, 13000, 2200}}, {"lorry", {45000, 9500, 1200}}, {"buggy", {30000, 5000, 1500}}};   // some 24000 and 6000 of them are the cabin, drawn only from near
     for (const std::string& name : modelNames()) {
         const Model m = buildModel(name), again = buildModel(name);
         CHECK(m.vertices.size() == again.vertices.size() && m.indices == again.indices && std::memcmp(m.vertices.data(), again.vertices.data(), m.vertices.size() * sizeof(Vertex)) == 0, "%s differs between two runs", name.c_str());
@@ -135,8 +135,8 @@ int main() {
         CHECK(t.bytes.size() == want && t.bytes == t2.bytes && t.width <= 512, "texture %d", i); bytes += t.bytes.size(); sum = mixIn(sum, t.bytes.data(), t.bytes.size());
     }
     // the same on every compiler and processor (seen: gcc and clang on x64, clang on arm64). New pictures: a new number
-    CHECK(shapes == 0x9b2df2a484e53c1cull, "models: %016llx", (unsigned long long)shapes);
-    CHECK(sum == 0x6c7b1af615c134c6ull, "textures: %016llx", (unsigned long long)sum);
+    CHECK(shapes == 0x621a3c36841e9fd3ull, "models: %016llx", (unsigned long long)shapes);
+    CHECK(sum == 0xccad93600a0678d9ull, "textures: %016llx", (unsigned long long)sum);
     std::printf("textures %.1f MB\n%s\n", double(bytes) / 1048576, bad ? "FAILED" : "ok");
     return bad != 0;
 }

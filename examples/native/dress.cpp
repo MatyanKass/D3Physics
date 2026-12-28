@@ -32,7 +32,7 @@ void Wardrobe::make(const models::Library* l, const std::vector<Decor>* decor) {
     if (!l) return;
     auto find = [&](const char* n) { for (size_t i = 0; i < l->models.size(); ++i) if (l->models[i].name == n && !l->models[i].parts.empty()) return int(i); return -1; };
     car_[0] = car_[1] = car_[2] = car_[4] = find("coupe");
-    car_[7] = find("pickup");
+    car_[7] = find("pickup"); car_[8] = find("lorry"); car_[9] = find("buggy");
     for (const models::Model& m : l->models) {
         float most = 0, top = 0; bool card = false;
         for (const models::Part& p : m.parts) { for (int k = 0; k < 3; ++k) most = std::max(most, p.hi[k] - p.lo[k]); top = std::max(top, p.hi[1] - p.lo[1]); card = card || p.kind == models::Part::Card; }
@@ -73,14 +73,14 @@ void Wardrobe::dress(Scene& s) {
     for (size_t k = 0; k < s.now->cars.size(); ++k) {
         const CarPose& c = s.now->cars[k];
         const CarPose* o = old && (*old)[k].preset == c.preset ? &(*old)[k] : nullptr;
-        const int model = c.preset >= 0 && c.preset < 8 ? car_[c.preset] : -1;
+        const int model = c.preset >= 0 && c.preset < kCarLooks ? car_[c.preset] : -1;
         dressed_.push_back(model >= 0);
         if (model < 0) continue;
         const Pose body = between(o ? o->body : nullptr, c.body, s.mix);
         MeshItem i;
         i.model = model; i.size = 4.2f;
         std::memcpy(i.tint, kColours[c.colour % 7], 12); i.tint[3] = 1;
-        if (c.preset == 7) std::memcpy(i.tint, l_->models[size_t(model)].paint, 12);
+        if (c.preset >= 7) std::memcpy(i.tint, l_->models[size_t(model)].paint, 12);
         i.lamps[0] = 0.25f; i.lamps[1] = c.brake; i.lamps[2] = c.back; i.lamps[3] = 0;
         auto put = [&](int part, V3 p, Q4 q, bool mirror) {
             i.part = part; i.mirror = mirror;
@@ -99,7 +99,7 @@ void Wardrobe::dress(Scene& s) {
                 const bool right = c.right[w];
                 {   // a hard landing lifts it more than the wing allows
                     const V3 top = turn(body.q, {0, 1, 0});
-                    const float rest = p.places.size() >= size_t(3 * w + 2) ? p.places[size_t(3 * w + 1)] + c.lift : 1e9f, high = dot(hub.p - body.p, top) - rest, room = c.preset == 7 ? models::kPickupRoom : models::kCoupeRoom;
+                    const float rest = p.places.size() >= size_t(3 * w + 2) ? p.places[size_t(3 * w + 1)] + c.lift : 1e9f, high = dot(hub.p - body.p, top) - rest, room = c.preset == 7 ? models::kPickupRoom : c.preset == 8 ? models::kLorryRoom : c.preset == 9 ? models::kBuggyRoom : models::kCoupeRoom;
                     if (high > room) hub.p = hub.p - top * (high - room);
                 }
                 if (p.kind == Kind::Wheel) put(int(n), hub.p, right ? times(hub.q, about({0, 1, 0}, 3.14159265f)) : hub.q, false);

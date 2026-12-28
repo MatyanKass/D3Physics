@@ -94,7 +94,7 @@ std::shared_ptr<const Hull> fitted(const char* what, float size, std::shared_ptr
     auto h = fit.hull ? fit.hull(what, size) : nullptr;
     return h ? h : usual;
 }
-int presets() { return fit.car ? 8 : 7; }   // the eighth is only known to the program around
+int presets() { return fit.car ? 10 : 7; }   // the last three are only known to the program around
 
 int add(Demo& d, BodyType type, Vec3 p, Vec3 half, Look look, float density, float turn = 0) {
     BodyDef b;

@@ -11,7 +11,7 @@
 namespace app {
 namespace {
 
-const char* const kCars[] = {"Аркада", "Дрифт", "Ралли", "Грузовик", "Реалистичная", "Танк", "Мотоцикл", "Пикап"};
+const char* const kCars[] = {"Аркада", "Дрифт", "Ралли", "Грузовик", "Реалистичная", "Танк", "Мотоцикл", "Пикап", "Бортовой грузовик", "Багги"};
 const char* const kSceneNames[kScenes] = {"Куча, 200 тел", "Куча, 1000 тел", "Пирамида, 210", "20 машин", "12 манекенов", "Стена и ядра"};
 const char* const kWorldNames[kWorlds] = {"Двор", "300 тел", "1000 тел", "3000 тел", "Большая стена", "20 машин"};
 constexpr float kInk[4] = {0.949f, 0.941f, 0.918f, 1}, kDim[4] = {0.725f, 0.714f, 0.675f, 1}, kPanel[4] = {0.078f, 0.094f, 0.11f, 0.62f}, kHot[4] = {1, 0.541f, 0.239f, 1},
@@ -28,6 +28,16 @@ std::string num(double v, int digits) {
     std::string s = say("%.*f", digits, v);
     for (char& c : s) if (c == '.') c = ',';
     return s;
+}
+// Where the driver's eyes are, for cars with a cabin; else above the bonnet.
+V3 driverEye(int preset, float lift) {
+    switch (D3_DEMO_MODELS ? preset : 10) {
+        case 0: case 1: case 2: case 4: return {0.355f, 1.10f + lift, -0.20f};
+        case 7: return {0.40f, 1.49f, 0.02f};
+        case 8: return {0.48f, 2.00f, 1.58f};
+        case 9: return {0.29f, 1.24f, -0.40f};
+        default: return {0, preset == 3 ? 2.6f : 1.25f, 0.5f};
+    }
 }
 float away(V3 eye) { return std::hypot(eye.x - kPondX, eye.z - kPondZ); }
 
@@ -67,7 +77,7 @@ void App::advance(int n) { sim_.step(n); }
 
 void App::press(Key k) {
     switch (k) {
-        case Key::Car: preset_ = (preset_ + 1) % (D3_DEMO_MODELS && !plain ? 8 : 7); buttons_[0].text = kCars[preset_]; sim_.send({Command::Car, {float(preset_)}}); break;
+        case Key::Car: preset_ = (preset_ + 1) % (D3_DEMO_MODELS && !plain ? 10 : 7); buttons_[0].text = kCars[preset_]; sim_.send({Command::Car, {float(preset_)}}); break;
         case Key::Ball: { const V3 f = unit(at_ - eye_), p = eye_ + f * 1.5f; sim_.send({Command::Ball, {p.x, p.y, p.z, f.x, f.y + 0.04f, f.z}}); break; }
         case Key::Blast: sim_.send({Command::Blast, {}}); break;
         case Key::Crates: sim_.send({Command::Crates, {50}}); break;
@@ -160,12 +170,12 @@ void App::follow(const Sim::View& v, float mix, float dt) {
     held_ -= dt;
     if (held_ < 0 && fast > 4) { orbit_ *= std::exp(-2 * dt); lift_ *= std::exp(-2 * dt); }
     const float reach[] = {6.2f, 13, 0}, high[] = {2.1f, 5, 0};
-    const float y = yaw_ + orbit_, far = reach[mode_] * (preset_ == 3 || preset_ == 5 ? 1.5f : 1.0f) + fast * 0.03f, up = high[mode_] * (preset_ == 3 ? 1.6f : 1.0f) + far * std::sin(lift_);
+    const float y = yaw_ + orbit_, far = reach[mode_] * (preset_ == 3 || preset_ == 5 || preset_ == 8 ? 1.5f : 1.0f) + fast * 0.03f, up = high[mode_] * (preset_ == 3 || preset_ == 8 ? 1.6f : 1.0f) + far * std::sin(lift_);
     snap_ = false;
     glide_ = fixed_ ? V3{} : vel;
     if (fixed_) return;
     if (ride_) { eye_ = p + turn(q, rideEye_); at_ = p + turn(q, rideAt_); return; }
-    if (mode_ == 2) { eye_ = p + turn(q, {0, preset_ == 3 ? 2.6f : 1.25f, 0.5f}); at_ = eye_ + turn(q, {std::sin(orbit_), -lift_ * 0.5f, std::cos(orbit_)}); }
+    if (mode_ == 2) { eye_ = p + turn(q, driverEye(plain ? 10 : preset_, v.now->cars.empty() ? 0.0f : v.now->cars[0].lift)); at_ = eye_ + turn(q, {std::sin(orbit_), -lift_ * 0.5f, std::cos(orbit_)}); }
     else { at_ = p + V3{0, 1.1f, 0}; eye_ = p + V3{-std::sin(y) * far, 1 + up, -std::cos(y) * far}; }
 }
 

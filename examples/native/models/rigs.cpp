@@ -13,7 +13,11 @@ void paintOf(Model& m, float r, float g, float b) { m.paint[0] = r; m.paint[1] =
 void lampUnit(Out& o, V at, double r, MaterialId light, int sides) {      // a round lamp that looks along +z
     Out p;
     turnedX(p, MaterialId::Chrome, {{r * 1.15, -0.05, true}, {r * 1.18, 0.012}, {r, 0.014, true}}, sides);
-    turnedX(p, light, {{r, 0.006}, {r * 0.75, 0.022}, {0.0, 0.032}}, sides);
+    if (r > 0.05 && sides > 8) {      // a bowl with a bulb behind glass
+        turnedX(p, MaterialId::LampReflector, {{r, 0.012, true}, {r * 0.88, -0.010}, {r * 0.6, -0.028}, {0.0, -0.040}}, sides);
+        turnedX(p, light, {{r * 0.30, -0.034, true}, {r * 0.28, -0.008}, {0.0, 0.006}}, sides / 2 + 2);
+        turnedX(p, MaterialId::LampGlass, {{r, 0.010}, {r * 0.6, 0.024}, {0.0, 0.029}}, sides);
+    } else turnedX(p, light, {{r, 0.006}, {r * 0.75, 0.022}, {0.0, 0.032}}, sides);
     put(o, p, turnY(-kPi / 2), at);
 }
 void mudFlap(Out& o, V at, double half) { block(o, MaterialId::PlasticBlack, at, {half, 0.17, 0.008}, 0); }
@@ -104,7 +108,7 @@ Model makeLorry() {
             tube(half, MaterialId::PaintDark, {{1.03, 1.70, 2.36}, {1.22, 1.72, 2.46}, {1.23, 2.02, 2.46}, {1.00, 2.10, 2.32}}, 0.016, fine ? 8 : 4, false);
             block(half, MaterialId::PlasticBlack, {1.24, 1.86, 2.46}, {0.035, 0.17, 0.085}, fine ? 0.025 : 0);
             if (fine) block(half, MaterialId::Chrome, {1.24, 1.86, 2.372}, {0.027, 0.155, 0.003}, 0);
-            block(half, MaterialId::PaintDark, {1.00, 0.63, 1.22}, {0.075, 0.022, 0.16}, fine ? 0.008 : 0);      // step
+            block(half, MaterialId::PaintDark, {1.00, 0.63, 1.13}, {0.075, 0.022, 0.13}, fine ? 0.008 : 0);      // step
         }
         if (fine) {
             const V h = reach(F, {1.4, 1.44, 1.40}, {-1, 0, 0});
@@ -138,11 +142,15 @@ Model makeLorry() {
         { Out t; turnedX(t, MaterialId::SteelBrushed, {{0.0, -0.42, true}, {0.21, -0.42, true}, {0.23, -0.40}, {0.23, 0.40}, {0.21, 0.42, true}, {0.0, 0.42, true}}, fine ? 18 : 8); put(half, t, turnY(kPi / 2), {-0.82, 0.74, 0.20}); }
         if (l < 2) {
             underside(half, kLorryHub, kLorryFront, kLorryRear, 0.80, fine ? 12 : 6);
-            tube(half, MaterialId::SteelBrushed, {{0.45, 0.62, 0.9}, {0.70, 0.60, -0.2}, {0.72, 0.62, -2.75}}, 0.045, fine ? 10 : 6);
+            tube(half, MaterialId::SteelBrushed, {{0.45, 0.62, 0.9}, {0.60, 0.60, -0.2}, {0.60, 0.62, -2.80}}, 0.045, fine ? 10 : 6);
             block(half, MaterialId::Underbody, {0, 0.70, -2.90}, {1.04, 0.06, 0.04}, b);
             for (double x : {-0.88, 0.88}) { block(half, MaterialId::LampRed, {x, 0.70, -2.945}, {0.10, 0.045, 0.008}, 0); block(half, MaterialId::LampAmber, {x * 0.73, 0.70, -2.945}, {0.04, 0.045, 0.008}, 0); mudFlap(half, {x, 0.56, -2.22}, 0.19); }
             block(half, MaterialId::Plate, {0, 0.70, -2.945}, {0.26, 0.055, 0.005}, 0); plateSign(half, {0, 0.70, -2.951}, {{-1, 0, 0}, {0, 1, 0}, {0, 0, -1}});
-            block(half, MaterialId::Plate, {0, 0.86, 2.705}, {0.26, 0.055, 0.010}, 0); plateSign(half, {0, 0.86, 2.7165}, {});
+            { const double z = reach(F, {0, 0.86, 3.2}, {0, 0, -1}).z + 0.012; block(half, MaterialId::Plate, {0, 0.86, z}, {0.26, 0.055, 0.010}, 0); plateSign(half, {0, 0.86, z + 0.0105}, {}); }
+            for (double y : {1.10, 1.17, 1.24, 1.31}) {      // bars of the grille
+                std::vector<V> bar; for (int i = -4; i <= 4; ++i) { V p = reach(F, {0.155 * i, y, 3.2}, {0, 0, -1}); p.z -= 0.018; bar.push_back(p); }
+                tube(half, MaterialId::RimMetal, bar, 0.010, fine ? 6 : 4, true);
+            }
             for (double x : {-0.93, 0.93}) fender(half, MaterialId::PlasticBlack, x - 0.19, x + 0.19, kLorryHub, kLorryRear, 0.56, 0.25, kPi - 0.25, fine ? 18 : 6);
         }
         body.lods.push_back(half); body.errors.push_back(err[l]);
@@ -227,7 +235,7 @@ Model makeBuggy() {
             fender(o, MaterialId::PlasticBlack, s * kBuggyTrack - 0.17, s * kBuggyTrack + 0.17, kBuggyHub, kBuggyFront, 0.50, 0.55, kPi - 0.35, fine ? 16 : 5);
             fender(o, MaterialId::PlasticBlack, s * kBuggyTrack - 0.17, s * kBuggyTrack + 0.17, kBuggyHub, kBuggyRear, 0.50, 0.35, kPi - 0.55, fine ? 16 : 5);
             if (l < 2) for (double z : {kBuggyFront, kBuggyRear}) {   // arms and springs
-                tube(o, MaterialId::Underbody, {{s * 0.30, 0.50, z + 0.16}, {s * 0.72, 0.40, z}, {s * 0.30, 0.50, z - 0.16}}, 0.026, n);
+                tube(o, MaterialId::Underbody, {{s * 0.30, 0.50, z + 0.16}, {s * 0.64, 0.41, z}, {s * 0.30, 0.50, z - 0.16}}, 0.026, n);
                 tube(o, MaterialId::Chrome, {{s * 0.66, 0.46, z - 0.04}, {s * 0.50, 0.82, z - 0.04}}, 0.022, n);
                 std::vector<V> coil; const int turns = fine ? 48 : 12; for (int i = 0; i <= turns; ++i) { const double t = double(i) / turns, a = t * 2 * kPi * 6; coil.push_back(V{s * (0.64 - 0.12 * t), 0.51 + 0.26 * t, z - 0.04} + V{0.045 * det::cos(a), 0.018 * det::sin(a), 0.045 * det::sin(a)}); }
                 tube(o, MaterialId::CaliperPaint, coil, 0.010, fine ? 5 : 3, false);
@@ -245,7 +253,7 @@ Model makeBuggy() {
             // engine behind the seats, spare tyre left out: exhaust
             block(o, MaterialId::RimDark, {0, 0.64, -1.14}, {0.30, 0.14, 0.20}, b);
             for (double x : {-0.2, 0.2}) tube(o, MaterialId::SteelBrushed, {{x, 0.66, -1.22}, {x * 1.3, 0.72, -1.50}, {x * 1.3, 0.76, -1.66}}, 0.040, n);
-            underside(o, kBuggyHub, kBuggyFront, kBuggyRear, 0.72, fine ? 12 : 6);
+            underside(o, kBuggyHub, kBuggyFront, kBuggyRear, 0.65, fine ? 12 : 6);
         }
         if (fine) {
             for (int i = 0; i < 4; ++i) tube(o, MaterialId::Chrome, {{-0.22, 0.68 + 0.035 * i, -0.935}, {0.22, 0.68 + 0.035 * i, -0.935}}, 0.008, 5);
@@ -268,6 +276,7 @@ Model makeBuggy() {
             const double z = k ? kBuggyRear : kBuggyFront, a0 = k ? 0.35 : 0.55, a1 = kPi - (k ? 0.55 : 0.35), x = s * kBuggyTrack;
             for (int i = 0; i < 3; ++i) { std::vector<V> p; for (double a : {lerp(a0, a1, i / 3.0), lerp(a0, a1, (i + 1) / 3.0)}) for (double rr : {0.486, 0.514}) for (double q : {x - 0.17, x + 0.17}) p.push_back({q, kBuggyHub + rr * det::sin(a), z + rr * det::cos(a)}); r.hulls.push_back(hullOf(p)); }
         }
+        aBox(r.hulls, {-0.55, 0.86, 0.44}, {0.55, 1.01, 0.56});         // the dash board
         aBox(r.hulls, {-0.83, 1.49, -1.80}, {0.83, 1.66, -1.40});       // the wing
         for (double s : {-1.0, 1.0}) r.hulls.push_back(hullOf({{s * 0.54, 0.86, 0.56}, {s * 0.60, 0.86, 0.56}, {s * 0.49, 1.58, -0.05}, {s * 0.56, 1.58, -0.05}, {s * 0.49, 1.58, -0.70}, {s * 0.56, 1.58, -0.70}, {s * 0.54, 0.86, -0.92}, {s * 0.60, 0.86, -0.92}}));
     }

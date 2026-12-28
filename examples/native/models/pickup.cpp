@@ -61,8 +61,10 @@ void details(Out& o, const Field& F, int l) {
     if (fine) {   // round lamps in square housings, a light strip above and an amber one at the side
         const V c = nose(0.700, 0.900, 0.045); const M3 look = turnY(-kPi / 2 + 0.12);
         Out p;
-        turnedX(p, MaterialId::Chrome, {{0.066, 0.022, true}, {0.064, 0.032}, {0.057, 0.028, true}, {0.050, 0.004, true}}, 20);
-        turnedX(p, MaterialId::LampHead, {{0.050, 0.004}, {0.040, 0.018}, {0.022, 0.026}, {0.0, 0.029}}, 20);
+        turnedX(p, MaterialId::Chrome, {{0.066, 0.022, true}, {0.064, 0.032}, {0.0585, 0.029, true}}, 20);
+        turnedX(p, MaterialId::LampHead, {{0.0585, 0.029, true}, {0.0545, 0.026, true}, {0.053, 0.020, true}}, 20);
+        turnedX(p, MaterialId::LampReflector, {{0.053, 0.020, true}, {0.048, 0.004}, {0.036, -0.012}, {0.019, -0.022}, {0.0, -0.025}}, 20);
+        turnedX(p, MaterialId::LampHead, {{0.019, -0.022, true}, {0.018, 0.000}, {0.012, 0.010}, {0.0, 0.013}}, 14);
         turnedX(p, MaterialId::PlasticBlack, {{0.070, -0.03, true}, {0.066, 0.022, true}}, 20);
         put(o, p, look, c);
         // hooks for towing
@@ -95,7 +97,9 @@ void details(Out& o, const Field& F, int l) {
     for (double x : {0.17, 0.48}) {
         Out p;
         turnedX(p, MaterialId::PlasticBlack, {{0.0, -0.055, true}, {0.050, -0.050}, {0.078, -0.015}, {0.082, 0.020, true}, {0.076, 0.022, true}}, 16);
-        turnedX(p, MaterialId::LampHead, {{0.076, 0.018}, {0.045, 0.026}, {0.0, 0.029}}, 16);
+        turnedX(p, MaterialId::LampReflector, {{0.076, 0.022, true}, {0.066, 0.004}, {0.045, -0.014}, {0.0, -0.024}}, 16);
+        turnedX(p, MaterialId::LampHead, {{0.022, -0.020, true}, {0.020, 0.000}, {0.0, 0.010}}, 12);
+        turnedX(p, MaterialId::LampGlass, {{0.076, 0.020}, {0.045, 0.027}, {0.0, 0.029}}, 16);
         put(o, p, turnY(-kPi / 2), {x, 1.915 - 0.06 * x * x, -1.01});
         block(o, MaterialId::PlasticBlack, {x, 1.850 - 0.05 * x * x, -1.02}, {0.018, 0.030, 0.012}, 0);
     }
@@ -210,7 +214,7 @@ Model makePickup() {
         s.mark([&](V p) { return tail(p.x, p.y); }, [&](V p) { return aft(p) && p.x > 0.798; }, kPaint, kTail);
         s.mark([&](V p) { return tail(p.x, p.y) + 0.014; }, [&](V p) { return aft(p) && p.y > 0.90; }, kTail, kTailLit);
         if (fine) {
-            auto gap = [&](const Field& g, const Skin::Where& w) { s.gap(g, w, kPaint, kGapA, kGapB, 0.0035); };
+            auto gap = [&](const Field& g, const Skin::Where& w) { s.gap(g, w, kPaint, kGapA, kGapB, 0.0048); };
             auto flank = [&](V p) { return p.x > 0.7 && p.y > 0.562 && p.y < 1.25 && p.z > -0.9 && p.z < 1.2 && turned(p).x > 0.5; };
             gap([&](V p) { return doorA(p.z, p.y); }, flank);
             gap([&](V p) { return doorB(p.z, p.y); }, [&](V p) { return flank(p) && p.z < 0.02; });
