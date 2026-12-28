@@ -23,8 +23,9 @@ void main(){
     way = min(way, behind);
   }
   float sun = shade(vP, vec3(0.0, 1.0, 0.0)); vec3 light = vec3(0.36,0.42,0.50) + vec3(1.55,1.38,1.12) * SUN.y * sun;
-  // stirred up with sand: clear in a film, brown-grey at a hand's depth
-  vec3 through = exp(-vec3(7.0, 6.6, 7.6) * way * 1.3), c = bed * 0.62 * through + vec3(0.270, 0.238, 0.170) * light * (1.0 - through);
+  // The water of the pond with some of its sand: clear in a film, grey-green at a hand's depth, pale by bubbles while it is stirred
+  vec3 through = exp(-vec3(6.4, 4.4, 5.0) * way * 1.3), c = bed * 0.62 * through + vec3(0.150, 0.205, 0.165) * light * (1.0 - through);
+  c = mix(c, vec3(0.86, 0.95, 0.93) * light * 0.60, 0.8 * smoothstep(0.0, 0.45, stir) * (1.0 - exp(-12.0 * way)));
   // What it mirrors: the sky, or the walls around it where the ray does not clear them
   vec3 r = reflect(d, n), l = unturn(uB[1], r); vec3 here = vec3(xz.x, w.x, xz.y);
   vec2 t = (sign(l.xz) * h.xz - here.xz) / (abs(l.xz) + 1e-4) * sign(l.xz); float first = min(t.x, t.y);

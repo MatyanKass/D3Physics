@@ -44,5 +44,7 @@ void main(){
     if (aC.w > 0.0 && uPass < 0.5) { vec3 o = W * dot(a, k) + B * (1.0 + dot(b, k)); float up = dot(o, wall.xyz); vG = max(wall.w + up, length(o - wall.xyz * up) - aC.w); }   // how far this dot is from the wall
   } else vS = vec2(c.x * len * (cloud > 0.5 ? 0.45 : 1.0), c.y * wide) + seed * vec2(7.31, 3.17);
   if (uPass > 1.5) thick = min(thick, 0.0025);
-  fA = vec4(thick, cloud > 0.5 ? clamp(1.6 * aL.x + smoothstep(2.8, 4.5, length(aV.xyz)), 0.0, 1.0) : aL.x, mist, film > 0.5 ? smoothstep(3.0, 4.5, length(aV.xyz)) - 1.0 : cloud); /* w of a sheet: below 0 it is slow; of a cloud: how white; slow water without bubbles is large clear drops */ fB = vec4(seed, film, film > 0.5 ? torn : cloud * max(smoothstep(0.08, 0.30, aW.x), smoothstep(0.12, 0.35, aL.z)), wide * px); // of a cloud: how far it has come apart
+  if (film > 0.5 && aC.w > 0.0 && abs(wall.y) < 0.6) thick *= mix(0.04, 1.0, smoothstep(0.03, 0.15, wall.w));   // clear water running down a wall is hardly seen
+  float own = min(length(aV.xyz), length(aV.xyz - uVel));   // m/s against the ground or against what the camera goes along with
+  fA = vec4(thick, cloud > 0.5 ? clamp(1.6 * aL.x + smoothstep(2.8, 4.5, length(aV.xyz)), 0.0, 1.0) : aL.x, mist, film > 0.5 ? max(smoothstep(3.0, 4.5, own), step(0.0, aV.y)) - 1.0 : cloud); /* w of a sheet: below 0 it is slow; of a cloud: how white; slow water without bubbles is large clear drops */ fB = vec4(seed, film * (1.0 + step(aV.y, -0.3)), /* 2: a sheet that falls */ film > 0.5 ? torn : cloud * max(smoothstep(0.08, 0.30, aW.x), smoothstep(0.12, 0.35, aL.z)), wide * px); // of a cloud: how far it has come apart
 }
