@@ -504,7 +504,8 @@ EX(demo_skids) int demo_skids(float* out) {
 }
 // The pond: nx * nz cells of 4 floats: height of the water (or the ground), depth, velocity x and z. info[28] = quality rung, [24] = nx.
 // The hollows the pond is not drawn in, 18 floats each: middle, turn, half size, width of the floor against the top (x, z),
-// the plane of its water (normal, distance from the middle), m^3 in it, foam. First the insides of the cars, then the other
+// the plane of its water (normal, distance from the middle), m^3 in it, foam (-1 - foam: closed, no water of LiquidZone is
+// drawn in it either). First the insides of the cars, then the other
 // open vessels; those whose water LiquidZone moves are left out. Places and turns are of the bodies as they are now, after
 // the step (the water was moved before them), so that a hole goes with the drawn car at any speed.
 std::vector<float> vesselOut;
@@ -540,7 +541,7 @@ EX(demo_vessels) const float* demo_vessels() {
                     level = dot(n, surface - c); volume = v.volume; foam = v.foam;
                 }
             }
-            hollowOut(c, turn, box.half, box.floorX, box.floorZ, n, level, volume, foam);
+            hollowOut(c, turn, box.half, box.floorX, box.floorZ, n, level, volume, box.vessel >= 0 && mine && all[size_t((*mine)[size_t(std::min(box.vessel, int(mine->size()) - 1))])].def.enclosed ? -1 - foam : foam);
         }
     };
     car(demo->car.body(), demo->preset, &demo->hollows);

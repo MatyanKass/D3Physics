@@ -383,7 +383,7 @@ void Sim::doStep(double due) {
     f.zoneNew = p.zones;
     if (zone) {
         Skin& k = f.skins[0];
-        zone->surface(p.mesh);
+        zone->surface(p.mesh, &::demo->w);
         k.v = p.mesh.vertices; k.index = p.mesh.indices;
         const float x = float(p.mesh.origin.x), y = float(p.mesh.origin.y), z = float(p.mesh.origin.z);
         for (size_t i = 0; i + 9 < k.v.size(); i += 10) { k.v[i] += x; k.v[i + 1] += y; k.v[i + 2] += z; }

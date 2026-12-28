@@ -320,8 +320,8 @@ void Simulation::step(float dt) {
             p.air->refreshSolids(moved(at, {-r, -r, -r}), moved(at, {r, r, r}));
         }
     });
-    if (p.water) timed(Part::Water, [&] { p.water->settleDrops(world, dt); });   // against the bodies as they will be drawn
     if (p.spray) timed(Part::Spray, [&] { p.spray->step(dt, p.particles.get(), p.water.get(), &world); });
+    if (p.water) timed(Part::Water, [&] { p.water->settleDrops(world, dt); });   // against the bodies as they will be drawn
     if (p.light) timed(Part::Light, [&] { shineFires(); p.light->update(world, viewer); });
     ++stats_.steps;
     stats_.msTotal = 0;

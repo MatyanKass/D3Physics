@@ -14,6 +14,7 @@
 #include "d3/core/hash.h"
 #include "liquid3d_impl.h"
 #include "water3d_impl.h"
+#include "world_impl.h"
 
 namespace d3::phys::dim3 {
 
@@ -288,7 +289,7 @@ void LiquidZone::Data::countColumns() {
         int32_t* to = counted[size_t(worker)].data();
         for (int a = b; a < e; ++a) {
             const Grain& g = l.grains[size_t(a)];
-            ++to[place[size_t(int(g.x))] + ni * place[size_t(int(g.z))]];
+            ++to[std::min(place[size_t(int(g.x))], ni - 1) + ni * std::min(place[size_t(int(g.z))], nk - 1)];   // walls may push one up to 0.9 cells out of the box
         }
     }, "liquid zone.countColumns 1");
     if (l.band < 250)
@@ -819,7 +820,7 @@ bool LiquidZone::moveTo(double x, double z) {
 
 Liquid& LiquidZone::liquid() { return d_->liquid; }
 const Liquid& LiquidZone::liquid() const { return d_->liquid; }
-void LiquidZone::surface(LiquidMesh& out) {
+void LiquidZone::surface(LiquidMesh& out, const World* world) {
     d_->liquid.surface(out);
     // near its edge the surface goes over into that of the height field
     const Liquid::Data& l = d_->liquid.data();
@@ -836,10 +837,35 @@ void LiquidZone::surface(LiquidMesh& out) {
     }
     // d_->turn calls have passed since the liquid stepped `every` of them ahead
     const int ahead = d_->turn == 0 ? 0 : d_->every - d_->turn;
-    if (ahead == 0) return;
-    const float back = float(ahead) * d_->liquid.data().lastDt / float(d_->every);
-    for (size_t v = 0; v + LiquidMesh::kFloats <= out.vertices.size(); v += LiquidMesh::kFloats)
-        for (size_t a = 0; a < 3; ++a) out.vertices[v + a] -= back * out.vertices[v + 6 + a];
+    const float back = float(ahead) * l.lastDt / float(d_->every);
+    struct Way { Vec3 lo, hi, x, y; Mat3 turn; };   // from where the water knows a body to where it is; m from the corner of the box
+    std::vector<Way> ways;
+    if (world) for (const Swimmer& b : l.swimmers) {
+        if (!world->alive(b.id)) continue;
+        const dim3::Body& now = world->data().bodies[size_t(b.slot)];
+        const Vec3 x = (b.x0 - Vec3{kPad, kPad, kPad}) * l.h, y = (l.toGrid(now.x) - Vec3{kPad, kPad, kPad}) * l.h;
+        if (lengthSq(y - x) > 4) continue;   // it was put elsewhere
+        Way w{{}, {}, x, y, toMat3(now.q * conj(b.q0))};
+        const Vec3 pad{kPad, kPad, kPad};
+        w.lo = (Vec3{b.reach0[0], b.reach0[1], b.reach0[2]} - pad) * l.h; w.hi = (Vec3{b.reach0[3], b.reach0[4], b.reach0[5]} - pad) * l.h;
+        ways.push_back(w);
+    }
+    if (ahead == 0 && ways.empty()) return;
+    for (size_t v = 0; v + LiquidMesh::kFloats <= out.vertices.size(); v += LiquidMesh::kFloats) {
+        float* p = &out.vertices[v];
+        const Vec3 at{p[0], p[1], p[2]};
+        float most = 0;
+        Vec3 with;
+        for (const Way& w : ways) {
+            const Vec3 off = vmax(vmax(w.lo - at, at - w.hi), {});
+            const float share = 1 - length(off) * (1 / 0.4f);
+            if (share <= most) continue;
+            most = share;
+            with = w.y + mul(w.turn, at - w.x);
+        }
+        for (int a = 0; a < 3; ++a) p[a] -= back * p[6 + a];
+        if (most > 0) for (int a = 0; a < 3; ++a) p[a] += most * ((&with.x)[a] - p[a]);
+    }
     out.time -= double(back);
 }
 LiquidZone::Rect LiquidZone::rect() const {

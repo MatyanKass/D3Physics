@@ -19,12 +19,13 @@ void main(){
     f = texture(uFill, q); m = texture(uWave, q); go = texture(uGo, q); crest = vP.y - uGrid.w; depth = crest - f.g; if (depth < 0.0005 || hollow(vP)) discard;
   } else {   // water in a vessel: its patterns go along with it, what lies in it is no thing in the pond
     int k = uIn.y * 5; vec3 l, n0 = uVes[k + 3].xyz; if (!inside(uIn.y, vP, l)) discard;
-    float foamy = uVes[k + 4].y; f = vec4(0.0, 0.0, 0.0015 * foamy, 0.3 * foamy); m = vec4(-n0.xz / max(n0.y, 0.2), vP.y, 0.25 + 1.5 * foamy);
+    float foamy = uVes[k + 4].y; if (foamy < 0.0) foamy = -1.0 - foamy; f = vec4(0.0, 0.0, 0.0015 * foamy, 0.3 * foamy); m = vec4(-n0.xz / max(n0.y, 0.2), vP.y, 0.25 + 1.5 * foamy);
     place = l.xz; depth = l.y + uVes[k + 2].y; drowned = 0.0; if (depth < 0.0005) discard;
   }
   float far = length(vP - uEye), edge = smoothstep(0.0, 0.03, depth), speed = m.a; vec3 d = (vP - uEye) / far;
   // ripples smaller than a cell: carried by the water, higher in fast water, and a light wind over all
-  float amp = (0.035 + 0.16 * smoothstep(0.1, 1.6, speed)) * edge * exp(-0.025 * far); vec2 rip = vec2(0.0), wind = vec2(0.10, 0.045) * uTime;
+  float own = uIn.y >= 0 ? 1.0 : 0.0, behind = 1.0; // own: water in a vessel
+  float amp = (0.035 + 0.10 * own + 0.16 * smoothstep(0.1, 1.6, speed)) * edge * exp(-0.025 * far); vec2 rip = vec2(0.0), wind = vec2(0.10, 0.045) * uTime;
   vec2 pa = place - go.xy + uPhase.xy, pb = place - go.zw + uPhase.xy * 1.7 + 0.9;
   rip = mix(texture(uRipple, (pb - wind) / 2.1).rg, texture(uRipple, (pa - wind) / 2.1).rg, uPhase.z) - 0.5;
   if (uQ > 0) rip += 0.7 * (texture(uRipple, (place.yx * vec2(1.0, -1.0) + wind * 1.7) / 3.7).rg - 0.5) + 0.6 * (texture(uRipple, (pa + wind.yx) / 0.83).rg - 0.5);
@@ -36,7 +37,7 @@ void main(){
   vec4 seen = textureLod(uBehind, uv, 0.0); vec3 plain = untone(seen.rgb); vec4 bed = vec4(plain, seen.a); float touch = 1.0, full = way, sunk = 0.35 * depth;
   if (uQ > 0) {
     // How far light is bent follows from the water alone. If it depended on what is behind, it would jump at every outline and tear it.
-    float r0 = max(room(uv).x, 0.0), slant = far * gl_FragCoord.w; touch = smoothstep(0.0, 0.04, r0);
+    float r0 = max(room(uv).x, 0.0); behind = r0; float slant = far * gl_FragCoord.w; touch = smoothstep(0.0, 0.04, r0);
     vec2 lean = -m.xy + 0.8 * amp * rip, bend = lean / (1.0 + 2.5 * length(lean)) * vec2(1.0, -1.0) * min(depth, 1.0) * 0.14 * smoothstep(0.0, 0.08, min(uv, 1.0 - uv)), u1 = uv + bend, u2 = uv + 0.4 * bend;
     // it may come from what stands before or above the water: then less bent
     vec2 r1 = room(u1), r2 = room(u2); float k1 = reached(r1), k2 = reached(r2);
@@ -56,11 +57,12 @@ void main(){
   // milk: bubbles of 1.5 mm scatter; 150 / m of what they scatter does not go on forwards
   float wisp = mix(texture(uRipple, pb / 1.7).b, texture(uRipple, pa / 1.7).b, uPhase.z), cloud = f.b * 150.0 / down * way / max(full, 1e-3); cloud *= smoothstep(0.0, 1.0, 0.35 * cloud + 2.6 * (wisp - 0.5) + 0.45 + 0.5 * (texture(uTile, pa / 5.1).a - 0.5)) * 1.3; float milk = cloud / (1.0 + cloud);
   c = mix(c, vec3(0.86, 0.95, 0.93) * lightIn * 0.62 * exp(-dye * min(depth, 0.5) * 0.9), milk * edge);
+  if (own > 0.5) { vec3 r = reflect(d, n); r.y = abs(r.y); c = caught(c, depth, behind, lightIn, sky(r), clamp(-dot(d, n), 0.0, 1.0)); }
   // foam
   vec2 w = foamAt(place, go, f.a, far); vec3 nf = normalize(n + vec3(rip.x, 0.0, rip.y) * 0.5); c = mix(c, foamLight(vP, nf, w.y), w.x);
   // the sky over it all: at a flat angle it wins over the foam, too
   float s = 0.02 + 0.98 * pow(1.0 - clamp(-dot(d, n), 0.0, 1.0), 5.0); vec3 r = reflect(d, n); r.y = abs(r.y);
-  c = mix(c, sky(r), s * edge * (1.0 - 0.65 * w.x));
+  c = mix(c, sky(r), s * edge * (1.0 - 0.65 * w.x) * (1.0 - own));
   float gloss = mix(900.0, 90.0, smoothstep(2.0, 45.0, far)); c += vec3(1.6, 1.4, 1.1) * min(1.0, 0.12 + 5.0 * s) * sun * edge * (1.0 - w.x) * (gloss / 260.0) * pow(max(dot(r, SUN), 0.0), gloss);
   o = vec4(tone(mix(plain, c, touch)), 1.0);   // no hard line where it meets things
 }
