@@ -293,6 +293,7 @@ public:
     int attachPlane(int body, const ShapeDef& def, Vec3 normal);
     void detachShape(int shape);
     std::vector<int> shapes(int body) const;
+    void shapes(int body, std::vector<int>& out) const;   // the same into a list of yours
     int shapeBody(int shape) const;
     ShapeType shapeKind(int shape) const;
     bool shape(int shape, ShapeView& out) const;  // false: no such shape

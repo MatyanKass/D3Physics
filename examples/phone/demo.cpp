@@ -618,11 +618,13 @@ EX(demo_items) const float* demo_items() {
     items.clear();
     const int own = d.car.body();
     ShapeView v;
+    static std::vector<int> mine;
     for (int b : d.w.bodies()) {
         if (b == own) continue;
         const Vec3 at = d.w.position(b);
         const Quat q = d.w.rotation(b);
-        for (int s : d.w.shapes(b)) {
+        d.w.shapes(b, mine);
+        for (int s : mine) {
             if (!d.w.shape(s, v) || v.field) continue;
             const Vec3 p = at + rotate(q, v.position);
             const Quat r = q * v.rotation;

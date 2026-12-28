@@ -133,7 +133,17 @@ void WaterSurface::Data::makeRoom() {
     runs.reserve(active.size());
     airRuns.reserve(airy.size());
     limitRuns.reserve(active.size());
-    drops.reserve(size_t(desc.maxDrops));
+    // Touched as well: a page that is used for the first time costs far more than one that was, and it would be in the very
+    // step in which most falls into the water.
+    const auto warm = [](auto& v, size_t n) { if (v.capacity() >= n) return; const auto kept = v; v.resize(n); v = kept; };
+    const size_t most = size_t(desc.maxDrops);
+    warm(drops, most);
+    warm(settling, most); warm(settled, most);
+    warm(work.key, most); warm(work.key2, most); warm(work.order, most); warm(work.order2, most); warm(work.out, most); warm(work.dv, most);
+    for (auto* v : {&work.x, &work.y, &work.z, &work.r, &work.m, &work.vx, &work.vy, &work.vz}) warm(*v, most + 4);
+    warm(work.cellKey, most + 1); warm(work.cellStart, most + 1);
+    warm(hulls, 4096); warm(columns, 8192); warm(visits, 128); warm(wetted, 128); warm(asked, 128);
+    if (hullAt.empty()) hullAt.assign(h.size(), -1);
     splashes.reserve(kSplashes);
     // Lists that grow with the cells under floating things. Room for a few cars or boats at the start: else they grow late, when a
     // wave or a swashing hollow first pushes a body further down, and sooner where a library enlarges by half (MSVC).

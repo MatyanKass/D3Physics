@@ -328,6 +328,7 @@ void Sim::begin() {
     ids[0] = threadId();
     for (auto& i : ids) while (i == 0 && threadId() != 0) std::this_thread::yield();
     for (auto& i : ids) p_->ids.push_back(i);
+    for (Frame& f : p_->pool) { f.drops.resize(24 * 4096); f.drops.clear(); }   // touched now, not in the step that throws the most water
     makeYard(p_->preset, library_, decor_);
     p_->beds[0].assign(demo_bed(128), demo_bed(128) + 128 * 128);
     attach(); quality();

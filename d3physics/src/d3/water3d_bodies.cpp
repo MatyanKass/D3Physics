@@ -39,6 +39,7 @@ void wettedFaces(const HullView& h, const Transform& at, Vec3 n, float d, F&& fn
     float s[Hull::kMaxVerts];
     const Mat3 R = toMat3(at.q);
     const int count = std::min(h.vertCount, int(Hull::kMaxVerts));
+    Vec3 out[kMaxPoly];
     bool any = false;
     for (int i = 0; i < count; ++i) {
         v[i] = at.p + mul(R, h.verts[i]);
@@ -47,7 +48,6 @@ void wettedFaces(const HullView& h, const Transform& at, Vec3 n, float d, F&& fn
     }
     if (!any) return;
     for (int f = 0; f < h.faceCount; ++f) {
-        Vec3 out[kMaxPoly];
         int m = 0;
         const int from = h.faceStart[f], to = h.faceStart[f + 1];
         for (int k = from; k < to; ++k) {
@@ -629,7 +629,6 @@ void WaterSurface::Data::coupleBodies(const WaterParams& p, const Ocean& ocean, 
         Column* const mine = columns.data() + at0.first;
         const size_t mineCount = size_t(at0.last - at0.first);
         const Vec3 n = normalize(Vec3{-ax, 1, -az});
-        const float d = y0 * n.y;
 
         // ---- what is under the plane
         Floater f;

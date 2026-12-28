@@ -621,8 +621,12 @@ void World::detachShape(int shape) {
 }
 std::vector<int> World::shapes(int body) const {
     std::vector<int> out;
-    if (const Body* b = d_->get(body)) for (int32_t s = b->shape; s >= 0; s = d_->shapes[size_t(s)].next) out.push_back(d_->shapeId(s));
+    shapes(body, out);
     return out;
+}
+void World::shapes(int body, std::vector<int>& out) const {
+    out.clear();
+    if (const Body* b = d_->get(body)) for (int32_t s = b->shape; s >= 0; s = d_->shapes[size_t(s)].next) out.push_back(d_->shapeId(s));
 }
 int World::shapeBody(int shape) const { return d_->validShape(shape) ? d_->bodyId(d_->shapes[size_t(slotOf(shape))].body) : -1; }
 ShapeType World::shapeKind(int shape) const { return d_->validShape(shape) ? d_->shapes[size_t(slotOf(shape))].c.type : ShapeType::Sphere; }
