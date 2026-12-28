@@ -24,7 +24,7 @@ void main(){
   }
   float sun = shade(vP, vec3(0.0, 1.0, 0.0)); vec3 light = vec3(0.36,0.42,0.50) + vec3(1.55,1.38,1.12) * SUN.y * sun;
   // The water of the pond, twice as thick as there with what was on the floor, and with clouds of bubbles while it is stirred
-  float puff = smoothstep(0.30, 0.75, texture(uTile, xz / 2.3 + 0.02 * uTime).a * 0.5 + texture(uRipple, xz / 0.9 - 0.05 * uTime).b * 0.5 + 0.25 * stir);
+  float puff = uQ < 1 ? 0.6 : smoothstep(0.30, 0.75, texture(uTile, xz / 2.3 + 0.02 * uTime).a * 0.5 + texture(uRipple, xz / 0.9 - 0.05 * uTime).b * 0.5 + 0.25 * stir);
   vec3 through = exp(-vec3(3.0, 1.35, 1.25) * way * 1.3), c = bed * 0.75 * through + vec3(0.030, 0.105, 0.105) * light * (1.0 - through);
   c = mix(c, vec3(0.66, 0.86, 0.83) * light * 0.50, 0.75 * puff * smoothstep(0.0, 0.6, stir) * (1.0 - exp(-6.0 * way)));
   // What it mirrors: the sky, or the walls around it where the ray does not clear them
