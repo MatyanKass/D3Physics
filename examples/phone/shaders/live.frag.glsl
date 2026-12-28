@@ -6,7 +6,7 @@ uniform vec4 uBoxAt, uBoxN;   // corner m, edge of a cell m; cells along the sid
 uniform vec4 uLook;           // how much full soot hides where it glows, where it is cold, 1/m; light of it to a metre; the mixture in which most of it glows, 1: just enough air
 uniform vec4 uAirK;           // K of the air, heat of the flame K; time s; how finely it is stepped, cells
 uniform vec4 uGo;             // m/s, how the fine shapes drift
-uniform vec4 uTone;           // colour of what is cold; 1: a ball of petrol, whose cells are coarse
+uniform vec4 uTone;           // colour of what is cold; over 0: a ball of petrol, whose cells are coarse, and how much of its cold soot shows: at first what mixes with air at its rim is a skin far thinner than a cell, and burns
 uniform sampler2D uField, uShade;
 const float ZST = 0.065;
 // what is seen of a cell is its hottest sheet, so rich gas looks hotter than its mean
@@ -35,7 +35,7 @@ void main(){
     if (uTone.w > 0.0 && m.z > 0.002) {   // the rim of the cloud is smeared over a few cells: billows, seen as knobs with narrow folds between them, give it back its edge
       float b0 = mix(textureLod(uNoise, pa / dx * 0.10 + bend * 0.25, 0.0).g, textureLod(uNoise, pb / dx * 0.10 + bend * 0.25 + 0.37, 0.0).g, w), b1 = mix(textureLod(uNoise, pa / dx * 0.27, 0.0).g, textureLod(uNoise, pb / dx * 0.27 + 0.61, 0.0).g, w);
       float knob = clamp((b0 * 0.6 + b1 * 0.4 - 0.53) * 2.4 + 0.5, 0.0, 1.0);
-      m.z *= mix(1.0, smoothstep(0.0, 0.25, m.z * mix(3.5, 7.0, smoothstep(1300.0, 900.0, m.w)) - (1.0 - knob) * 0.8), uTone.w); m.y += 500.0 * (0.45 - knob);
+      m.z *= smoothstep(0.0, 0.25, m.z * mix(3.5, 7.0, smoothstep(1300.0, 900.0, m.w)) - (1.0 - knob) * 0.8); m.y += 500.0 * (0.45 - knob);
     }
     thin += (1.0 - uAirK.x / max(a.w, uAirK.x)) * ds * trans;
     float side = min(min(min(q.x, uBoxN.x - q.x), min(q.z, uBoxN.z - q.z)), uBoxN.y - q.y), edge = smoothstep(0.0, 0.15 * uBoxN.x, side + min(side, 6.0) * 4.0 * bend.x) * uGo.w;   // what leaves the box thins out in shreds, not at a wall
@@ -43,7 +43,7 @@ void main(){
     // Soot glows in the sheet where fuel meets air (Burke and Schumann 1928); richer gas within it is dark and clear.
     float f = m.x / ZST, T = uAirK.x + max(0.0, rise(clamp(m.x, 0.0, 1.0)) - 0.7 * m.y), b = (f - uLook.w) / (f > uLook.w ? 0.66 : 0.36), sheet = m.z * smoothstep(0.0, 0.55, m.z) * exp(-b * b) * smoothstep(1480.0, 1780.0, T) * edge;   // scraps that cool go out
     float kf = sheet * uLook.x * mix(2.0, 1.0, smoothstep(1400.0, 1760.0, T)),
-      ks = m.z * uLook.y * smoothstep(1250.0, 900.0, T) * edge, k = kf + ks;
+      ks = m.z * uLook.y * (uTone.w > 0.0 ? smoothstep(1560.0, 1150.0, T) * uTone.w : smoothstep(1250.0, 900.0, T)) * edge, k = kf + ks;
     if (sheet + ks > 0.001) {
       float cut = 1.0 - exp(-k * ds), mean = trans * (1.0 - 0.5 * cut); vec3 c = blackbody(T), hue = blackbody(0.55 * T + 760.0); c = hue * (c.r / max(hue.r, 1e-4));  c = vec3(c.r, c.g * mix(0.56, 0.62, day), c.b * 0.6);
       light += mean * sheet * ds * uLook.z * c;                 // light and opacity are set apart: how a camera sees a thin bright flame by day
