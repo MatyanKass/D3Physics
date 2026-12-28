@@ -5,9 +5,9 @@
 #include "common.glsl"
 layout(location=0) in vec4 aP; layout(location=1) in vec4 aV; layout(location=2) in vec4 aL; layout(location=3) in vec4 aW; layout(location=4) in vec4 aB;
 uniform mat4 uMat; uniform vec3 uEye, uVel; uniform vec2 uPx; uniform float uPass, uLevel; // uPx: dots of the target to a metre at 1 m; uVel: m/s of the camera that goes along; uLevel: of calm water
-out vec2 vQ; out vec2 vS; flat out vec4 fA; flat out vec4 fB; out vec3 vP;
+out vec2 vQ; out vec2 vS; out vec2 vM; flat out vec4 fA; flat out vec4 fB; out vec3 vP;
 void main(){
-  vec2 c = vec2((gl_VertexID & 1) * 2 - 1, (gl_VertexID & 2) - 1); gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vQ = c; vS = vec2(0.0); fA = fB = vec4(0.0); vP = vec3(0.0);
+  vec2 c = vec2((gl_VertexID & 1) * 2 - 1, (gl_VertexID & 2) - 1); gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vQ = c; vS = vM = vec2(0.0); fA = fB = vec4(0.0); vP = vec3(0.0);
   vec3 at = aP.xyz, flip = vec3(1.0); float r = aP.w, kind = aL.w, film = step(1.5, kind), mist = step(0.5, kind) * (1.0 - film), torn = film > 0.5 ? max(kind - 2.0, 0.8 * smoothstep(0.07, 0.22, aL.z)) : 1.0, /* what has flown a fifth of a second is grain and drops, whole or not */ cloud = (1.0 - film) * (1.0 - mist) * step(1e-4, aW.x);
   if (uPass > 0.5 && uPass < 1.5) { // a ring runs outwards on the water
     if (kind < 3.5) return; float R = 0.03 + 1.2 * r + 0.45 * aL.z; vP = at + vec3(c.x * R, 0.012, c.y * R); if (length(vP - uEye) < 0.5) return; gl_Position = uMat * vec4(vP, 1.0); fA = vec4(aL.z * 2.0, (0.05 + 3.0 * r) / R, 0.0, 0.0); return; } // how old, and how far the speckle of foam reaches
@@ -29,6 +29,7 @@ void main(){
   if (cloud > 0.5) thick *= 0.0018 / clamp(aW.y, 0.0004, 0.006); // droplets hide by their cross-section, 0.75 / radius per m of water; the field counts 420 / m
   thick *= mix(1.0, 0.3, cloud * smoothstep(0.08, 0.32, aW.x)); // far apart they are seen one by one: mote.vert
   if (mist > 0.5) thick = body * 0.0022 * smoothstep(0.0, 0.12, aL.z) * (1.0 - smoothstep(0.3, 1.1, aL.z)) / (wide * len);
+  vM = c * vec2(len * 0.6, wide) + seed * vec2(2.9, 1.3); // metres of the piece itself, a little drawn together along its flight
   vP = at + B * film + e1 * q.x + e2 * q.y; gl_Position = uMat * vec4(vP, 1.0);
   if (film > 0.5) { // where this dot is in its sheet: along the edge that threw it, and back in time
     vec2 k = vec2(yy * q.x - xy * q.y, xx * q.y - xy * q.x) * (w / max(xx * yy - xy * xy, 1e-12));
