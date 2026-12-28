@@ -1,0 +1,86 @@
+// The equations of one parcel of hot gas (internal header of HotGas; the tests call them directly).
+//
+// A parcel is a ball of ideal gas at the pressure of its surroundings that carries mass, heat above the
+// ambient temperature, soot and unburnt fuel. It grows by taking in air (entrainment hypothesis of
+// B. R. Morton, G. Taylor, J. S. Turner, "Turbulent gravitational convection from maintained and
+// instantaneous sources", Proc. R. Soc. A 234, 1956, https://doi.org/10.1098/rspa.1956.0011).
+#pragma once
+
+#include <cstdint>
+
+#include "d3/core/detmath.h"
+#include "d3/physics/d3/math3.h"
+
+namespace d3::phys::dim3::hot {
+
+constexpr float kPiF = 3.14159265358979f;
+constexpr double kCp = 1100.0;           // J/(kg K), one value for air and products
+constexpr float kMolar = 0.029f;         // kg/mol
+constexpr float kGas = 8.314462618f;     // J/(mol K)
+constexpr float kSigma = 5.670374e-8f;   // W/(m^2 K^4)
+constexpr float kG = 9.81f;
+constexpr float kEntrain = 0.30f;        // Morton, Taylor, Turner: 0.25 .. 0.34
+constexpr float kDecay = 0.35f;          // Cq of dq/dt = -q^2 / (Cq b): a closure of ours, not measured
+
+inline float airDensity(float pressure, float T) { return pressure * kMolar / (kGas * T); }
+inline float temperatureOf(double mass, double heat, float ambient) { return mass > 0 ? ambient + float(heat / (mass * kCp)) : ambient; }
+inline float volumeOf(double mass, float T, float pressure) { return float(mass) * kGas * T / (pressure * kMolar); }
+inline float radiusOf(float volume) { return det::cbrt(volume * (3.0f / (4.0f * kPiF))); }
+
+// Air taken in during dt through an area that moves at `relative` m/s through it and is stirred at q m/s.
+// A parcel lighter than the air takes in less: the flux goes with sqrt(rho_air rho_parcel) (F. P. Ricou,
+// D. B. Spalding, J. Fluid Mech. 11, 1961); warmth = T / ambient = rho_air / rho_parcel.
+inline float entrained(float rhoAir, float warmth, float area, float relative, float q, float alpha, float dt) {
+    return rhoAir / std::sqrt(maxf(warmth, 0.25f)) * area * alpha * std::sqrt(relative * relative + q * q) * dt;
+}
+// The turbulence of a parcel of radius b dies down; exact for constant b.
+inline float decayed(float q, float b, float dt) { return q / (1.0f + q * dt / (kDecay * b)); }
+
+// Momentum of the parcel and of the air it shoves aside (half its displaced mass), relative to the
+// surrounding air w: d[(m + rho V / 2) w]/dt = (rho V - m) g - drag. mass and volume are old and new,
+// so what was taken in (at rest in the surrounding air) slows the parcel. Drag is implicit.
+inline Vec3 momentumStep(Vec3 w, float massOld, float volumeOld, float massNew, float volumeNew, float rhoAir, float g, float dragArea, float dt) {
+    const float inOld = massOld + 0.5f * rhoAir * volumeOld, inNew = massNew + 0.5f * rhoAir * volumeNew;
+    Vec3 p = w * inOld;
+    p.y += (rhoAir * volumeNew - massNew) * g * dt;
+    Vec3 v = p * (1.0f / inNew);
+    const float k = 0.5f * rhoAir * dragArea * length(v) * dt / inNew;
+    return v * (1.0f / (1.0f + k));
+}
+
+// Radiation of a grey surface: one Newton step of backward Euler from T, so it cannot fall below the root.
+// k = emissivity * area * sigma, W/K^4; heatCapacity: m cp, J/K. Returns the new temperature.
+inline float radiate(float T, float ambient, float k, double heatCapacity, float dt) {
+    if (!(T > ambient) || !(heatCapacity > 0)) return T;
+    const double h = double(k) * double(dt) / heatCapacity, x = double(T), a = double(ambient);
+    const double f = h * (x * x * x * x - a * a * a * a), next = x - f / (1.0 + 4.0 * h * x * x * x);
+    return float(next > a ? next : a);
+}
+// Emissivity of a parcel of radius b with soot of extinction kappa (1/m): half a black body when opaque.
+inline float emissivity(float kappa, float b) { return 0.5f * (1.0f - det::exp(-kappa * 1.2f * b)); }
+
+// Hill's spherical vortex (M. J. M. Hill, "On a spherical vortex", Phil. Trans. R. Soc. A 185, 1894) seen
+// from the vortex, in the unit ball, y upwards: rise speed U over radius R gives rate = U / R.
+inline Vec3 hillVelocity(Vec3 p, float rate) {
+    const float k = 1.5f * rate, across = p.x * p.x + p.z * p.z;
+    return {k * p.x * p.y, k * (1.0f - 2.0f * across - p.y * p.y), k * p.z * p.y};
+}
+// One step of the midpoint rule, kept inside the ball.
+inline Vec3 hillStep(Vec3 p, float rate, float dt) {
+    const Vec3 mid = p + hillVelocity(p, rate) * (0.5f * dt);
+    Vec3 next = p + hillVelocity(mid, rate) * dt;
+    const float r = length(next);
+    if (r > 1.0f) next = next * (1.0f / r);
+    return next;
+}
+
+// Numbers 0 <= x < 1 from a counter: no state, so no order of calls to get wrong (splitmix64).
+inline float random01(uint64_t seed, uint32_t blast, uint32_t puff, uint32_t which) {
+    uint64_t z = seed + 0x9E3779B97F4A7C15ULL * (1 + (uint64_t(blast) << 40 | uint64_t(puff) << 8 | which));
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    z ^= z >> 31;
+    return float(z >> 40) * (1.0f / 16777216.0f);
+}
+
+}  // namespace d3::phys::dim3::hot
