@@ -6,5 +6,5 @@ void main(){
   // Where its picture stands in the world: smoke of a tyre is round the car, not in its bed or its cab.
   float r = gl_PointSize * gl_Position.w / uH; vAt = aP.xyz; vNear = 0;
   vSide = normalize(vec3(uMat[0][0], uMat[1][0], uMat[2][0])) * r; vUp = normalize(vec3(uMat[0][1], uMat[1][1], uMat[2][1])) * r;
-  for (int i = 0; i < uIn.x; ++i) if (distance(aP.xyz, uVes[i * 5].xyz) < length(uVes[i * 5 + 2].xyz) * max(1.0, max(uVes[i * 5].w, uVes[i * 5 + 2].w)) + r) vNear = 1;
+  for (int i = 0; i < uIn.x; ++i) if (distance(aP.xyz, uVes[i * 5].xyz) < length(uVes[i * 5 + 2].xyz) * max(1.0, max(uVes[i * 5].w, uVes[i * 5 + 2].w)) + r) vNear |= 1 << i;
 }

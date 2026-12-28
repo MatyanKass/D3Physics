@@ -217,6 +217,8 @@ struct SplashEvent {
     bool thrown = false;
     Vec3 slide;                   // m/s, horizontal, of the body when it hit; only with livingSpray
     float level = 0;              // of the calm water, above origin.y
+    float crown = 0;              // m^3 that its crown throws in all; only with livingSpray, whose crown grows over some steps
+    int32_t rows = 0, around = 0; // steps it grows, pieces around the body
 };
 
 // ---------------------------------------------------------------- vessels

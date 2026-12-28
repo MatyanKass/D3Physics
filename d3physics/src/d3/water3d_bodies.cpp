@@ -1194,10 +1194,16 @@ void WaterSurface::Data::splashStep(const WaterParams& p, World* world, float dt
             // a crown stands around what falls straight down; one that slides in throws it forward, and that are the sheets
             const float down = e.speed * e.speed / (e.speed * e.speed + lengthSq(e.slide));
             const float vol = 0.03f * p.crown * area * e.size * minf(1.0f, fr * 0.2f) * down;
-            const int64_t got = takeAround(e.position.x, e.position.z, 0.5f * e.size + dx, int64_t(double(vol) * toUnit));
-            if (p.livingSpray) crownSheet(p, e, got, seed);
+            // It rises while the body goes in, which the water slows down: for about 1.8 size / speed. What is through in a step or two is only a burst.
+            const float lasts = minf(1.8f * e.size / e.speed, 0.2f) / dt;
+            const bool grows = p.livingSpray && lasts > 2.7f;
+            const int64_t got = grows ? 0 : takeAround(e.position.x, e.position.z, 0.5f * e.size + dx, int64_t(double(vol) * toUnit));
+            if (grows) {
+                e.crown = 2 * vol; e.rows = std::clamp(int(lasts + 0.5f), 3, 12);
+                e.around = std::clamp(int(3.6f * e.size / (0.35f * dx * float(sheetStride(p.quality)))), 8, 48);
+            } else if (p.livingSpray) crownBurst(p, e, got, seed);
             else throwDrops(e.position, 0.55f * e.size, {0, 0.55f * e.speed, 0}, 0.3f * e.speed, got, int(8 + 40 * p.quality * minf(1.0f, fr * 0.1f)), seed, 0);
-            giveAirAround(e.position.x, e.position.z, 0.8f * e.size + dx, p.airShare * 0.4f * area * e.size * minf(1.0f, fr * 0.2f) * down);
+            if (!grows) giveAirAround(e.position.x, e.position.z, 0.8f * e.size + dx, p.airShare * 0.4f * area * e.size * minf(1.0f, fr * 0.2f) * down);
         }
         // A small thing that hits fast, as a shot: its cavity tears open and shuts at once. Crown and column, with a
         // twentieth of its energy of flight (tuned), which it gives up for them.
@@ -1209,6 +1215,8 @@ void WaterSurface::Data::splashStep(const WaterParams& p, World* world, float dt
                 if (burst(p, e.position, e.level, maxf(1.5f * e.size, 4 * dx), energy, Vec3{v.x, 0, v.z} * 0.12f) > 0) world->setLinearVelocity(e.body, v * std::sqrt(1 - share));
             }
         }
+        if (e.age < e.rows) crownRow(e, world, dt);
+        if (e.age + 1 == e.rows) giveAirAround(e.position.x, e.position.z, 0.8f * e.size + dx, p.airShare * 4 * e.crown);   // after it: the sheet leaves clear water
         ++e.age;
         const float age = float(e.age) * dt;
         // closing time of the cavity of a disc: 2.09 sqrt(D / 2g) fits the 70 ms of the 22 mm disc in Gekle & Gordillo

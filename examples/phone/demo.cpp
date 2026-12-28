@@ -903,11 +903,21 @@ EX(demo_place) void demo_place(float x, float y, float z, float turn, float spee
     for (int b : demo->cargo) demo->w.setLinearVelocity(b, v);
     if (demo->cargoSheet >= 0) demo->sim.soft().setVelocity(demo->cargoSheet, v);
 }
-EX(demo_prop) void demo_prop(float kind, float x, float y, float z, float vx, float vz) {   // for pictures: 0 a crate on fire; 1 a block that moves on its way whatever comes; 2 the last of the burning crates gets a push, m/s; 3 a block that stands
+static void keepFew(Demo& d) {
+    while (d.boxes.size() > 300) { d.w.destroyBody(d.boxes.front()); d.boxes.erase(d.boxes.begin()); }
+}
+EX(demo_prop) void demo_prop(float kind, float x, float y, float z, float vx, float vz) {   // for pictures: 0 a crate on fire; 1 a block that moves on its way whatever comes; 2 the last of the burning crates gets a push, m/s; 3 a block that stands; 4, 5, 6 a crate, a barrel, a ball fall
     Demo& d = *demo; const int k = int(kind);
     if (k == 0) {
         const int b = add(d, BodyType::Dynamic, {x, y, z}, {0.35f, 0.35f, 0.35f}, kBox, 200, 0.3f);
         EnvBody wood; wood.material = kEnvWood; wood.thickness = 0.01f; d.sim.air().bindBody(b, wood); d.wood.push_back({b, 60});
+    } else if (k >= 4) {   // 4 a crate, 5 a barrel, 6 a ball: falls from there
+        BodyDef q; q.position = {x, y, z}; q.linearVelocity = {vx, 0, vz}; q.density = 600;
+        if (k == 4) d.boxes.push_back(add(d, BodyType::Dynamic, {x, y, z}, {0.4f, 0.4f, 0.4f}, kBox, 200, 0.3f));
+        else if (k == 5) { q.material = kMetal; d.boxes.push_back(d.w.addHull(q, makeCylinderHull(0.3f, 0.45f, 14))); }
+        else { q.material = kBall; d.boxes.push_back(d.w.addSphere(q, 0.3f)); }
+        if (k == 4) d.w.setLinearVelocity(d.boxes.back(), q.linearVelocity);
+        keepFew(d);
     } else if (k == 2) { if (!d.wood.empty()) { d.w.setLinearVelocity(d.wood.back().body, {vx, 0, vz}); d.w.wake(d.wood.back().body); } }
     else { const int b = add(d, k == 1 ? BodyType::Kinematic : BodyType::Static, {x, y, z}, {0.45f, 0.12f, 0.45f}, kMetal, 1000); if (k == 1) d.w.setLinearVelocity(b, {vx, 0, vz}); }
 }
@@ -1369,9 +1379,6 @@ EX(demo_car) void demo_car(int preset) {
 // Back on the wheels where it is.
 EX(demo_upright) void demo_upright() { demo_car(demo->preset); }
 
-static void keepFew(Demo& d) {
-    while (d.boxes.size() > 300) { d.w.destroyBody(d.boxes.front()); d.boxes.erase(d.boxes.begin()); }
-}
 EX(demo_ball) void demo_ball(float x, float y, float z, float dx, float dy, float dz) {
     Demo& d = *demo;
     BodyDef b; b.position = {x, y, z}; b.linearVelocity = Vec3{dx, dy, dz} * 45.0f; b.density = 1500; b.material = kBall; b.bullet = true;
