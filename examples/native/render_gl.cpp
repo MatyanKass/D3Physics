@@ -231,10 +231,12 @@ private:
     void pondPass(const Frame& f);
     static constexpr int kHollows = 20;   // as in hollows.glsl
     void pondUse(const Program& p, const Scene& s);
+    bool sealCab(const Scene& s, float* out, int n);
+    bool sealed_ = false; float seal_[20] = {};   // the box around the car the eye is in
     bool dives(const Scene& s) const;
     void under(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side, V3 up, const float* ves, int vesN);
     void dive(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side, V3 up, const float* ves, int vesN);
-    int vessels(const Scene& s, float* out, int* wet, int& wetN) const;
+    int vessels(const Scene& s, float* out, int* wet, int& wetN);
     static constexpr int kBasins = 8;     // as in basin.glsl
     int basins(const Scene& s, float* out);   // with their columns in basin_
     GLuint basin_ = 0, wet_ = 0; float wetIs_ = -1;
@@ -678,7 +680,7 @@ void GlRenderer::pondUse(const Program& p, const Scene& s) {
 }
 
 // The nearest twenty, between the two steps, as hollows.glsl wants them. wet: those with water to draw.
-int GlRenderer::vessels(const Scene& s, float* out, int* wet, int& wetN) const {
+int GlRenderer::vessels(const Scene& s, float* out, int* wet, int& wetN) {
     const std::vector<float>& now = s.now->vessels;
     const std::vector<float>* old = s.before && s.before->era == s.now->era && s.before->vessels.size() == now.size() ? &s.before->vessels : nullptr;
     std::fill(out, out + kHollows * 20, 0.0f);
@@ -700,7 +702,31 @@ int GlRenderer::vessels(const Scene& s, float* out, int* wet, int& wetN) const {
         std::copy(o, o + 20, out + 20 * k);
         if (v[16] > 0.002f * 4 * v[7] * v[9]) wet[wetN++] = k;
     }
-    return n;
+    return n < kHollows && sealCab(s, out, n) ? n + 1 : n;
+}
+// From inside a car no water is seen in its own wheel arches: one more dry box around all its rooms, when the eye is in one.
+bool GlRenderer::sealCab(const Scene& s, float* out, int n) {
+    sealed_ = false;
+    const auto local = [&](const float* v, V3 p) { return turn({-v[4], -v[5], -v[6], v[7]}, p - V3{v[0], v[1], v[2]}); };
+    for (int k = 0; k < n; ++k) {
+        const float* v = out + 20 * k;
+        const V3 e = local(v, s.eye);
+        if (v[17] > -0.5f || std::fabs(e.x) > v[8] * std::max(1.0f, v[3]) || std::fabs(e.y) > v[9] || std::fabs(e.z) > v[10] * std::max(1.0f, v[11])) continue;
+        V3 lo{}, hi{};
+        for (int j = 0; j < n; ++j) {
+            const float* b = out + 20 * j;
+            if (std::fabs(b[4] * v[4] + b[5] * v[5] + b[6] * v[6] + b[7] * v[7]) < 0.99999f) continue;
+            const V3 c = local(v, {b[0], b[1], b[2]});
+            if (len(c) > 6) continue;
+            lo = {std::min(lo.x, c.x - b[8]), std::min(lo.y, c.y - b[9]), std::min(lo.z, c.z - b[10])}; hi = {std::max(hi.x, c.x + b[8]), std::max(hi.y, c.y + b[9]), std::max(hi.z, c.z + b[10])};
+        }
+        const V3 mid = V3{v[0], v[1], v[2]} + turn({v[4], v[5], v[6], v[7]}, (lo + hi) * 0.5f);
+        const float o[20] = {mid.x, mid.y, mid.z, 1, v[4], v[5], v[6], v[7], (hi.x - lo.x) * 0.5f + 0.08f, (hi.y - lo.y) * 0.5f, (hi.z - lo.z) * 0.5f + 0.05f, 1, 0, 1, 0, -10, 0, 0, 0, 0};
+        std::copy(o, o + 20, out + 20 * n);
+        std::copy(o, o + 20, seal_);
+        return sealed_ = true;
+    }
+    return false;
 }
 
 // Is the eye, or the near edge of the picture before it, below the level of the pond?
@@ -1026,7 +1052,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         section(3);
         const bool dives = this->dives(s);
         bool indoors = false;   // the eye is in a room of its own: its panes come after the water
-        float ves[kHollows * 20]; int vesN = 0;
+        float ves[kHollows * 20]; int vesN = 0; sealed_ = false;
         const V3 wide = side * (t * aspect), high = up * t;
         if (pond_.W && std::hypot(s.eye.x - kPondX, s.eye.z - kPondZ) < 160) {
             copy(s.waterLook > 0); common(P[Pond], pv, sun, s); pondUse(P[Pond], s);
@@ -1151,9 +1177,20 @@ void GlRenderer::airFree() {
 // Water in the air as in the web version: what stands together goes into a coarse field of thickness that is laid over the
 // picture as a body of water, single drops are streaks. Only the part of the picture that they cover is touched.
 void GlRenderer::spray(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side, V3 up, float t, float aspect) {
-    const int n = std::min(int(s.now->drops.size() / 24), kMaxDrops), w = tgt_.w, h = tgt_.h;
-    if (!n) return;
+    int n = std::min(int(s.now->drops.size() / 24), kMaxDrops);
+    const int w = tgt_.w, h = tgt_.h;
     dropV_.assign(s.now->drops.begin(), s.now->drops.begin() + std::ptrdiff_t(n) * 24);
+    if (sealed_) {   // what splashes in the wheel arches is not seen from the seats
+        int kept = 0;
+        for (int k = 0; k < n; ++k) {
+            const float* a = &dropV_[size_t(k) * 24];
+            const V3 l = turn({-seal_[4], -seal_[5], -seal_[6], seal_[7]}, V3{a[0], a[1], a[2]} - V3{seal_[0], seal_[1], seal_[2]});
+            if (std::fabs(l.x) < seal_[8] && std::fabs(l.y) < seal_[9] && std::fabs(l.z) < seal_[10]) continue;
+            std::copy(a, a + 24, &dropV_[size_t(kept++) * 24]);
+        }
+        n = kept;
+    }
+    if (!n) return;
     const float back = (s.mix - 1) / 60;   // they fly on between the steps
     float x0 = 1, x1 = -1, y0 = 1, y1 = -1;
     for (int k = 0; k < n; ++k) {
