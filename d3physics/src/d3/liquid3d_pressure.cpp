@@ -43,7 +43,7 @@ void Liquid::Data::findRows() {
             for (auto* v : {&wet, &gap, &fill, &press, &vel[0], &vel[1], &vel[2], &drift[0], &drift[1], &drift[2]}) std::memset(v->data() + c, 0, n);
             for (auto& p : pair) std::memset(p.data() + 2 * c, 0, 2 * n);
         }
-    });
+    }, "liquid pressure.findRows");
 }
 
 void Liquid::Data::classify() {
@@ -69,7 +69,7 @@ void Liquid::Data::classify() {
             storeu(&fill[size_t(c0 + i)], f);
             storeu(&gap[size_t(c0 + i)], maskz((loadu(ro + i) >= half) & (f >= half), one));
         }
-    });
+    }, "liquid pressure.classify 1");
     fillBeside();
     // Cells more than half in a wall are water if free water stands at an open face of theirs.
     countRows.assign(size_t(sz), 0);
@@ -105,10 +105,10 @@ void Liquid::Data::classify() {
         rowWater[size_t(c0 / sx) * 2] = first;
         rowWater[size_t(c0 / sx) * 2 + 1] = last;
         countRows[size_t(k)] += n;
-    });
+    }, "liquid pressure.classify 2");
     eachRow([&](int c0, int) {
         for (int c = c0; c < c0 + sx; c += 4) storeu(&gap[size_t(c)], maskz((loadu(&room[size_t(c)]) >= half) & (loadu(&wet[size_t(c)]) == zero()), one));
-    });
+    }, "liquid pressure.classify 3");
     airBeside();
     int64_t total = 0;
     for (int32_t n : countRows) total += n;
@@ -131,7 +131,7 @@ void Liquid::Data::buildLevels() {
         jobs->range(int(o.rows.size()), kRows, [&](int b, int e, int) {
             for (int r = b; r < e; ++r)
                 for (auto* v : {&o.ax, &o.ay, &o.az, &o.diag, &o.inv, &o.q, &o.r, &o.t}) std::memset(v->data() + o.rows[size_t(r)].c, 0, size_t(o.rows[size_t(r)].n) * sizeof(float));
-        });
+        }, "liquid pressure.buildLevels 1");
     l.rows.clear();
     for (int k = 1; k < sz - 1; ++k)
         for (int j = 1; j < sy - 1; ++j) {
@@ -161,7 +161,7 @@ void Liquid::Data::buildLevels() {
                 storeu(&l.diag[size_t(c)], d);
                 storeu(&l.inv[size_t(c)], maskz(d > splat(1e-6f), splat(1.0f) / max(d, splat(1e-6f))));
             }
-    });
+    }, "liquid pressure.buildLevels 2");
     // the coarser ones
     for (size_t n = 1; n < level.size(); ++n) {
         Level& f = level[n - 1];
@@ -192,7 +192,7 @@ void Liquid::Data::buildLevels() {
                     give(o.diag, maskz(rest > d * splat(1e-5f), rest) + maskz(d > zero(), splat(1e-20f)), false);
                 }
             }
-        });
+        }, "liquid pressure.buildLevels 3");
         o.rows.clear();
         const int up = o.sx, in = o.sx * o.sy;
         for (int k = 1; k < o.sz - 1; ++k)
@@ -242,7 +242,7 @@ void Liquid::Data::smooth(Level& l, const std::vector<float>& b, int sweeps, boo
             for (int r = r0; r < r1; ++r)
                 for (int c = l.rows[size_t(r)].c, e = c + l.rows[size_t(r)].n; c < e; c += 4)
                     storeu(&l.q[size_t(c)], om * inverse(l, c) * loadu(&b[size_t(c)]));
-        });
+        }, "liquid pressure.smooth 1");
         s = 1;
     }
     for (; s < sweeps; ++s) {
@@ -251,7 +251,7 @@ void Liquid::Data::smooth(Level& l, const std::vector<float>& b, int sweeps, boo
             for (int r = r0; r < r1; ++r)
                 for (int c = l.rows[size_t(r)].c, e = c + l.rows[size_t(r)].n; c < e; c += 4)
                     storeu(&l.t[size_t(c)], loadu(&l.q[size_t(c)]) + om * inverse(l, c) * (loadu(&b[size_t(c)]) - times(l, l.q.data(), c, up, in)));
-        });
+        }, "liquid pressure.smooth 2");
         l.q.swap(l.t);
     }
 }
@@ -278,7 +278,7 @@ void Liquid::Data::vcycle(size_t n) {
                 to[(a >> 1) + 1] += d[2] + d[3];
             }
         }
-    });
+    }, "liquid pressure.vcycle 1");
     vcycle(n + 1);
     jobs->range(int(l.rows.size()), kRows, [&](int r0, int r1, int) {
         for (int r = r0; r < r1; ++r) {
@@ -290,7 +290,7 @@ void Liquid::Data::vcycle(size_t n) {
             for (int a = 0; a < row.n; ++a)
                 if (inv[a] > 0) q[a] += from[a >> 1];
         }
-    });
+    }, "liquid pressure.vcycle 2");
     smooth(l, l.r, 2, false);
 }
 
@@ -325,7 +325,7 @@ void Liquid::Data::applyA(const std::vector<float>& x, std::vector<float>& out) 
     jobs->range(int(l.rows.size()), kRows, [&](int r0, int r1, int) {
         for (int r = r0; r < r1; ++r)
             for (int c = l.rows[size_t(r)].c, e = c + l.rows[size_t(r)].n; c < e; c += 4) storeu(&out[size_t(c)], times(l, x.data(), c, sx, sx * sy));
-    });
+    }, "liquid pressure.applyA");
     pushBodies(x, &out);
 }
 
@@ -341,7 +341,7 @@ double Liquid::Data::dotRows(const std::vector<float>& a, const std::vector<floa
             sum += double(hsum(s));
         }
         sums[size_t(chunk)] = sum;
-    });
+    }, "liquid pressure.dotRows");
     double all = 0;
     for (double s : sums) all += s;
     return all;
@@ -356,7 +356,7 @@ float Liquid::Data::maxRows(const std::vector<float>& a) {
         for (int r = r0; r < r1; ++r)
             for (int c = l.rows[size_t(r)].c, e = c + l.rows[size_t(r)].n; c < e; c += 4) s = max(s, abs(loadu(&a[size_t(c)])));
         sums[size_t(chunk)] = double(hmax(s));
-    });
+    }, "liquid pressure.maxRows");
     double all = 0;
     for (double s : sums) all = std::max(all, s);
     return float(all);
@@ -395,7 +395,7 @@ void Liquid::Data::solve(const LiquidParams& p, float dt) {
                 }
                 storeu(&b[size_t(c)], maskz(on, zero() - out));
             }
-    });
+    }, "liquid pressure.solve 1");
     // pay back what the account owes: the deep water swells or shrinks as a whole, at most a tenth per second
     if (ledger != 0 && stats.waterCells > 0) {
         const float want = float(double(ledger) / (8.0 * double(stats.waterCells)));
@@ -404,7 +404,7 @@ void Liquid::Data::solve(const LiquidParams& p, float dt) {
             for (int r = r0; r < r1; ++r)
                 for (int c = l.rows[size_t(r)].c, e = c + l.rows[size_t(r)].n; c < e; ++c)
                     if (deep[size_t(c)]) b[size_t(c)] += rate;
-        });
+        }, "liquid pressure.solve 2");
     }
     for (Swimmer& s : swimmers)
         for (int a = s.cell0; a < s.cell1; ++a) {
@@ -416,7 +416,7 @@ void Liquid::Data::solve(const LiquidParams& p, float dt) {
     jobs->range(n, kRows, [&](int r0, int r1, int) {
         for (int r = r0; r < r1; ++r)
             for (int c = l.rows[size_t(r)].c, e = c + l.rows[size_t(r)].n; c < e; c += 4) storeu(&b[size_t(c)], loadu(&b[size_t(c)]) - loadu(&adir[size_t(c)]));
-    });
+    }, "liquid pressure.solve 3");
     double rz = 0;
     int it = 0;
     const float enough = p.tolerance * g;
@@ -431,7 +431,7 @@ void Liquid::Data::solve(const LiquidParams& p, float dt) {
             for (int r = r0; r < r1; ++r)
                 for (int c = l.rows[size_t(r)].c, e = c + l.rows[size_t(r)].n; c < e; c += 4)
                     storeu(&dir[size_t(c)], it == 0 ? loadu(&z[size_t(c)]) : loadu(&z[size_t(c)]) + splat(beta) * loadu(&dir[size_t(c)]));
-        });
+        }, "liquid pressure.solve 4");
         applyA(dir, adir);
         const double pap = dotRows(dir, adir);
         if (!(pap > 1e-30)) break;
@@ -442,7 +442,7 @@ void Liquid::Data::solve(const LiquidParams& p, float dt) {
                     storeu(&q[size_t(c)], loadu(&q[size_t(c)]) + alpha * loadu(&dir[size_t(c)]));
                     storeu(&b[size_t(c)], loadu(&b[size_t(c)]) - alpha * loadu(&adir[size_t(c)]));
                 }
-        });
+        }, "liquid pressure.solve 5");
         worst = maxRows(b);
     }
     stats.iterations += it;
@@ -464,7 +464,7 @@ void Liquid::Data::solve(const LiquidParams& p, float dt) {
                 storeu(&vel[a][size_t(c)], loadu(&vel[a][size_t(c)]) - maskz(on, d));
             }
         }
-    });
+    }, "liquid pressure.solve 6");
 }
 
 // Half of what a particle at the surface reads lies in the air above, where no pressure acts. These faces take the push of
@@ -497,7 +497,7 @@ void Liquid::Data::pushAbove(float fall) {
                 }
             }
         }
-    });
+    }, "liquid pressure.pushAbove");
 }
 
 // pair: (old velocity, weight) -> (new velocity, change). Closed faces take what their open neighbours do: water slides
@@ -534,13 +534,13 @@ void Liquid::Data::toPairs() {
                 storeu(p + 2 * i + 4, ziphi(now4, change));
             }
         }
-    });
+    }, "liquid pressure.toPairs 1");
     // the closed faces join the flow only now: above, everybody must find the same
     eachRow([&](int c0, int) {
         for (int a = 0; a < 3; ++a)
             for (int c = c0; c < c0 + sx; c += 4)
                 if (any(loadu(&open[a][size_t(c)]) <= zero())) storeu(&vel[a][size_t(c)], evens(loadu(&pair[a][size_t(2 * c)]), loadu(&pair[a][size_t(2 * c) + 4])));
-    });
+    }, "liquid pressure.toPairs 2");
 }
 
 float Liquid::Data::alongWall(int a, int i, int j, int k, float old) const {

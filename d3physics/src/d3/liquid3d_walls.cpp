@@ -268,7 +268,7 @@ void Liquid::Data::besideCells() {
                 }
                 mine.push_back({c, all});
             }
-    });
+    }, "liquid walls.besideCells");
     for (int q = 0; q < layers; ++q) beside.insert(beside.end(), besideParts[size_t(q)].begin(), besideParts[size_t(q)].end());
 }
 
@@ -286,7 +286,7 @@ void Liquid::Data::fillBeside() {
             fill[size_t(o.c)] = f;
             gap[size_t(o.c)] = room[size_t(o.c)] >= kRoom && f >= 0.5f ? 1.0f : 0.0f;   // corners of 4 cm walls leave less than half
         }
-    });
+    }, "liquid walls.fillBeside");
 }
 
 // Which of these cells are air.
@@ -645,7 +645,7 @@ void Liquid::Data::carry(World*) {
                 g.x = y.x; g.y = y.y; g.z = y.z; g.u = v.x; g.v = v.y; g.w = v.z;
                 if (keyed) keys[size_t(a)] = at(int(g.x), int(g.y), int(g.z));
             }
-        });
+        }, "liquid walls.carry");
         dropCrushed();
     }
     for (Swimmer& s : swimmers) { s.x0 = s.x; s.q0 = s.q; std::copy(s.reach1, s.reach1 + 6, s.reach0); }
