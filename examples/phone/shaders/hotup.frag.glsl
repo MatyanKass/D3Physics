@@ -123,8 +123,8 @@ void main(){
   if (hot.a < 0.999 || dot(hot.rgb, vec3(1.0)) > 0.0005) {
     vec3 back = untoneExact(c);
     // Before a bright sky a camera is set darker and takes a thin flame as pale orange. Red light alone, added to a sky that has more blue than red, would come out pink.
-    float faint = smoothstep(0.12, 0.45, back.b) * smoothstep(0.30, 0.75, hot.a) * smoothstep(0.0, 0.5, 1.0 - hot.b / max(hot.r, 1e-4));   // smoke, that is grey, stays
-    hot.g = max(hot.g, min(hot.r, 1.0) * 0.45 * faint); hot.a *= 1.0 - faint * 0.34 * smoothstep(0.0, 0.25, hot.r);
+    float faint = smoothstep(0.12, 0.45, back.b) * smoothstep(0.02, 0.35, hot.a) * smoothstep(0.0, 0.5, 1.0 - hot.b / max(hot.r, 1e-4));   // smoke, that is grey, stays
+    hot.g = max(hot.g, min(hot.r, 1.4) * 0.33 * faint); hot.a *= 1.0 - faint * 0.30 * smoothstep(0.0, 0.6, hot.r);
     c = tone(hot.rgb + hot.a * back);
   }
   o = vec4(c, bg.a);

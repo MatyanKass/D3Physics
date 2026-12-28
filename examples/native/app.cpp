@@ -372,7 +372,7 @@ void App::startTest() {
     test_ = 1;
     sim_.bench();
 }
-constexpr double kFireTest = 16.5;   // s, when the test ends
+constexpr double kFireTest = 21;   // s, when the test ends
 // What live fire costs with these cells, for the table and the log.
 std::string App::liveLine(int size) const {
     const auto& q = pond_.live[size]; const double n = std::max(1, q.n); const d3fire::LiveLevel l = d3fire::liveLevel(size);
@@ -397,8 +397,8 @@ void App::test(const Sim::View& v, float) {
         static double before = 0;
         if (t > 9 && t <= kFireTest) {   // then live fire near by, each size of its cells in turn, the last with films
             if (testLive_ > 2) { testLook_ = fireLook; before = 0; }
-            fireLook = 2; testLive_ = 2 - std::min(2, int((t - 9) / 2.5)); eye_ = {-14.0f, 1.6f, -41.6f}; at_ = {-16, 0.8f, -38};
-            if (std::fmod(t - 9, 2.5) > 1.3) {   // films and new cells have changed places by then
+            fireLook = 2; testLive_ = 2 - std::min(2, int((t - 9) / 4)); eye_ = {-14.0f, 1.6f, -41.6f}; at_ = {-16, 0.8f, -38};
+            if (std::fmod(t - 9, 4.0) > 2) {   // films and new cells have changed places by then
                 auto& to = pond_.live[testLive_]; const GpuTimes g = gl_->times();
                 if (before > 0) { to.frame += last_ - before; ++to.frames; }
                 before = last_;
