@@ -88,20 +88,23 @@ private:
 // slow, and comes back when what it cost up there is known to fit, or after a time that doubles with every relapse.
 class LiveGuard {
 public:
-    static constexpr float kMost = 3;   // ms
-    // Every picture: what it took, ms (below 0: not known), whether live fire is seen, s since the last picture, the size asked for (0 films). Returns the size to use.
-    int next(float took, bool seen, float dt, int asked) {
+    static constexpr float kLeast = 3;   // ms, always allowed
+    // What fire may take of a picture of `budget` ms when all of it, fire too, takes `all`: what the rest leaves, less a reserve.
+    static float room(float budget, float all, float took) { return std::max(kLeast, 0.75f * budget - std::max(0.0f, all - took)); }
+    // Every picture: what it took, ms (below 0: not known), what it may take, whether live fire is seen, s since the last picture, the size asked for
+    // (0 films), the least size. Returns the size to use.
+    int next(float took, float most, bool seen, float dt, int asked, int least = 0) {
         if (asked != asked_) { if (asked_ < 0 || asked < size_ || size_ == asked_) size_ = asked; asked_ = asked; }
         since_ += dt;
         if (took < 0) return size_ = asked;
         if (since_ < 1) mean_ = took;                       // films and new cells change places first
         else if (seen) mean_ += (took - mean_) * std::min(4 * dt, 1.0f);
-        over_ = seen && since_ > 1 && mean_ > kMost ? over_ + dt : 0;
-        if (size_ > 0 && over_ > 0.5f) {
+        over_ = seen && since_ > 1 && mean_ > most ? over_ + dt : 0;
+        if (size_ > std::min(least, asked) && over_ > 0.5f) {
             if (rose_ && since_ < 20) wait_ = std::min(2 * wait_, 240.0f);
             // twice as dear as allowed: past the next size, that costs about 0.4 of this one
-            size_ -= size_ > 1 && mean_ > 2.5f * kMost ? 2 : 1; since_ = over_ = 0; rose_ = false;
-        } else if (size_ < asked_ && since_ > wait_ && (size_ == 0 || mean_ < 0.36f * kMost)) { ++size_; since_ = over_ = 0; rose_ = true; }
+            size_ -= size_ > 1 && mean_ > 2.5f * most ? 2 : 1; size_ = std::max(size_, std::min(least, asked)); since_ = over_ = 0; rose_ = false;
+        } else if (size_ < asked_ && since_ > wait_ && (size_ == 0 || mean_ < 0.36f * most)) { ++size_; since_ = over_ = 0; rose_ = true; }
         return size_;
     }
     int size() const { return size_; }

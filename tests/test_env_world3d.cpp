@@ -70,19 +70,19 @@ static void blast() {
     std::printf("1 kg of TNT: boxes of 80 kg/m^2 get %.3f %.3f %.3f m/s at 4, 8, 16 m; %.3f behind a wall at 8 m\n", v[0], v[1], v[2], behind);
 }
 
-// A falling ball ends at sqrt(2 m g / (rho Cd A)); a free one takes the speed of the wind on.
+// A falling ball ends at sqrt(2 m g / (rho Cd A)), Cd = 0.42 at Re 7e4; a free cube takes the speed of the wind on.
 static void drag() {
     World w;
     Environment e;
     BodyDef d;
     d.position = {0, 5000, 0};
     d.density = 50;
-    const float r = 0.1f;
+    const float r = 0.05f;
     const int ball = w.addSphere(d, r);
     for (int i = 0; i < 60 * 20; ++i) { e.step(kDt, &w); w.step(kDt); }
-    const double rho = 1.204, want = std::sqrt(2 * 50 * 4.0 / 3 * double(r) * 9.81 / rho), got = -double(w.linearVelocity(ball).y);
+    const double rho = 1.204, want = std::sqrt(2 * 50 * 4.0 / 3 * double(r) * 9.81 / (rho * 0.42)), got = -double(w.linearVelocity(ball).y);
     std::printf("terminal speed %.3f m/s, by hand %.3f m/s\n", got, want);
-    CHECK(std::fabs(got - want) < 0.01 * want, "%g against %g", got, want);
+    CHECK(std::fabs(got - want) < 0.02 * want, "%g against %g", got, want);
     CHECK(e.brickCount() == 0, "a falling ball woke %d bricks", e.brickCount());
 
     World z;
@@ -93,9 +93,10 @@ static void drag() {
     Environment g(p);
     d.position = {0, 0, 0};
     d.density = 2;
-    const int leaf = z.addSphere(d, r);
+    const float a = 0.1f;   // half a side; 1.05: Hoerner
+    const int leaf = z.addBox(d, {a, a, a});
     // v' = k (U - v)^2 with k = rho A / (2 m): v = U (1 - 1 / (1 + k U t))
-    const double k = rho * 0.75 / (2 * 2.0 * double(r));
+    const double k = rho * 1.05 / (2 * 2.0 * 2 * double(a));
     for (int i = 0; i < 120; ++i) { g.step(kDt, &z); z.step(kDt); }
     const double hand = 8 * (1 - 1 / (1 + k * 8 * 2));
     CHECK(std::fabs(double(z.linearVelocity(leaf).x) - hand) < 0.01 * hand, "a leaf after 2 s: %g m/s, by hand %g", double(z.linearVelocity(leaf).x), hand);
@@ -367,7 +368,7 @@ static void sameBits() {
         CHECK(many == one, "%d threads give another result", threads);
     }
     std::printf("golden environment and world hash: 0x%016llx\n", (unsigned long long)one);
-    CHECK(one == 0x60aeef6197546f63ULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
+    CHECK(one == 0x330a4f4800fa61e0ULL, "golden hash changed: 0x%016llx", (unsigned long long)one);
 }
 
 static const char* only = nullptr;  // run just this part

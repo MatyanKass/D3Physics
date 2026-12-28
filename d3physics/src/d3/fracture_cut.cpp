@@ -260,6 +260,7 @@ bool finish(const Poly& p, Cell& out) {
     h->unitInertia = {float(yy + zz), float(xx + zz), float(xx + yy), float(-xy), float(-xz), float(-yz)};
     h->innerRadius = float(inner);
     if (!(h->volume > 0) || !(h->innerRadius > 0)) return false;
+    measureSkin(*h);
     out.hull = std::move(h);
     return true;
 }
@@ -455,6 +456,7 @@ std::shared_ptr<const Hull> boxHull(Vec3 e) {
     const float k = h->volume / 3;
     h->unitInertia = {k * (e.y * e.y + e.z * e.z), k * (e.x * e.x + e.z * e.z), k * (e.x * e.x + e.y * e.y), 0, 0, 0};
     h->innerRadius = minf(e.x, minf(e.y, e.z));
+    measureSkin(*h);
     return h;
 }
 

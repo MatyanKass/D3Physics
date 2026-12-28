@@ -71,6 +71,7 @@ inline d3::phys::dim3::VehicleDef pickupDef() {
     d.gearbox.final = 3.9f; d.gearbox.upRpm = 4700; d.gearbox.downRpm = 2100; d.gearbox.shiftTime = 0.15f;
     d.maxSteer = 0.62f; d.brakeTorque = 4200; d.handbrakeTorque = 5200;
     d.aero.drag = 1.15f; d.aero.liftFront = d.aero.liftRear = 0;
+    d.aero.side = 3.5f; d.aero.sidePoint = 0.15f; d.aero.sideHeight = 0.6f; d.aero.towDrag = 1; d.aero.dirtyFront = 1.4f;   // side wind and slipstream, see yawAero
     d.assist.rollInfluence = 0.45f; d.assist.steerSpeed = 2.6f; d.assist.drift = 0; d.assist.stability = 0.5f; d.assist.traction = 0.4f;
     return d;
 }
@@ -94,6 +95,7 @@ inline d3::phys::dim3::VehicleDef lorryDef() {
     for (int i = 0; i < 6; ++i) { d.engine.rpm[i] = rpm[i]; d.engine.torque[i] = torque[i]; }
     d.gearbox.final = 4.6f; d.gearbox.upRpm = 2800; d.gearbox.downRpm = 1300; d.gearbox.shiftTime = 0.22f;
     d.maxSteer = 0.66f; d.brakeTorque = 7500; d.handbrakeTorque = 9000;
+    d.aero.side = 8; d.aero.sidePoint = 0.1f; d.aero.sideHeight = 1.4f; d.aero.towDrag = 1; d.aero.dirtyFront = 1.4f;   // side wind and slipstream, see yawAero
     d.aero.drag = 2.6f; d.assist.rollInfluence = 0.35f; d.assist.steerSpeed = 1.9f;
     return d;
 }
@@ -116,6 +118,7 @@ inline d3::phys::dim3::VehicleDef buggyDef() {
     for (int i = 0; i < 6; ++i) { d.engine.rpm[i] = rpm[i]; d.engine.torque[i] = torque[i]; }
     d.gearbox.final = 4.4f; d.gearbox.upRpm = 6600; d.gearbox.downRpm = 3200;
     d.maxSteer = 0.60f; d.brakeTorque = 1700; d.handbrakeTorque = 2100;
+    d.aero.side = 1.4f; d.aero.sidePoint = 0.1f; d.aero.sideHeight = 0.6f; d.aero.towDrag = 1;   // an open frame; a guess
     d.aero.drag = 0.95f; d.assist.steerSpeed = 3.2f;
     return d;
 }

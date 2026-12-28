@@ -120,6 +120,12 @@ int main() {
             cracks += d3p3_cracks(s, nullptr, 0); fires += d3p3_fires(s, nullptr, 0);
             under = d3p3_water_submerged(s, crate);
         }
+        d3p3_vehicle_aero a, yaw;
+        d3p3_vehicle_aero_yaw(D3P3_ARCADE, &yaw);
+        CHECK(d3p3_vehicle_aero_get(s, 0, &a) == 1 && a.side == 0 && yaw.side > 2 && yaw.drag == a.drag, "aero: side %g", a.side);
+        a.side = yaw.side; a.drag = -1;  // a bad number changes nothing
+        d3p3_vehicle_aero_set(s, 0, &a);
+        CHECK(d3p3_vehicle_aero_get(s, 0, &a) == 1 && a.side == yaw.side && a.drag == yaw.drag, "aero set: %g %g", a.side, a.drag);
         CHECK(fastest > 8, "the car reached %g m/s", double(fastest));
         CHECK(cracks > 0 && d3p3_body_count(w) > 6, "%d cracks, %d bodies", cracks, d3p3_body_count(w));
         CHECK(hot > 700 && fires > 0, "%g K, %d fires", double(hot), fires);
@@ -165,7 +171,7 @@ int main() {
             d3p3_sim_destroy(s);
         }
         std::printf("c_api3d_sim hash: 0x%016" PRIx64 "\n", h[0]);
-        CHECK(h[0] == 0xcd0f9060c04fa7f0ull, "golden hash");
+        CHECK(h[0] == 0x891c256679bf0810ull, "golden hash");
         CHECK(h[0] == h[1], "threads"); CHECK(h[0] == h[2], "copy");
     }
     {   // light and sound

@@ -51,7 +51,7 @@ float away(V3 eye) { return std::hypot(eye.x - kPondX, eye.z - kPondZ); }
 // What the button blows up (demo_blast_kind) and in what weather (demo_weather).
 static const char* const kCharges[] = {"Взрывчатка", "Бензин", "Заряд в земле"};
 struct Sky { const char* name; float wind, humidity, celsius, wet, night; };
-static constexpr Sky kSkies[] = {{"Погода: ясно", 2.5f, 0.5f, 20, 0, 0}, {"Погода: ветер", 9, 0.4f, 18, 0, 0}, {"Погода: сыро", 1, 0.97f, 8, 0.4f, 0}, {"Погода: после дождя", 3, 0.8f, 14, 1, 0}, {"Погода: ночь", 1.5f, 0.6f, 12, 0, 1}};
+static constexpr Sky kSkies[] = {{"Погода: ясно", 2.5f, 0.5f, 20, 0, 0}, {"Погода: ветер", 9, 0.4f, 18, 0, 0}, {"Погода: буря", 20, 0.6f, 14, 0, 0}, {"Погода: сыро", 1, 0.97f, 8, 0.4f, 0}, {"Погода: после дождя", 3, 0.8f, 14, 1, 0}, {"Погода: ночь", 1.5f, 0.6f, 12, 0, 1}};
 
 App::App(int threads, bool byHand, int shadowSize, bool simple) : plain(simple), sim_(threads), byHand_(byHand), shadowSize_(shadowSize) {
     if (!font_.loadSystem()) logLine("no font with Russian letters found");
@@ -277,7 +277,8 @@ void App::ease(float dt) {
     paceEasy_ = fps_ > 55 ? paceEasy_ + dt : 0;
     const int shorter = std::min(win_.w, win_.h);
     // only fire that is on the screen costs anything worth giving up
-    const bool burning = gl_->fireSeen() > 0.01f;
+    // and only a card that is late, or whose clock is not known, is helped by less of it
+    const bool burning = gl_->fireSeen() > 0.01f && (!g.known || (g.all > 0.75f * budget && g.fire + g.flow > 0.2f * g.all));
     if (paceSlow_ > 2.5f && ((burning && fireLook > 0) || (near && waterLook > 0) || level_ > 0)) {
         if (burning && fireLook > 0) --fireLook; else if (near && waterLook > 0) --waterLook; else --level_;
         if (paceBack_ < 15) paceWait_ = std::min(240.0f, 2 * paceWait_);
@@ -343,7 +344,7 @@ void App::frame(const View2D& win, double now) {
     s.before = v.before; s.now = test_ == 1 || test_ == 2 ? nullptr : v.now; s.mix = mix;
     s.eye = eye_; s.at = at_; s.hulls = &events_.hulls; s.dots = &dots_; s.waterLook = waterLook; s.glide = glide_; s.coarser = waterLook == 0 || level_ < 2 || sizeof(void*) == 4;
     const float scale = forceScale > 0 ? forceScale : std::min(1.0f, float(kSides[level_]) / float(std::min(win.w, win.h)));
-    s.fx = test_ == 1 || test_ == 2 ? nullptr : fx_; s.fireLook = fireLook; { const GpuTimes g = gl_->times(); s.liveLook = byHand_ ? 3 : test_ == 3 ? testLive_ : liveGuard_.next(g.known ? g.fire + g.flow : -1, gl_->fireSeen() > 0.01f, dt, fireLook); } s.haze = haze; s.flowOnly = flowOnly; s.time = v.now ? v.now->time : 0;
+    s.fx = test_ == 1 || test_ == 2 ? nullptr : fx_; s.fireLook = fireLook; { const GpuTimes g = gl_->times(); s.liveLook = byHand_ ? 3 : test_ == 3 ? testLive_ : liveGuard_.next(g.known ? g.fire + g.flow : -1, LiveGuard::room(1000 / 60.0f, g.all, g.fire + g.flow), gl_->fireSeen() > 0.01f, dt, fireLook, win_.touch ? 0 : 1); } s.haze = haze; s.flowOnly = flowOnly; s.time = v.now ? v.now->time : 0;
     if (s.fx) {   // the shake of a blast, when its sound arrives
         const d3fire::Feel felt = d3fire::feel(s.fx->booms.data(), int(s.fx->booms.size() / 8), eye_.x, eye_.y, eye_.z, feel_);
         const V3 shake{felt.dx, felt.dy, felt.dz};

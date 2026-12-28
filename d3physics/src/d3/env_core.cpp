@@ -623,7 +623,7 @@ void Environment::step(float dt, World* world) {
     d.wakes.swap(d.wakesNext);
     d.wakesNext.clear();
     d.readParams();
-    if (world) { d.makeAmbient(); d.airToBodies(*world, dt); }
+    if (world) { d.makeAmbient(); d.airToBodies(*world, dt); d.aeroParts(*world, dt); }
     d.moveBlasts(world, dt);
     const float msWorld = since(t0);
     const int per = 4 / d.stages;
@@ -1023,6 +1023,7 @@ uint64_t Environment::stateHash() const {
     for (const BodyHeat& b : d.bodyHeat) { h.i32(b.body); f64(b.H); f64(b.skin); for (double a : b.amount) f64(a); }
     for (double v : d.ventedMoles) f64(v);
     f64(d.ventedEnergy); f64(d.radiatedEnergy); f64(d.addedEnergy);
+    for (const AeroPart& a : d.aero) if (a.kind) { h.u8(a.kind); h.i32(a.kind == 1 ? a.wing.body : a.chute.body); h.f32(a.wing.zeroLift); h.f32(a.open); }
     h.u64(d.calls);
     return h.value();
 }
@@ -1100,7 +1101,7 @@ void Environment::registerProperties(PropertyRegistry& reg, const std::string& p
     number("smoke/extinction", &params.smokeExtinction, "m^2/kg", 0, 1e5, "Optical cross-section of soot (NIST SP 1018)", O::Measured);
     flag("bodies/push", &params.pushBodies, "Wind and pressure act on bodies");
     flag("bodies/dragAir", &params.bodiesDragAir, "Moving bodies carry the air of the grid along");
-    number("bodies/drag", &params.bodyDrag, "1", 0, 10, "Drag coefficient", O::Tuned);
+    number("bodies/drag", &params.bodyDrag, "1", 0, 10, "Forces of the air on bodies, times their own coefficients", O::Tuned);
     flag("solidsFromWorld", &params.solidsFromWorld, "Static bodies become walls of the grid");
     number("wake/temperature", &params.wakeTemperature, "K", 0.01, 1000, "Difference that wakes the next brick", O::Tuned);
     number("wake/speed", &params.wakeSpeed, "m/s", 0.01, 100, "Speed that wakes the next brick", O::Tuned);

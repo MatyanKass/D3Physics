@@ -106,7 +106,10 @@ struct EnvParams {
     // Coupling with a World
     bool pushBodies = true;         // wind and pressure act on bodies
     bool bodiesDragAir = true;      // and bodies on the air of the grid
-    float bodyDrag = 1.0f;          // drag coefficient; 1 for blunt things, 0.3 for a car
+    // Bodies feel the air by their shape: boxes and hulls by their faces (a thin one is a plate that lifts, stalls,
+    // flutters and tumbles), balls with the drag crisis and the push of their spin, capsules. Times this; 0 = nothing.
+    // Heavy slow things are left out, below 0.02 m/s^2. A Vehicle has its own numbers (AeroDef).
+    float bodyDrag = 1.0f;
     bool solidsFromWorld = true;    // static bodies become walls of the grid
 
     // A brick wakes its neighbour when the air at their border differs by more than this
@@ -114,6 +117,28 @@ struct EnvParams {
     float wakeSpeed = 1.5f;         // m/s
     float wakeShare = 0.002f;       // of foreign gas; soot counts 1000 times more
     float calmTime = 1.0f;          // s below those limits before a brick vanishes
+};
+
+// A wing, tail or rudder on a body: lift by the angle to the air up to the stall, then the forces of a flat plate; drag
+// of the profile and induced drag. No influence of one wing on another, no ground effect, no compressible air.
+struct WingDef {
+    int body = -1;
+    Vec3 position;                  // m, the quarter-chord point in the middle of the span, body frame
+    Vec3 forward{0, 0, 1};          // where the nose of the profile points
+    Vec3 up{0, 1, 0};               // lift at a positive angle, roughly square to `forward`
+    float span = 2, chord = 0.5f;   // m
+    float zeroLift = 0;             // rad, angle without lift: about -0.05 for a cambered profile, 0 for a flat tail
+    float maxLift = 1.2f;           // lift coefficient at the stall
+    float dragZero = 0.012f;        // drag coefficient without lift
+    float efficiency = 0.85f;       // Oswald's; induced drag = CL^2 / (pi e span / chord)
+};
+// A parachute: only a drag at the end of its lines, no cloth. It fills over a set distance through the air.
+struct ChuteDef {
+    int body = -1;
+    Vec3 position;                  // m, where the lines are fixed, body frame
+    float diameter = 5;             // m, of the cloth laid flat
+    float drag = 0.75f;             // coefficient on the flat area: 0.75..0.80 for a round flat canopy
+    float fill = 8;                 // diameters flown until it is open
 };
 
 // What solids are made of. `parts`: substances of the chemistry and their share of the mass; the
@@ -298,6 +323,12 @@ public:
     // A moving thing that leaves a slipstream in windAt() for this step; bodies in motion are added
     // by step() themselves. dragArea: drag coefficient times frontal area, m^2.
     void addWake(const DVec3& p, Vec3 velocity, float dragArea);
+
+    int addWing(const WingDef& w);                    // -1: bad numbers. Goes with its body.
+    void setWing(int id, float zeroLift);             // a flap, an elevator: rad
+    int addChute(const ChuteDef& c);                  // begins to open at once
+    void removeAero(int id);                          // a wing or a chute
+    Vec3 aeroForce(int id) const;                     // N, of the last step
 
     // Radiant heat falling on a surface point from outside (sun, the light module), W/m^2.
     // Without it, the emitters() of the grid heat what is near, without shadows.
