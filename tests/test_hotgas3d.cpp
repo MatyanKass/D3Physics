@@ -254,7 +254,7 @@ static void shape() {
     int dust = 0, quarter[4] = {};
     float highest = 0, farthest = 0;
     for (const HotPuff& q : puffsOf(h))
-        if (q.kind == 2) {
+        if (q.kind == 2 && q.stretch < 1.05f) {   // the skirt; the jets out of the crater are long and fly up
             ++dust;
             ++quarter[(q.x > 0) + 2 * (q.z > 0)];
             highest = std::max(highest, q.y);
@@ -266,7 +266,7 @@ static void shape() {
     double x = 0, y = 0, n = 0, top = 0, bottom = 0;
     int nt = 0, nb = 0;
     const std::vector<HotPuff> v = puffsOf(h);
-    for (const HotPuff& q : v) { const double V = double(q.radius) * q.radius * q.radius; x += V * q.x; y += V * q.y; n += V; }
+    for (const HotPuff& q : v) if (q.kind == 1) { const double V = double(q.radius) * q.radius * q.radius; x += V * q.x; y += V * q.y; n += V; }
     CHECK(n > 0, "the cloud is gone after 8 s");
     x /= n;
     y /= n;

@@ -415,7 +415,7 @@ function hotPass(pv, f, s, u, t, asp) {
     // the glare of what is hotter than the picture can show reaches past the fire itself: the field needs its coarse levels
     let glare = flames ? .3 : 0; for (let i = 0; i < clouds; i++) glare = Math.max(glare, x.boxes[i * 24 + 19]); for (let i = 0; i < shocks; i++) glare = Math.max(glare, x.shocks[i * 12 + 11]);
     if (direct || !withShock) glare = 0;
-    if (glare > 0) { gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, hot.t); gl.generateMipmap(gl.TEXTURE_2D); gl.activeTexture(gl.TEXTURE0); x0 = Math.max(-1, x0 - .3); x1 = Math.min(1, x1 + .3); y0 = Math.max(-1, y0 - .4); y1 = Math.min(1, y1 + .4); }
+    if (glare > 0) { gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, hot.t); gl.generateMipmap(gl.TEXTURE_2D); gl.activeTexture(gl.TEXTURE0); if (x.sky[6] > .3) { x0 = y0 = -1; x1 = y1 = 1; } x0 = Math.max(-1, x0 - .3); x1 = Math.min(1, x1 + .3); y0 = Math.max(-1, y0 - .4); y1 = Math.min(1, y1 + .4); }
     const all = cut(w, h, shimmer ? .25 : 0); scissor(all);
     if (!direct) {
       const U = P.hotup; gl.useProgram(U.p);

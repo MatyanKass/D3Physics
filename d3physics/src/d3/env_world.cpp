@@ -446,7 +446,8 @@ void Environment::Data::moveBlasts(World* world, float dt) {
             const Vec3 c = toVec3(b.p), e{r1, r1, r1};
             auto see = [&](int i) {
                 const Shape& s = w.shapes[size_t(i)];
-                if (!s.sensor && s.c.type <= ShapeType::Hull && w.bodies[size_t(s.body)].type == BodyType::Dynamic) found.push_back(i);
+                // a shape that touches nothing (ballast) is not there for the blast either, as in World::explode
+                if (!s.sensor && s.filter.category && s.filter.mask && s.c.type <= ShapeType::Hull && w.bodies[size_t(s.body)].type == BodyType::Dynamic) found.push_back(i);
             };
             w.moving.query({c - e, c + e}, see);
             w.still.query({c - e, c + e}, see);

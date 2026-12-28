@@ -1283,6 +1283,7 @@ void GlRenderer::fire(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side
         if (direct || !L.shock) glare = 0;
         if (glare > 0) {
             glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, hot_.t); glGenerateMipmap(GL_TEXTURE_2D); glActiveTexture(GL_TEXTURE0);
+            if (x.weather[6] > 0.3f) { x0 = y0 = -1; x1 = y1 = 1; }   // in the dark it is seen all over the picture
             x0 = std::max(-1.0f, x0 - 0.3f); x1 = std::min(1.0f, x1 + 0.3f); y0 = std::max(-1.0f, y0 - 0.4f); y1 = std::min(1.0f, y1 + 0.4f);
         }
         const auto all = cut(w, h, L.shimmer ? 0.25f : 0.0f);

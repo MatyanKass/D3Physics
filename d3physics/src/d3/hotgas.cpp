@@ -58,6 +58,7 @@ constexpr float kLetGo = 0.30f;         // s W^(1/3), of a fireball 1.1 s M^(1/3
 constexpr float kFuelWater = 1.35f;     // kg of vapour per kg of petrol burnt (stoichiometric)
 constexpr float kFines = 22.0f;         // m^2 of shadow per kg of fine soil: 3 / (4 rho r), r = 13 um
 constexpr float kDroplets = 300.0f;     // m^2/kg: 3 / (2 rho r), r = 5 um
+constexpr float kSwell = 0.25f;         // the g above: 0.2 .. 0.5 for aged smoke, fresh soot takes less; above 98 % it is held
 constexpr float kYoung = 3.0f;          // s: a blast this young still has a share of the budget of its own
 }  // namespace tuned
 
@@ -74,9 +75,10 @@ struct Parcel {
     float soot = 0;          // kg; of dust: cross section, m^2
     float q = 0, age = 0, life = 0;       // m/s, s, s (0: until it can no longer be seen)
     float seed = 0, flame = 0, sunLight = 1, fade = 1;
-    float dv = 0;            // rate of rise in the wake that carries a stem parcel, m/s
+    float dv = 0;            // rate of rise of the cloud it was let go from, m/s
     float soil = 0, load = 0;             // cross section of the fine soil in it, m^2; kg of soil that falls out again
     float water = 0;         // kg of vapour and droplets
+    float fog = 0;           // m^2 of droplets, once a step
     float stretch = 1, shade = 0.5f;
     int32_t owner = -1, type = kSmoke;
     float T = 0, V = 0, b = 0;            // derived
@@ -142,11 +144,13 @@ struct HotGas::Data {
     }
     HotSoil soilAt(double x, double z) const { return params.soil ? params.soil(params.user, x, z) : HotSoil{}; }
     float openAt(const DVec3& from, Vec3 way) const { return params.open ? clampf(params.open(params.user, from, way), 0.0f, 1.0f) : 1.0f; }
-    // m^2 of fog in a parcel: what its water is above saturation
+    // m^2 of fog in a parcel: what its water is above saturation, and what the grains of its smoke have taken up. Their
+    // cross section grows with the humidity as (1 - RH)^-g (F. Kasten, Tellus 21, 1969).
     float mist(const Parcel& k) const {
         if (!(k.water > 0) || k.T > 372) return 0;
-        const float more = k.water - mixingRatio(saturation(k.T), params.pressure) * float(k.mass);
-        return more > 0 ? tuned::kDroplets * more : 0.0f;
+        const float full = mixingRatio(saturation(k.T), params.pressure) * float(k.mass), more = k.water - full, humid = minf(k.water / maxf(full, 1e-9f), 0.98f);
+        const float grown = humid > 0.4f ? (kExtinctionPerSoot * k.soot + k.soil) * (det::pow((1 - humid) / 0.6f, -tuned::kSwell) - 1) : 0.0f;
+        return grown + (more > 0 ? tuned::kDroplets * more : 0.0f);
     }
     // Eddies of the open air, about `speed` m/s: a few waves without divergence that drift with the wind.
     Vec3 eddies(const DVec3& p, float speed) const {
@@ -171,7 +175,7 @@ struct HotGas::Data {
         k.b = radiusOf(k.V);
     }
     float kappa(const Parcel& k) const { return k.V > 0 ? kExtinctionPerSoot * k.soot / k.V : 0.0f; }
-    float extinction(const Parcel& k) const { return k.V > 0 ? (kExtinctionPerSoot * k.soot + k.soil + mist(k)) / k.V : 0.0f; }
+    float extinction(const Parcel& k) const { return k.V > 0 ? (kExtinctionPerSoot * k.soot + k.soil + k.fog) / k.V : 0.0f; }
     float depth(const Parcel& k) const { return 2.0f * k.b * extinction(k); }
 
     void drop(const Parcel& k) {
@@ -202,6 +206,7 @@ struct HotGas::Data {
         a.soil += b.soil;
         a.load += b.load;
         a.water += b.water;
+        a.fog += b.fog;
         a.stretch += (b.stretch - a.stretch) * s;
         derive(a);
     }
@@ -386,7 +391,7 @@ void HotGas::Data::startBlast(const HotBlast& in) {
             float r = 0.62f;
             for (int j = 0; j < 7; ++j) { const float c = maxf(0, dot(dir, lobe[j])), c2 = c * c, c4 = c2 * c2; r = maxf(r, 0.62f + far[j] * c4 * c4); }
             r *= det::cbrt((float(i) + rnd(0)) / float(n)) * 0.35f + 0.65f * rnd(5) + 0.12f;
-            if (params.open) r = minf(r, maxf(0.05f, openAt(in.position, dir * (2.2f * s.R)) * 2.2f - 0.1f));
+            if (params.open) r = minf(r, maxf(0.05f, openAt(in.position, dir * (4.5f * s.R)) * 1.6f - 0.1f));
             Parcel k;
             k.owner = slot;
             k.type = kBall;
@@ -437,7 +442,7 @@ void HotGas::Data::startBlast(const HotBlast& in) {
         k.xi = Vec3{across * cs, up, across * sn} * r;
         float reach = 0.72f;
         for (int j = 0; j < 7; ++j) { const float c = maxf(0, dot(k.xi, lobe[j])) / maxf(r, 1e-3f), c2 = c * c, c4 = c2 * c2; reach = maxf(reach, 0.72f + far[j] * c4 * c4); }
-        if (params.open) reach = minf(reach, maxf(0.05f, openAt(in.position, k.xi * (2.5f * s.R / maxf(r, 1e-3f))) * 2.5f));
+        if (params.open) reach = minf(reach, maxf(0.05f, openAt(in.position, k.xi * (4.5f * s.R / maxf(r, 1e-3f))) * 1.6f));
         k.xi = k.xi * reach;
         k.p = moved(s.c, k.xi * s.R);
         k.fuel0 = float(each);
@@ -508,7 +513,7 @@ void HotGas::Data::stepBlasts(float dt, const Environment* air) {
             for (Parcel& k : parcels) if (k.owner == slot && k.type == kBall) {
                 const float r = random01(params.seed, s.number, uint32_t(k.seed * 65535.0f), 60);
                 k.owner = -1; k.type = kSmoke; k.q = maxf(s.q, 0.5f) * (0.6f + 0.8f * r); k.life = k.age + 7 + 14 * r;
-                k.dv = 0.8f * maxf(s.v.y, 0);
+                k.dv = 0.85f * maxf(s.v.y, 0) * (0.7f + 0.45f * r);
                 // q is the root mean square of the eddies' speed: now each parcel follows its own
                 const uint32_t i = uint32_t(k.seed * 65535.0f);
                 const Vec3 any{random01(params.seed, s.number, i, 61) - 0.5f, random01(params.seed, s.number, i, 62) - 0.5f, random01(params.seed, s.number, i, 63) - 0.5f};
@@ -648,6 +653,10 @@ void HotGas::Data::stepParcels(float dt, const Environment* air) {
                 carry.x += to.x * 0.8f * pull;
                 carry.z += to.z * 0.8f * pull;
             }
+        }
+        if (k.owner < 0 && k.dv > 0) {   // it still rises with the cloud it is a part of; the speed of a thermal falls as 1 / sqrt(t)
+            k.dv *= maxf(0, 1 - 0.5f * dt / maxf(k.age, dt));
+            carry.y += k.dv;
         }
         const float b0 = k.b, V0 = k.V;
         const double m0 = k.mass;
@@ -826,6 +835,7 @@ void HotGas::Data::stepBurners(float dt, const Environment* air) {
 // How much of the sun reaches each parcel: a 24 x 24 grid of optical depths across the light, filled
 // from the sun's side.
 void HotGas::Data::light() {
+    for (Parcel& k : parcels) k.fog = mist(k);
     const int n = int(parcels.size());
     if (n == 0) return;
     const Vec3 s = normalize(params.sun);
@@ -969,7 +979,7 @@ int HotGas::puffs(HotPuff* out, int max) const {
         o.kind = k.type == kDust ? 2.0f : ball && k.T > 900 ? 0.0f : 1.0f;
         o.fade = k.fade;
         o.stretch = k.stretch;
-        const float fog = d.mist(k), all = kExtinctionPerSoot * k.soot + k.soil + fog;
+        const float fog = k.fog, all = kExtinctionPerSoot * k.soot + k.soil + fog;
         o.soil = all > 0 ? k.soil / all : 0;
         o.mist = all > 0 ? fog / all : 0;
         o.shade = k.shade;
