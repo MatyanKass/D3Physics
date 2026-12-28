@@ -1,6 +1,7 @@
 #include "common.glsl"
 #include "light.glsl"
 #include "water.glsl"
+#include "hollows.glsl"
 in vec3 vP; out vec4 o;
 // The picture without the water and its depths (only with uQ > 0). uLens: (f + n) / (n - f) and 2 f n / (n - f) of the lens.
 // uRise: the heights (y) of the view's axes: forwards, and to the right and the upper rim of the picture at a distance of 1.
@@ -13,14 +14,20 @@ vec2 room(vec2 uv){
 // 1: light bent at the water can come from there
 float reached(vec2 r){ return smoothstep(0.0, 0.10, r.x) * smoothstep(-0.08, 0.0, r.y); }
 void main(){
-  vec2 q = (vP.xz - uGrid.xy) / uGrid.z; vec4 f = texture(uFill, q), m = texture(uWave, q), go = texture(uGo, q);
-  float depth = vP.y - uGrid.w - f.g; if (depth < 0.0005) discard;
+  vec2 q = (vP.xz - uGrid.xy) / uGrid.z, place = vP.xz; vec4 f, m, go = vec4(0.0); float depth, crest = 0.0, drowned = 1.0;
+  if (uIn.y < 0) {
+    f = texture(uFill, q); m = texture(uWave, q); go = texture(uGo, q); crest = vP.y - uGrid.w; depth = crest - f.g; if (depth < 0.0005 || hollow(vP)) discard;
+  } else {   // water in a vessel: its patterns go along with it, what lies in it is no thing in the pond
+    int k = uIn.y * 5; vec3 l, n0 = uVes[k + 3].xyz; if (!inside(uIn.y, vP, l)) discard;
+    float foamy = uVes[k + 4].y; f = vec4(0.0, 0.0, 0.0015 * foamy, 0.3 * foamy); m = vec4(-n0.xz / max(n0.y, 0.2), vP.y, 0.25 + 1.5 * foamy);
+    place = l.xz; depth = l.y + uVes[k + 2].y; drowned = 0.0; if (depth < 0.0005) discard;
+  }
   float far = length(vP - uEye), edge = smoothstep(0.0, 0.03, depth), speed = m.a; vec3 d = (vP - uEye) / far;
   // ripples smaller than a cell: carried by the water, higher in fast water, and a light wind over all
   float amp = (0.035 + 0.16 * smoothstep(0.1, 1.6, speed)) * edge * exp(-0.025 * far); vec2 rip = vec2(0.0), wind = vec2(0.10, 0.045) * uTime;
-  vec2 pa = vP.xz - go.xy + uPhase.xy, pb = vP.xz - go.zw + uPhase.xy * 1.7 + 0.9;
+  vec2 pa = place - go.xy + uPhase.xy, pb = place - go.zw + uPhase.xy * 1.7 + 0.9;
   rip = mix(texture(uRipple, (pb - wind) / 2.1).rg, texture(uRipple, (pa - wind) / 2.1).rg, uPhase.z) - 0.5;
-  if (uQ > 0) rip += 0.7 * (texture(uRipple, (vP.zx * vec2(1.0, -1.0) + wind * 1.7) / 3.7).rg - 0.5) + 0.6 * (texture(uRipple, (pa + wind.yx) / 0.83).rg - 0.5);
+  if (uQ > 0) rip += 0.7 * (texture(uRipple, (place.yx * vec2(1.0, -1.0) + wind * 1.7) / 3.7).rg - 0.5) + 0.6 * (texture(uRipple, (pa + wind.yx) / 0.83).rg - 0.5);
   vec3 n = normalize(vec3(-m.x, 1.0, -m.y) + vec3(rip.x, 0.0, rip.y) * amp * 2.2);
   float sun = shade(vP, vec3(0.0, 1.0, 0.0));
   // the bed, bent by the slope, coloured by the way through the water
@@ -37,18 +44,20 @@ void main(){
     if (k1 * k2 > 0.0) { vec4 t = textureLod(uBehind, u1, 0.0); bed = mix(bed, vec4(untone(t.rgb), t.a), k1 * k2); }
     way = min(way, mix(mix(r0, r2.x, k2), r1.x, k1 * k2) * slant); sunk = clamp(mix(mix(room(uv).y, r2.y, k2), r1.y, k1 * k2), 0.0, depth);
   } else way *= 1.0 - 0.3 * bed.a;
+  if (uIn.y >= 0) way = 2.5 * way + 0.3;   // caught water is stirred and dirty: half a metre of it on a dark floor must still read as water
   vec3 dye = vec3(0.95, 0.20, 0.17), through = exp(-dye * way * 1.25), lightIn = vec3(0.34,0.42,0.54) + vec3(1.55,1.38,1.12) * SUN.y * sun;
   // The deeper a thing, the more of its own colour is lost in light from the wet sand around, so that it turns green with it and not blue.
+  bed.a *= drowned;
   float dull = bed.a * (1.0 - exp(-6.0 * sunk)), lost = bed.a * 0.6 * (1.0 - exp(-1.5 * sunk)); bed.rgb = mix(bed.rgb, dot(bed.rgb, vec3(0.25, 0.6, 0.15)) * vec3(1.20, 1.0, 0.62), 0.85 * dull);
   bed.rgb = mix(bed.rgb, vec3(0.24, 0.20, 0.14) * lightIn, lost);
   vec3 c = bed.rgb * through + vec3(0.012, 0.085, 0.095) * (1.0 - through) * lightIn;
   // a crest with the sun behind it glows green
-  c += vec3(0.02, 0.22, 0.14) * smoothstep(0.08, 0.35, depth) * smoothstep(1.6, 0.8, length(m.xy)) * smoothstep(0.02, 0.22, vP.y - uGrid.w) * pow(max(dot(normalize(d.xz + 1e-5), normalize(SUN.xz)), 0.0), 3.0) * sun * (0.6 + 0.4 * smoothstep(0.02, 0.25, length(m.xy)));   // not 0 on the crest, where the slope is
+  c += vec3(0.02, 0.22, 0.14) * smoothstep(0.08, 0.35, depth) * smoothstep(1.6, 0.8, length(m.xy)) * smoothstep(0.02, 0.22, crest) * pow(max(dot(normalize(d.xz + 1e-5), normalize(SUN.xz)), 0.0), 3.0) * sun * (0.6 + 0.4 * smoothstep(0.02, 0.25, length(m.xy)));   // not 0 on the crest, where the slope is
   // milk: bubbles of 1.5 mm scatter; 150 / m of what they scatter does not go on forwards
   float wisp = mix(texture(uRipple, pb / 1.7).b, texture(uRipple, pa / 1.7).b, uPhase.z), cloud = f.b * 150.0 / down * way / max(full, 1e-3); cloud *= smoothstep(0.0, 1.0, 0.35 * cloud + 2.6 * (wisp - 0.5) + 0.45 + 0.5 * (texture(uTile, pa / 5.1).a - 0.5)) * 1.3; float milk = cloud / (1.0 + cloud);
   c = mix(c, vec3(0.86, 0.95, 0.93) * lightIn * 0.62 * exp(-dye * min(depth, 0.5) * 0.9), milk * edge);
   // foam
-  vec2 w = foamAt(vP.xz, go, f.a, far); vec3 nf = normalize(n + vec3(rip.x, 0.0, rip.y) * 0.5); c = mix(c, foamLight(vP, nf, w.y), w.x);
+  vec2 w = foamAt(place, go, f.a, far); vec3 nf = normalize(n + vec3(rip.x, 0.0, rip.y) * 0.5); c = mix(c, foamLight(vP, nf, w.y), w.x);
   // the sky over it all: at a flat angle it wins over the foam, too
   float s = 0.02 + 0.98 * pow(1.0 - clamp(-dot(d, n), 0.0, 1.0), 5.0); vec3 r = reflect(d, n); r.y = abs(r.y);
   c = mix(c, sky(r), s * edge * (1.0 - 0.65 * w.x));

@@ -190,6 +190,12 @@ function pondPass() {
   gl.bindFramebuffer(gl.FRAMEBUFFER, pond.fbWave); gl.useProgram(P.wave.p); bind(P.wave, [['uFill', pond.fill], ['uField', pond.field]]); gl.uniform1f(P.wave.u.uCell, PONDS / W); gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE);
 }
+function vessels() {   // the nearest four, see hollows.glsl
+  const p = ex.demo_vessels(), all = ex.demo_vessel_count(), v = F(p, all * 18), data = new Float32Array(80), wet = [];
+  const near = [...Array(all).keys()].sort((a, b) => Math.hypot(v[a * 18] - cam.eye[0], v[a * 18 + 2] - cam.eye[2]) - Math.hypot(v[b * 18] - cam.eye[0], v[b * 18 + 2] - cam.eye[2])).slice(0, 4);
+  near.forEach((a, k) => { const o = v.subarray(a * 18, a * 18 + 18); data.set([o[0], o[1], o[2], o[10], o[3], o[4], o[5], o[6], o[7], o[8], o[9], o[11], o[12], o[13], o[14], o[15], o[16], o[17], 0, 0], k * 20); if (o[16] > .002 * 4 * o[7] * o[9]) wet.push(k); });
+  return { data, wet, n: near.length };
+}
 function pondUse(pr) {
   bind(pr, [['uBehind', tgt.copy], ['uDepth', tgt.below], ['uFill', pond.fill], ['uWave', pond.wave], ['uGo', pond.go[pond.turn]], ['uTile', pond.tile], ['uRipple', pond.ripple], ['uLook', pond.look]]);
   gl.uniform4f(pr.u.uGrid, PONDX - PONDS / 2, PONDZ - PONDS / 2, PONDS, PONDY); gl.uniform4f(pr.u.uPhase, 0, 0, pond.weight, 0); if (pr.u.uTime) gl.uniform1f(pr.u.uTime, simTime % 1000); if (pr.u.uQ) gl.uniform1i(pr.u.uQ, waterQ); if (pr.u.uLens) gl.uniform2f(pr.u.uLens, (FAR + NEAR) / (NEAR - FAR), 2 * FAR * NEAR / (NEAR - FAR));
@@ -304,7 +310,9 @@ function draw() {
   const seePond = Math.hypot(cam.eye[0] - PONDX, cam.eye[2] - PONDZ) < 160;
   if (seePond) {
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tgt.fb); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tgt.fb2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT | (waterQ > 0 ? gl.DEPTH_BUFFER_BIT : 0), gl.NEAREST);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); common(P.pond); pondUse(P.pond); gl.uniform3f(P.pond.u.uRise, f[1], s[1] * t * asp, u[1] * t); gl.bindVertexArray(pond.vao); gl.drawElements(gl.TRIANGLES, pond.n, gl.UNSIGNED_INT, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, tgt.fb); common(P.pond); pondUse(P.pond); gl.uniform3f(P.pond.u.uRise, f[1], s[1] * t * asp, u[1] * t); const ves = vessels();
+    gl.uniform4fv(P.pond.u['uVes[0]'], ves.data); gl.uniform2i(P.pond.u.uIn, ves.n, -1); gl.bindVertexArray(pond.vao); gl.drawElements(gl.TRIANGLES, pond.n, gl.UNSIGNED_INT, 0);
+    gl.bindVertexArray(null); for (const k of ves.wet) { gl.uniform2i(P.pond.u.uIn, ves.n, k); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
   }
   drops(pv, common, f, s, u, t, asp);
   const n = smokeOut(); if (n) { gl.useProgram(P.dot.p); gl.uniformMatrix4fv(P.dot.u.uMat, false, pv); gl.uniform1f(P.dot.u.uH, h / t); gl.bindVertexArray(dots.vao); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.drawArrays(gl.POINTS, 0, n); gl.depthMask(true); gl.disable(gl.BLEND); }

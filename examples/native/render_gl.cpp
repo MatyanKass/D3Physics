@@ -140,6 +140,7 @@ private:
     void pondFree();
     void pondPass(const Frame& f);
     void pondUse(const Program& p, const Scene& s);
+    int vessels(const Scene& s, float* out, int* wet, int& wetN) const;
     void bind(const Program& p, std::initializer_list<std::pair<const char*, GLuint>> list);
     void sort(const Scene& s);
     void cloth(const Scene& s);
@@ -544,6 +545,29 @@ void GlRenderer::pondUse(const Program& p, const Scene& s) {
     glUniform1i(p["uQ"], s.waterLook);
 }
 
+// The nearest four, between the two steps, as hollows.glsl wants them. wet: those with water to draw.
+int GlRenderer::vessels(const Scene& s, float* out, int* wet, int& wetN) const {
+    const std::vector<float>& now = s.now->vessels;
+    const std::vector<float>* old = s.before && s.before->era == s.now->era && s.before->vessels.size() == now.size() ? &s.before->vessels : nullptr;
+    std::fill(out, out + 80, 0.0f);
+    std::vector<int> order;
+    for (int i = 0; i < int(now.size() / 18); ++i) order.push_back(i);
+    const auto away = [&](int i) { return std::hypot(now[size_t(i) * 18] - s.eye.x, now[size_t(i) * 18 + 2] - s.eye.z); };
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return away(a) < away(b); });
+    const int n = std::min(int(order.size()), 4);
+    for (int k = 0; k < n; ++k) {
+        float v[18];
+        const float *b = &now[size_t(order[size_t(k)]) * 18], *a = old ? &(*old)[size_t(order[size_t(k)]) * 18] : b;
+        const float far = std::fabs(a[0] - b[0]) + std::fabs(a[1] - b[1]) + std::fabs(a[2] - b[2]), sign = a[3] * b[3] + a[4] * b[4] + a[5] * b[5] + a[6] * b[6] < 0 ? -1.0f : 1.0f;
+        for (int q = 0; q < 18; ++q) v[q] = far > 3 ? b[q] : lerp(a[q] * (q > 2 && q < 7 ? sign : 1.0f), b[q], s.mix);
+        const float turn = 1 / std::sqrt(v[3] * v[3] + v[4] * v[4] + v[5] * v[5] + v[6] * v[6]), up = 1 / std::sqrt(v[12] * v[12] + v[13] * v[13] + v[14] * v[14]);
+        const float o[20] = {v[0], v[1], v[2], v[10], v[3] * turn, v[4] * turn, v[5] * turn, v[6] * turn, v[7], v[8], v[9], v[11], v[12] * up, v[13] * up, v[14] * up, v[15], v[16], v[17], 0, 0};
+        std::copy(o, o + 20, out + 20 * k);
+        if (v[16] > 0.002f * 4 * v[7] * v[9]) wet[wetN++] = k;
+    }
+    return n;
+}
+
 // ---------------------------------------------------------------- things
 
 // Between the two steps: place and turn; what has jumped or is new stands where it is.
@@ -763,7 +787,12 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
             glUniform2f(P[Pond]["uLens"], (kFar + kNear) / (kNear - kFar), 2 * kFar * kNear / (kNear - kFar)); glUniform3f(P[Pond]["uRise"], f.y, side.y * t * aspect, up.y * t);
             const float* hole = skinN_ ? s.now->skins[0].hole : nullptr;
             glUniform4f(P[Pond]["uHole"], hole ? hole[0] : 1, hole ? hole[1] : 1, hole ? hole[2] : 0, hole ? hole[3] : 0);
+            float ves[80]; int wet[4], wetN = 0;
+            const int vesN = vessels(s, ves, wet, wetN);
+            glUniform4fv(P[Pond]["uVes[0]"], 20, ves); glUniform2i(P[Pond]["uIn"], vesN, -1);
             glBindVertexArray(pond_.vao); glDrawElements(GL_TRIANGLES, pond_.n, GL_UNSIGNED_INT, nullptr);
+            glUniform4f(P[Pond]["uHole"], 1, 1, 0, 0); glBindVertexArray(empty_);
+            for (int k = 0; k < wetN; ++k) { glUniform2i(P[Pond]["uIn"], vesN, wet[k]); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); }
             if (skinN_) {
                 const Program& l = P[LiquidP];
                 common(l, pv, sun, s); pondUse(l, s);

@@ -438,6 +438,7 @@ void Sim::doStep(double due) {
     f.cars.push_back(poseOf(::demo->car, ::demo->preset, ::demo->preset));
     for (size_t i = 0; i < more.rivals.size(); ++i) f.cars.push_back(poseOf(more.rivals[i].car, more.rivals[i].preset, int(i) % 7));
     { const float* a = demo_drops(); f.drops.assign(a, a + size_t(info[27]) * 20); }
+    { const float* a = demo_vessels(); f.vessels.assign(a, a + size_t(demo_vessel_count()) * 18); }
     if (water) {
         if (fields) {
             constexpr double kLife = 2.4;   // s a pattern is carried before it starts anew
