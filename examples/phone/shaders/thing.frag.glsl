@@ -1,5 +1,6 @@
 #include "common.glsl"
 #include "light.glsl"
+#include "wet.glsl"
 in vec3 vP, vN, vL; in float vEx; flat in vec4 fRot; flat in vec3 fPos, fScale; flat in vec2 fLook; out vec4 o;
 uniform float uTime;
 // Blocks of unlike size: how far the nearest crack is, 0 in it, in cells; own: a number of the block.
@@ -61,5 +62,13 @@ void main(){
   } else if (k < 21.5) { c = vec3(0.03,0.04,0.05); gloss = 1.0; mirror = 0.10; vec3 u = vL / fScale; if (u.y > 0.8 && s != 4.0) { c = vec3(0.12); } }
   else { float r = length(vL.yz) / fScale.y; c = r < 0.62 ? vec3(0.62) * (0.45 + 0.55 * step(0.0, sin(atan(vL.y, vL.z) * 5.0))) : vec3(0.05); gloss = r < 0.62 ? 0.6 : 0.03; }
   if (vEx > 0.5 && (k < 10.6 || k > 11.5)) c = mix(c, vec3(dot(c, vec3(0.33))), 0.3) * 1.15;
-  o = vec4(tone(lit(c, vP, n, gloss, mirror) + ember), 1.0);
+  vec3 wetAdd = vec3(0.0);
+  if (k > 19.5) {   // the car
+    float sunlit = uWetPos.w > 0.5 && dot(n, SUN) > 0.0 ? shade(vP, n) : 0.0;
+    Wet w = wetSurface(vP, n, n, sunlit, k > 21.5 ? 1.0 : 0.0);
+    float shiny = k > 21.5 ? 0.35 : 1.0;   // rubber shines less
+    c *= w.dark; n = w.n; gloss = mix(gloss, 1.0, w.gloss * shiny); mirror = mix(mirror, 0.13 * shiny, max(w.film, 0.7 * w.gloss));
+    wetAdd = w.add + vec3(2.2, 2.0, 1.6) * shiny * shiny * w.film * sunlit * pow(max(dot(reflect(normalize(vP - uEye), n), SUN), 0.0), 500.0);
+  } else if (k < 11.5) { float d = drowned(vP); c *= mix(1.0, 0.5, d); gloss = mix(gloss, 0.6, d); }
+  o = vec4(tone(lit(c, vP, n, gloss, mirror) + wetAdd + ember), 1.0);
 }

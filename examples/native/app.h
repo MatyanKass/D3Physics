@@ -50,6 +50,7 @@ public:
     // for pictures
     void advance(int steps);
     void showAll() { statLong_ = true; }
+    void ride(V3 eye, V3 at) { ride_ = true; rideEye_ = eye; rideAt_ = at; }   // a camera on the car, in its axes
     void fix(V3 eye, V3 at) { fixed_ = true; eye_ = eye; at_ = at; }
     Sim& sim() { return sim_; }
     int waterLook = 2;
@@ -101,6 +102,7 @@ private:
     Events events_;
 
     // camera
+    bool ride_ = false; V3 rideEye_, rideAt_;
     bool fixed_ = false, snap_ = true;
     V3 eye_{0, 5, -62}, at_{0, 1, -52}, glide_{};
     Input pad_;                           // a gamepad

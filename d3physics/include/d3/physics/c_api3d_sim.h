@@ -124,6 +124,15 @@ int d3p3_water_vessel_read(const d3p3_sim* s, int vessel, d3p3_water_vessel* out
 long long d3p3_water_vessel_give(d3p3_sim* s, int vessel, long long units);  /* new water into it: what fitted */
 long long d3p3_water_vessel_take(d3p3_sim* s, int vessel, long long units);  /* what was taken; it leaves the water's account */
 
+/* ---- water on bodies, for pictures (d3/physics/d3/wet3d.h): a map of film and drops on the faces of a box in the body's
+   frame. Bodies do not feel it. Off until a body asks. At most 8. */
+int d3p3_wet_add(d3p3_sim* s, int body, d3p3_vec centre, d3p3_vec half);     /* -1: none */
+void d3p3_wet_remove(d3p3_sim* s, int wet);
+void d3p3_wet_rain(d3p3_sim* s, int wet, float metres);                      /* this much water falls on what looks up */
+/* 6 * 16 * 8 = 768 bytes each, faces +x -x +y -y +z -z: film (255: 0.2 mm), drops (255: 0.1 mm). Returns 768, 0: no such map */
+int d3p3_wet_copy(const d3p3_sim* s, int wet, unsigned char* film, unsigned char* drops);
+double d3p3_wet_held(const d3p3_sim* s);                                     /* m^3 on all bodies */
+
 /* ---- a zone of real liquid in that water: waves that overturn, sheets, splashes around a body. See WaterZoneDef in d3/simulation.h.
    Off by default. It comes and goes by itself: with the water under it, and with the quality. */
 typedef struct d3p3_water_zone_def {

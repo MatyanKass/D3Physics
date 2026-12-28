@@ -82,9 +82,10 @@ std::vector<VesselDef> fitHollows(int preset) {
         VesselDef f; f.enclosed = true; f.centre = {0, 0.585f, -1.71f}; f.half = {0.88f, 0.075f, 0.82f};
         for (int i = 0; i < 2; ++i) f.leaks[i] = {{i ? 0.88f : -0.88f, 0.52f, -2.4f}, 0.012f, 0};
         out.push_back(f);
-        VesselDef v; v.centre = {0, 0.9175f, -1.69f}; v.half = {0.79f, 0.2475f, 0.82f};
+        VesselDef v; v.centre = {0, 0.9035f, -1.71f}; v.half = {0.795f, 0.2465f, 0.805f};   // as the drawn liner
+        for (int i = 0; i < 2; ++i) v.blocks[i] = {i ? 0.70f : -0.70f, 0.15f, 0.125f, 0.545f, 0.408f};        // the wheel boxes
         v.rim[3] = 9;                                                                    // the cab
-        v.leaks[0] = {{-0.4f, 0.68f, -2.58f}, 0.008f, 0.7f}; v.leaks[1] = {{0.4f, 0.68f, -2.58f}, 0.008f, 0.7f};   // under the tailgate
+        v.leaks[0] = {{-0.4f, 0.659f, -2.58f}, 0.005f, 0.7f}; v.leaks[1] = {{0.4f, 0.659f, -2.58f}, 0.005f, 0.7f};   // under the tailgate
         out.push_back(v);
     }
     return out;

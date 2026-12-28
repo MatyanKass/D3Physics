@@ -222,14 +222,24 @@ struct SplashEvent {
 // around like a solid part, and the water in it is weight: so it floats, takes in water over a rim that the lake or a wave
 // stands above, through leaks and from drops, sinks deeper, spills when it tilts, and swashes to and fro.
 //
-// Limits, honestly: the surface in it is one plane. It swings about the pull that the vessel feels, with the period of the first
-// wave of a box, 2 pi / sqrt(g k tanh(k h)); shorter waves are left to the picture. In a motion faster than that the water goes
-// with the walls, so a shallow water in a long hollow finds its level slowly. No air is caught under a vessel turned over.
-// The walls are not looked at: solid parts inside of the hollow count twice until it is full. Rain on the grid does not fall into it.
+// The water of an open vessel is a field of kCells x kCells columns that goes with the body: shallow water equations over its
+// floor, driven by gravity and by the acceleration and the turning of the body. It swashes, piles up at a wall, runs over the
+// rim where it stands high, leaves a film and dry places on the floor, and comes to rest. The push of each axis is brought down
+// by tanh(k h) / (k h) of the first wave of the box, so that this one has the right period 2 pi / sqrt(g k tanh(k h)) in deep water, too.
+//
+// Limits, honestly: a wave cannot curl over, and water does not fly: thrown up by a bump it stays a column. A body that lies on
+// its side or its roof (more than about 72 degrees to the pull that its water feels) has one plane for a surface, as an enclosed
+// vessel always has. No air is caught under a vessel turned over. Solid parts inside of the hollow that `blocks` does not tell of
+// count twice until it is full. Rain on the grid does not fall into it.
 struct VesselLeak {
     Vec3 at;                      // m, in the body frame
     float area = 0;               // m^2; the flow is 0.6 area sqrt(2 g head), Torricelli with a sharp edge
     float width = 0;              // m, of a level slit, for the picture of what runs out; 0: a hole
+};
+struct VesselBlock {              // a solid part of the body that stands on the floor of the hollow: a wheel box, a bench
+    float x = 0, z = 0;           // m, its middle, from the middle of the hollow
+    float halfX = 0, halfZ = 0;   // m
+    float high = 0;               // m above the floor; 0: none
 };
 struct VesselDef {
     int body = -1;
@@ -240,24 +250,31 @@ struct VesselDef {
     float rim[4] = {-1, -1, -1, -1};
     // The solid shapes of the body fill this place already, as a cabin inside a hull: then it displaces nothing more and has no rim.
     bool enclosed = false;
-    static constexpr int kLeaks = 4;
+    static constexpr int kLeaks = 4, kBlocks = 4;
     VesselLeak leaks[kLeaks];
+    VesselBlock blocks[kBlocks];  // only of open vessels
 };
 struct Vessel {
     VesselDef def;
     bool alive = false;           // false: removed, or its body is gone; the number is given to the next one
-    // An open vessel whose body is in the box of a LiquidZone: the height field neither moves its water nor puts its weight
-    // on the body; `units` stand. Who moves it then takes them with takeVessel() and gives them back with giveVessel(), as
-    // much as is left, before it lets go. Enclosed vessels are never held. The zone does not do this yet.
+    // An open vessel whose body is in the box of a LiquidZone. Its water goes on as everywhere: weight, swash, over the rim
+    // and out of leaks. But what comes in over the rim is the liquid that gets there: to the liquid the vessel is solid up to
+    // its lowest rim, and takes what touches that until it is full. Enclosed vessels are never held.
     bool held = false;
     int64_t units = 0;            // water in it, in WaterSurface::unitVolume()
     float volume = 0, capacity = 0;  // m^3
     DVec3 centre;                 // of the hollow, in the world, as of the last step
     Quat rotation;
-    DVec3 surface;                // a point of its water plane ...
+    DVec3 surface;                // a point of its water plane; of an open vessel: of the plane that fits its water best ...
     Vec3 normal{0, 1, 0};         // ... and the normal of it
     float foam = 0;               // 0..1, for pictures: water that has just fallen in
     Vec3 force, torque;           // of its water on the body in the last step, N and N*m about the centre of mass
+    // The columns of an open vessel, i + kCells * j, i along x and j along z of the body, from its low corner. Empty if enclosed.
+    static constexpr int kCells = 16;
+    std::vector<float> floor;     // m above the floor of the hollow: its blocks, and the slope of its walls
+    std::vector<float> deep;      // m of water
+    std::vector<float> stir;      // 0..1, white by air: where it breaks or something fell in
+    std::vector<float> damp;      // 0..1, wet floor: 1 under water, then it dries
 };
 
 struct WaterStats {

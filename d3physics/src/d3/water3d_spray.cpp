@@ -645,6 +645,7 @@ int64_t WaterSurface::Data::landDrop(const SprayDrop& d, const WaterParams& p, f
     const size_t c = at(i, j);
     if (!d.mist && d.radius > 0.009f && d.velocity.y < -1.5f && rings.size() < 192 && float(h[c]) * kMetre > kFilm) rings.push_back({{d.position.x, desc.origin.y + double(surfaceUnits(c)), d.position.z}, minf(d.radius, 0.03f), 0});
     const int64_t fitted = give(i, j, d.units);
+    if (d.position.x > keepOut[0] && d.position.x < keepOut[2] && d.position.z > keepOut[1] && d.position.z < keepOut[3]) fallen.push_back({i, j, int32_t(fitted)});
     if (d.mist || !finite(d.velocity)) return d.units - fitted;
     // Air under what it hits: as wide as it is, and never on one cell alone. Droplets do not go deep and take little.
     if (!air.empty()) {

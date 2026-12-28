@@ -180,6 +180,7 @@ void App::follow(const Sim::View& v, float mix, float dt) {
     snap_ = false;
     glide_ = fixed_ ? V3{} : vel;
     if (fixed_) return;
+    if (ride_) { eye_ = p + turn(q, rideEye_); at_ = p + turn(q, rideAt_); return; }
     if (mode_ == 2) { eye_ = p + turn(q, {0, preset_ == 3 ? 2.6f : 1.25f, 0.5f}); at_ = eye_ + turn(q, {std::sin(orbit_), -lift_ * 0.5f, std::cos(orbit_)}); }
     else { at_ = p + V3{0, 1.1f, 0}; eye_ = p + V3{-std::sin(y) * far, 1 + up, -std::cos(y) * far}; }
 }
