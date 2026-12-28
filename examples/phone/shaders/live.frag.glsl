@@ -38,7 +38,7 @@ void main(){
       float b0 = mix(textureLod(uNoise, ka, 0.0).g, textureLod(uNoise, kb, 0.0).g, w), b1 = mix(textureLod(uNoise, ka * 2.7, 0.0).g, textureLod(uNoise, kb * 2.7 + 0.61, 0.0).g, w), b2 = mix(textureLod(uNoise, ka * 6.3, 0.0).g, textureLod(uNoise, kb * 6.3 + 0.21, 0.0).g, w);
       float knob = clamp((b0 * 0.50 + b1 * 0.33 + b2 * 0.17 - 0.53) * 2.6 + 0.5, 0.0, 1.0);
       m.z *= smoothstep(0.0, 0.25, m.z * (uTone.w > 1.0 ? uTone.w : mix(2.6, 7.0, smoothstep(1300.0, 900.0, m.w))) - (1.0 - knob) * 0.95);
-      m.y += 1000.0 * (clamp((b0 * 0.6 + b1 * 0.4 - 0.53) * 2.6 + 0.5, 0.0, 1.0) - mix(0.66, 0.70, min(uTone.w, 1.0))) * smoothstep(0.0, 0.3, m.z);   // the ridges have met the cold air, the hollows look into the heat
+      m.y += 1000.0 * (clamp((b0 * 0.7 + b1 * 0.3 - 0.53) * 2.6 + 0.5, 0.0, 1.0) - mix(0.66, 0.70, min(uTone.w, 1.0))) * smoothstep(0.0, 0.3, m.z);   // the ridges have met the cold air, the hollows look into the heat
       torn = mix(smoothstep(0.44, 0.60, mix(textureLod(uNoise, ka * 0.42, 0.0).r, textureLod(uNoise, kb * 0.42, 0.0).r, w) * 0.7 + b0 * 0.3), 1.0, smoothstep(0.6, 1.0, uTone.w));   // soot comes to the skin in patches first
     }
     thin += (1.0 - uAirK.x / max(a.w, uAirK.x)) * ds * trans;

@@ -145,9 +145,9 @@ private:
             } else if ((q.out += 1 / 60.0f) > 3.0f) q = Box{};   // burnt out: the last gas drifts off
         }
         for (int b = 0; b < level_.boxes; ++b) if (!box_[b].on && !fading) {
-            int best = -1; for (int i = 0; i < n; ++i) if (!taken[i] && !held(at(i)[6], b) && wide(i) > 0.034f && (best < 0 || score(i) > score(best))) best = i;
+            int best = -1; for (int i = 0; i < n; ++i) if (!taken[i] && !held(at(i)[6], b) && wide(i) > 0.034f && !(at(i)[4] > 2.5f && at(i)[12] > 1.5f) && (best < 0 || score(i) > score(best))) best = i;
             if (best < 0) break;
-            Box& q = box_[b]; q = Box{}; q.on = true; q.key = at(best)[6]; q.kind = kindOf(at(best)); if (at(best)[4] > 2.5f) q.show = 1;   // a blast is there at once
+            Box& q = box_[b]; q = Box{}; q.on = true; q.key = at(best)[6]; q.kind = kindOf(at(best)); if (at(best)[4] > 2.5f) q.show = 1, q.ball = 0;   // a blast is there at once
             q.dx = q.old = widthOf(at(best)) / float(level_.n[0]);
             resize(q, at(best)); put(q, f, best, taken); std::copy(q.at, q.at + 3, q.was);
         }
@@ -202,17 +202,18 @@ private:
         }
         for (size_t i = 0; i + kFireFloats <= f.fires.size() && sources < kSources; i += kFireFloats) {
             const float* p = &f.fires[i]; if (p[4] < 0.5f) continue;   // wood gives off fuel from its skin
+            const float t = p[4] > 2.5f && p[6] == b.key ? b.ball : p[12];   // s since it went off, by the clock of its own box: a slow picture may come after the first moments, and there must be a cloud all the same
             float* to = l + solids * kSolidFloats + sources * 8; if (to + 8 > l + kListFloats) break;
             if (p[4] > 3.5f) {   // a charge: hot gas full of dust, for some hundredths of a second
-                if (p[12] > 0.07f || b.kind != 4) continue;
-                const float r = 0.31f * p[3], v[8] = {p[0] - at[0], p[1] - 0.2f - at[1], p[2] - at[2], std::max(r * (0.55f + 9 * p[12]), 2 * dx), 2.0f, 0.009f, 60.0f * (1 - 9 * p[12]), p[13]};
-                b.ball = p[12]; std::copy(v, v + 8, to); ++sources; continue;
+                if (t > 0.07f || b.kind != 4) continue;
+                const float r = 0.31f * p[3], v[8] = {p[0] - at[0], p[1] - 0.2f - at[1], p[2] - at[2], std::max(r * (0.55f + 9 * t), 2 * dx), 2.0f, 0.009f, 60.0f * (1 - 9 * t), p[13]};
+                std::copy(v, v + 8, to); ++sources; continue;
             }
             if (b.kind == 4) continue;
             if (p[4] > 2.5f) {   // the first moments of a blast
-                if (p[12] > 0.10f) continue;
-                const float r = 0.335f * p[3]; b.ball = p[12];
-                const float v[8] = {p[0] - at[0], p[1] + 0.3f * r - at[1], p[2] - at[2], std::max(r * (0.6f + 6 * p[12]), 2 * dx), 2.0f, 0.12f, 17.0f * (1 - 6 * p[12]), p[13]};
+                if (t > 0.10f) continue;
+                const float r = 0.335f * p[3]; b.ball = t;
+                const float v[8] = {p[0] - at[0], p[1] + 0.3f * r - at[1], p[2] - at[2], std::max(r * (0.6f + 6 * t), 2 * dx), 2.0f, 0.12f, 17.0f * (1 - 6 * t), p[13]};
                 std::copy(v, v + 8, to); ++sources; continue;
             }
             const bool gas = p[4] < 1.5f; const float comes = gas ? 1.0f : std::clamp((b.ball - 0.4f) / 1.6f, 0.0f, 1.0f);   // the ball tears its fire off the ground; what is left there burns up later
@@ -223,7 +224,7 @@ private:
         const Mix m = mix(b.kind);
         float P[36] = {float(n[0]), float(n[1]), float(n[2]), float(level_.cols), at[0], at[1], at[2], dx, 0, 0, 0, dt, f.weather[0], f.weather[1], f.weather[2], float(std::fmod(now, 1000.0)),
                        m.made, b.ballBox ? 45.0f : m.burnt, b.ballBox ? 1500 + 1700 * smooth((b.ball - 0.4f) / 1.0f) : m.cool, m.hot, b.ground, f.weather[4], float(solids), float(sources)};
-        for (size_t i = 0; i + kFireFloats <= f.fires.size(); i += kFireFloats) if (f.fires[i + 4] > 2.5f && f.fires[i + 12] < 0.5f) { for (int k = 0; k < 3; ++k) P[24 + k] = f.fires[i + size_t(k)] - at[k]; P[24 + 1] -= 0.3f; }
+        for (size_t i = 0; i + kFireFloats <= f.fires.size(); i += kFireFloats) if (f.fires[i + 4] > 2.5f && f.fires[i + 12] < 1.0f) { for (int k = 0; k < 3; ++k) P[24 + k] = f.fires[i + size_t(k)] - at[k]; P[24 + 1] -= 0.3f; }
         P[35] = first && !b.fresh && b.old > 0 ? dx / b.old : 1.0f; P[30] = b.ballBox ? 45.0f : -std::max(b.fast - 3, 0.0f); P[31] = b.kind == 4 ? 0.7f : 0.0f;
         if (first) for (int k = 0; k < 3; ++k) P[8 + k] = b.fresh ? 1e4f : P[35] == 1 ? float(b.at[k] - b.was[k]) : float(double(b.at[k]) * P[35] - double(b.was[k]));   // a new box begins with air: nothing of what the textures hold lies in it
         b.fresh = false;
