@@ -382,7 +382,7 @@ bool GlRenderer::make(Sim& sim, int shadowSize) {
     glBindVertexArray(0);
     glGenVertexArrays(1, &dropVao_); glGenBuffers(1, &dropVb_);
     glBindVertexArray(dropVao_); glBindBuffer(GL_ARRAY_BUFFER, dropVb_);
-    for (GLuint a = 0; a < 5; ++a) { glEnableVertexAttribArray(a); glVertexAttribPointer(a, 4, GL_FLOAT, GL_FALSE, 80, reinterpret_cast<void*>(size_t(a) * 16)); glVertexAttribDivisor(a, 1); }
+    for (GLuint a = 0; a < 6; ++a) { glEnableVertexAttribArray(a); glVertexAttribPointer(a, 4, GL_FLOAT, GL_FALSE, 96, reinterpret_cast<void*>(size_t(a) * 16)); glVertexAttribDivisor(a, 1); }
 
     glGenVertexArrays(1, &hudVao_); glGenBuffers(1, &hudVb_);
     glBindVertexArray(hudVao_); glBindBuffer(GL_ARRAY_BUFFER, hudVb_);
@@ -866,13 +866,13 @@ void GlRenderer::airFree() {
 // Water in the air as in the web version: what stands together goes into a coarse field of thickness that is laid over the
 // picture as a body of water, single drops are streaks. Only the part of the picture that they cover is touched.
 void GlRenderer::spray(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side, V3 up, float t, float aspect) {
-    const int n = std::min(int(s.now->drops.size() / 20), kMaxDrops), w = tgt_.w, h = tgt_.h;
+    const int n = std::min(int(s.now->drops.size() / 24), kMaxDrops), w = tgt_.w, h = tgt_.h;
     if (!n) return;
-    dropV_.assign(s.now->drops.begin(), s.now->drops.begin() + std::ptrdiff_t(n) * 20);
+    dropV_.assign(s.now->drops.begin(), s.now->drops.begin() + std::ptrdiff_t(n) * 24);
     const float back = (s.mix - 1) / 60;   // they fly on between the steps
     float x0 = 1, x1 = -1, y0 = 1, y1 = -1;
     for (int k = 0; k < n; ++k) {
-        float* a = &dropV_[size_t(k) * 20];
+        float* a = &dropV_[size_t(k) * 24];
         for (int i = 0; i < 3; ++i) a[i] += a[4 + i] * back;
         const float speed = len({a[4], a[5], a[6]}), kind = a[11];
         const float reach = kind == 1 ? 0.7f : kind == 4 ? 0.3f : kind == 0 && a[12] > 0 ? 2.4f * a[12] + 0.05f + 0.0084f * speed
@@ -901,7 +901,7 @@ void GlRenderer::spray(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 sid
         air_.fb = aim({air_.t}); air_.fb2 = aim({air_.back});
         glBindTexture(GL_TEXTURE_2D, shadowTex_);
     }
-    glBindBuffer(GL_ARRAY_BUFFER, dropVb_); glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(n) * 80, dropV_.data(), GL_STREAM_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, dropVb_); glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(n) * 96, dropV_.data(), GL_STREAM_DRAW);
     const float gain = fractions_ ? 1.0f : 33.0f, near = float(h) / (2 * t), nearA = float(ah) / (2 * t);   // dots to a metre at 1 m; 8 bits hold up to 3 cm of water
     glEnable(GL_BLEND); glDepthMask(GL_FALSE); glDisable(GL_CULL_FACE); glDisable(GL_DEPTH_TEST);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, tgt_.fb); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, air_.fb2);
@@ -930,8 +930,9 @@ void GlRenderer::spray(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 sid
     glUniform3f(over["uF"], f.x, f.y, f.z); glUniform3f(over["uS"], side.x * t * aspect, side.y * t * aspect, side.z * t * aspect); glUniform3f(over["uU"], up.x * t, up.y * t, up.z * t);
     glUniform1f(over["uPx"], nearA); glUniform1f(over["uGain"], gain); glUniform1i(over["uQ"], s.waterLook);
     bind(over, {{"uField", air_.t}, {"uBehind", air_.back}});
+    glUniform2f(over["uLens"], kNear, kFar); glEnable(GL_DEPTH_TEST);   // the field is coarse: the edges of things are found again dot by dot
     glBindVertexArray(empty_); glDrawArrays(GL_TRIANGLES, 0, 3);
-    glDisable(GL_SCISSOR_TEST); glEnable(GL_DEPTH_TEST);
+    glDisable(GL_SCISSOR_TEST);
     glBindVertexArray(dropVao_);
     if (s.waterLook > 0) { fly(P[StreakP], near, 1); glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n); }
     const Program& mote = P[MoteP];

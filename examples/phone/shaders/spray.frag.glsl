@@ -4,7 +4,7 @@
 // Flow), but the thickness stands for the smoothed depth: no blur passes.
 #include "common.glsl"
 #include "light.glsl"
-in vec2 uv; out vec4 o; uniform sampler2D uField, uBehind; uniform vec3 uF, uS, uU; uniform float uPx, uGain; uniform int uQ;
+in vec2 uv; out vec4 o; uniform sampler2D uField, uBehind; uniform vec3 uF, uS, uU; uniform float uPx, uGain; uniform int uQ; uniform highp vec2 uLens; // near, far
 void main(){
   vec4 f = texture(uField, uv); f.rg /= uGain; f.r *= smoothstep(0.0003, 0.0022, f.r); /* a hard edge, as Ihmsen et al. 2012 found better than a soft one: what is thinner are the single drops */ float whole = f.r + f.g; if (whole < 0.0001 && abs(f.b) < 0.004) discard;
   vec2 e = 1.0 / vec2(textureSize(uField, 0)), q = uv * 2.0 - 1.0; vec3 d = normalize(uF + q.x * uS + q.y * uU), c = vec3(0.0); float cover = 0.0, mu = max(dot(d, SUN), 0.0);
@@ -28,6 +28,10 @@ void main(){
     clear = mix(clear, sky(vec3(r.x, abs(r.y), r.z)), min(0.55, 1.2 * s + 0.05) * min(1.0, f.g * 500.0)) + vec3(1.6, 1.4, 1.1) * sun * 1.6 * pow(max(dot(r, SUN), 0.0), 50.0);
     cover = 1.0 - (1.0 - scatter) * (1.0 - glass); c = mix(clear, white, scatter / max(cover, 1e-4));
   }
+  // where it is, for the edges of what stands in front; the nearest of four dots, or it would end before its own rim. Haze: anywhere
+  gl_FragDepth = 0.0;
+  if (whole > 0.0001) { ivec2 g0 = ivec2(floor(uv * vec2(textureSize(uField, 0)) - 0.5)), last = textureSize(uField, 0) - 1; float close = 0.0; for (int k = 0; k < 4; ++k) close = max(close, texelFetch(uField, clamp(g0 + ivec2(k & 1, k >> 1), ivec2(0), last), 0).a);
+    gl_FragDepth = clamp(0.5 + 0.5 * (uLens.y + uLens.x - 2.0 * uLens.x * uLens.y * max(close, 1e-3)) / (uLens.y - uLens.x) - 1e-5, 0.0, 1.0); }
   float haze = 1.0 - exp(-max(f.b, 0.0)), dark = 0.45 * (1.0 - exp(min(f.b, 0.0))); vec3 h = vec3(0.36, 0.44, 0.52) + vec3(1.55, 1.38, 1.12) * (0.22 + 0.7 * ahead);
   float back = 1.0 - (1.0 - haze) * (1.0 - dark), a = cover + back * (1.0 - cover);
   o = vec4(tone(mix(h * haze / max(back, 1e-4), c, cover / max(a, 1e-4))), a);

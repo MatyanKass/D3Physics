@@ -159,7 +159,7 @@ struct SprayDrop {
     float crowd = 0;              // 0 alone .. 1 inside a sheet or blob
     float held = 0;               // s it has been resting on a body
     float strain = 0;             // 1: the wind has torn it
-    bool mist = false;            // a puff of fine droplets: collides with nothing, gives its water back when it is gone
+    bool mist = false;            // a puff of fine droplets: gives its water back when it is gone
     // A piece of a sheet, if span > 0: a flat parallelogram: `wide` to both sides of the position, and from there on by twice
     // `along`, to the piece thrown before it. It thins as it opens and ends as a handful of drops.
     float span = 0;               // s, half the time between it and the next piece of its row
@@ -172,8 +172,13 @@ struct SprayDrop {
     float grain[3] = {0, 0, 0};   // m, where it is in its sheet: along the edge, along the flight, and half its length there: for pictures
     // What a torn sheet leaves, if fine > 0: a cloud of droplets that fly together and drift apart.
     float fine = 0;               // m, radius of its droplets: these feel the air, not the ball of `radius`
-    float spread = 0;             // m, radius of the cloud
+    float spread = 0;             // m, radius of the cloud, and of mist
     float loose = 0;              // m/s, growth of `spread`
+    // The nearest solid that it reaches with its drawn size, set by settleDrops: it must not be drawn beyond that wall.
+    Vec3 wall;                    // points away from the solid; zero: none is near
+    float gap = 0;                // m, from `position` to the wall
+    float face = 0;               // m, the wall reaches no further than this to the sides
+    bool near = true;             // a solid may be near
 };
 
 // Where a drop fell into the water, for pictures: rings on it. The newest are kept for half a second, no more than 192.
@@ -279,6 +284,9 @@ public:
 
     // Call before world.step(dt): it leaves the forces of the water in the bodies.
     void step(float dt, World* world = nullptr);
+    // Call after world.step(dt), when the bodies are where they will be drawn (Simulation does): with livingSpray it puts drops out
+    // of solids that moved onto them and finds the wall next to each. Without it drops lag one step behind moving bodies.
+    void settleDrops(World& world, float dt);
 
     // ---- the ground. World heights in m. Water keeps its depth when the ground under it moves.
     // The function is kept and asked again when the grid moves (moveTo).

@@ -202,8 +202,15 @@ struct WaterSurface::Data {
     std::vector<std::pair<int32_t, Vec3>> sleepers;     // bodies asleep that drops hit in this step
     void liveDrops(const WaterParams& p, const Ocean& ocean, World* world, float dt);
     void dropNeighbours(const WaterParams& p, float dt);
+    static constexpr int kNear = 64;                    // shapes near one chunk of drops; more: the chunk is halved
     struct NearShape { int32_t shape; bool moves, bounded, still; Vec3 lo, hi; DVec3 at; Quat q; };   // its box, larger by its motion and a drop, and its place
-    void moveDrop(SprayDrop& d, DropWork::Out& o, const WaterParams& p, const Ocean& ocean, const World* world, const NearShape* shapes, int count, float dt) const;
+    void moveDrop(SprayDrop& d, DropWork::Out& o, const WaterParams& p, const Ocean& ocean, const World* world, const NearShape* shapes, int count, int around, float dt) const;   // around: with those only in reach of its drawn size
+    int shapesNear(const World& world, const Aabb& box, bool outside, float dt, NearShape* out) const;   // -1: more than kNear
+    struct NearGap { int32_t q; float gap; Vec3 n; };   // work space for one drop, kNear of them
+    bool settleDrop(SprayDrop& d, const World& world, const NearShape* shapes, int count, NearGap* gaps, float dt) const;   // false: there is no way out
+    std::vector<int32_t> settling;                      // drops near solids
+    size_t settlingOf = 0;                              // of so many
+    std::vector<uint8_t> settled;                       // by drop, 0: there is no way out
     // where sheets begin (water3d_sheet.cpp)
     struct Front { SprayDrop piece; Vec3 wide, through; int i = 0, j = 0; float volume = 0, rise = 0; };
     struct Edge { int32_t body = -1; DVec3 at; Vec3 v, dv; uint64_t step = 0; int many = 0; float level = -1e9f, run = 0, ran = 0; Vec3 threw[8]; float gave[8] = {}; };   // a body or a wheel (-1) that threw a sheet, how fast it was and how far it has come (m)

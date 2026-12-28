@@ -70,7 +70,7 @@ struct Frame {
     std::vector<Skin> skins;
     std::vector<float> cloth;       // 7 floats a corner
     std::vector<float> fire;        // demo_fire()
-    std::vector<float> drops;       // demo_drops(): 20 floats each, water in the air
+    std::vector<float> drops;       // demo_drops(): 24 floats each, water in the air
     std::vector<float> vessels;     // demo_vessels(): 18 floats each, hollows with water of their own
     bool water = false;             // the two below are filled
     int waterN = 0;                 // cells along a side
