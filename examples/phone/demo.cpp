@@ -534,7 +534,7 @@ EX(demo_vessels) const float* demo_vessels() {
             float level = -10, volume = 0, foam = 0;
             if (mine && box.vessel >= 0 && box.vessel < int(mine->size())) {
                 const Vessel& v = all[size_t((*mine)[size_t(box.vessel)])];
-                if (v.alive && !v.held && v.volume > 0) {
+                if (v.alive && v.volume > 0) {
                     const Quat since = turn * conj(v.rotation);   // the water goes with the body
                     n = rotate(since, v.normal);
                     const Vec3 surface = at + rotate(turn, v.def.centre) + rotate(since, between(v.centre, v.surface));

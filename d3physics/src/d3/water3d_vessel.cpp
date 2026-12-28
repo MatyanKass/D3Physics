@@ -126,6 +126,19 @@ void WaterSurface::Data::spill(const WaterParams& p, const DVec3& at1, Vec3 alon
     const float flight = dt * float(sheetStride(p.quality));   // s between two pieces of one place
     const bool sheet = lengthSq(along) > 0;
     const float thick = sheet ? float(double(units) * unitVolume()) / (2 * length(along) * maxf(speed, 0.3f) * flight) : 0;
+    if (at1.x > keepOut[0] && at1.x < keepOut[2] && at1.z > keepOut[1] && at1.z < keepOut[3] && !(fall > 0.12f && p.livingSpray)) {
+        // The height field is a copy here. As drops it gets into the liquid, a few particles at a time.
+        while (units > 0 && int(drops.size()) < desc.maxDrops) {
+            SprayDrop d;
+            d.units = int32_t(std::min<int64_t>(units, int64_t(0.0015 / unitVolume())));
+            d.radius = det::cbrt(float(double(d.units) * unitVolume() * 0.2387324146));
+            d.position = moved(at1, out * (0.06f + 0.5f * dx));
+            d.velocity = way;
+            drops.push_back(d);
+            units -= d.units;
+        }
+        if (units <= 0) return;
+    }
     if (p.livingSpray && fall > 0.12f && (!sheet || thick < kFilmSheet)) {   // and what a hole lets out: a thin jet
         const int64_t one = std::max<int64_t>(1, int64_t(double(kBead) / unitVolume()));
         for (int k = 0; k < 1 && units >= one && int(drops.size()) < dropRoom(p.quality); ++k) {
@@ -162,15 +175,28 @@ void WaterSurface::Data::spill(const WaterParams& p, const DVec3& at1, Vec3 alon
     const size_t c = at(i, j);
     const float ux = 0.5f * (u[c] + u[c - 1]), wz = 0.5f * (w[c] + w[c - size_t(stride)]);
     const int64_t fitted = give(i, j, units);
+    if (at1.x > keepOut[0] && at1.x < keepOut[2] && at1.z > keepOut[1] && at1.z < keepOut[3]) fallen.push_back({i, j, int32_t(std::min<int64_t>(fitted, 2000000000))});
     shove(c, double(fitted), way.x - ux, way.z - wz);
     inflow -= units - fitted;
+}
+
+// What comes into vessel k at r from its middle with this velocity; returns how much of it there was room for. The caller books the rest.
+int64_t WaterSurface::Data::intoVessel(size_t k, Vec3 r, Vec3 velocity, int64_t units, float density) {
+    Vessel& v = vessels[k];
+    const int64_t fits = std::clamp<int64_t>(int64_t(double(v.capacity) / unitVolume()) - v.units, 0, units);
+    if (fits <= 0) return 0;
+    v.units += fits;
+    const float m = float(double(fits) * unitVolume()) * density;
+    holds[k].got += fits; holds[k].gotP += velocity * m; holds[k].gotL += cross(holds[k].at.p + r, velocity * m);
+    v.foam = minf(1, v.foam + float(double(fits) * unitVolume()) * 6 / (4 * v.def.half.x * v.def.half.z * 0.1f));
+    return fits;
 }
 
 // A drop that came down in a hollow stays there.
 bool WaterSurface::Data::dropInVessel(const SprayDrop& d, bool lands, float density) {
     for (size_t k = 0; k < vessels.size(); ++k) {
         Vessel& v = vessels[k];
-        if (!v.alive || v.held || v.def.enclosed || !holds[k].known) continue;
+        if (!v.alive || v.def.enclosed || !holds[k].known) continue;
         const Vec3 r = between(v.centre, d.position), e = v.def.half;
         if (lengthSq(r) > lengthSq(e)) continue;
         const Vec3 q = invRotate(v.rotation, r);
@@ -178,12 +204,7 @@ bool WaterSurface::Data::dropInVessel(const SprayDrop& d, bool lands, float dens
         if (up < -0.1f || up > 1 || std::fabs(q.x) > e.x * wideAt(v.def.floorX, maxf(up, 0)) || std::fabs(q.z) > e.z * wideAt(v.def.floorZ, maxf(up, 0))) continue;
         const bool wet = v.units > 0 && dot(between(v.surface, d.position), v.normal) < 0;
         if (!lands && !wet && q.y + e.y > 0.03f + minf(d.radius, 0.02f) && d.held < 0.1f) return false;
-        const int64_t fits = std::clamp<int64_t>(int64_t(double(v.capacity) / unitVolume()) - v.units, 0, d.units);
-        v.units += fits;
-        const float m = float(double(fits) * unitVolume()) * density;
-        const Vec3 arm = holds[k].at.p + r;
-        holds[k].got += fits; holds[k].gotP += d.velocity * m; holds[k].gotL += cross(arm, d.velocity * m);
-        v.foam = minf(1, v.foam + float(double(fits) * unitVolume()) * 6 / (4 * e.x * e.z * 0.1f));
+        const int64_t fits = intoVessel(k, r, d.velocity, d.units, density);
         if (fits < d.units) { int i, j; const int64_t rest1 = d.units - fits; inflow -= rest1 - (cellOf(d.position.x, d.position.z, i, j) && this->b[at(i, j)] < kWall ? give(i, j, rest1) : 0); }
         return true;
     }
@@ -217,7 +238,7 @@ void WaterSurface::Data::fillVessels(const WaterParams& p, World& world, float d
         const bool awake = b.awake >= 0, dynamic = b.type == BodyType::Dynamic && b.invMass > 0;
         const Vec3 here = awake || b.type == BodyType::Kinematic ? b.v + cross(b.w, o.at.p) : Vec3{};
         v.held = !v.def.enclosed && b.x.x > keepOut[0] && b.x.x < keepOut[2] && b.x.z > keepOut[1] && b.x.z < keepOut[3];
-        if (v.held || !std::isfinite(b.x.x + b.x.y + b.x.z) || !finite(here)) {
+        if (!std::isfinite(b.x.x + b.x.y + b.x.z) || !finite(here)) {
             v.force = v.torque = {};
             o.known = o.solved = false; o.swing = o.drift = o.gotP = o.gotL = {}; o.got = 0;
             continue;
@@ -311,7 +332,8 @@ void WaterSurface::Data::fillVessels(const WaterParams& p, World& world, float d
                     const float more = maxf(in, to), less = minf(in, to), part = more > 0 ? less / more : 0;
                     double cubic = double(0.4f * std::sqrt(2 * g) * ds * more * std::sqrt(more) * std::sqrt(maxf(0, 1 - part * std::sqrt(part))) * dt);
                     cubic = std::min(cubic, double(0.5f * room * std::fabs(to - in)));   // no further than level
-                    if (to > in) {
+                    if (to > in && v.held) {}   // in a LiquidZone it comes over the rim as liquid, see LiquidZone::Data::exchangeDrops()
+                    else if (to > in) {
                         const Vec3 c = currentAt(px, pz);
                         cubic += double(maxf(0, dot(Vec3{rim.x - c.x, 0, rim.z - c.z}, out)) * 0.6f * to * ds * dt);   // it is driven against the water
                         const int64_t got = takeAround(px, pz, maxf(0.5f * ds, dx), std::min(wantOf(cubic), holdsAt - v.units));

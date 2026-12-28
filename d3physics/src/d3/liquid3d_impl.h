@@ -83,6 +83,7 @@ struct Hull1 {                      // one convex shape, in cells relative to th
     const Vec3* normals = nullptr; const float* offsets = nullptr; int faces = 0;  // in metres
     Vec3 lo, hi;                    // bounds, cells
     Vec3 p0; Mat3 R0;               // pose in the body, cells
+    Vec3 lo0, hi0;                  // bounds there
 };
 // A wall thinner than two cells: its middle surface divides the cells. What it crosses between the middles of two cells is
 // shut, however little of the face it fills.
@@ -94,6 +95,8 @@ struct Plate {
     int32_t swimmer = 0;
 };
 struct Thin { bool on = false; Vec3 n; float mid = 0, half = 0; };   // of a hull, in its own axes, metres
+// A hollow of a body whose water somebody else keeps (a Vessel): to the liquid it is solid, up to the rim.
+struct Lid { int32_t body = -1; Vec3 at; Quat turn; Vec3 half; std::shared_ptr<const Hull> hull; };   // in the principal axes, metres
 struct Swimmer {
     int32_t slot = -1, id = -1;
     Quat q;                         // principal axes
@@ -189,6 +192,7 @@ struct Liquid::Data {
     std::vector<liq::Touch> touches;
     std::vector<uint8_t> nearby;                  // cells where a particle must ask for walls: 1 ground, 2 bodies, 4 thin walls
     // Thin walls (liquid3d_walls.cpp). Empty, and without cost, while no body has any.
+    std::vector<liq::Lid> lids;                   // set by LiquidZone before every step
     bool sweeps = false;                          // some body has them: particles are swept along all bodies
     std::vector<liq::Thin> thinOf;                // per hull of the swimmers, in their order
     std::vector<liq::Plate> plates;               // at most 64
@@ -208,18 +212,29 @@ struct Liquid::Data {
     void besideCells();
     void fillBeside();
     void airBeside();
-    float seen(Vec3 x, int axis, uint64_t which, int32_t* node, float* weight) const;
+    uint64_t nearOnly(Vec3 x, uint64_t which) const;
+    float seen(Vec3 x, int axis, uint64_t near, uint64_t which, int32_t* node, float* weight) const;
     void giveCut(const liq::Grain& g, uint64_t which);
     Vec3 takeCut(const liq::Grain& g, uint64_t which, Vec3& way) const;     // new velocity; way: the flow that carries it
     void capture();
     void captured();                              // after the pressure: its share of the push
     Vec3 swept(Vec3 from, Vec3 to, Vec3* v, bool& stuck) const;   // stuck: between bodies, there is no room
+    Vec3 outOfGround(Vec3 x, Vec3* v) const;
     Vec3 outOfHulls(Vec3 x, Vec3* v) const;
     void dropCrushed();                           // what found no place goes to the account
     std::vector<uint8_t> crushed;                 // per particle, only while there are plates
     bool inHulls(Vec3 x, float margin) const;
     void carry(World* world);                     // the bodies are not where the last step expected them
     void remember();
+    // After the world has moved: no particle stays in a body. In the middle of a step (stepForces() done, stepMotion() not) they
+    // are only shown elsewhere: unsettle() puts them back, or their way would be counted twice.
+    struct Aside { int32_t grain; liq::Grain was; };
+    std::vector<Aside> aside;
+    std::vector<std::vector<Aside>> asideParts;
+    std::vector<uint8_t> inReach;
+    std::vector<liq::Hull1> hullsKept; std::vector<liq::Swimmer> swimmersKept;
+    void settle(World& world);
+    void unsettle();
     std::vector<int32_t> touchOf;                 // per cell, scratch, -1
 
     std::function<double(double, double)> groundFn;

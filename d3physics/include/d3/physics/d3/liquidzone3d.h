@@ -52,6 +52,10 @@ public:
     LiquidZone& operator=(LiquidZone&&) noexcept;
 
     void step(float dt, World* world = nullptr);
+    // After world.step(): no particle is left inside of a body that has moved. What finds no room beside it is owed, to the unit.
+    // Optional: without it particles lie up to a step's way deep in moving bodies until the next step. In a half step (`every`) it is for
+    // the picture only, and does nothing around bodies with walls thinner than the cells.
+    void settle(World& world);
     // Moves the box by whole cells of the height field when its middle is more than an eighth of it away from the point.
     // Returns whether it moved. It waits while half of a step is still to come (`every`), at most every - 1 calls. Water that comes in is that of the height field.
     bool moveTo(double x, double z);

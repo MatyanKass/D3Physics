@@ -180,7 +180,6 @@ struct LiquidZone::Data {
     std::vector<int32_t> column, was;    // particles per column of the box, in cells of the height field
     std::vector<std::vector<int32_t>> counted;  // per worker
     std::vector<int32_t> place;
-    std::vector<int32_t> leaving;        // per chunk of particles: the first that may leave the box, or -1
     float ms = 0;
     bool begun = false;         // it has met the bodies
     int turn = 0;               // calls since the liquid stepped
@@ -197,6 +196,13 @@ struct LiquidZone::Data {
     void countColumns();
     void findDepths();
     void exchangeDrops();
+    struct Hollow { int32_t vessel = -1; Vec3 at; Mat3 turn; Vec3 half; Vec3 middle; Vec3 reach; int64_t room = 0; };   // cells; middle: from the middle of the vessel to `at`, m
+    std::vector<Hollow> hollows;
+    struct Leaver { int32_t grain, to; };
+    std::vector<int64_t> pocket;               // per column of the box: units that fell there and are no whole particle yet
+    std::vector<std::vector<Leaver>> leaving;   // per chunk of particles
+    void setLids(const World* world);
+    void findHollows();
     void finish();              // the second half of the liquid's step, if it is still to come
     int64_t outside() const;    // units the height field holds for itself
     int64_t inside() const;     // particles in the core
@@ -342,40 +348,159 @@ void LiquidZone::Data::exchangeDrops() {
         }
     }
     s.drops.resize(kept);
-    // out: through the roof, or over the sides
     const float r = det::cbrt(float(double(per) * s.unitVolume() * 0.2387324146));
-    auto leaves = [&](const Grain& g) {
-        if (g.y > roof && g.v > 0) return true;
-        return (g.x < float(kPad + 2) || g.z < float(kPad + 2) || g.x > float(kPad + l.nx - 2) || g.z > float(kPad + l.nz - 2)) &&
-               g.y > l.rim.level[size_t(int(g.x) + l.sx * int(g.z))] + 1.5f;
+    // out: through the roof, or over the sides; or into a hollow of a body, see setLids()
+    const float touch = 0.5f;   // cells
+    auto over = [&](size_t v, const Grain& g) {   // the liquid that lies on this hollow
+        const Hollow& b = hollows[v];
+        const Vec3 r = Vec3{g.x, g.y, g.z} - b.at;
+        if (std::fabs(r.x) > b.reach.x || std::fabs(r.y) > b.reach.y || std::fabs(r.z) > b.reach.z) return false;
+        const Vec3 q = tmul(b.turn, r);
+        return std::fabs(q.x) < b.half.x && std::fabs(q.z) < b.half.z && q.y > -b.half.y && q.y < b.half.y + touch;
     };
-    // mostly nobody does: the threads look for the first
-    leaving.assign(size_t(l.count / 8192 + 1), -1);
+    auto way = [&](const Grain& g) {
+        for (size_t v = 0; v < hollows.size(); ++v) if (hollows[v].room >= per && over(v, g)) return int32_t(v);
+        if (g.y > roof && g.v > 0) return int32_t(-1);
+        return (g.x < float(kPad + 2) || g.z < float(kPad + 2) || g.x > float(kPad + l.nx - 2) || g.z > float(kPad + l.nz - 2)) &&
+               g.y > l.rim.level[size_t(int(g.x) + l.sx * int(g.z))] + 1.5f ? int32_t(-1) : int32_t(-2);
+    };
+    const size_t parts = size_t(l.count / 8192 + 1);
+    if (leaving.size() < parts) leaving.resize(parts);
+    for (auto& v : leaving) v.clear();
     l.jobs->chunks(l.count, 8192, [&](int chunk, int b, int e, int) {
-        for (int a = b; a < e; ++a) if (leaves(l.grains[size_t(a)])) { leaving[size_t(chunk)] = a; return; }
+        for (int a = b; a < e; ++a) if (const int32_t to = way(l.grains[size_t(a)]); to != -2) leaving[size_t(chunk)].push_back({a, to});
     }, "liquid zone.exchangeDrops");
-    int32_t left1 = l.count;
-    for (int32_t a : leaving) if (a >= 0) { left1 = a; break; }
-    for (int32_t a = left1; a < l.count; ++a) {
-        const Grain& g = l.grains[size_t(a)];
-        if (!leaves(g) || int(s.drops.size()) >= s.desc.maxDrops) { l.grains[size_t(left1++)] = g; continue; }
-        SprayDrop q;
-        q.position = l.toWorld(g.x, g.y, g.z);
-        q.velocity = {g.u, g.v, g.w};
-        q.units = int32_t(per);
-        q.radius = r;
-        s.drops.push_back(q);
-        moved += q.units;
+    int32_t first = l.count;
+    for (const auto& v : leaving) for (Leaver q : v) {
+        Grain& g = l.grains[size_t(q.grain)];
+        if (q.to >= 0) {
+            Hollow& b = hollows[size_t(q.to)];
+            if (b.room < per) continue;
+            b.room -= per;
+            const Vec3 from = (Vec3{g.x, g.y, g.z} - b.at) * l.h;
+            s.intoVessel(size_t(b.vessel), from + b.middle, {g.u, g.v, g.w}, per, maxf(water->params.density, 1.0f));
+        } else {
+            if (int(s.drops.size()) >= s.desc.maxDrops) continue;
+            SprayDrop d;
+            d.position = l.toWorld(g.x, g.y, g.z);
+            d.velocity = {g.u, g.v, g.w};
+            d.units = int32_t(per);
+            d.radius = r;
+            if (water->params.livingSpray) {
+                // A particle is as much water as a ball of 8 cm, and no such ball flies: it is a handful of about the largest drops
+                // that hold together, on their way apart (tuned: a tenth of the speed goes to the sides).
+                d.fine = 0.0045f * (0.6f + 0.4f * noise01(uint64_t(l.steps) * 65537u + uint64_t(q.grain), 1));
+                d.spread = 1.2f * l.h;
+                d.loose = 0.5f + 0.12f * length(d.velocity);
+            }
+            s.drops.push_back(d);
+            moved += per;
+        }
+        g.x = -1;
+        first = std::min(first, q.grain);
+    }
+    // What fell on a cell of the core is not seen there, the cells are copies: it goes on as particles at the surface, whole ones.
+    pocket.resize(size_t(ni) * size_t(nk));
+    for (const WaterSurface::Data::Fallen& q : s.fallen) {
+        const int i = q.i - left(), k = q.j - top();
+        if (i >= rim && k >= rim && i < ni - rim && k < nk - rim) pocket[size_t(i + ni * k)] += q.units;
+    }
+    s.fallen.clear();
+    const int32_t before = l.count;
+    int32_t more = 0;
+    if (depths.size() == pocket.size())
+        for (int k = rim; k < nk - rim; ++k)
+            for (int i = rim; i < ni - rim; ++i) {
+                int64_t& left1 = pocket[size_t(i + ni * k)];
+                for (int n = 0; n < 8 && left1 >= per && before + more < l.desc.maxParticles; ++n) {
+                    left1 -= per;
+                    const uint64_t id = uint64_t(l.steps) * 1000003u + uint64_t(i + ni * k) * 32 + uint64_t(n);
+                    Grain g{};
+                    g.x = float(kPad + i * part) + float(part) * noise01(id, 1); g.z = float(kPad + k * part) + float(part) * noise01(id, 2);
+                    g.x = minf(g.x, float(kPad + (i + 1) * part) - 1e-3f); g.z = minf(g.z, float(kPad + (k + 1) * part) - 1e-3f);
+                    const float bed = maxf(l.rim.bed[size_t(int(g.x) + l.sx * int(g.z))], float(kPad));
+                    g.y = minf(bed + depths[size_t(i + ni * k)] + 0.1f + noise01(id, 3), roof);   // on top: in full cells it would be too much
+                    if (l.inHulls({g.x, g.y, g.z}, 0)) continue;   // stays on the account
+                    if (l.grains.size() <= size_t(before + more)) l.grains.push_back(g); else l.grains[size_t(before + more)] = g;
+                    ++more;
+                }
+            }
+    if (more > 0) { l.count += more; l.keyed = false; }
+    if (first < before) {
+        int32_t n = first;
+        for (int32_t a = first; a < l.count; ++a) if (l.grains[size_t(a)].x >= 0) l.grains[size_t(n++)] = l.grains[size_t(a)];
+        l.count = n;
+        l.keyed = false;
     }
     s.inflow += moved;
     inflow += moved;
-    if (left1 != l.count) l.keyed = false;
-    l.count = left1;
+}
+
+// The hollows of bodies whose water the height field keeps, open ones: solid for the liquid up to the lowest rim.
+void LiquidZone::Data::setLids(const World* world) {
+    WaterSurface::Data& s = w();
+    Liquid::Data& l = liquid.data();
+    l.lids.clear();
+    hollows.clear();
+    if (!world) return;
+    const World::Data& wd = world->data();
+    for (size_t k = 0; k < s.vessels.size(); ++k) {
+        const Vessel& v = s.vessels[k];
+        if (!v.alive || v.def.enclosed || !s.holds[k].known || !wd.valid(v.def.body)) continue;
+        const Body& b = wd.bodies[size_t(slotOf(v.def.body))];
+        const Quat axes = conj(b.axes);
+        Vec3 e = v.def.half;
+        const bool box = v.def.floorX >= 1 && v.def.floorZ >= 1;
+        float high = 2 * e.y;
+        if (box) for (float r : v.def.rim) high = minf(high, r);
+        const float down = e.y - 0.5f * high;
+        e.y = maxf(0.5f * high, 0.01f);
+        Lid q;
+        q.body = v.def.body;
+        q.at = rotate(axes, v.def.centre - Vec3{0, down, 0} - b.center);
+        q.turn = axes;
+        q.half = e;
+        q.hull = box ? nullptr : s.holds[k].hull;
+        if (box) {   // a little into the walls: at a seam between two solids water could stand
+            const float into = 0.01f;
+            q.half += Vec3{into, 0.5f * into, into};
+            q.at -= rotate(axes, Vec3{0, 0.5f * into, 0});
+        }
+        l.lids.push_back(q);
+    }
+}
+// Where they are when the particles have moved.
+void LiquidZone::Data::findHollows() {
+    WaterSurface::Data& s = w();
+    Liquid::Data& l = liquid.data();
+    hollows.clear();
+    size_t at = 0;
+    for (size_t k = 0; k < s.vessels.size(); ++k) {
+        const Vessel& v = s.vessels[k];
+        if (!v.alive || v.def.enclosed || !s.holds[k].known) continue;
+        while (at < l.lids.size() && l.lids[at].body != v.def.body) ++at;   // both lists are in the order of the vessels
+        if (at == l.lids.size()) break;
+        const Lid& q = l.lids[at++];
+        for (const Swimmer& b : l.swimmers) {
+            if (b.id != q.body) continue;
+            Hollow o;
+            o.vessel = int32_t(k);
+            o.at = b.x + rotate(b.q, q.at) * (1 / l.h);
+            o.turn = toMat3(b.q * q.turn);
+            o.half = q.half * (1 / l.h);
+            o.middle = mul(o.turn, Vec3{0, q.half.y - v.def.half.y - (q.hull ? 0.0f : 0.01f), 0});
+            const Vec3 e = o.half + Vec3{0, 0.5f, 0};
+            o.reach = vabs(o.turn.cx) * e.x + vabs(o.turn.cy) * e.y + vabs(o.turn.cz) * e.z;
+            o.room = int64_t(double(v.capacity) / s.unitVolume()) - v.units;
+            hollows.push_back(o);
+        }
+    }
 }
 
 void LiquidZone::Data::finish() {
     if (!(liquid.data().pending > 0)) return;
     liquid.data().stepMotion();
+    findHollows();
     exchangeDrops();
     countColumns();
 }
@@ -742,6 +867,7 @@ void LiquidZone::Data::giveBack() {
         s.inflow += given;
     }
     std::fill(s.keepOut, s.keepOut + 4, 0.0);
+    s.fallen.clear();
     s.stale = true;
 }
 LiquidZone::LiquidZone(LiquidZone&&) noexcept = default;
@@ -772,6 +898,7 @@ void LiquidZone::step(float dt, World* world) {
         d.lead(all);
         d.liquid.setJobs(d.w().jobs);
         d.liquid.params.band = 3;  // particles further down slowly pump at the rim
+        d.setLids(world);
         d.liquid.data().stepForces(d.liquid.params, all, world);
         if (d.every == 1) d.finish();
         d.depthsBefore.swap(d.depths);
@@ -784,6 +911,18 @@ void LiquidZone::step(float dt, World* world) {
     d.copyBack();
     d.turn = (d.turn + 1) % d.every;
     d.ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+void LiquidZone::settle(World& world) {
+    Data& d = *d_;
+    if (!d.begun) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    const Jobs::Step awake(d.w().jobs);
+    Liquid::Data& l = d.liquid.data();
+    const int32_t before = l.count;
+    l.settle(world);
+    if (l.count != before) d.countColumns();   // what found no room is owed
+    d.ms += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
 bool LiquidZone::moveTo(double x, double z) {
@@ -813,6 +952,7 @@ bool LiquidZone::moveTo(double x, double z) {
     d.countColumns();
     d.depths.clear();  // of other columns
     d.depthsBefore.clear();
+    d.pocket.assign(d.pocket.size(), 0);   // it is owed, and comes in at the rim
     d.turn = 0;
     d.keepOut();
     return true;
