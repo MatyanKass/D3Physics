@@ -21,12 +21,16 @@ void main(){
       // A wall burns from a foot upwards, without gaps: what burns below heats what is above it. The foot runs in waves around the body, so
       // the noise knows no height; patches of it with ends below would let the flame hang down like drops.
       float reach = max(h.x * abs(turn(q, vec3(1.0, 0.0, 0.0)).y) + h.y * abs(turn(q, vec3(0.0, 1.0, 0.0)).y) + h.z * abs(turn(q, vec3(0.0, 0.0, 1.0)).y), 0.05), high = 0.5 + 0.5 * r.y / reach;
-      float foot = 0.20 * smoothstep(0.3, 0.7, textureLod(uNoise, vec3(r.x * 0.55 + w.w * 7.0, t * 0.05, r.z * 0.55 + w.w * 3.0), 0.0).r) + 0.25 * (1.0 - h.w);
+      // The foot goes up and down along the wall and in time: broad low bows with narrow notches between them, that point upwards.
+      vec3 wall = vec3(r.x * 0.9 + w.w * 7.0, t * 0.16, r.z * 0.9 + w.w * 3.0); float notch = max(1.0 - abs(textureLod(uNoise, wall, 0.0).r - 0.5) * 9.0, 0.0);
+      float foot = -0.06 + 0.34 * notch * notch + 0.20 * smoothstep(0.42, 0.72, textureLod(uNoise, wall * 0.5 + 0.4, 0.0).r) + 0.25 * (1.0 - h.w);
+      // streams of gas side by side, thin or missing between, that run up
+      float stream = smoothstep(0.30, 0.48, textureLod(uNoise, vec3(r.x * 2.2 + w.w, r.y * 0.35 - t * 0.45, r.z * 2.2), 0.0).r);
       float side = smoothstep(foot - 0.03, foot + 0.10, high);
       float fan = (0.3 + 0.7 * h.w) * (1.0 + 0.18 * min(length(v.xyz - uP[3].xyz * 0.7), 14.0));   // moving air fans the embers
       // The sheet on a wall is thinner than a cell at its foot and grows upwards: y below 0 says how much soot the cell can hold there, 1 + y.
-      float full = smoothstep(foot, foot + 0.75, high + 0.35 * (n - 0.5)); full = 0.05 + 0.95 * full * full;
-      o.xyz = vec3(v.w * mix(mix(0.60, 0.75, high) * (0.9 + 0.2 * smoothstep(0.35, 0.65, n)), 1.0, top), mix(full - 1.0, 0.7, top), mix(side * 14.0, lid * 7.5, top) * uP[8].z * fan);
+      float full = smoothstep(foot - 0.05, foot + 0.60, high); full = 0.02 + 0.88 * (0.12 + 0.88 * full) * full * mix(mix(0.8, 0.08, smoothstep(foot, foot + 0.30, high)), 1.0, stream);
+      o.xyz = vec3(v.w * mix(mix(0.60, 0.75, high) * mix(0.85, 1.1, stream), 1.0, top), mix(full - 1.0, 0.7, top), mix(side * 14.0, lid * 5.5, top) * uP[8].z * fan);
       if (o.z < 0.02) o.xyz = vec3(0.0);
     }
   }
