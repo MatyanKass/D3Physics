@@ -12,4 +12,4 @@ vec2 foamAt(vec2 p, vec4 go, float F, float far){
   vec2 a = foamOne(p - go.xy + uPhase.xy, F, far); if (uQ < 1) return a;
   return mix(foamOne(p - go.zw + uPhase.xy * 1.7 + 0.9, F, far), a, uPhase.z);
 }
-vec3 foamLight(vec3 p, vec3 n, float thick){ float s = shade(p, vec3(0.0, 1.0, 0.0)); return vec3(0.90,0.92,0.93) * (mix(vec3(0.30,0.34,0.40), vec3(0.36,0.43,0.54), n.y) * 1.15 + vec3(1.55,1.38,1.12) * max(dot(n, SUN), 0.0) * s) * (0.72 + 0.28 * thick); }
+vec3 foamLight(vec3 p, vec3 n, float thick){ float s = shade(p, vec3(0.0, 1.0, 0.0)); return vec3(0.90,0.92,0.93) * (mix(vec3(0.30,0.34,0.40), vec3(0.36,0.43,0.54), n.y) * 1.15 + vec3(1.55,1.38,1.12) * max(dot(n, SUN), 0.0) * s) * (0.72 + 0.28 * thick) * daylight(); }

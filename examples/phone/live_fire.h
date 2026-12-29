@@ -122,6 +122,7 @@ private:
     double last_ = -1;
 
     static float widthOf(const float* p) { return p[4] > 3.5f ? p[3] * (1.7f + 1.5f * smooth(p[12] / 2.2f)) : p[4] > 2.5f ? p[3] * (p[12] < 4 ? 1.45f + 0.95f * smooth(p[12] / 2.4f) : 2.4f - 1.2f * smooth((p[12] - 4) / 4)) : p[4] > 1.5f ? 1.75f * p[3] : std::max(2.25f, 2.6f * p[3]); }   // m, of the box that this fire wants
+    static float reach(const float* p) { return (p[4] > 2.5f ? 0.25f : 0.5f) * p[3]; }   // m, how far from its middle it gives off fuel
     static float smooth(float t) { t = std::clamp(t, 0.0f, 1.0f); return t * t * (3 - 2 * t); }
     static int kindOf(const float* p) { return p[4] > 3.5f ? 4 : p[4] > 1.5f ? 2 : int(p[4]); }
     void choose(const FrameData& f, float ex, float ey, float ez) {
@@ -131,6 +132,8 @@ private:
         auto score = [&](int i) { const float* p = at(i); const float x = p[0] - ex, y = p[1] - ey, z = p[2] - ez; return p[3] * (0.3f + p[5]) * (p[4] > 2.5f ? 6.0f : 1.0f) / (1 + std::sqrt(x * x + y * y + z * z)); };
         // a far fire looks the same as a film and costs next to nothing so
         auto wide = [&](int i) { const float* p = at(i); const float x = p[0] - ex, y = p[1] - ey, z = p[2] - ez; return p[3] / std::max(std::sqrt(x * x + y * y + z * z), 0.1f); };
+        // what a new box may take: near enough, and a blast only from its first moments on
+        auto fit = [&](int i, int b) { return !taken[i] && !held(at(i)[6], b) && wide(i) > 0.034f && !(at(i)[4] > 2.5f && at(i)[12] > 1.5f); };
         // a box stays with its fire while that is worth it
         for (int b = 0; b < level_.boxes; ++b) {
             Box& q = box_[b]; if (!q.on) continue;
@@ -138,7 +141,7 @@ private:
             if (mine < 0) for (int i = 0; i < n && mine < 0; ++i)   // what it followed has burnt out, but another burns on in it: a pool after the ball
                 if (const float* p = at(i); !taken[i] && kindOf(p) == q.kind && !held(p[6], b) && std::fabs(p[0] - q.fireAt[0][0]) + std::fabs(p[2] - q.fireAt[0][2]) < 0.45f * q.dx * float(level_.n[0])) { mine = i; q.key = p[6]; }
             if (mine >= 0) {
-                int better = -1; for (int i = 0; i < n; ++i) if (!taken[i] && i != mine && score(i) > 1.8f * score(mine) && !held(at(i)[6], b)) better = i;
+                int better = -1; for (int i = 0; i < n; ++i) if (i != mine && fit(i, b) && score(i) > 1.8f * score(mine)) better = i;
                 if (better >= 0 || wide(mine) < 0.028f) q.leave = true;
                 if (better >= 0 && at(better)[4] > 2.5f) { q = Box{}; continue; }   // a blast does not wait, and its flash hides the change
                 if (q.leave && q.show <= 0) { q = Box{}; continue; }
@@ -147,7 +150,7 @@ private:
             } else if ((q.out += 1 / 60.0f) > 3.0f) q = Box{};   // burnt out: the last gas drifts off
         }
         for (int b = 0; b < level_.boxes; ++b) if (!box_[b].on && !fading) {
-            int best = -1; for (int i = 0; i < n; ++i) if (!taken[i] && !held(at(i)[6], b) && wide(i) > 0.034f && !(at(i)[4] > 2.5f && at(i)[12] > 1.5f) && (best < 0 || score(i) > score(best))) best = i;
+            int best = -1; for (int i = 0; i < n; ++i) if (fit(i, b) && (best < 0 || score(i) > score(best))) best = i;
             if (best < 0) break;
             Box& q = box_[b]; q = Box{}; q.on = true; q.key = at(best)[6]; q.kind = kindOf(at(best)); if (at(best)[4] > 2.5f) q.show = 1, q.ball = 0;   // a blast is there at once
             q.dx = q.old = widthOf(at(best)) / float(level_.n[0]);
@@ -170,16 +173,17 @@ private:
     void put(Box& q, const FrameData& f, int i, bool* taken) {
         const float* p = &f.fires[size_t(i * kFireFloats)]; const float wide = float(level_.n[0]) * q.dx, high = float(level_.n[1]) * q.dx;
         taken[i] = true; q.fires = 0; std::copy(p, p + 3, q.fireAt[q.fires++]);
-        float lo[2] = {p[0], p[2]}, hi[2] = {p[0], p[2]};
+        // what gives off fuel lies wholly inside, with some air before the walls: a pool that a wall cuts burns with a straight edge
+        const float r = reach(p); float lo[2] = {p[0] - r, p[2] - r}, hi[2] = {p[0] + r, p[2] + r};
         for (int k = 0; k < int(f.fires.size() / kFireFloats) && k < kFires && q.fires < 4; ++k) {   // neighbours that fit in burn along with it
             const float* o = &f.fires[size_t(k * kFireFloats)]; if (taken[k] || kindOf(o) != q.kind || std::fabs(o[1] - p[1]) > 0.5f * high) continue;
-            const float a = std::min(lo[0], o[0]), b = std::max(hi[0], o[0]), c = std::min(lo[1], o[2]), d = std::max(hi[1], o[2]);
-            if (b - a > 0.55f * wide || d - c > 0.55f * wide) continue;
+            const float s = reach(o), a = std::min(lo[0], o[0] - s), b = std::max(hi[0], o[0] + s), c = std::min(lo[1], o[2] - s), d = std::max(hi[1], o[2] + s);
+            if (b - a > 0.9f * wide || d - c > 0.9f * wide) continue;
             lo[0] = a; hi[0] = b; lo[1] = c; hi[1] = d; taken[k] = true; std::copy(o, o + 3, q.fireAt[q.fires++]);
         }
         // the box reaches farther to where the flames are blown
         const float fast = std::fabs(p[8]) + std::fabs(p[10]); q.fast = std::sqrt(p[8] * p[8] + p[10] * p[10]); const float ease = q.seen ? std::min(0.06f + 0.02f * fast, 0.4f) : 1.0f;
-        for (int k = 0; k < 2; ++k) { const float rel = 0.55f * f.weather[k * 2] - p[8 + 2 * k], aim = std::clamp(rel * 0.10f, -0.32f, 0.32f) * wide; q.lead[k] += (aim - q.lead[k]) * ease; }
+        for (int k = 0; k < 2; ++k) { const float rel = 0.55f * f.weather[k * 2] - p[8 + 2 * k], room = std::max(0.46f * wide - 0.5f * (hi[k] - lo[k]), 0.0f), aim = std::clamp(rel * 0.10f, -0.32f, 0.32f) * wide; q.lead[k] = std::clamp(q.lead[k] + (aim - q.lead[k]) * ease, -room, room); }
         q.ground = p[7];
         const float foot = p[1] - 0.5f * p[3] > q.ground + 0.25f * high ? p[1] - 0.9f * p[3] : (std::floor(q.ground / q.dx) - 1) * q.dx;   // its lowest cells lie in the ground
         const float to[3] = {0.5f * (lo[0] + hi[0]) + q.lead[0] - 0.5f * wide, foot, 0.5f * (lo[1] + hi[1]) + q.lead[1] - 0.5f * wide};
@@ -217,6 +221,10 @@ private:
                 const float r = 0.25f * p[3]; b.ball = t;
                 const float v[8] = {p[0] - at[0], p[1] + 0.3f * r - at[1], p[2] - at[2], std::max(r * (0.6f + 6 * t), 2 * dx), 2.0f, 0.12f, 17.0f * (1 - 6 * t), p[13]};
                 std::copy(v, v + 8, to); ++sources; continue;
+            }
+            {   // the fire of another box, or of a film, that only looks in here is left to them
+                const float r = reach(p), wide = float(n[0]) * dx, x = p[0] - at[0], z = p[2] - at[2]; bool own = false; for (int k = 0; k < b.fires; ++k) own |= b.fireAt[k][0] == p[0] && b.fireAt[k][2] == p[2];
+                if (!own && (x < r || z < r || x > wide - r || z > wide - r)) continue;
             }
             const bool gas = p[4] < 1.5f; const float comes = gas ? 1.0f : std::clamp((b.ball - 0.4f) / 1.6f, 0.0f, 1.0f);   // the ball tears its fire off the ground; what is left there burns up later
             if (comes < 0.05f) continue;

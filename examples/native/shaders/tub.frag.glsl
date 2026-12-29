@@ -23,7 +23,7 @@ void main(){
     vec2 bend = uv + ((n.xz - n0.xz) + rip * amp) * 0.10 * min(deep, 0.3) * smoothstep(0.0, 0.05, min(uv, 1.0 - uv)); if (gap(bend, slant) > 0.004) bed = untone(textureLod(uBehind, bend, 0.0).rgb);
     way = min(way, behind);
   }
-  float sun = shade(vP, vec3(0.0, 1.0, 0.0)); vec3 light = vec3(0.36,0.42,0.50) + vec3(1.55,1.38,1.12) * SUN.y * sun;
+  float sun = shade(vP, vec3(0.0, 1.0, 0.0)); vec3 light = (vec3(0.36,0.42,0.50) + vec3(1.55,1.38,1.12) * SUN.y * sun) * daylight();
   // The water of the pond, twice as thick as there with what was on the floor, and with clouds of bubbles while it is stirred
   float puff = uQ < 1 ? 0.6 : smoothstep(0.30, 0.75, texture(uTile, xz / 2.3 + 0.02 * uTime).a * 0.5 + texture(uRipple, xz / 0.9 - 0.05 * uTime).b * 0.5 + 0.25 * stir);
   vec3 through = exp(-vec3(3.0, 1.35, 1.25) * way * 1.3), c = bed * 0.75 * through + vec3(0.030, 0.105, 0.105) * light * (1.0 - through);
@@ -32,10 +32,10 @@ void main(){
   vec3 r = reflect(d, n), l = unturn(uB[1], r); vec3 here = vL;
   vec2 t = max((sign(l.xz) * h.xz - here.xz) / (abs(l.xz) + 1e-4) * sign(l.xz), 0.0); float first = min(t.x, t.y);
   float shut = t.x < t.y ? (l.x < 0.0 ? uShut.x : uShut.y) : (l.z < 0.0 ? uShut.z : uShut.w), top = uB[4].w + 0.62 * shut, over = here.y + l.y * first - top;
-  float open = smoothstep(-0.10, 0.10, over); vec3 mirrored = mix(vec3(0.035, 0.036, 0.038) * (light + 0.2), sky(vec3(r.x, abs(r.y), r.z)), open);
+  float open = smoothstep(-0.10, 0.10, over); vec3 mirrored = mix(vec3(0.035, 0.036, 0.038) * (light + 0.2 * daylight()), sky(vec3(r.x, abs(r.y), r.z)), open);
   float fresnel = 0.03 + 0.97 * pow(1.0 - cosine, 5.0);
   c = mix(c, mirrored, fresnel);
-  float gloss = mix(700.0, 90.0, smoothstep(2.0, 40.0, far)); c += vec3(1.6, 1.4, 1.1) * sun * open * (0.10 + 4.0 * fresnel) * (gloss / 260.0) * pow(max(dot(r, SUN), 0.0), gloss);
+  float gloss = mix(700.0, 90.0, smoothstep(2.0, 40.0, far)); c += vec3(1.6, 1.4, 1.1) * daylight() * sun * open * (0.10 + 4.0 * fresnel) * (gloss / 260.0) * pow(max(dot(r, SUN), 0.0), gloss);
   // foam where it is stirred, and the bright line where it meets a wall
   float foam = 0.55 * stir * smoothstep(2.0, 12.0, mm); vec2 lace = foamAt(xz, vec4(0.0), foam, far); c = mix(c, foamLight(vP, n, lace.y) * vec3(0.93, 0.90, 0.84), lace.x * 0.9);
   c += mirrored * 0.22 * smoothstep(8.0, 25.0, mm) * smoothstep(0.016, 0.006, behind) * smoothstep(0.0, 0.004, behind);

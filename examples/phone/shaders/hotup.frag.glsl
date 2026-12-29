@@ -115,8 +115,9 @@ void main(){
   if (uCardsAt.x > 0) {
     vec4 k = texture(uCards, at + front);
     if (uThinFar > 0.0) {   // the marched flame starts at a different depth in each pixel; its neighbours even that out
-      vec2 e = 0.8 / vec2(textureSize(uCards, 0));
-      k = 0.2 * (k + texture(uCards, at + front + e) + texture(uCards, at + front - e) + texture(uCards, at + front + vec2(e.x, -e.y)) + texture(uCards, at + front + vec2(-e.x, e.y)));
+      // a plain mean over 3 x 3 dots of that field, wherever between them this dot lies: over so many the pattern of depths is even
+      vec2 n = vec2(textureSize(uCards, 0)), x = (at + front) * n - 0.5, b = floor(x), f1 = x - b, l = (b - 0.5 + 1.0 / (2.0 - f1)) / n, r = (b + 1.5 + f1 / (1.0 + f1)) / n, wl = (2.0 - f1) / 3.0, wr = (1.0 + f1) / 3.0;
+      k = wl.y * (wl.x * texture(uCards, l) + wr.x * texture(uCards, vec2(r.x, l.y))) + wr.y * (wl.x * texture(uCards, vec2(l.x, r.y)) + wr.x * texture(uCards, r));
     }
     hot = uCardsAt.x == 1 ? vec4(k.rgb + k.a * hot.rgb, k.a * hot.a) : vec4(hot.rgb + hot.a * k.rgb, k.a * hot.a);
     if (uGlare > 0.0) { int n = uCardsAt.y > 1 ? 1 : 0; hot.rgb += uGlare * (soft(uCards, at, 2 + n) * 0.05 + soft(uCards, at, 4 + n) * 0.05 + soft(uCards, at, 6 + n) * 0.06); }

@@ -20,12 +20,12 @@ vec4 field(sampler2D t, vec3 p, vec3 n){
 float skin(float f, float w){ return w * tanh((f - 1.15) / w); }
 vec4 flame(vec3 rd, float t0, float t1, float jit, out float thin){
   float dx = uBoxAt.w, day = daylight().r, ds = dx * 0.9, trans = 1.0, t = t0 + jit * ds, was = 0.0, rough = smoothstep(0.026, 0.034, dx); vec3 light = vec3(0.0); thin = 0.0; bool first = true;
-  float T0 = uAirK.z * 1.7, turn = abs(fract(T0) * 2.0 - 1.0); vec3 go0 = uGo.xyz * (fract(T0) / 1.7), go1 = uGo.xyz * (fract(T0 + 0.5) / 1.7), slim = vec3(1.0, 0.45, 1.0);
+  float T0 = uAirK.z * 1.7, turn = abs(fract(T0) * 2.0 - 1.0); vec3 go0 = uGo.xyz * (fract(T0) / 1.7), go1 = uGo.xyz * (fract(T0 + 0.5) / 1.7), slim = vec3(0.9, 0.405, 0.9) * min(1.0, 0.042 / dx);   // as far as the place is bent goes by the cells, so must the width of the folds, or the gas is folded over itself into grains
   for (int i = 0; i < 260 && t < t1; i++) {
     vec3 p = uEye + rd * t, q = (p - uBoxAt.xyz) / dx; vec4 m = field(uField, q, uBoxN.xyz);
     if (m.w < uAirK.x + 8.0 && m.z < 0.004) { t += ds * 1.6; was = m.x / ZST; first = false; continue; }
     if (rough > 0.0) {   // cells too wide for tongues, on phones: the place is bent by noise that goes with the gas, drawn out upwards, and is born again and again
-      vec3 b = mix(textureLod(uNoise, (p - go0) * slim * 0.9, 0.0).rab, textureLod(uNoise, (p - go1) * slim * 0.9 + 0.37, 0.0).rab, turn) - 0.5;
+      vec3 b = mix(textureLod(uNoise, (p - go0) * slim, 0.0).rab, textureLod(uNoise, (p - go1) * slim + 0.37, 0.0).rab, turn) - 0.5;
       m = field(uField, q + b * vec3(7.0, 12.0, 7.0) * rough, uBoxN.xyz);
     }
     float f = m.x / ZST, T = uAirK.x + max(0.0, rise(clamp(m.x, 0.0, 1.0)) - 0.7 * m.y), w = mix(0.28, 0.2, rough), d = f - was;
@@ -36,7 +36,7 @@ vec4 flame(vec3 rd, float t0, float t1, float jit, out float thin){
     float hot = smoothstep(1300.0, 1700.0, T), sheet = m.z * smoothstep(0.03, 0.16, m.z) * (g + mix(0.12, 0.04, rough) * smoothstep(1.0, 1.6, f)) * hot * edge, ks = m.z * uLook.y * 0.6 * smoothstep(1250.0, 900.0, T) * edge, kf = sheet * uLook.x * 3.3, k = kf + ks;
     if (k > 0.001) {
       float cut = 1.0 - exp(-k * ds), mean = trans * (1.0 - 0.5 * cut), h = clamp((T - 1450.0) / 550.0, 0.0, 1.0);
-      light += mean * sheet * ds * mix(120.0, 75.0, rough) * uLook.z * mix(0.05, 1.0, h * h) * mix(vec3(1.0, 0.09, 0.004), vec3(1.0, 0.29, 0.032), h);
+      light += mean * sheet * ds * mix(120.0, 130.0, rough) * uLook.z * mix(0.05, 1.0, h * h) * mix(vec3(1.0, 0.09, 0.004), vec3(1.0, 0.29, 0.032), h);
       if (ks > 0.0) {
         vec4 l = field(uShade, q * 0.5, uBoxN.xyz * 0.5);
         vec3 lit = (vec3(1.55, 1.38, 1.12) * l.x + vec3(0.36, 0.44, 0.56) * l.y + vec3(0.06)) * day + vec3(1.0, 0.36, 0.08) * l.z * 0.4;
@@ -63,9 +63,10 @@ void main(){
     if (a.w < uAirK.x + 8.0 && a.z < 0.004) { t += ds * 1.6; continue; }
     // Shapes finer than a cell: the place is bent by noise that goes with the gas, is drawn out along its way and is born again and again.
     float T0 = uAirK.z * 1.7, w = abs(fract(T0) * 2.0 - 1.0); vec3 pa = p - uGo.xyz * (fract(T0) / 1.7), pb = p - uGo.xyz * (fract(T0 + 0.5) / 1.7);
+    float foot = smoothstep(2.0, 16.0, q.y);   // on the ground the fire holds on to what burns: bent less there, or the rim of a pool becomes a straight fold
     vec3 n0 = (pa - 0.66 * axis * dot(pa, axis)) / wide * 0.055, n1 = (pb - 0.66 * axis * dot(pb, axis)) / wide * 0.055 + 0.37;
     vec3 bend = mix(textureLod(uNoise, n0, 0.0).rab, textureLod(uNoise, n1, 0.0).rab, w) - 0.5; { float al = dot(bend, axis); bend -= axis * (al + 1.0 * max(0.22 - abs(al), 0.0)); }   // drawn out only the way the gas goes, most along sharp ridges: points at the tips, broad bows at the foot
-    vec3 at = q + bend * 8.4;
+    vec3 at = q + bend * mix(2.4, 8.4, foot);
     float fine = smoothstep(3.0, 9.0, wide / (uPix * t));   // so near that a cell is many dots wide: folds of the sheet that are smaller still
     if (fine > 0.0) at += fine * 4.8 * (mix(textureLod(uNoise, n0 * vec3(2.7) + 0.13, 0.0).brg, textureLod(uNoise, n1 * vec3(2.7) + 0.61, 0.0).brg, w) - 0.5);
     vec4 m = 0.5 * (field(uField, at - axis * blur, uBoxN.xyz) + field(uField, at + axis * blur, uBoxN.xyz));   // as long as a camera's shutter is open

@@ -148,7 +148,44 @@ static void the_box_of_a_blast_grows_in_place() {
     late.step(f, liveLevel(2), 1, 20, 2, 0); YES(late.passes.empty());
 }
 
+// A pool that a wall of its box cuts burns with a straight edge. So whatever gives off fuel in a box lies wholly inside, for any size, wind and neighbours.
+static void no_wall_cuts_a_pool() {
+    const auto pool = [](FrameData& f, float x, float z, float wide, float what, float key, float age) {
+        const float r[kFireFloats] = {x, what > 2.5f ? 0.7f : 0.02f, z, wide, what, 1, key, 0, 0, 0, 0, 0, age, 0.3f}; f.fires.insert(f.fires.end(), r, r + kFireFloats);
+    };
+    int seen = 0;
+    for (int look = 1; look < 4; ++look) for (float wide : {0.8f, 3.0f, 9.0f}) for (float wind : {0.0f, 2.0f, 8.0f, 15.0f}) for (int way = 0; way < 4; ++way) for (int scene = 0; scene < 4; ++scene) {
+        LiveFire a; const LiveLevel l = liveLevel(look); const float ux[4] = {1, 0, -0.7f, 0.7f}, uz[4] = {0, -1, 0.7f, 0.7f};
+        for (int k = 0; k < 400; ++k) {
+            FrameData f; f.weather[0] = wind * ux[way]; f.weather[2] = wind * uz[way]; f.weather[4] = 293; const float t = float(k) / 60;
+            if (scene == 1 && t < 5) pool(f, 0, 0, 1.4f * wide, 3, 5001, t);   // the ball that went up from it
+            pool(f, 0, 0, wide, 2, 1, 0);
+            if (scene == 2) pool(f, 0.9f * wide, 0.3f * wide, 0.7f * wide, 2, 2, 0);
+            if (scene == 3) { pool(f, 1.5f * wide, 0, wide, 2, 2, 0); pool(f, 0, 1.4f * wide, 0.5f * wide, 2, 3, 0); }
+            a.step(f, l, 1 + k / 60.0, 3 * wide, 1.7f, 2 * wide);
+            for (const LivePass& p : a.passes) if (int(p.prog) == SolidPass) for (int i = 0; i < int(p.p[23]); ++i) {
+                const float* s = a.list[int(p.box)] + int(p.p[22]) * kSolidFloats + i * 8; if (s[4] > 1.5f) continue;   // a blast is a ball of its own
+                const float side = p.p[0] * p.p[7]; ++seen;
+                CHECK(std::min({s[0] - s[3], s[2] - s[3], side - s[0] - s[3], side - s[2] - s[3]}) >= 0, "pool of %g m, wind %g, scene %d, at %g s: at %g, %g in a box of %g m", double(wide), double(wind), scene, double(t), double(s[0]), double(s[2]), double(side));
+            }
+        }
+    }
+    YES(seen > 10000);
+}
+
+// Whoever comes near a blast that went off a while ago finds the pool and the crate burning live: the old ball must not call the boxes away.
+static void an_old_blast_leaves_the_boxes_alone() {
+    LiveFire a; const LiveLevel l = liveLevel(2);
+    for (int k = 0; k < 120; ++k) {
+        FrameData f; f.weather[4] = 293; put(f, 0, 0, 0, 2, 7); put(f, 0, 0.7f, 0, 3, 9, 0, 3 + float(k) / 60); put(f, 9, 0.35f, 0, 0, 11);
+        a.step(f, l, 1 + k / 60.0, 5, 1.7f, 3);
+    }
+    CHECK(a.shows(0, 0, 0) > 0.9f && a.shows(9, 0.35f, 0) > 0.9f, "pool shows %g, crate %g", double(a.shows(0, 0, 0)), double(a.shows(9, 0.35f, 0)));
+}
+
 int main() {
+    an_old_blast_leaves_the_boxes_alone();
+    no_wall_cuts_a_pool();
     the_box_of_a_blast_grows_in_place();
     new_cells_wait_for_the_films();
     the_guard_finds_what_the_card_can_do();

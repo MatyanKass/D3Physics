@@ -39,7 +39,7 @@ void main(){
   float size = min(wide + path, 60.0);
   // water bends the light: a drop shows the whole sky upside down, against the sun it glares, some of them more
   float mu = max(dot(d, SUN), 0.0), sun = uQ > 1 ? shade(p, SUN) : 1.0, luck = b.z;
-  vec3 light = vec3(0.48, 0.54, 0.60) * (0.5 + 0.8 * luck) + vec3(1.55, 1.38, 1.12) * sun * (0.45 * luck + 0.12 + 1.6 * mu * mu * mu * luck + 2.5 * step(0.93, luck));
+  vec3 light = (vec3(0.48, 0.54, 0.60) * (0.5 + 0.8 * luck) + vec3(1.55, 1.38, 1.12) * sun * (0.45 * luck + 0.12 + 1.6 * mu * mu * mu * luck + 2.5 * step(0.93, luck))) * daylight();
   vC = vec4(light, cover * (cloud ? 0.95 : 1.0) * smoothstep(0.5, 1.5, far)); vS = vec4(path > 0.5 ? way / max(length(way), 1e-6) : vec2(1.0, 0.0), size / wide, (b.y - 0.5) * smoothstep(2.2, 5.0, wide));
   vD = clear; gl_Position = c; gl_PointSize = size + 1.0;
 }

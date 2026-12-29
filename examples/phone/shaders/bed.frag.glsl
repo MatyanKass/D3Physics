@@ -16,8 +16,8 @@ void main(){
     vec2 a = vec2(texture(uWave, s + vec2(e, 0.0)).x - texture(uWave, s - vec2(e, 0.0)).x, texture(uWave, s + vec2(0.0, e)).y - texture(uWave, s - vec2(0.0, e)).y);
     float net = (a.x + a.y) / (2.0 * e * uGrid.z) * depth * 0.25; vec2 p = vP.xz - go.xy;
     vec2 k = texture(uRipple, p / 1.9 + vec2(uTime * 0.03, 0.0)).ba - texture(uRipple, p.yx / 1.9 - vec2(0.0, uTime * 0.035)).ba; float line = 1.0 - smoothstep(0.0, 0.16, abs(k.x));
-    float sun = shade(vP, n); r += c * vec3(1.35,1.38,1.20) * SUN.y * (1.0 - sun) * 0.6 * (1.0 - exp(-1.6 * depth));   // light scattered in the water fills the shadow
-    r += c * vec3(1.55,1.38,1.12) * sun * (clamp(1.0 / max(0.35, 1.0 + net) - 1.0, -0.5, 1.5) + (line - 0.35) * 0.55 * smoothstep(0.02, 0.35, depth) * exp(-depth * 0.8));
+    float sun = shade(vP, n); r += c * daylight() * vec3(1.35,1.38,1.20) * SUN.y * (1.0 - sun) * 0.6 * (1.0 - exp(-1.6 * depth));   // light scattered in the water fills the shadow
+    r += c * daylight() * vec3(1.55,1.38,1.12) * sun * (clamp(1.0 / max(0.35, 1.0 + net) - 1.0, -0.5, 1.5) + (line - 0.35) * 0.55 * smoothstep(0.02, 0.35, depth) * exp(-depth * 0.8));
   }
   if (under < 1.0) { vec2 w = foamAt(vP.xz, texture(uGo, q), f.a, far); r = mix(r, foamLight(vP, normalize(vec3(0.0, 1.0, 0.0)), w.y), w.x * (1.0 - under) * 0.9); }
   o = vec4(tone(r), 0.0);   // 0: ground of the pond, all else 1. The water asks for it in the copy of the picture

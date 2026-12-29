@@ -36,9 +36,9 @@ vec4 sheet(vec3 n0, vec3 d, float far, float thick, float speed){
   vec3 side = normalize(cross(n0, abs(n0.y) < 0.8 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0))), n = normalize(n0 + (side * t.x + cross(side, n0) * t.y) * 1.6);
   float s = 0.02 + 0.98 * pow(1.0 - clamp(-dot(d, n), 0.0, 1.0), 5.0), airy = smoothstep(0.8, 5.0, speed) * smoothstep(0.02, 0.5, t.z + 0.6 - 0.6 * min(thick, 0.7)); vec3 r = reflect(d, n);
   float sun = shade(vP, n), glint = min(1.0, 0.12 + 5.0 * s) * sun * 1.5 * pow(max(dot(r, SUN), 0.0), 200.0);
-  vec3 light = vec3(0.34,0.42,0.54) + vec3(1.55,1.38,1.12) * SUN.y * sun; float body = 1.0 - exp(-2.5 * thick);
+  vec3 light = (vec3(0.34,0.42,0.54) + vec3(1.55,1.38,1.12) * SUN.y * sun) * daylight(); float body = 1.0 - exp(-2.5 * thick);
   float white = airy * 0.85, clear = min(s + 0.10 + body, 1.0); vec3 glass = (sky(r) * s + vec3(0.03,0.10,0.10) * light * body + vec3(0.10) * light * 0.35) / clear;
-  float a = lace * (white + (1.0 - white) * clear); vec3 c = mix(glass * clear, foamLight(vP, n, 0.6), white) / max(white + (1.0 - white) * clear, 1e-3) + vec3(1.6, 1.4, 1.1) * glint;
+  float a = lace * (white + (1.0 - white) * clear); vec3 c = mix(glass * clear, foamLight(vP, n, 0.6), white) / max(white + (1.0 - white) * clear, 1e-3) + vec3(1.6, 1.4, 1.1) * daylight() * glint;
   return vec4(tone(c) * a, a);
 }
 void main(){
@@ -66,12 +66,12 @@ void main(){
     vec2 r1 = room(u1); float k1 = smoothstep(0.0, 0.10, r1.x); vec4 t = textureLod(uBehind, u1, 0.0); bed = mix(bed, vec4(untone(t.rgb), t.a), k1);
     way = min(way, mix(r0, r1.x, k1) * slant); sunk = clamp(mix(room(uv).y, r1.y, k1), 0.0, thick);
   } else way *= 1.0 - 0.3 * bed.a;
-  vec3 dye = vec3(0.95, 0.20, 0.17), through = exp(-dye * way * 1.25), lightIn = vec3(0.34,0.42,0.54) + vec3(1.55,1.38,1.12) * SUN.y * sun;
+  vec3 dye = vec3(0.95, 0.20, 0.17), through = exp(-dye * way * 1.25), lightIn = (vec3(0.34,0.42,0.54) + vec3(1.55,1.38,1.12) * SUN.y * sun) * daylight();
   float dull = bed.a * (1.0 - exp(-6.0 * sunk)), lost = bed.a * 0.6 * (1.0 - exp(-1.5 * sunk)); bed.rgb = mix(bed.rgb, dot(bed.rgb, vec3(0.25, 0.6, 0.15)) * vec3(1.20, 1.0, 0.62), 0.85 * dull);
   bed.rgb = mix(bed.rgb, vec3(0.24, 0.20, 0.14) * lightIn, lost);
   vec3 c = bed.rgb * through + vec3(0.012, 0.085, 0.095) * (1.0 - through) * lightIn;
   float thin = mix(smoothstep(1.2, 0.2, thick), smoothstep(0.08, 0.35, depth) * smoothstep(1.6, 0.8, length(m.xy)) * (0.6 + 0.4 * smoothstep(0.02, 0.25, length(m.xy))) / 0.6, wide);
-  c += vec3(0.02, 0.22, 0.14) * thin * smoothstep(0.02, 0.22, vP.y - uGrid.w) * pow(max(dot(normalize(d.xz + 1e-5), normalize(SUN.xz)), 0.0), 3.0) * pow(1.0 - abs(d.y), 3.0) * 1.3 * sun * 0.6;   // the sun through a crest
+  c += vec3(0.02, 0.22, 0.14) * thin * smoothstep(0.02, 0.22, vP.y - uGrid.w) * pow(max(dot(normalize(d.xz + 1e-5), normalize(SUN.xz)), 0.0), 3.0) * pow(1.0 - abs(d.y), 3.0) * 1.3 * sun * 0.6 * daylight();   // the sun through a crest
   // milk of bubbles, as in the pond
   float wisp = mix(texture(uRipple, pb / 1.7).b, texture(uRipple, pa / 1.7).b, uPhase.z), cloud = f.b * 150.0 / down * way / max(full, 1e-3); cloud *= smoothstep(0.0, 1.0, 0.35 * cloud + 2.6 * (wisp - 0.5) + 0.45 + 0.5 * (texture(uTile, pa / 5.1).a - 0.5)) * 1.3; float milk = cloud / (1.0 + cloud);
   c = mix(c, vec3(0.86, 0.95, 0.93) * lightIn * 0.62 * exp(-dye * min(thick, 0.5) * 0.9), milk * smoothstep(0.0, 0.03, thick));
@@ -80,6 +80,6 @@ void main(){
   vec2 w = foamAt(vP.xz, go, clamp(f.a * (0.3 + 0.7 * flat_) + white, 0.0, 1.0), far); c = mix(c, foamLight(vP, n, w.y), w.x);
   float s = 0.02 + 0.98 * pow(1.0 - clamp(-dot(d, n), 0.0, 1.0), 5.0); vec3 r = reflect(d, n); r.y = abs(r.y);
   c = mix(c, sky(r), s * (1.0 - 0.65 * w.x) * (1.0 - own));
-  float gloss = mix(900.0, 90.0, smoothstep(2.0, 45.0, far)); c += vec3(1.6, 1.4, 1.1) * min(1.0, 0.12 + 5.0 * s) * sun * (1.0 - w.x) * (gloss / 260.0) * pow(max(dot(r, SUN), 0.0), gloss);
+  float gloss = mix(900.0, 90.0, smoothstep(2.0, 45.0, far)); c += vec3(1.6, 1.4, 1.1) * daylight() * min(1.0, 0.12 + 5.0 * s) * sun * (1.0 - w.x) * (gloss / 260.0) * pow(max(dot(r, SUN), 0.0), gloss);
   o = mix(vec4(tone(mix(plain, c, touch)), 1.0), loose, lone);
 }

@@ -23,7 +23,7 @@ vec4 roomful(){
   vec4 p = uVes[k + 3]; float over = dot(d, p.xyz), below = p.w - dot(p.xyz, vP - uVes[k].xyz), way = min(min(max(t.x, 0.0), max(t.y, 0.0)), max(t.z, 0.0));
   if (over > 1e-4) way = min(way, max(below, 0.0) / over);
   vec2 uv = gl_FragCoord.xy / vec2(textureSize(uBehind, 0)); if (uQ > 0) way = min(way, max(room(uv).x, 0.0) * length(vP - uEye) * gl_FragCoord.w);
-  vec3 lightIn = (vec3(0.34,0.42,0.54) + vec3(1.55,1.38,1.12) * SUN.y * shade(vP + vec3(0.0, 0.8, 0.0), vec3(0.0, 1.0, 0.0))) * 0.45, c = untone(textureLod(uBehind, uv, 0.0).rgb);
+  vec3 lightIn = (vec3(0.34,0.42,0.54) + vec3(1.55,1.38,1.12) * SUN.y * shade(vP + vec3(0.0, 0.8, 0.0), vec3(0.0, 1.0, 0.0))) * 0.45 * daylight(), c = untone(textureLod(uBehind, uv, 0.0).rgb);
   c = mix(c * exp(-vec3(0.95, 0.20, 0.17) * 1.6 * way), vec3(0.075, 0.150, 0.130) * lightIn, 1.0 - exp(-1.5 * way));
   c += vec3(0.30, 0.36, 0.38) * lightIn * smoothstep(0.022, 0.006, below) * smoothstep(0.0, 0.05, way);   // the line it draws on the pane
   return vec4(tone(c), 1.0);
@@ -65,14 +65,14 @@ void main(){
   } else way *= 1.0 - 0.3 * bed.a;
   if (uIn.y >= 0) way = 2.5 * way + 0.3;   // caught water is stirred and dirty: half a metre of it on a dark floor must still read as water
   else way += bed.a * drowned * (1.3 * sunk + 0.35 * min(crest > 0.0 ? crest : 0.0, 0.5));   // the light that shows a thing down there has come down through the water, too; a hump beside it is thicker than its cells show
-  vec3 dye = vec3(0.95, 0.20, 0.17), through = exp(-dye * way * 1.25), lightIn = vec3(0.34,0.42,0.54) + vec3(1.55,1.38,1.12) * SUN.y * sun;
+  vec3 dye = vec3(0.95, 0.20, 0.17), through = exp(-dye * way * 1.25), lightIn = (vec3(0.34,0.42,0.54) + vec3(1.55,1.38,1.12) * SUN.y * sun) * daylight();
   // The deeper a thing, the more of its own colour is lost in light from the wet sand around, so that it turns green with it and not blue.
   bed.a *= drowned;
   float dull = bed.a * (1.0 - exp(-6.0 * sunk)), lost = bed.a * 0.6 * (1.0 - exp(-1.5 * sunk)); bed.rgb = mix(bed.rgb, dot(bed.rgb, vec3(0.25, 0.6, 0.15)) * vec3(1.20, 1.0, 0.62), 0.85 * dull);
   bed.rgb = mix(bed.rgb, vec3(0.24, 0.20, 0.14) * lightIn, lost);
   vec3 c = bed.rgb * through + vec3(0.012, 0.085, 0.095) * (1.0 - through) * lightIn;
   // a crest with the sun behind it glows green, for an eye that looks through it and not down on it
-  c += vec3(0.02, 0.22, 0.14) * smoothstep(0.08, 0.35, depth) * smoothstep(1.6, 0.8, length(m.xy)) * smoothstep(0.02, 0.22, crest) * pow(max(dot(normalize(d.xz + 1e-5), normalize(SUN.xz)), 0.0), 3.0) * pow(1.0 - abs(d.y), 3.0) * 1.3 * sun * (0.6 + 0.4 * smoothstep(0.02, 0.25, length(m.xy)));   // not 0 on the crest, where the slope is
+  c += vec3(0.02, 0.22, 0.14) * smoothstep(0.08, 0.35, depth) * smoothstep(1.6, 0.8, length(m.xy)) * smoothstep(0.02, 0.22, crest) * pow(max(dot(normalize(d.xz + 1e-5), normalize(SUN.xz)), 0.0), 3.0) * pow(1.0 - abs(d.y), 3.0) * 1.3 * sun * daylight() * (0.6 + 0.4 * smoothstep(0.02, 0.25, length(m.xy)));   // not 0 on the crest, where the slope is
   // milk: bubbles of 1.5 mm scatter; 150 / m of what they scatter does not go on forwards
   float wisp = mix(texture(uRipple, pb / 1.7).b, texture(uRipple, pa / 1.7).b, uPhase.z), cloud = f.b * 150.0 / down * max(way, 0.75 * bed.a * full * smoothstep(0.0, 0.06, way)) / max(full, 1e-3); cloud *= smoothstep(0.0, 1.0, 0.35 * cloud + 2.6 * (wisp - 0.5) + 0.45 + 0.5 * (texture(uTile, pa / 5.1).a - 0.5)) * 1.3; float milk = cloud / (1.0 + cloud);
   c = mix(c, vec3(0.86, 0.95, 0.93) * lightIn * 0.62 * exp(-dye * min(depth, 0.5) * 0.9), milk * edge);
@@ -80,7 +80,7 @@ void main(){
     vec3 r = reflect(d, n), over = sky(vec3(r.x, abs(r.y), r.z));
     if (cab > 0.5) {   // indoors it mirrors the dark dash and seats, and the windows only behind and beside them
       vec3 l = unturn(uVes[uIn.y * 5 + 1], r); float up = abs(l.y) / max(length(l.xz), 0.05);
-      over = mix(vec3(0.030, 0.031, 0.034) * (lightIn + 0.3), over, 0.7 * smoothstep(0.45, 0.75, up) * smoothstep(1.7, 1.1, up) * smoothstep(0.5, -0.2, l.z / max(length(l.xz), 0.05))); lightIn *= 0.30;
+      over = mix(vec3(0.030, 0.031, 0.034) * (lightIn + 0.3 * daylight()), over, 0.7 * smoothstep(0.45, 0.75, up) * smoothstep(1.7, 1.1, up) * smoothstep(0.5, -0.2, l.z / max(length(l.xz), 0.05))); lightIn *= 0.30;
     }
     c = caught(c, depth, behind, lightIn, over, clamp(-dot(d, n), 0.0, 1.0));
   }
@@ -89,7 +89,7 @@ void main(){
   // the sky over it all: at a flat angle it wins over the foam, too
   float s = 0.02 + 0.98 * pow(1.0 - clamp(-dot(d, n), 0.0, 1.0), 5.0); vec3 r = reflect(d, n); r.y = abs(r.y);
   c = mix(c, sky(r), s * edge * (1.0 - 0.65 * w.x) * (1.0 - own));
-  float gloss = mix(900.0, 90.0, smoothstep(2.0, 45.0, far)); c += vec3(1.6, 1.4, 1.1) * min(1.0, 0.12 + 5.0 * s) * sun * edge * (1.0 - w.x) * (gloss / 260.0) * pow(max(dot(r, SUN), 0.0), gloss);
+  float gloss = mix(900.0, 90.0, smoothstep(2.0, 45.0, far)); c += vec3(1.6, 1.4, 1.1) * daylight() * min(1.0, 0.12 + 5.0 * s) * sun * edge * (1.0 - w.x) * (gloss / 260.0) * pow(max(dot(r, SUN), 0.0), gloss);
   // the fires mirrored in it: the wider what burns looks from here, the wider the glint
   for (int i = 0; i < uHots; i++) {
     vec3 t = uHotAt[i].xyz - vP; float d2 = dot(t, t), wide = (uHotCol[i].a + 0.02) / d2, spread = clamp(2.0 / wide, 6.0, 600.0);

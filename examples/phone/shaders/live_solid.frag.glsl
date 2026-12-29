@@ -15,7 +15,7 @@ void main(){
     else { l.y -= clamp(l.y, -h.y, h.y); d = length(l) - max(h.x, 0.6 * dx); }
     if (d < 0.0) {
       o = vec4(v.xyz + cross(w.xyz, r), 1.0);
-      if (h.w > 0.0 && a.w < 0.5) { vec3 e = abs(l) - h.xyz; float m = max(e.x, max(e.y, e.z)); if (e.y < m) o.xyz += turn(q, step(m, e) * sign(l)) * 0.15 * h.w; }   // vapour streams out of a burning wall and swells: the flame stands off it
+      if (h.w > 0.0 && a.w < 0.5) { vec3 e = abs(l) - h.xyz; float m = max(e.x, max(e.y, e.z)); if (e.y < m) { vec3 out_ = turn(q, step(m, e) * sign(l)); o.xyz += out_ * (0.15 + 0.10 * clamp(dot(out_, v.xyz - uP[3].xyz * 0.7), 0.0, 3.0)) * h.w; } }   // vapour streams out of a burning wall and swells: the flame stands off it
       return;
     }
     if (h.w > 0.0 && d < max(1.25 * dx, 0.044)) {   // vapour comes out of its skin and fills a layer of some centimetres
@@ -26,7 +26,9 @@ void main(){
       // ends in a tongue by itself. It leaves clear and gets its soot on the way (y below 0: the soot that the cell can hold is 1 + y).
       float reach = max(h.x * abs(turn(q, vec3(1.0, 0.0, 0.0)).y) + h.y * abs(turn(q, vec3(0.0, 1.0, 0.0)).y) + h.z * abs(turn(q, vec3(0.0, 0.0, 1.0)).y), 0.05), high = 0.5 + 0.5 * r.y / reach;
       float patch_ = textureLod(uNoise, r * vec3(1.5, 0.6, 1.5) + vec3(w.w * 7.0, t * 0.10, w.w * 3.0), 0.0).r * 0.65 + textureLod(uNoise, r * vec3(3.7, 1.6, 3.7) + vec3(w.w, t * 0.45, 0.0), 0.0).b * 0.35;
-      float side = smoothstep(0.51, 0.58, patch_ + 0.05 * h.w) * smoothstep(0.85, 0.40, high);
+      // Where the air blows against the wall it presses the flame to it: a thin sheet that needs more gas to live, all along the wall, and that the air carries up and round the edges.
+      vec3 e = abs(l) - h.xyz; float front = a.w < 0.5 ? clamp(0.6 * dot(turn(q, step(max(e.x, max(e.y, e.z)), e) * sign(l)), v.xyz - uP[3].xyz * 0.7), 0.0, 1.0) : 0.0;
+      float side = smoothstep(0.51, 0.58, patch_ + 0.08 * h.w + 0.07 * front) * smoothstep(0.85 + 0.1 * front, 0.40 + 0.2 * front, high) * (1.0 + 1.2 * front);
       float fan = (0.3 + 0.7 * h.w) * (1.0 + 0.07 * min(length(v.xyz - uP[3].xyz * 0.7), 14.0));   // moving air fans the embers
       o.xyz = vec3(v.w * mix(0.95, 1.0, top), mix(-0.97, 0.7, top), mix(side * 22.0, lid * 7.0, top) * uP[8].z * fan);
       if (o.z < 0.02) o.xyz = vec3(0.0);
