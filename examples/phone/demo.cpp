@@ -1050,7 +1050,8 @@ EX(demo_drops) const float* demo_drops() {
     return out.data();
 }
 // The water on the car, for the picture (shaders/wet.glsl). demo_car_wet(): 96 x 296 cells of 4 bytes: film, drops and how far
-// the car lies below the face of its box (255: all through it), for six faces of 16 x 8 side by side; then the trails, 48 rows a face; null while it is dry. demo_car_wet_info(): 16 floats:
+// the car lies below the face of its box (255: all through it), and how high the pond stands there (0: no water, else 128 + 200 for a metre above
+// its rest), for six faces of 16 x 8 side by side; then the trails, 48 rows a face; null while it is dry. demo_car_wet_info(): 16 floats:
 // place and turn of the body, middle and half size of the box in its frame, and where water on it is pulled to there, wind
 // included, in g.
 constexpr int kCarWet = 96 * 296 * 4;
@@ -1059,6 +1060,8 @@ EX(demo_car_wet) const uint8_t* demo_car_wet() {
     const Wetness& w = demo->wet;
     if (!w.size() || !w.body(0).wet) return nullptr;
     w.copy(0, film, beads);
+    const DVec3 at = demo->w.position(w.body(0).def.body); const Quat turn = demo->w.rotation(w.body(0).def.body);
+    const bool near = demo->sim.has(Part::Water) && std::fabs(at.x - kPondX) < kPondHalf + 4 && std::fabs(at.z - kPondZ) < kPondHalf + 4;
     for (int c = 0; c < kWetCells; ++c) {
         const int f = c / (kWetU * kWetV), k = c % (kWetU * kWetV), o = 4 * (k / kWetU * 96 + f * kWetU + k % kWetU);
         const WetBody& b = w.body(0);
@@ -1066,6 +1069,11 @@ EX(demo_car_wet) const uint8_t* demo_car_wet() {
         const int a = f / 2;
         const float in = a == 0 ? std::fabs(deep.x) / b.def.half.x : a == 1 ? std::fabs(deep.y - (f & 1 ? -1 : 1) * b.def.half.y) / b.def.half.y : std::fabs(deep.z) / b.def.half.z;
         out[o] = film[c]; out[o + 1] = beads[c]; out[o + 2] = uint8_t(std::min(255.0f, 127.5f * (a == 1 ? in : 1 - in)));
+        out[o + 3] = 0;
+        if (!near) continue;
+        const DVec3 p = d3cloth::plus(at, rotate(turn, b.spot[c]));
+        const WaterSample s = demo->sim.water().sample(p.x, p.z);
+        if (s.wet && s.depth > 0.02f) out[o + 3] = uint8_t(std::clamp(128.0f + 200.0f * (float(s.surface) - kPondLevel), 1.0f, 255.0f));
     }
     std::copy(w.trail(0), w.trail(0) + kWetTrailBytes, out + 4 * 96 * 8);
     return out;

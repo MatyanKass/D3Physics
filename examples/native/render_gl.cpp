@@ -234,7 +234,7 @@ private:
     void pondUse(const Program& p, const Scene& s);
     bool sealCab(const Scene& s, float* out, int n);
     bool sealed_ = false; float seal_[20] = {};   // the box around the car the eye is in
-    bool dives(const Scene& s) const;
+    bool dives(const Scene& s, float over) const;
     void under(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side, V3 up, const float* ves, int vesN);
     void dive(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side, V3 up, const float* ves, int vesN);
     int vessels(const Scene& s, float* out, int* wet, int& wetN);
@@ -741,7 +741,7 @@ bool GlRenderer::sealCab(const Scene& s, float* out, int n) {
 }
 
 // Is the eye, or the near edge of the picture before it, below the level of the pond?
-bool GlRenderer::dives(const Scene& s) const {
+bool GlRenderer::dives(const Scene& s, float over) const {   // over: m that count as below
     const Frame& f = *s.now;
     const int n = f.waterN;
     const bool made = !f.fields.empty();
@@ -750,7 +750,7 @@ bool GlRenderer::dives(const Scene& s) const {
     const float x = (s.eye.x - kPondX) / kPondSize + 0.5f, z = (s.eye.z - kPondZ) / kPondSize + 0.5f;
     if (!(x > 0 && x < 1 && z > 0 && z < 1)) return false;
     const float* c = &v[(size_t(z * float(n)) * size_t(n) + size_t(x * float(n))) * 4];
-    return s.eye.y < c[0] + (made ? kPondLevel : 0) + 0.25f && (made ? c[0] - c[1] : c[1]) > 0.02f;
+    return s.eye.y < c[0] + (made ? kPondLevel : 0) + over && (made ? c[0] - c[1] : c[1]) > 0.02f;
 }
 // The surface from below, see under.frag.glsl.
 void GlRenderer::under(const Scene& s, const M4& pv, const M4& sun, V3 f, V3 side, V3 up, const float* ves, int vesN) {
@@ -1099,7 +1099,7 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
         glUniform3f(sky["uF"], f.x, f.y, f.z); glUniform3f(sky["uS"], side.x * t * aspect, side.y * t * aspect, side.z * t * aspect); glUniform3f(sky["uU"], up.x * t, up.y * t, up.z * t);
         glDepthFunc(GL_LEQUAL); glBindVertexArray(empty_); glDrawArrays(GL_TRIANGLES, 0, 3); glDepthFunc(GL_LESS);
         section(3);
-        const bool dives = this->dives(s);
+        bool dives = this->dives(s, 0.25f);
         bool indoors = false;   // the eye is in a room of its own: its panes come after the water
         float ves[kHollows * 20]; int vesN = 0; sealed_ = false;
         const V3 wide = side * (t * aspect), high = up * t;
@@ -1111,6 +1111,13 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
             glUniform4f(P[Pond]["uHole"], hole ? hole[0] : 1, hole ? hole[1] : 1, hole ? hole[2] : 0, hole ? hole[3] : 0);
             int wet[kHollows], wetN = 0;
             vesN = vessels(s, ves, wet, wetN);
+            // from a cab the panes that stand in the water show it from inside, though the driver's head is above
+            for (int k = 0; k < vesN && this->dives(s, 2.0f); ++k) {
+                const float* v = ves + 20 * k;
+                const V3 l = turn({-v[4], -v[5], -v[6], v[7]}, s.eye - V3{v[0], v[1], v[2]});
+                indoors |= std::fabs(l.x) < v[8] * std::max(1.0f, v[3]) && std::fabs(l.y) < v[9] && std::fabs(l.z) < v[10] * std::max(1.0f, v[11]);
+            }
+            dives |= indoors;
             glUniform4fv(P[Pond]["uVes[0]"], kHollows * 5, ves); glUniform2i(P[Pond]["uIn"], vesN, -1);
             glBindVertexArray(pond_.vao); glDrawElements(GL_TRIANGLES, pond_.n, GL_UNSIGNED_INT, nullptr);
             glUniform4f(P[Pond]["uHole"], 1, 1, 0, 0); glBindVertexArray(empty_);
@@ -1150,11 +1157,6 @@ void GlRenderer::draw(const Scene& s, const Hud& h, int windowW, int windowH) {
                 glUniform4fv(l["uB[0]"], 5, open + 20 * k); glUniform4f(l["uShut"], float(shut & 1), float(shut >> 1 & 1), float(shut >> 2 & 1), float(shut >> 3 & 1));
                 glDisable(GL_CULL_FACE); glBindVertexArray(tubVao_); glDrawElements(GL_TRIANGLES, tubN_, GL_UNSIGNED_INT, nullptr); glEnable(GL_CULL_FACE);
             }
-        }
-        for (int k = 0; dives && k < vesN; ++k) {
-            const float* v = ves + 20 * k;
-            const V3 l = turn({-v[4], -v[5], -v[6], v[7]}, s.eye - V3{v[0], v[1], v[2]});
-            indoors |= std::fabs(l.x) < v[8] * std::max(1.0f, v[3]) && std::fabs(l.y) < v[9] && std::fabs(l.z) < v[10] * std::max(1.0f, v[11]);
         }
         if (dives && indoors) dive(s, pv, sun, f, wide, high, ves, vesN);
         if (models) {

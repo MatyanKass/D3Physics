@@ -107,7 +107,39 @@ static uint64_t otherScene(int threads) {
     return s.stateHash() ^ w.stateHash() * 3;
 }
 
+// A tarpaulin drawn by its front edge over a thin post that never moves. Returns how often its rest a thread that is not torn is long
+// at worst, half a second after the catch.
+static float caughtOnPost(int& tears) {
+    World w; SoftWorld s;
+    BodyDef b; b.type = BodyType::Static; b.position = {0, 1, 0}; w.addBox(b, {0.03f, 1, 0.03f});
+    ClothDef d = clothOf(Fabric::Tarpaulin); d.thickness = 0.07f; d.pushes = false; d.tearForce = 6000;
+    const int n = 17; const float cell = 2.0f / float(n - 1);
+    const int c = s.addCloth(d, {-1.3, 1.7, 0}, axisAngle({1, 0, 0}, -1.5707963f), n, n, 2, 2);
+    std::vector<uint8_t> cut(size_t(n * n), 0);
+    for (int i = 0; i < n; ++i) s.pin(c, i * n + n - 1);
+    float worst = 0; tears = 0;
+    for (int k = 0; k < 120; ++k) {
+        const SoftView v = s.view(c);
+        for (int i = 0; i < n; ++i) { const Vec3 p = v.at(i * n + n - 1); s.movePin(c, i * n + n - 1, {v.origin.x + double(p.x) + 12.0 / 60, 1.4, v.origin.z + double(p.z)}); }
+        s.step(w, kDt);
+        for (const SoftTear& t : s.tears()) if (t.b >= 0) { cut[size_t(std::min(t.a, t.b))] |= std::abs(t.a - t.b) == 1 ? 1 : 2; ++tears; }
+        if (k < 40) continue;
+        const SoftView u = s.view(c);
+        for (int i = 0; i < n * n; ++i) {
+            if (i % n + 1 < n && !(cut[size_t(i)] & 1)) worst = std::max(worst, length(u.at(i + 1) - u.at(i)) / cell);
+            if (i / n + 1 < n && !(cut[size_t(i)] & 2)) worst = std::max(worst, length(u.at(i + n) - u.at(i)) / cell);
+        }
+    }
+    return worst;
+}
+
 int main() {
+    {
+        int tears = 0; const float worst = caughtOnPost(tears);
+        std::printf("tarpaulin over a post: longest whole thread %.2f of its rest, %d tears\n", double(worst), tears);
+        CHECK(worst < 1.6f, "a thread is drawn out %.2f times and holds", double(worst));
+        CHECK(tears > 0, "it was to tear");
+    }
     // 1. Threads, snapshots, golden hash.
     {
         uint64_t one = 0, world = 0;
@@ -127,7 +159,7 @@ int main() {
         CHECK(one == golden, "hash differs from golden");
     }
     {
-        const uint64_t one = otherScene(1), golden = 0xb10dfd07a7328da3ULL;
+        const uint64_t one = otherScene(1), golden = 0xf09b3f9e7f258a89ULL;
         std::printf("other scene hash: 0x%016" PRIx64 "\n", one);
         CHECK(one == otherScene(2) && one == otherScene(4), "other scene: other bits with threads");
         CHECK(one == golden, "other scene: hash differs from golden");

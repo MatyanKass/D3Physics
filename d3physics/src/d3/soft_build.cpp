@@ -736,13 +736,17 @@ void breakEdges(Object& o, float dt, int most) {
                     }
                     // cloth: strength is per metre; the width of a thread follows from its compliance
                     const float limit = o.kind == SoftKind::Cloth ? o.edgeStrength * o.perStretch * rest / maxf(c.edges[e].k[l], 1e-20f) : o.edgeStrength;
+                    const int pa = particleOf(c, g, k, l), pb = particleOf(c, g, k + 1, l);
+                    // What a contact holds back after the threads were solved does not show in their force: a cloth that caught on a
+                    // post by one point would be drawn out for ever. From half as long again on the length itself tells.
+                    if (const float long2 = lengthSq(at(o, pb) - at(o, pa)); long2 > 2.25f * rest * rest) force = maxf(force, (std::sqrt(long2) - rest) / maxf(c.edges[e].k[l], 1e-20f));
                     if (!(force > limit)) continue;
-                    const Over v{force / limit, force, int32_t(s), int32_t(e), l, particleOf(c, g, k, l), particleOf(c, g, k + 1, l)};
-                    int at = count;
-                    while (at > 0 && worst[at - 1].ratio < v.ratio) --at;
-                    if (at >= most) continue;
-                    for (int j = std::min(count, most - 1); j > at; --j) worst[j] = worst[j - 1];
-                    worst[at] = v;
+                    const Over v{force / limit, force, int32_t(s), int32_t(e), l, pa, pb};
+                    int place = count;
+                    while (place > 0 && worst[place - 1].ratio < v.ratio) --place;
+                    if (place >= most) continue;
+                    for (int j = std::min(count, most - 1); j > place; --j) worst[j] = worst[j - 1];
+                    worst[place] = v;
                     count = std::min(count + 1, most);
                 }
     }

@@ -2,7 +2,7 @@
 // hold on are made up here, in the frame of the body, so that they stick to it; the drops that run and their trails come
 // from the map of trails. Needs common.glsl and light.glsl before. Costs one test while dry.
 uniform vec4 uWetPos, uWetRot;     // of the body; pos.w: 1 there is water on it
-uniform sampler2D uCarWet;         // 96 x 296: rows 0..7 six faces of 16 x 8 side by side, r film, g drops, b how far below the face the car begins; then 48 rows of trails for each face
+uniform sampler2D uCarWet;         // 96 x 296: rows 0..7 six faces of 16 x 8 side by side, r film, g drops, b how far below the face the car begins, a the height of the pond there; then 48 rows of trails for each face
 uniform vec3 uWetMid, uWetHalf;    // the box in its frame, m
 uniform vec3 uWetDown;             // where water on it is pulled to, wind included, in g
 
@@ -75,10 +75,17 @@ Wet wetSurface(vec3 p, vec3 n0, vec3 outer, float sunlit, float porous) {
     // no water comes to what lies deeper than the outside of the car: seats, dashboard, the inside of a door
     vec2 at0 = vec2(float(f * 16) + clamp((uv.x * 0.5 + 0.5) * 16.0, 0.5, 15.5), clamp((uv.y * 0.5 + 0.5) * 8.0, 0.5, 7.5));
     float thick = 2.0 * (f < 2 ? uWetHalf.x : f < 4 ? uWetHalf.y : uWetHalf.z), side = f < 2 ? q.x : f < 4 ? q.y : q.z;
-    float deep = (0.5 - 0.5 * side * (f % 2 == 0 ? 1.0 : -1.0) - textureLod(uCarWet, at0 / vec2(96.0, 296.0), 0.0).b) * thick;
+    vec2 ba = textureLod(uCarWet, at0 / vec2(96.0, 296.0), 0.0).ba;
+    float deep = (0.5 - 0.5 * side * (f % 2 == 0 ? 1.0 : -1.0) - ba.x) * thick;
+    // below the surface of the pond there are no drops and no film with a face of its own, only water; it climbs a few mm at its edge
+    float above = ba.y > 0.0 && deep < 0.13 ? p.y - (-0.3 + (ba.y * 255.0 - 128.0) / 200.0) : 1.0;
+    if (above < 0.0) { w.film = 1.0; w.dark = porous > 0.5 ? 0.5 : 0.84; return w; }
     m *= 1.0 - smoothstep(0.10, 0.16, deep);
     float wetness = m.r + m.g;
     if (wetness <= 0.004) return w;
+    if (above < 0.006 && porous < 0.5 && fw < 0.012) {
+        w.film = w.gloss = 1.0; w.dark = 0.84; w.lean = (vec3(0.0, 1.0, 0.0) - n0 * n0.y) * 0.7 * (1.0 - above / 0.006); w.n = normalize(n0 + w.lean); return w;
+    }
     if (porous > 0.5) {   // it soaks: dark, no drops
         w.film = 0.5 * smoothstep(0.25, 0.8, m.r); w.gloss = w.film; w.dark = mix(1.0, 0.5, smoothstep(0.02, 0.3, wetness));
         return w;

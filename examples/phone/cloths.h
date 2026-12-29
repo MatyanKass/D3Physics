@@ -61,6 +61,7 @@ struct Sheets {
             if (!side && !end) continue;
             const bool corner = side && end;
             if (!corner && (side ? r % 4 != 2 || ny - 1 - r < 2 : k % 4 != 2 || nx - 1 - k < 2)) continue;
+            if (body >= 0 && side && !end && float(ny - 1 - r) * h / float(ny - 1) < down + 0.1f) continue;   // the front edge is tied up at the rail: a tie down here would draw out the threads between
             const Vec3 p = rotate(Quat{-q.x, -q.y, -q.z, q.w}, less(v.origin, place) + v.at(r * nx + k));
             const auto to = [&](float x, float c0, float h0) { return std::clamp(x, c0 - h0 - out, c0 + h0 + out); };
             Tie t{r * nx + k, {to(p.x, centre.x, half.x), low, std::min(to(p.z, centre.z, half.z), centre.z + half.z + (body < 0 ? out : 0.0f))}};   // a cab stands close in front
