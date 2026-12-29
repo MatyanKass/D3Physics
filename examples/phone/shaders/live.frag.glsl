@@ -32,12 +32,11 @@ vec4 flame(vec3 rd, float t0, float t1, float jit, out float thin){
     if (first) d = 0.0, first = false;
     float g = abs(d) > 0.02 ? (skin(f, w) - skin(was, w)) / d : 1.0 - pow(tanh((f - 1.15) / w), 2.0); was = f;
     thin += (1.0 - uAirK.x / max(m.w, uAirK.x)) * ds * trans;
-    float side = min(min(min(q.x, uBoxN.x - q.x), min(q.z, uBoxN.z - q.z)), uBoxN.y - q.y) / uBoxN.x, edge = uGo.w;
-    if (side < 0.24) edge *= smoothstep(0.0, 0.10, side - 0.14 * smoothstep(0.30, 0.70, textureLod(uNoise, (p - uGo.xyz * uAirK.z * 0.5) * vec3(0.9, 0.5, 0.9), 0.0).r));   // what leaves the box thins out in shreds, not at a wall
-    float hot = smoothstep(1300.0, 1700.0, T), sheet = m.z * (g + mix(0.12, 0.04, rough) * smoothstep(1.0, 1.6, f)) * hot * edge, ks = m.z * uLook.y * 0.6 * smoothstep(1250.0, 900.0, T) * edge, kf = sheet * uLook.x * 3.3, k = kf + ks;
+    float edge = uGo.w * smoothstep(0.0, 0.05, min(min(min(q.x, uBoxN.x - q.x), min(q.z, uBoxN.z - q.z)), uBoxN.y - q.y) / uBoxN.x);   // live_burn lets flames end before the walls of the box; what smoke is left thins out
+    float hot = smoothstep(1300.0, 1700.0, T), sheet = m.z * smoothstep(0.03, 0.16, m.z) * (g + mix(0.12, 0.04, rough) * smoothstep(1.0, 1.6, f)) * hot * edge, ks = m.z * uLook.y * 0.6 * smoothstep(1250.0, 900.0, T) * edge, kf = sheet * uLook.x * 3.3, k = kf + ks;
     if (k > 0.001) {
       float cut = 1.0 - exp(-k * ds), mean = trans * (1.0 - 0.5 * cut), h = clamp((T - 1450.0) / 550.0, 0.0, 1.0);
-      light += mean * sheet * ds * mix(120.0, 75.0, rough) * uLook.z * mix(0.05, 1.0, h * h) * mix(vec3(1.0, 0.16, 0.01), vec3(1.0, 0.335, 0.045), h);
+      light += mean * sheet * ds * mix(120.0, 75.0, rough) * uLook.z * mix(0.05, 1.0, h * h) * mix(vec3(1.0, 0.09, 0.004), vec3(1.0, 0.29, 0.032), h);
       if (ks > 0.0) {
         vec4 l = field(uShade, q * 0.5, uBoxN.xyz * 0.5);
         vec3 lit = (vec3(1.55, 1.38, 1.12) * l.x + vec3(0.36, 0.44, 0.56) * l.y + vec3(0.06)) * day + vec3(1.0, 0.36, 0.08) * l.z * 0.4;
@@ -47,6 +46,8 @@ vec4 flame(vec3 rd, float t0, float t1, float jit, out float thin){
     }
     t += ds;
   }
+  // A camera set for the scene: where much hot soot lies one behind another it takes the flame as cream white, thin sheets stay orange.
+  float L = light.r; light *= 0.45 + 1.4 * L / (L + 4.0); light.g += 0.025 * light.r * light.r / (1.0 + 0.10 * light.r); light.b += 0.10 * light.g * light.g / (1.0 + 0.10 * light.g);
   return vec4(light, trans);
 }
 void main(){
@@ -104,7 +105,8 @@ float grain = (clamp((b0 * 0.55 + b1 * 0.30 + b2 * 0.15 - 0.53) * 2.8 + 0.5, 0.0
     }
     t += ds;
   }
-  light.b += 0.16 * light.g * light.g / (1.0 + 0.5 * light.g);   // what is far too bright for a camera goes to a warm white, not to lemon
+  float glare = max(light.r - 2.5 * light.b - 0.5, 0.0); light.g += 0.13 * glare * glare / (1.0 + 0.35 * glare);   // lit smoke and dust are grey and stay as they are
+  light.b += 0.24 * light.g * light.g / (1.0 + 0.3 * light.g);   // what is far too bright for a camera goes to a warm white, not to lemon
   oBend = vec4(thin, 0.0, 0.0, 1.0);
   if (trans > 0.998 && thin < 1e-4 && light.r < 0.002) discard;
   o = vec4(light, trans);

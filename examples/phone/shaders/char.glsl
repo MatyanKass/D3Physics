@@ -30,6 +30,6 @@ void burn(vec3 l, vec3 size, vec4 rot, float up_, vec2 uv, vec3 ln, float s, flo
   c = mix(c, vec3(0.34, 0.335, 0.325), black * smoothstep(0.6, 1.0, burnt) * ash * 0.6 * (1.0 - crack));
   // embers: a few patches, most at the lower edges and corners; they swell and fade slowly as the air comes and goes
   float low = clamp(0.5 - up_ / (2.0 * size.y), 0.0, 1.0), where = 0.60 * noise(uv * 4.3 + s * 17.0) + 0.25 * noise(uv * 13.0) + 0.16 * smoothstep(0.80, 1.0, edge) + 0.14 * low;
-  float breath = 0.75 + 0.25 * sin(time * 0.9 + 9.0 * noise(uv * 3.0 + s * 40.0)) * sin(time * 0.37 + s * 40.0), hot = glow * black * smoothstep(0.66, 1.0, where) * breath;
+  float breath = 0.75 + 0.25 * sin(time * 0.9 + 9.0 * noise(uv * 3.0 + s * 40.0)) * sin(time * 0.37 + s * 40.0), hot = glow * black * smoothstep(0.58, 0.95, where) * breath * (1.0 + 1.2 * uNight);   // an eye used to the dark sees them twice as bright
   ember = hot * (crack * smoothstep(0.35, 0.75, noise(uv * 31.0 + 8.0)) * (0.25 + 0.75 * own) * vec3(2.6, 0.42, 0.03) + own2 * own2 * own2 * smoothstep(0.35, 0.9, hot) * vec3(0.9, 0.10, 0.006));
 }
